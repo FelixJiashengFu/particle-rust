@@ -285,6 +285,7 @@
   "lab_measured": "先按轨迹取均值，再跨种子估计误差。空白表示无法估计。",
   "lab_mismatch": "配位偏离率 %",
   "lab_mode": "着色依据",
+  "lab_model_override": "本地模型修改将在保存或载入工作室时覆盖该扫描条件。",
   "lab_name": "材料实验室",
   "lab_neighbor": "近邻物种",
   "lab_no_pbc": "倒空间截面仅适用于周期边界。",
