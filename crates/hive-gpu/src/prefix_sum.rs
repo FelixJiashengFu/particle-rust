@@ -39,80 +39,24 @@ impl PrefixSumPipeline {
         let validator = GpuLimitsValidator::from_device(device);
         let (max_l1, max_l2) = validator.validate_prefix_sum(max_elems, MAX_PREFIX_SUM_ELEMENTS)?;
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prefix_sum_shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::PREFIX_SUM.into()),
-        });
+        let (shader, bind_group_layout, pipeline_layout) = crate::compute::PREFIX_SUM_STAGE
+            .create_shader_and_layout(device, crate::shaders::PREFIX_SUM);
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prefix_sum_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
+        let scan_pipeline = crate::compute::PREFIX_SUM_STAGE.make_pipeline(
+            device,
+            "prefix_sum_scan_blocks",
+            &pipeline_layout,
+            &shader,
+            "scan_blocks",
+        );
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prefix_sum_layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let scan_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("prefix_sum_scan_blocks"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("scan_blocks"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-
-        let add_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("prefix_sum_add_offsets"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("add_offsets"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let add_pipeline = crate::compute::PREFIX_SUM_STAGE.make_pipeline(
+            device,
+            "prefix_sum_add_offsets",
+            &pipeline_layout,
+            &shader,
+            "add_offsets",
+        );
 
         let mk_uniform = |label: &str| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

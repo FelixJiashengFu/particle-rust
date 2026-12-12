@@ -3,6 +3,7 @@
 // #include "common/sim_types.wgsl"
 // #include "common_physics.wgsl"
 // #include "common/render_types.wgsl"
+// #include "common/visibility.wgsl"
 // #include "common/grid_neighbors.wgsl"
 
 struct DrawIndirectArgsAtomic {
@@ -21,45 +22,17 @@ struct DrawIndirectArgsAtomic {
 @group(0) @binding(6) var<storage, read_write> bond_instances: array<BondInstanceGpu>;
 @group(0) @binding(7) var<storage, read_write> bond_indirect: DrawIndirectArgsAtomic;
 
-fn species_visible(tid: u32) -> bool {
-    if (tid >= 64u) {
-        return true;
-    }
-    if (tid < 32u) {
-        return ((visual.filter_meta.x >> tid) & 1u) != 0u;
-    }
-    return ((visual.filter_meta.y >> (tid - 32u)) & 1u) != 0u;
-}
-
-fn in_slab(pos: vec3<f32>) -> bool {
-    let mask = (visual.filter_meta.z >> 4u) & 7u;
-    if ((mask & 1u) != 0u && (pos.x < visual.slab_min.x || pos.x > visual.slab_max.x)) {
-        return false;
-    }
-    if ((mask & 2u) != 0u && (pos.y < visual.slab_min.y || pos.y > visual.slab_max.y)) {
-        return false;
-    }
-    if ((mask & 4u) != 0u && (pos.z < visual.slab_min.z || pos.z > visual.slab_max.z)) {
-        return false;
-    }
-    return true;
-}
-
 fn particle_culled(p: ParticleGpu) -> bool {
     if (p.pos_radius.w <= 0.0 && visual.modes.w == 0u) {
         return true;
     }
-    if (!species_visible(p.p_meta.x) || !in_slab(p.pos_radius.xyz)) {
+    if (!species_visible(visual, p.p_meta.x)
+        || !in_slab(visual, p.pos_radius.xyz)
+        || !cluster_visible(visual, p.p_meta.z))
+    {
         return true;
     }
     let flags = visual.filter_meta.z;
-    let cid = p.p_meta.z;
-    if (((flags >> 2u) & 1u) != 0u && cid == 0xFFFFFFFFu) {
-        return true;
-    }
-    if (((flags >> 3u) & 1u) != 0u && cid != visual.filter_meta.w) {
-        return true;
-    }
     // Scalar Hide mode for particle-resident metrics (Speed=1, Force=2, PotentialEnergy=3).
     if ((flags & 3u) == 1u) {
         let mode = visual.modes.x;

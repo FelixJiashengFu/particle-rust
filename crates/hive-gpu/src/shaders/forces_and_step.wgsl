@@ -5,6 +5,8 @@
 // #include "common/generated_constants.wgsl"
 // #include "common_physics.wgsl"
 // #include "common/grid_neighbors.wgsl"
+// #include "common/numeric.wgsl"
+// #include "common/tersoff.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles_in: array<ParticleGpu>;
@@ -15,42 +17,6 @@
 @group(0) @binding(6) var<storage, read> species: array<SpeciesGpu>;
 @group(0) @binding(7) var<storage, read> pair_table: array<PairInteractionGpu>;
 @group(0) @binding(8) var<storage, read_write> virial_out: array<f32>;
-
-fn min_image(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let is_3d = uniforms.counts.z != 0u;
-    let boundary = uniforms.counts.w;
-    var dr = a - b;
-    if (!is_3d) {
-        dr.z = 0.0;
-    }
-    if (boundary == 0u) {
-        let bx = max(uniforms.box_size.x, 1e-3);
-        let by = max(uniforms.box_size.y, 1e-3);
-        dr.x -= round(dr.x / bx) * bx;
-        dr.y -= round(dr.y / by) * by;
-        if (is_3d) {
-            let bz = max(uniforms.box_size.z, 1e-3);
-            dr.z -= round(dr.z / bz) * bz;
-        }
-    }
-    return dr;
-}
-
-fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> vec2<f32> {
-    let d = max(cutoff_d, 1e-5);
-    let lower = cutoff_r - d;
-    let upper = cutoff_r + d;
-    if (r <= lower) {
-        return vec2<f32>(1.0, 0.0);
-    } else if (r >= upper) {
-        return vec2<f32>(0.0, 0.0);
-    } else {
-        let arg = 1.57079632679 * (r - cutoff_r) / d;
-        let fc = 0.5 - 0.5 * sin(arg);
-        let dfc = -(0.78539816339 / d) * cos(arg);
-        return vec2<f32>(fc, dfc);
-    }
-}
 
 fn eval_lj(r: f32, sigma: f32, epsilon: f32) -> vec2<f32> {
     let r_safe = max(r, R_SAFE_MIN);
@@ -348,7 +314,7 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
                         continue;
                     }
                     let pj = particles_in[j];
-                    let dr = min_image(pos_i, pj.pos_radius.xyz);
+                    let dr = min_image_delta(pos_i, pj.pos_radius.xyz, uniforms.box_size.xyz, boundary, is_3d);
                     let dist_sq = dot(dr, dr);
                     if (dist_sq < 1e-10) {
                         continue;
@@ -452,37 +418,6 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     return ForceEvalResult(total_force, total_pe, total_virial);
 }
 
-fn is_finite_f32(x: f32) -> bool {
-    return (bitcast<u32>(x) & 0x7F800000u) != 0x7F800000u;
-}
-
-fn is_finite_vec3(v: vec3<f32>) -> bool {
-    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
-}
-
-fn clamp_vec3_finite(v: vec3<f32>, max_len: f32) -> vec3<f32> {
-    if (!is_finite_vec3(v)) {
-        return vec3<f32>(0.0, 0.0, 0.0);
-    }
-    let max_comp = max(abs(v.x), max(abs(v.y), abs(v.z)));
-    if (max_comp == 0.0) {
-        return v;
-    }
-    let scaled = v / max_comp;
-    let s_len = length(scaled);
-    let len = s_len * max_comp;
-    if (!is_finite_f32(len)) {
-        if (s_len > 0.0 && is_finite_f32(s_len)) {
-            return (scaled / s_len) * max_len;
-        }
-        return vec3<f32>(0.0, 0.0, 0.0);
-    }
-    if (len > max_len) {
-        return (scaled / s_len) * max_len;
-    }
-    return v;
-}
-
 @compute @workgroup_size(64, 1, 1)
 fn compute_forces_only(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
@@ -540,7 +475,13 @@ fn compute_forces_and_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     let brush_r = uniforms.brush_pos.w;
     let brush_str = uniforms.brush_dir.w;
     if (brush_mode != 0u && brush_r > 1e-4) {
-        var d_b = min_image(p.pos_radius.xyz, uniforms.brush_pos.xyz);
+        var d_b = min_image_delta(
+            p.pos_radius.xyz,
+            uniforms.brush_pos.xyz,
+            uniforms.box_size.xyz,
+            uniforms.counts.w,
+            is_3d,
+        );
         if (!is_3d) {
             d_b.z = 0.0;
         }
