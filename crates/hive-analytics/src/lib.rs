@@ -1,4 +1,3 @@
-pub mod bonds;
 pub mod clustering;
 mod deformation;
 pub mod export;
@@ -15,18 +14,18 @@ pub mod thermo;
 pub mod trajectory;
 pub mod velocity;
 
-pub use bonds::{detect_bonds, BondSegment};
 pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 pub use export::{
     read_extended_xyz, read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
-    read_extended_xyz_from_reader, write_clusters_csv, write_clusters_csv_with_header,
-    write_density_profile_csv, write_density_profile_csv_with_header, write_extended_xyz,
-    write_extended_xyz_trajectory, write_materials_csv, write_materials_csv_with_header,
-    write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
-    write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
-    write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
-    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
-    write_velocity_histogram_csv_with_header, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
+    read_extended_xyz_from_reader, to_finite_json_value, write_clusters_csv,
+    write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_extended_xyz, write_extended_xyz_trajectory,
+    write_finite_json_pretty, write_materials_csv, write_materials_csv_with_header, write_msd_csv,
+    write_msd_csv_with_header, write_order_history_csv, write_order_history_csv_with_header,
+    write_rdf_csv, write_rdf_csv_with_header, write_structure_factor_csv,
+    write_structure_factor_csv_with_header, write_summary_json, write_thermo_csv,
+    write_thermo_csv_with_header, write_velocity_csv, write_velocity_histogram_csv_with_header,
+    ExtendedXyzFrame, FiniteJsonSerializer, MAX_TRAJECTORY_BYTES,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
@@ -38,7 +37,8 @@ pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
     AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
-    ManifestFileEntry, RunProvenance, ANALYTICS_SCHEMA_VERSION, DEFAULT_MAX_HEAVY_PARTICLES,
+    ManifestFileEntry, RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
+    DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{

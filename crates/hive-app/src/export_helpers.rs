@@ -4,10 +4,10 @@ use anyhow::{bail, Result};
 use hive_analytics::{
     write_clusters_csv, write_density_profile_csv, write_extended_xyz,
     write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
-    write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
-    write_velocity_csv, AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, AnalyticsParams, CachedObservables, ClusterResult, DensityProfile,
-    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, RdfResult, RunProvenance,
+    write_rdf_csv, write_structure_factor_csv, write_thermo_csv, write_velocity_csv,
+    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    AnalyticsParams, CachedObservables, ClusterResult, DensityProfile, MaterialMorphology,
+    MaterialsOptions, MsdPoint, OrderMetrics, RdfResult, RunProvenance, RunProvenanceInit,
     StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
@@ -141,21 +141,21 @@ pub fn provenance_from_studio(
     backend: &str,
     kinetic_only_pressure_through_step: Option<u64>,
 ) -> RunProvenance {
-    let mut provenance = RunProvenance::new(
-        APP_VERSION,
-        state.sim.seed,
-        state.sim.active_preset_id.clone(),
-        state
+    let mut provenance = RunProvenance::new(RunProvenanceInit {
+        app_version: APP_VERSION.to_string(),
+        seed: state.sim.seed,
+        preset_id: state.sim.active_preset_id.clone(),
+        config_path: state
             .sim
             .active_file_path
             .as_ref()
             .map(|p| p.display().to_string()),
-        state.sim.effective_config.simulation.dt,
-        backend,
-        state.sim.annealing_enabled,
-        state.sim.overrides.clone(),
-        export_config.params.clone(),
-    );
+        dt: state.sim.effective_config.simulation.dt,
+        backend: backend.to_string(),
+        annealing: state.sim.annealing_enabled,
+        overrides: state.sim.overrides.clone(),
+        analytics_params: export_config.params.clone(),
+    });
     provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
     provenance
 }
@@ -263,10 +263,6 @@ pub fn save_materials_csv(path: &Path, morphology: &MaterialMorphology) -> Resul
     write_materials_csv(path, morphology)
 }
 
-pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
-    write_summary_json(path, summary)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,17 +284,17 @@ mod tests {
         let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
         export_cfg.params.stats_discard = stats_discard;
         export_cfg.params.msd_fit_skip = msd_fit_skip;
-        let provenance = RunProvenance::new(
-            APP_VERSION,
-            42,
-            Some("01_morse_liquids".to_string()),
-            None,
-            cfg.simulation.dt,
-            "cpu",
-            false,
-            RuntimeOverrides::default(),
-            export_cfg.params.clone(),
-        );
+        let provenance = RunProvenance::new(RunProvenanceInit {
+            app_version: APP_VERSION.to_string(),
+            seed: 42,
+            preset_id: Some("01_morse_liquids".to_string()),
+            config_path: None,
+            dt: cfg.simulation.dt,
+            backend: "cpu".to_string(),
+            annealing: false,
+            overrides: RuntimeOverrides::default(),
+            analytics_params: export_cfg.params.clone(),
+        });
         AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: cfg,
             snapshot: snap,
@@ -427,17 +423,17 @@ mod tests {
         headless_cfg.params.stats_discard = 0.25;
         headless_cfg.params.msd_fit_skip = 0.35;
         headless_cfg.include_curves = true;
-        let headless_prov = RunProvenance::new(
-            APP_VERSION,
-            42,
-            Some(preset.id.to_string()),
-            None,
-            cfg.simulation.dt,
-            "cpu",
-            false,
-            RuntimeOverrides::default(),
-            headless_cfg.params.clone(),
-        );
+        let headless_prov = RunProvenance::new(RunProvenanceInit {
+            app_version: APP_VERSION.to_string(),
+            seed: 42,
+            preset_id: Some(preset.id.to_string()),
+            config_path: None,
+            dt: cfg.simulation.dt,
+            backend: "cpu".to_string(),
+            annealing: false,
+            overrides: RuntimeOverrides::default(),
+            analytics_params: headless_cfg.params.clone(),
+        });
         let headless_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &final_snap,

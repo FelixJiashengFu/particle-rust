@@ -7,7 +7,7 @@ use hive_analytics::{
     compute_velocity_histogram, dbscan_clusters, density_profile, materials_morphology,
     number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
     AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
-    StructureFactor, ThermoHistory,
+    RunProvenanceInit, StructureFactor, ThermoHistory,
 };
 use hive_core::{
     ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
@@ -426,17 +426,17 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     let mut bundle_materials = None;
     if need_bundle {
-        let provenance = RunProvenance::new(
-            APP_VERSION,
-            args.seed,
-            loaded.preset_id.clone(),
-            loaded.file_path.as_ref().map(|p| p.display().to_string()),
-            cfg.simulation.dt,
-            sim.backend_label(),
-            !cfg.annealing.is_empty(),
-            overrides.clone(),
-            export_cfg.params.clone(),
-        );
+        let provenance = RunProvenance::new(RunProvenanceInit {
+            app_version: APP_VERSION.to_string(),
+            seed: args.seed,
+            preset_id: loaded.preset_id.clone(),
+            config_path: loaded.file_path.as_ref().map(|p| p.display().to_string()),
+            dt: cfg.simulation.dt,
+            backend: sim.backend_label().to_string(),
+            annealing: !cfg.annealing.is_empty(),
+            overrides: overrides.clone(),
+            analytics_params: export_cfg.params.clone(),
+        });
         let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &final_snap,

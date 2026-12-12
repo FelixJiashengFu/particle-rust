@@ -1,0 +1,52 @@
+mod csv;
+mod json;
+mod xyz_read;
+mod xyz_write;
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+pub use csv::{
+    write_clusters_csv, write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_materials_csv, write_materials_csv_with_header,
+    write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
+    write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
+    write_structure_factor_csv, write_structure_factor_csv_with_header, write_thermo_csv,
+    write_thermo_csv_with_header, write_velocity_csv, write_velocity_histogram_csv_with_header,
+};
+pub use json::{
+    to_finite_json_value, write_finite_json_pretty, write_summary_json, FiniteJsonSerializer,
+};
+pub(crate) use xyz_read::{parse_extxyz_header_kv, trajectory_reader};
+pub use xyz_read::{
+    read_extended_xyz, read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
+    read_extended_xyz_from_reader, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
+};
+pub use xyz_write::{write_extended_xyz, write_extended_xyz_trajectory};
+
+pub(crate) fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("non-finite value ({val}) in {context}");
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_finite_f64(val: f64, context: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("non-finite value ({val}) in {context}");
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create parent directory {}", parent.display())
+            })?;
+        }
+    }
+    Ok(())
+}

@@ -2,7 +2,7 @@ use std::f32::consts::SQRT_2;
 
 use hive_analytics::{
     compute_order_metrics, compute_order_metrics_with_options, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, density_profile, detect_bonds, write_clusters_csv,
+    compute_velocity_histogram, dbscan_clusters, density_profile, write_clusters_csv,
     write_density_profile_csv, write_extended_xyz, write_msd_csv, write_order_history_csv,
     write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
     write_velocity_csv, ClusterOptions, DensityProfile, MsdPoint, MsdTracker, OrderKind,
@@ -10,8 +10,7 @@ use hive_analytics::{
     VelocityHistogram,
 };
 use hive_core::{
-    BondRule, BondStyle, BoundaryMode, BoxSize, ParticleDef, ParticleSnapshot, SimulationConfig,
-    SpeciesSpec,
+    BoundaryMode, BoxSize, ParticleDef, ParticleSnapshot, SimulationConfig, SpeciesSpec,
 };
 
 struct TestRng(u64);
@@ -1288,32 +1287,6 @@ fn test_thermo_history_deduplication_and_backward_reset() {
 }
 
 #[test]
-fn test_bonds_detection_skips_pbc_wrapped_edges() {
-    let mut cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
-    cfg.bond_rules.push(BondRule {
-        pair: "Alpha-Alpha".into(),
-        cutoff: 2.0,
-        style: BondStyle::Solid,
-        color: None,
-        radius: None,
-    });
-    let snap = make_snapshot_from_positions(
-        vec![
-            [1.0, 5.0, 0.0],
-            [2.2, 5.0, 0.0], // intra-box bond length 1.2
-            [9.5, 5.0, 0.0], // MIC distance 1.5 to particle 0, but wraps across x=0/10!
-        ],
-        false,
-        BoundaryMode::Periodic,
-        [10.0, 10.0, 0.0],
-    );
-    let bonds = detect_bonds(&snap, &cfg);
-    assert_eq!(bonds.len(), 1);
-    assert_eq!((bonds[0].a, bonds[0].b), (0, 1));
-    assert!((bonds[0].length - 1.2).abs() < 1e-5);
-}
-
-#[test]
 fn test_exports_xyz_csv_json_roundtrip_and_cleanup() {
     let dir =
         std::env::temp_dir().join(format!("hive_analytics_test_{}_{}", std::process::id(), 42));
@@ -1415,9 +1388,6 @@ fn test_edge_cases_empty_and_small_counts() {
 
         let cl = dbscan_clusters(&snap, &ClusterOptions::default());
         assert_eq!(cl.assignments_by_orig_id.len(), count);
-
-        let bonds = detect_bonds(&snap, &cfg);
-        assert!(bonds.is_empty());
 
         let mut msd = MsdTracker::new();
         let pt = msd.sample(&snap);
@@ -2248,59 +2218,157 @@ fn test_exports_reject_non_finite_data() {
         "invalid CSV export should fail before creating file"
     );
 
+    #[derive(serde::Serialize)]
+    struct BadThermo {
+        temperature: f64,
+    }
+    #[derive(serde::Serialize)]
+    struct BadThermoWrap {
+        thermodynamics: BadThermo,
+    }
+    #[derive(serde::Serialize)]
+    struct BadBox {
+        box_size: [f32; 3],
+    }
+    #[derive(serde::Serialize)]
+    struct BadShells {
+        first_peak_g: f64,
+    }
+    #[derive(serde::Serialize)]
+    struct BadRdf {
+        shells: BadShells,
+    }
+    #[derive(serde::Serialize)]
+    struct BadRdfWrap {
+        rdf: BadRdf,
+    }
+    #[derive(serde::Serialize)]
+    struct BadPeak {
+        q: f64,
+    }
+    #[derive(serde::Serialize)]
+    struct BadSq {
+        peak: BadPeak,
+    }
+    #[derive(serde::Serialize)]
+    struct BadSqWrap {
+        structure_factor: BadSq,
+    }
+    #[derive(serde::Serialize)]
+    struct BadCurvesSq {
+        peak: [f64; 2],
+    }
+    #[derive(serde::Serialize)]
+    struct BadCurves {
+        structure_factor: BadCurvesSq,
+    }
+    #[derive(serde::Serialize)]
+    struct BadCurvesWrap {
+        curves: BadCurves,
+    }
+    #[derive(serde::Serialize)]
+    struct BadOptional {
+        peak: Option<f64>,
+    }
+    #[derive(serde::Serialize)]
+    struct BadOptionalWrap {
+        thermodynamics: BadOptional,
+    }
+
     let bad_json = dir.join("bad.json");
-    let coerced = serde_json::json!({
-        "thermodynamics": { "temperature": f64::NAN }
-    });
-    assert!(write_summary_json(&bad_json, &coerced).is_err());
+    let bad_thermo = BadThermoWrap {
+        thermodynamics: BadThermo {
+            temperature: f64::NAN,
+        },
+    };
+    assert!(write_summary_json(&bad_json, &bad_thermo).is_err());
     assert!(
         !bad_json.exists(),
         "invalid JSON export should fail before creating file"
     );
 
-    let bad_array_json = serde_json::json!({
-        "box_size": [10.0, f32::INFINITY, 10.0]
-    });
-    assert!(write_summary_json(&bad_json, &bad_array_json).is_err());
+    let bad_array_json = BadBox {
+        box_size: [10.0, f32::INFINITY, 10.0],
+    };
+    let err = write_summary_json(&bad_json, &bad_array_json).unwrap_err();
+    assert!(err.to_string().contains("box_size[1]"), "{err}");
 
     // A first shell or peak may be absent. If present its coordinates must be finite.
-    for (payload, expected_path) in [
-        (
-            serde_json::json!({ "rdf": { "shells": { "first_peak_g": f64::NAN } } }),
-            "rdf.shells.first_peak_g",
-        ),
-        (
-            serde_json::json!({ "structure_factor": { "peak": { "q": f64::INFINITY } } }),
-            "structure_factor.peak.q",
-        ),
-        (
-            serde_json::json!({ "curves": { "structure_factor": { "peak": [1.0, f64::NAN] } } }),
-            "curves.structure_factor.peak[1]",
-        ),
-        (
-            serde_json::json!({ "thermodynamics": { "peak": f64::NAN } }),
-            "thermodynamics.peak",
-        ),
-    ] {
-        let error = write_summary_json(&bad_json, &payload).unwrap_err();
-        assert!(error.to_string().contains(expected_path), "{error}");
-        assert!(!bad_json.exists());
-    }
+    let err = write_summary_json(
+        &bad_json,
+        &BadRdfWrap {
+            rdf: BadRdf {
+                shells: BadShells {
+                    first_peak_g: f64::NAN,
+                },
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("rdf.shells.first_peak_g"), "{err}");
+    assert!(!bad_json.exists());
 
-    // Optional null fields (e.g. wall_seconds, drift_err) remain valid.
+    let err = write_summary_json(
+        &bad_json,
+        &BadSqWrap {
+            structure_factor: BadSq {
+                peak: BadPeak { q: f64::INFINITY },
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("structure_factor.peak.q"), "{err}");
+    assert!(!bad_json.exists());
+
+    let err = write_summary_json(
+        &bad_json,
+        &BadCurvesWrap {
+            curves: BadCurves {
+                structure_factor: BadCurvesSq {
+                    peak: [1.0, f64::NEG_INFINITY],
+                },
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("curves.structure_factor.peak[1]"),
+        "{err}"
+    );
+    assert!(!bad_json.exists());
+
+    let err = write_summary_json(
+        &bad_json,
+        &BadOptionalWrap {
+            thermodynamics: BadOptional {
+                peak: Some(f64::NAN),
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("thermodynamics.peak"), "{err}");
+    assert!(!bad_json.exists());
+
+    // Optional None fields (e.g. wall_seconds, drift_err) remain valid as JSON null.
+    #[derive(serde::Serialize)]
+    struct ValidOptionalPayload {
+        wall_seconds: Option<f64>,
+        temperature: f64,
+        drift_err: Option<f64>,
+    }
     let valid_json = dir.join("valid.json");
-    let valid_payload = serde_json::json!({
-        "wall_seconds": null,
-        "rdf": { "r_max": 3.0, "bins": 80, "shells": null },
-        "structure_factor": { "q_points": 80, "peak": null },
-        "curves": { "structure_factor": { "q": [1.0], "s": [1.0], "peak": null } },
-        "msd": { "samples_recorded": 0, "latest": null },
-        "order_history": { "samples_recorded": 0, "latest": null },
-        "thermodynamics": { "temperature": 1.25 },
-        "statistics": { "thermo": { "temperature": { "drift_err": null } } }
-    });
+    let valid_payload = ValidOptionalPayload {
+        wall_seconds: None,
+        temperature: 1.25,
+        drift_err: None,
+    };
     write_summary_json(&valid_json, &valid_payload).unwrap();
     assert!(valid_json.exists());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&valid_json).unwrap()).unwrap();
+    assert!(parsed["wall_seconds"].is_null());
+    assert!(parsed["drift_err"].is_null());
+    assert_eq!(parsed["temperature"], 1.25);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2309,7 +2377,7 @@ fn test_exports_reject_non_finite_data() {
 fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     use hive_analytics::{
         AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-        RunProvenance, ANALYTICS_SCHEMA_VERSION,
+        RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
     };
     use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
 
@@ -2335,17 +2403,17 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
     export_cfg.include_curves = true;
-    let provenance = RunProvenance::new(
-        "0.3.0",
-        42,
-        Some(preset.id.to_string()),
-        None,
-        cfg.simulation.dt,
-        "cpu",
-        false,
-        RuntimeOverrides::default(),
-        export_cfg.params.clone(),
-    );
+    let provenance = RunProvenance::new(RunProvenanceInit {
+        app_version: "0.3.0".to_string(),
+        seed: 42,
+        preset_id: Some(preset.id.to_string()),
+        config_path: None,
+        dt: cfg.simulation.dt,
+        backend: "cpu".to_string(),
+        annealing: false,
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
 
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
@@ -2506,7 +2574,7 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
 fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
     use hive_analytics::{
         format_thermo_markdown_table, non_canonical_reason, thermo_summary, AnalyticsParams,
-        DriftSignificance, Ensemble, ExportCaveats, RunProvenance, ThermoPoint,
+        DriftSignificance, Ensemble, ExportCaveats, RunProvenance, RunProvenanceInit, ThermoPoint,
     };
     use hive_core::{builtin_presets, parse_yaml_config, RuntimeOverrides, ThermostatMode};
 
@@ -2533,17 +2601,17 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
     let sum = thermo_summary(&pts, 100, false, Ensemble::Nvt, 0.25).expect("thermo summary");
     let mut params = AnalyticsParams::for_config(&cfg);
     params.stats_discard = 0.25;
-    let provenance = RunProvenance::new(
-        "0.3.0",
-        123,
-        Some("01_morse_liquids".to_string()),
-        None,
-        cfg.simulation.dt,
-        "gpu",
-        true,
-        RuntimeOverrides::default(),
-        params,
-    );
+    let provenance = RunProvenance::new(RunProvenanceInit {
+        app_version: "0.3.0".to_string(),
+        seed: 123,
+        preset_id: Some("01_morse_liquids".to_string()),
+        config_path: None,
+        dt: cfg.simulation.dt,
+        backend: "gpu".to_string(),
+        annealing: true,
+        overrides: RuntimeOverrides::default(),
+        analytics_params: params,
+    });
     let caveats = ExportCaveats {
         canonical_fluctuations: false,
         non_canonical_reason: non_canonical_reason(&cfg, true),
@@ -2760,7 +2828,7 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
         write_order_history_csv_with_header, write_rdf_csv_with_header,
         write_structure_factor_csv_with_header, write_thermo_csv_with_header,
         write_velocity_histogram_csv_with_header, AnalyticsExportConfig, AnalyticsExportInput,
-        AnalyticsExportPipeline, CachedObservables, RunProvenance,
+        AnalyticsExportPipeline, CachedObservables, RunProvenance, RunProvenanceInit,
     };
     use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
 
@@ -2780,17 +2848,17 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
     }
     let snap = sim.snapshot();
     let export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    let prov = RunProvenance::new(
-        "0.6.0",
-        9,
-        Some(preset.id.to_string()),
-        None,
-        cfg.simulation.dt,
-        "cpu",
-        false,
-        RuntimeOverrides::default(),
-        export_cfg.params.clone(),
-    );
+    let prov = RunProvenance::new(RunProvenanceInit {
+        app_version: "0.6.0".to_string(),
+        seed: 9,
+        preset_id: Some(preset.id.to_string()),
+        config_path: None,
+        dt: cfg.simulation.dt,
+        backend: "cpu".to_string(),
+        annealing: false,
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &snap,
@@ -2891,7 +2959,7 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
 fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history() {
     use hive_analytics::{
         AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-        RunProvenance,
+        RunProvenance, RunProvenanceInit,
     };
     use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
 
@@ -2916,17 +2984,17 @@ fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history()
     let final_virial = sim.stats().sum_virial;
 
     let export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    let provenance = RunProvenance::new(
-        "0.3.0",
-        42,
-        Some(preset.id.to_string()),
-        None,
-        cfg.simulation.dt,
-        "cpu",
-        false,
-        RuntimeOverrides::default(),
-        export_cfg.params.clone(),
-    );
+    let provenance = RunProvenance::new(RunProvenanceInit {
+        app_version: "0.3.0".to_string(),
+        seed: 42,
+        preset_id: Some(preset.id.to_string()),
+        config_path: None,
+        dt: cfg.simulation.dt,
+        backend: "cpu".to_string(),
+        annealing: false,
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
 
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
