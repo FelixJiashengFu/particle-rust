@@ -354,7 +354,7 @@ pub fn labeled_compact_button(
 }
 
 /// A compact pill badge (`2D`, `3D`, `(*)`, `PBC`, …).
-pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
     Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, fg.linear_multiply(0.35)))
@@ -367,8 +367,9 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
                     .strong()
                     .monospace()
                     .color(fg),
-            );
-        });
+            )
+        })
+        .inner
 }
 
 /// Mantissa and superscript exponent are laid out by the math widget.

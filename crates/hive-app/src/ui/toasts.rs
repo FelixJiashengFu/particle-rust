@@ -167,14 +167,34 @@ pub fn show_toasts(
             ToastKind::Error => (rose(), "⚠"),
         };
         let close_size = 24.0;
-        let galley_w = (toast.text.chars().count() as f32 * 7.2 + 84.0).clamp(192.0, 584.0);
-        let size = Vec2::new(galley_w, 36.0);
+        let max_text_w = 584.0 - 72.0;
+        let measured = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_job(egui::text::LayoutJob::simple(
+                    toast.text.clone(),
+                    egui::FontId::proportional(12.5),
+                    text_primary(),
+                    max_text_w,
+                ))
+                .size()
+        });
+        let galley_w = (toast.text.chars().count() as f32 * 7.2 + 84.0)
+            .max(measured.x + 84.0)
+            .clamp(192.0, 584.0);
+        let pill_h = (measured.y + 18.0).clamp(36.0, 144.0);
+        let size = Vec2::new(galley_w, pill_h);
         let offset = (1.0 - rise) * 18.0;
         let rect = Rect::from_min_size(
             Pos2::new(bottom_center.x - size.x * 0.5, y - size.y + offset),
             size,
         );
-        glass::push(ctx, rect, size.y * 0.5, GlassKind::Toast, opacity);
+        glass::push(
+            ctx,
+            rect,
+            (size.y * 0.5).min(18.0),
+            GlassKind::Toast,
+            opacity,
+        );
 
         let (paused, clicked_close) = render_toast_pill(
             ctx,
@@ -243,17 +263,26 @@ fn render_toast_pill(
                 Vec2::splat(close_size),
             );
             let text_rect = Rect::from_min_max(
-                rect.min + Vec2::new(34.0, 0.0),
-                Pos2::new(close_rect.left() - 6.0, rect.max.y),
+                rect.min + Vec2::new(34.0, 6.0),
+                Pos2::new(close_rect.left() - 6.0, rect.max.y - 6.0),
             );
             let label_resp = ui
-                .put(
-                    text_rect,
-                    egui::Label::new(RichText::new(&toast.text).size(12.5).color(text_primary()))
-                        .truncate()
-                        .sense(Sense::hover()),
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(text_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.set_max_width(text_rect.width().max(1.0));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&toast.text).size(12.5).color(text_primary()),
+                            )
+                            .wrap()
+                            .sense(Sense::hover()),
+                        )
+                    },
                 )
-                .on_hover_text(&toast.text);
+                .inner;
 
             glass::a11y_live_region(&label_resp, toast.kind == ToastKind::Error, &toast.text);
 
@@ -569,5 +598,72 @@ mod tests {
         assert_eq!(alert_node.role(), egui::accesskit::Role::Alert);
         assert_eq!(alert_node.live(), Some(egui::accesskit::Live::Assertive));
         assert!(alert_node.is_live_atomic());
+    }
+
+    #[test]
+    fn long_toast_wraps_across_multiple_lines_without_truncation_while_preserving_live_region_and_focus_pause(
+    ) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let long_msg = "Export completed with full trajectory metadata, thermodynamic summary, and extended provenance details across all selected frames so keyboard users can read every word immediately without hovering.";
+        let mut toasts = Vec::new();
+        let mut next = 0;
+        push_toast(&mut toasts, &mut next, long_msg.into(), ToastKind::Info);
+        let prefs = ToastPrefs {
+            auto_dismiss: true,
+            persist_errors: false,
+            timeout_scale: 1.0,
+        };
+
+        // Frame 1 sizing pass, frame 2 visible pass.
+        let _ = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 0.016, prefs);
+        let out = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 0.016, prefs);
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, status_node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(long_msg))
+            .expect("long toast status node");
+        assert_eq!(status_node.role(), egui::accesskit::Role::Status);
+        assert_eq!(status_node.live(), Some(egui::accesskit::Live::Polite));
+        assert!(status_node.is_live_atomic());
+
+        // Wrapped label bounds must be taller than a single line (and bounded <= 144px).
+        let bounds = status_node.bounds().expect("label bounds");
+        let label_h = bounds.y1 - bounds.y0;
+        assert!(
+            label_h > 22.0 && label_h <= 144.0,
+            "expected multi-line wrapped toast label height, got {label_h}"
+        );
+
+        // No ellipsis truncation in painted text shapes.
+        let has_ellipsis = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(ts) => ts.galley.text().contains('…'),
+            _ => false,
+        });
+        assert!(!has_ellipsis, "long toast must wrap instead of truncating");
+
+        // Tabbing to Close button still pauses timer on the wrapped toast.
+        let tab = RawInput {
+            events: vec![Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = run_toasts_frame(&ctx, tab, &mut toasts, 0.0, prefs);
+        let elapsed_before = toasts[0].elapsed;
+        let _ = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 2.0, prefs);
+        assert_eq!(
+            toasts[0].elapsed, elapsed_before,
+            "focus on wrapped toast close button must pause timer"
+        );
     }
 }

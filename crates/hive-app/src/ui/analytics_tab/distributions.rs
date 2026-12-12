@@ -10,8 +10,8 @@ use crate::ui::theme::{accent, amber, compact_button, strong, text_muted, text_s
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
 use super::cache::{AnalyticsCache, PlotBufferCache};
 use super::{
-    apply_distribution_slider_response, heavy_analytics_paused, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
+    apply_distribution_slider_response, heavy_analytics_notice_slot, heavy_analytics_paused,
+    section_header_with_csv, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
 };
 
 pub(super) fn velocity_section(
@@ -188,14 +188,13 @@ fn rdf_controls(
             };
         }
     });
-    if heavy_analytics_paused(n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::RdfAndStructureFactor,
-            Msg::ClickComputeRdfToRefreshManually,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(n_particles),
+        lang,
+        Msg::RdfAndStructureFactor,
+        Msg::ClickComputeRdfToRefreshManually,
+    );
 }
 
 fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
@@ -205,27 +204,37 @@ fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
     };
     let minimum = sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}"));
     let coordination = sh.coordination.map_or("—".into(), |v| format!("{v:.2}"));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr(Msg::FirstCoordinationShell));
-        for expression in [
-            format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
-            format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
-            format!(r"r_{{\mathrm{{min}}}} = {minimum}"),
-            format!(r"n = {coordination}"),
-        ] {
-            formula_styled(ui, &expression, 13.0, text_secondary());
-        }
-    })
-    .response
-    .on_hover_ui(|ui| {
-        ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
-        let integral = if state.sim.effective_config.simulation.three_dimensions {
-            r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
-        } else {
-            r"n = 2πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r\,\mathrm{d}r"
-        };
-        formula(ui, integral);
-    });
+    let shell_label = format!(
+        "{} r_peak = {:.3}, g_peak = {:.2}, r_min = {minimum}, n = {coordination}",
+        lang.tr(Msg::FirstCoordinationShell),
+        sh.first_peak_r,
+        sh.first_peak_g
+    );
+    crate::ui::glass::focusable_popover_group(
+        ui,
+        "rdf_shell_summary",
+        &shell_label,
+        |ui| {
+            ui.label(lang.tr(Msg::FirstCoordinationShell));
+            for expression in [
+                format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
+                format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
+                format!(r"r_{{\mathrm{{min}}}} = {minimum}"),
+                format!(r"n = {coordination}"),
+            ] {
+                formula_styled(ui, &expression, 13.0, text_secondary());
+            }
+        },
+        |ui| {
+            ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
+            let integral = if state.sim.effective_config.simulation.three_dimensions {
+                r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
+            } else {
+                r"n = 2πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r\,\mathrm{d}r"
+            };
+            formula(ui, integral);
+        },
+    );
 }
 
 fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {

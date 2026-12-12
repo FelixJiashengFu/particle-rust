@@ -221,11 +221,11 @@ pub fn show_presets_tab(
     let terms = query_terms(&query);
     let mut chosen: Option<&'static PresetInfo> = None;
 
+    let mut any_visible = false;
     ScrollArea::vertical()
         .id_salt(("presets_scroll", group))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut any_visible = false;
             for meta in preset_meta_cache()
                 .iter()
                 .filter(|meta| group.is_none() || group == group_for(meta.preset.id))
@@ -241,6 +241,17 @@ pub fn show_presets_tab(
                 ui.label(lang.tr(Msg::NoMatchingPresets));
             }
         });
+    let empty_status = if any_visible {
+        ""
+    } else {
+        lang.tr(Msg::NoMatchingPresets)
+    };
+    glass::a11y_live_status_debounced(
+        ui,
+        ui.make_persistent_id("presets_empty_status"),
+        empty_status,
+        glass::LIVE_STATUS_DEBOUNCE_SECS,
+    );
 
     chosen
 }
@@ -583,5 +594,55 @@ mod tests {
                 .expect("preset search TextInput node");
             assert_eq!(search_node.label(), Some(expected));
         }
+    }
+
+    #[test]
+    fn presets_empty_state_emits_debounced_polite_live_status_without_per_frame_duplicates() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_at = |time: f64, query: &str| {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("builtin_preset_search"), query.to_string());
+            });
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = show_presets_tab(ui, UiLang::En, None);
+                },
+            );
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+                .map(|(_, n)| n.clone())
+                .expect("persistent Status live region")
+        };
+
+        // Mounted empty while presets match.
+        let s0 = run_at(0.0, "");
+        assert_eq!(s0.live(), Some(egui::accesskit::Live::Polite));
+        assert!(s0.is_live_atomic());
+        assert_eq!(s0.label(), Some(""));
+
+        // Rapid typing within 250ms debounce window does not emit yet.
+        let s1 = run_at(0.05, "zzzz_none_1");
+        assert_eq!(s1.label(), Some(""));
+        let s2 = run_at(0.15, "zzzz_none_12");
+        assert_eq!(s2.label(), Some(""));
+
+        // After 250ms settles, announces "No matching presets." politely.
+        let s3 = run_at(0.35, "zzzz_none_12");
+        assert_eq!(s3.live(), Some(egui::accesskit::Live::Polite));
+        assert!(s3.is_live_atomic());
+        assert_eq!(s3.label(), Some(UiLang::En.tr(Msg::NoMatchingPresets)));
     }
 }

@@ -50,10 +50,33 @@ pub(super) fn heavy_analytics_notice_text(lang: UiLang, metric: Msg, hint: Msg) 
 pub(super) fn show_heavy_analytics_notice(ui: &mut Ui, lang: UiLang, metric: Msg, hint: Msg) {
     let text = heavy_analytics_notice_text(lang, metric, hint);
     ui.label(
-        RichText::new(text)
+        RichText::new(&text)
             .size(10.5)
             .color(crate::ui::theme::amber()),
     );
+    crate::ui::glass::a11y_live_status(
+        ui,
+        ui.make_persistent_id(("heavy_analytics_notice", metric)),
+        &text,
+    );
+}
+
+pub(super) fn heavy_analytics_notice_slot(
+    ui: &mut Ui,
+    paused: bool,
+    lang: UiLang,
+    metric: Msg,
+    hint: Msg,
+) {
+    if paused {
+        show_heavy_analytics_notice(ui, lang, metric, hint);
+    } else {
+        crate::ui::glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id(("heavy_analytics_notice", metric)),
+            "",
+        );
+    }
 }
 
 /// `value ± error` with as many digits as the error deserves.
