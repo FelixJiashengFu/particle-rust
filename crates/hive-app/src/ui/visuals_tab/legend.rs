@@ -16,7 +16,7 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
         for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
-            let visible = state.visuals.is_species_visible(idx);
+            let visible = state.filters.is_species_visible(idx);
             let c = sp.def.color_rgba();
             let col = Color32::from_rgb(
                 (c[0] * 255.0) as u8,
@@ -94,17 +94,17 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
                 }
             }
         }
-        if state.visuals.any_species_hidden(num_species)
+        if state.filters.any_species_hidden(num_species)
             && compact_button(ui, lang.tr(Msg::ShowAll)).clicked()
         {
-            state.visuals.reset_species_visibility();
+            state.filters.reset_species_visibility();
         }
     });
 
     if let Some(idx) = clicked_isolate {
-        state.visuals.isolate_species(idx, num_species);
+        state.filters.isolate_species(idx, num_species);
     } else if let Some(idx) = clicked_toggle {
-        state.visuals.toggle_species(idx);
+        state.filters.toggle_species(idx);
     }
 }
 
@@ -193,7 +193,7 @@ particles:
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut state = legend_test_state();
-        state.visuals.toggle_species(1); // Hide "O" so both states and "Show all" appear.
+        state.filters.toggle_species(1); // Hide "O" so both states and "Show all" appear.
 
         let out = run_legend_frame(&ctx, &mut state, vec![]);
         let ppp = out.pixels_per_point;
@@ -279,19 +279,19 @@ particles:
             focused.shapes.len(),
             unfocused_shapes
         );
-        assert!(state.visuals.is_species_visible(0));
+        assert!(state.filters.is_species_visible(0));
 
         // Pressing Enter while focused toggles the species off.
         let _ = run_legend_frame(&ctx, &mut state, key_press(egui::Key::Enter));
         assert!(
-            !state.visuals.is_species_visible(0),
+            !state.filters.is_species_visible(0),
             "Enter should toggle focused species chip off"
         );
 
         // Pressing Space while focused toggles the species back on.
         let _ = run_legend_frame(&ctx, &mut state, key_press(egui::Key::Space));
         assert!(
-            state.visuals.is_species_visible(0),
+            state.filters.is_species_visible(0),
             "Space should toggle focused species chip back on"
         );
     }
@@ -329,9 +329,9 @@ particles:
         ];
         let _ = run_legend_frame(&ctx, &mut state, alt_click);
         ctx.input_mut(|i| i.modifiers = egui::Modifiers::NONE);
-        assert!(!state.visuals.is_species_visible(0));
-        assert!(state.visuals.is_species_visible(1));
-        assert!(!state.visuals.is_species_visible(2));
+        assert!(!state.filters.is_species_visible(0));
+        assert!(state.filters.is_species_visible(1));
+        assert!(!state.filters.is_species_visible(2));
 
         let after_isolate = run_legend_frame(&ctx, &mut state, vec![]);
         let (_, reset_node) = find_button(&after_isolate, "Show all").expect("Show all button");
@@ -356,8 +356,8 @@ particles:
             },
         ];
         let _ = run_legend_frame(&ctx, &mut state, click_reset);
-        assert!(state.visuals.is_species_visible(0));
-        assert!(state.visuals.is_species_visible(1));
-        assert!(state.visuals.is_species_visible(2));
+        assert!(state.filters.is_species_visible(0));
+        assert!(state.filters.is_species_visible(1));
+        assert!(state.filters.is_species_visible(2));
     }
 }

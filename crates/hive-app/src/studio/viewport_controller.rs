@@ -144,7 +144,7 @@ impl ViewportMotion {
     fn apply(self, camera: &mut CameraController, state: &mut StudioState, size: Vec2) {
         match self {
             Self::Pan(points) => {
-                state.chrome.follow_selected = false;
+                state.runtime.follow_selected = false;
                 camera
                     .camera
                     .pan_screen(points.x / size.x, points.y / size.y, size.x / size.y);
@@ -275,28 +275,31 @@ impl ViewportController {
             brush_preview,
         );
         let v = &state.visuals;
+        let f = &state.filters;
         let is_scalar = !matches!(
             v.color_mode,
             ColorModeChoice::Type | ColorModeChoice::Cluster
         );
-        let scalar_filter_mode = if v.range_lock && is_scalar {
-            v.scalar_filter_mode
+        let scalar_filter_mode = if f.range_lock && is_scalar {
+            f.scalar_filter_mode
         } else {
             hive_gpu::ScalarFilterMode::Off
         };
         let is_cluster = v.color_mode == ColorModeChoice::Cluster;
         let (plot_brush_mode, plot_brush_min, plot_brush_max) =
-            resolve_plot_brush(state.analytics.active_brush, clusters);
+            resolve_plot_brush(state.analytics_sim.active_brush, clusters);
         VisualOptions {
-            species_visibility_mask: v.species_visibility_mask,
+            color_range_min: f.range_lock.then_some(f.range_min),
+            color_range_max: f.range_lock.then_some(f.range_max),
+            species_visibility_mask: f.species_visibility_mask,
             scalar_filter_mode,
-            scalar_filter_min: v.range_min,
-            scalar_filter_max: v.range_max,
-            hide_cluster_noise: is_cluster && v.hide_cluster_noise,
-            isolate_cluster_id: is_cluster.then_some(v.isolate_cluster_id).flatten(),
-            slab_axis_mask: v.slab_axis_mask(is_3d),
-            slab_min: v.slab_min,
-            slab_max: v.slab_max,
+            scalar_filter_min: f.range_min,
+            scalar_filter_max: f.range_max,
+            hide_cluster_noise: is_cluster && f.hide_cluster_noise,
+            isolate_cluster_id: is_cluster.then_some(f.isolate_cluster_id).flatten(),
+            slab_axis_mask: f.slab_axis_mask(is_3d),
+            slab_min: f.slab_min,
+            slab_max: f.slab_max,
             plot_brush_mode,
             plot_brush_min,
             plot_brush_max,
@@ -522,7 +525,7 @@ impl ViewportController {
                         self.build_visual_options(state, None, analytics.cache.clusters.as_ref());
                     let picked = camera.camera.pick_particle(uv, aspect, &snap, &vis_pick);
                     if picked != state.tool.selected_orig_id {
-                        state.chrome.follow_selected = false;
+                        state.runtime.follow_selected = false;
                         analytics.inspected_particle = None;
                     }
                     state.tool.selected_orig_id = picked;
@@ -618,7 +621,7 @@ mod tests {
         )
         .unwrap();
         state.tool.active_tool = InteractiveTool::Attract;
-        state.chrome.follow_selected = true;
+        state.runtime.follow_selected = true;
         let mut camera = CameraController::new([50.0, 50.0, 0.0], false);
         let mut viewport = ViewportController::new(None, 1.0);
         let mut frame =
@@ -706,7 +709,7 @@ mod tests {
         expected.roll = 0.3;
         expected.pan_screen(12.0 / size.x, -7.0 / size.y, size.x / size.y);
         assert_eq!(camera.camera, expected);
-        assert!(!state.chrome.follow_selected);
+        assert!(!state.runtime.follow_selected);
         assert_eq!(state.tool.brush_radius, radius);
     }
 
@@ -827,7 +830,7 @@ mod tests {
 
     #[test]
     fn species_visibility_toggle_and_isolate_roundtrip() {
-        let mut vis = crate::app_state::VisualSettingsState::default();
+        let mut vis = crate::app_state::VisualFilterState::default();
         assert!(!vis.any_species_hidden(3));
         vis.toggle_species(1);
         assert!(vis.is_species_visible(0));

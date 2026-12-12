@@ -245,11 +245,10 @@ impl AnalyticsController {
     /// The live data range of the current colour mode, cached per snapshot, order
     /// generation and colour mode.
     pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
-        let v = &state.visuals;
-        if v.range_lock {
-            return LegendRange::Locked(v.range_min, v.range_max);
+        if state.filters.range_lock {
+            return LegendRange::Locked(state.filters.range_min, state.filters.range_max);
         }
-        let mode = v.color_mode;
+        let mode = state.visuals.color_mode;
         match mode {
             ColorModeChoice::Type => return LegendRange::Species,
             ColorModeChoice::Cluster => return LegendRange::Discrete,
@@ -297,15 +296,15 @@ impl AnalyticsController {
         AnalyticsJobOptions {
             analytics_visible,
             velocity_bins: state.analytics.velocity_bins.max(8),
-            rdf_r_max: state.analytics.rdf_r_max,
+            rdf_r_max: state.analytics_sim.rdf_r_max,
             rdf_bins: state.analytics.rdf_bins,
-            density_axis: state.analytics.density_axis,
+            density_axis: state.analytics_sim.density_axis,
             density_bins: state.analytics.density_bins,
             need_order,
-            dbscan_auto: state.analytics.dbscan_auto,
-            dbscan_species: state.analytics.dbscan_species,
-            dbscan_radius: state.analytics.dbscan_radius,
-            dbscan_min_points: state.analytics.dbscan_min_points,
+            dbscan_auto: state.analytics_sim.dbscan_auto,
+            dbscan_species: state.analytics_sim.dbscan_species,
+            dbscan_radius: state.analytics_sim.dbscan_radius,
+            dbscan_min_points: state.analytics_sim.dbscan_min_points,
             order_cutoff: None,
         }
     }
@@ -397,7 +396,7 @@ impl AnalyticsController {
                     let extra_targets = TargetedFlags {
                         materials: (job_options.analytics_visible
                             && !heavy_analytics_paused(raw.particles.len()))
-                        .then_some(state.analytics.materials),
+                        .then_some(state.analytics_sim.materials),
                         ..Default::default()
                     };
                     worker.submit(AnalyticsJob::FullSnapshot {
@@ -578,7 +577,7 @@ impl AnalyticsController {
                 self.cache.clear_thermo();
             }
             AnalyticsAction::RefreshDistribution { target, debounced } => {
-                let materials = Some(state.analytics.materials);
+                let materials = Some(state.analytics_sim.materials);
                 if debounced {
                     self.distribution_debouncer
                         .schedule(target, materials, Instant::now());
@@ -629,7 +628,7 @@ impl AnalyticsController {
                             state,
                             sim,
                             TargetedFlags {
-                                materials: Some(state.analytics.materials),
+                                materials: Some(state.analytics_sim.materials),
                                 ..Default::default()
                             },
                         );
@@ -650,7 +649,7 @@ impl AnalyticsController {
                     .cache
                     .materials
                     .as_ref()
-                    .filter(|r| r.options == state.analytics.materials)
+                    .filter(|r| r.options == state.analytics_sim.materials)
                     .map(|_| DialogKind::ExportMaterialsCsv);
             }
             AnalyticsAction::SaveClustersCsv => {
@@ -711,7 +710,7 @@ impl AnalyticsController {
             order: options.need_order && within_limit,
             clusters: options.dbscan_auto && options.analytics_visible && within_limit,
             materials: (options.analytics_visible && within_limit)
-                .then_some(state.analytics.materials),
+                .then_some(state.analytics_sim.materials),
         }
     }
 
@@ -727,7 +726,7 @@ impl AnalyticsController {
             || self.cache.order_orig_ids != snap.orig_ids;
         TargetedFlags {
             order: within_limit && (self.cache.order.is_none() || stale),
-            clusters: state.analytics.dbscan_auto
+            clusters: state.analytics_sim.dbscan_auto
                 && within_limit
                 && (self.cache.clusters.is_none() || stale),
             ..Default::default()
@@ -805,7 +804,7 @@ impl AnalyticsController {
             .as_ref()
             .is_some_and(AnalyticsWorker::needs_poll)
             || (worker_active && self.distribution_debouncer.has_pending());
-        let async_pending = (!state.chrome.gpu_fault && worker_pending)
+        let async_pending = (!state.runtime.gpu_fault && worker_pending)
             || sim.has_inflight_readbacks().unwrap_or(false);
         if async_pending {
             ctx.request_repaint();
@@ -865,14 +864,14 @@ fn populate_initial_analytics(
     cache.n_particles = snap.len();
     cache.set_density(
         snap,
-        state.analytics.density_axis,
+        state.analytics_sim.density_axis,
         state.analytics.density_bins,
     );
     if !heavy_analytics_paused(snap.len()) {
         let rdf = compute_rdf(
             snap,
             &state.sim.effective_config,
-            state.analytics.rdf_r_max,
+            state.analytics_sim.rdf_r_max,
             state.analytics.rdf_bins,
         );
         cache.set_rdf(rdf, snap);
@@ -880,7 +879,7 @@ fn populate_initial_analytics(
             let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
             cache.set_order(ord, snap);
         }
-        if let Ok(mat) = materials_morphology(snap, state.analytics.materials) {
+        if let Ok(mat) = materials_morphology(snap, state.analytics_sim.materials) {
             cache.materials = Some(mat);
             cache.materials_error = None;
         }
@@ -959,7 +958,7 @@ mod tests {
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = RightTab::Analytics;
         state.analytics.auto_order = true;
-        state.analytics.dbscan_auto = true;
+        state.analytics_sim.dbscan_auto = true;
 
         let t = AnalyticsController::step_refresh_targets(&state, 25);
         assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
@@ -1248,10 +1247,10 @@ mod tests {
         let snapshot = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 11);
         let backend = MockSimBackend::new(snapshot.clone());
         let mut ctrl = AnalyticsController::new(&state, snapshot, GpuStatsOut::default());
-        let requested = state.analytics.materials;
+        let requested = state.analytics_sim.materials;
         ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
         assert!(ctrl.cache.materials_pending.is_some());
-        state.analytics.materials.cutoff *= 2.;
+        state.analytics_sim.materials.cutoff *= 2.;
         let deadline = Instant::now() + Duration::from_secs(5);
         while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
             ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
@@ -1268,7 +1267,7 @@ mod tests {
             ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
             None
         );
-        state.analytics.materials = requested;
+        state.analytics_sim.materials = requested;
         assert_eq!(
             ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
             Some(DialogKind::ExportMaterialsCsv)
@@ -1356,7 +1355,7 @@ mod tests {
         state.chrome.right_tab = RightTab::Analytics;
 
         let targets = AnalyticsController::step_refresh_targets(&state, 64);
-        assert_eq!(targets.materials, Some(state.analytics.materials));
+        assert_eq!(targets.materials, Some(state.analytics_sim.materials));
 
         let heavy_targets = AnalyticsController::step_refresh_targets(&state, 50_000);
         assert_eq!(heavy_targets.materials, None);
@@ -1372,8 +1371,8 @@ mod tests {
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         ctrl.attach_generation(backend.buffer_generation().expect("generation"));
 
-        state.analytics.materials.cutoff = 2.75;
-        state.analytics.materials.bins = 12;
+        state.analytics_sim.materials.cutoff = 2.75;
+        state.analytics_sim.materials.bins = 12;
         ctrl.handle_analytics_action(
             &mut state,
             &backend,
@@ -1389,7 +1388,7 @@ mod tests {
                 .cache
                 .materials
                 .as_ref()
-                .is_some_and(|m| m.options == state.analytics.materials)
+                .is_some_and(|m| m.options == state.analytics_sim.materials)
             {
                 break;
             }
@@ -1400,7 +1399,7 @@ mod tests {
             .materials
             .as_ref()
             .expect("updated materials morphology");
-        assert_eq!(updated.options, state.analytics.materials);
+        assert_eq!(updated.options, state.analytics_sim.materials);
         assert_eq!(updated.step, 5);
     }
 

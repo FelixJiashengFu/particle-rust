@@ -100,7 +100,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     if icon(ui, Icon::Reset, false, &reset_tip) {
         *action = StudioAction::ResetSim;
     }
-    let recording = state.chrome.recording.is_some();
+    let recording = state.runtime.recording.is_some();
     let rec_tip = if recording {
         lang.tr(Msg::StopRecording)
     } else {
@@ -224,7 +224,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     if icon(
         ui,
         Icon::Help,
-        state.chrome.help_open,
+        state.runtime.help_open,
         lang.tr(Msg::KeyboardShortcutsF1),
     ) {
         *action = StudioAction::ToggleHelp;

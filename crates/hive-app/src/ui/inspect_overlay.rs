@@ -179,10 +179,10 @@ pub fn show_inspector(
         1.0,
         |ui| {
             ui.set_width(292.0);
-            action = inspector_header(ui, lang, state.chrome.follow_selected, &data);
+            action = inspector_header(ui, lang, state.runtime.follow_selected, &data);
             ui.add_space(4.0);
             inspector_grid(ui, lang, &data);
-            if state.chrome.follow_selected {
+            if state.runtime.follow_selected {
                 ui.label(
                     RichText::new(lang.tr(Msg::CameraIsFollowing))
                         .size(11.0)

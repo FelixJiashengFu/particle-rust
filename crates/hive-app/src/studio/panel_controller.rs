@@ -33,6 +33,23 @@ struct PanelDrag {
     ghost: Rect,
 }
 
+/// Per-frame layout, telemetry counters, timing, and legend metadata passed into panel rendering.
+#[derive(Clone, Copy)]
+pub struct PanelFrame<'a> {
+    pub layout: &'a StudioLayout,
+    pub counters: (u64, f64, usize),
+    pub dt: f32,
+    pub legend: LegendRange,
+}
+
+/// Parameters for drawing a single panel card during a frame.
+#[derive(Clone, Copy)]
+struct PanelDraw<'a> {
+    id: PanelId,
+    frame: PanelFrame<'a>,
+    snap: bool,
+}
+
 /// Deferred actions produced by panel contents during a frame.
 pub struct PanelEvents {
     pub load_preset: Option<&'static PresetInfo>,
@@ -109,10 +126,9 @@ impl PanelController {
         ctx: &egui::Context,
         state: &mut StudioState,
         analytics: &mut AnalyticsController,
-        layout: &StudioLayout,
-        cur_step: u64,
-        legend: LegendRange,
+        frame: PanelFrame<'_>,
     ) -> PanelEvents {
+        let layout = frame.layout;
         let screen = layout.screen;
         let snap = ctx.data_mut(|d| {
             let key = egui::Id::unique("panels_last_screen");
@@ -128,11 +144,7 @@ impl PanelController {
                 ctx,
                 state,
                 analytics,
-                id,
-                layout,
-                cur_step,
-                snap,
-                legend,
+                PanelDraw { id, frame, snap },
                 &mut events,
             );
         }
@@ -191,18 +203,18 @@ impl PanelController {
 
     /// Renders the floating top bar, tool rail, camera pill, status bar, inspector card,
     /// toasts, command palette, and shortcut help sheet.
-    #[allow(clippy::too_many_arguments)]
     pub fn show_dock_and_overlays(
         ctx: &egui::Context,
         state: &mut StudioState,
         analytics: &AnalyticsController,
         palette: &mut PaletteState,
         help_focus: &mut ModalFocusState,
-        layout: &StudioLayout,
-        counters: (u64, f64, usize),
-        dt: f32,
+        frame: PanelFrame<'_>,
         mut action: StudioAction,
     ) -> StudioAction {
+        let layout = frame.layout;
+        let counters = frame.counters;
+        let dt = frame.dt;
         action = action.or(dock::show_top_bar(ctx, state, layout));
         let (rail_action, rail_rect) = dock::show_tool_rail(ctx, state, layout);
         action = action.or(rail_action);
@@ -230,7 +242,7 @@ impl PanelController {
             InspectAction::None => {}
             InspectAction::Close => {
                 state.tool.selected_orig_id = None;
-                state.chrome.follow_selected = false;
+                state.runtime.follow_selected = false;
             }
             InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
             InspectAction::PrevParticle => action = action.or(StudioAction::CycleParticle(-1)),
@@ -245,14 +257,14 @@ impl PanelController {
             state.chrome.toast_prefs,
         );
         // Esc closes an open overlay first, then active toasts, then clears the selection.
-        let overlay_open = palette.open || state.chrome.help_open;
+        let overlay_open = palette.open || state.runtime.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         action = action.or(show_palette(ctx, layout.screen, palette, state));
         let lang = state.chrome.lang;
         show_help(
             ctx,
             layout.screen,
-            &mut state.chrome.help_open,
+            &mut state.runtime.help_open,
             &mut state.chrome.single_key_shortcuts,
             help_focus,
             lang,
@@ -262,7 +274,7 @@ impl PanelController {
                 state.chrome.toasts.clear();
             } else {
                 state.tool.selected_orig_id = None;
-                state.chrome.follow_selected = false;
+                state.runtime.follow_selected = false;
             }
         }
         action
@@ -321,22 +333,21 @@ impl PanelController {
     }
 
     /// Draws one panel and handles its chrome: dragging, docking, resizing and its menu.
-    #[allow(clippy::too_many_arguments)]
     fn show_panel(
         &mut self,
         ctx: &egui::Context,
         state: &mut StudioState,
         analytics: &mut AnalyticsController,
-        id: PanelId,
-        layout: &StudioLayout,
-        cur_step: u64,
-        snap: bool,
-        legend: LegendRange,
+        draw: PanelDraw<'_>,
         out: &mut PanelEvents,
     ) {
-        let frame = *layout.frame(id);
+        let PanelDraw { id, frame, snap } = draw;
+        let layout = frame.layout;
+        let cur_step = frame.counters.0;
+        let legend = frame.legend;
+        let panel_frame = *layout.frame(id);
         let shares_edge = state.chrome.panels.shares_edge();
-        if frame.shown <= 0.003 {
+        if panel_frame.shown <= 0.003 {
             return;
         }
         let dragging_me = self.panel_drag.is_some_and(|d| d.id == id);
@@ -344,8 +355,8 @@ impl PanelController {
             d.get_temp::<bool>(egui::Id::unique(("panel_resizing", id.index())))
                 .unwrap_or(false)
         });
-        let home = Self::animated_rect(ctx, id, frame.home, snap || dragging_me || resizing);
-        let rect = home.translate(frame.rect.min - frame.home.min);
+        let home = Self::animated_rect(ctx, id, panel_frame.home, snap || dragging_me || resizing);
+        let rect = home.translate(panel_frame.rect.min - panel_frame.home.min);
         let lang = state.chrome.lang;
         let area_id = egui::Id::unique(("panel_card", id.index()));
         if self.front_panel == id {
@@ -358,7 +369,7 @@ impl PanelController {
             rect,
             24.0,
             GlassKind::Panel,
-            frame.shown,
+            panel_frame.shown,
             egui::Margin {
                 left: 14,
                 right: 14,
@@ -375,7 +386,7 @@ impl PanelController {
                         out.color_mode_changed |= color_mode_changed;
                     }
                 }
-                panels::chrome(ui, id, rect, frame.side, shares_edge, lang)
+                panels::chrome(ui, id, rect, panel_frame.side, shares_edge, lang)
             },
         )
         .inner;
@@ -564,7 +575,7 @@ impl PanelController {
                 .fill(crate::ui::theme::accent_dim())
                 .corner_radius(9.);
                 if ui.add_sized([ui.available_width(), 30.], button).clicked() {
-                    state.chrome.lab_open = true;
+                    state.runtime.lab_open = true;
                     ui.ctx().request_repaint();
                 }
                 if let Some(p) = show_presets_tab(ui, lang, state.sim.active_preset_id.as_deref()) {
@@ -650,4 +661,625 @@ fn tab_bar(ui: &mut egui::Ui, salt: &str, labels: &[&str], selected: &mut usize)
         |ui| glass::lens_tabs(ui, egui::Id::unique(salt), labels, selected),
     )
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+    use crate::ui::panels::{ChromeEvents, Edges};
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    use hive_core::builtin_presets;
+    use hive_gpu::GpuStatsOut;
+
+    const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1440.0, 900.0));
+
+    fn make_state() -> StudioState {
+        let preset = &builtin_presets()[0];
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 42, UiLang::En)
+            .expect("built-in preset YAML should parse")
+    }
+
+    fn make_analytics(state: &StudioState) -> AnalyticsController {
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 10, 0);
+        AnalyticsController::new(state, snap, GpuStatsOut::default())
+    }
+
+    fn raw_input_at(time: f64, events: Vec<Event>) -> RawInput {
+        RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(time),
+            predicted_dt: 1.0 / 60.0,
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn run_ui_headless(ctx: &egui::Context, input: RawInput, run: impl FnMut(&mut egui::Ui)) {
+        let mut out = ctx.run_ui(input, run);
+        out.textures_delta.clear();
+    }
+
+    fn escape_event() -> Event {
+        Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn dock_panel_supports_edge_and_floating_targets() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut panels = PanelController::default();
+
+        let layout = panels.compute_layout(&ctx, &state, SCREEN);
+        panels.dock_panel(&mut state, PanelId::Workbench, DockSide::Right, &layout);
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Right);
+        assert_eq!(place.last_edge, DockSide::Right);
+        assert!(place.open);
+
+        panels.dock_panel(&mut state, PanelId::Workbench, DockSide::Bottom, &layout);
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Bottom);
+        assert_eq!(place.last_edge, DockSide::Bottom);
+
+        // Undock from edge to Float: uses panels::float_rect(screen, &place, id).
+        let expected_float = panels::float_rect(SCREEN, place, PanelId::Workbench);
+        panels.dock_panel(&mut state, PanelId::Workbench, DockSide::Float, &layout);
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Float);
+        assert_eq!(place.last_edge, DockSide::Bottom);
+        assert!((place.float_pos[0] - expected_float.left()).abs() < 1e-3);
+        assert!((place.float_pos[1] - expected_float.top()).abs() < 1e-3);
+        assert!((place.float_size[0] - expected_float.width()).abs() < 1e-3);
+        assert!((place.float_size[1] - expected_float.height()).abs() < 1e-3);
+
+        // Calling dock_panel(..., Float) while already floating keeps its current home rect.
+        let float_layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let home = float_layout.frame(PanelId::Workbench).home;
+        panels.dock_panel(
+            &mut state,
+            PanelId::Workbench,
+            DockSide::Float,
+            &float_layout,
+        );
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Float);
+        assert!((place.float_pos[0] - home.left()).abs() < 1e-3);
+        assert!((place.float_pos[1] - home.top()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn handle_chrome_drag_clamps_ghost_and_docks_or_floats_on_drop() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut panels = PanelController::default();
+        let layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let rect = layout.frame(PanelId::Workbench).home;
+
+        // Start drag: sets dragging state and brings panel to front.
+        panels.front_panel = PanelId::Inspector;
+        let start_pos = Pos2::new(rect.center().x, rect.top() + 10.0);
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                drag_started: Some(start_pos),
+                ..Default::default()
+            },
+        );
+        assert!(panels.is_dragging());
+        assert_eq!(panels.front_panel, PanelId::Workbench);
+
+        // Drag far off-screen: ghost rect stays clamped onto screen.
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                dragging: Some(Pos2::new(5000.0, -500.0)),
+                ..Default::default()
+            },
+        );
+        let ghost = panels.panel_drag.expect("still dragging").ghost;
+        assert!(ghost.right() <= SCREEN.right());
+        assert!(ghost.top() >= SCREEN.top());
+
+        // Drop near the right edge: docks to Right.
+        let drop_right = Pos2::new(SCREEN.right() - 12.0, SCREEN.center().y);
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                drag_stopped: Some(drop_right),
+                ..Default::default()
+            },
+        );
+        assert!(!panels.is_dragging());
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).side,
+            DockSide::Right
+        );
+
+        // Drag again and drop in the center of the screen: floats at the ghost rect.
+        let center = SCREEN.center();
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                drag_started: Some(start_pos),
+                dragging: Some(center),
+                drag_stopped: Some(center),
+                ..Default::default()
+            },
+        );
+        assert!(!panels.is_dragging());
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).side,
+            DockSide::Float
+        );
+    }
+
+    #[test]
+    fn handle_chrome_flick_to_hide_docks_closes_and_notifies() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut panels = PanelController::default();
+        let layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let rect = layout.frame(PanelId::Workbench).home;
+
+        // Drive timestamped pointer-move frames so egui's velocity tracker records > 1100 px/s.
+        let p0 = Pos2::new(400.0, 200.0);
+        let p1 = Pos2::new(250.0, 200.0);
+        let p2 = Pos2::new(100.0, 200.0);
+        run_ui_headless(
+            &ctx,
+            raw_input_at(
+                1.00,
+                vec![
+                    Event::PointerMoved(p0),
+                    Event::PointerButton {
+                        pos: p0,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            ),
+            |_| {},
+        );
+        run_ui_headless(
+            &ctx,
+            raw_input_at(1.01, vec![Event::PointerMoved(p1)]),
+            |_| {},
+        );
+        run_ui_headless(
+            &ctx,
+            raw_input_at(1.02, vec![Event::PointerMoved(p2)]),
+            |ui| {
+                panels.handle_chrome(
+                    ui.ctx(),
+                    &mut state,
+                    PanelId::Workbench,
+                    &layout,
+                    rect,
+                    ChromeEvents {
+                        drag_started: Some(p0),
+                        dragging: Some(p2),
+                        drag_stopped: Some(p2),
+                        ..Default::default()
+                    },
+                );
+            },
+        );
+
+        assert!(!panels.is_dragging());
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Left);
+        assert!(!place.open);
+        assert!(
+            !state.chrome.toasts.is_empty(),
+            "flick-to-hide should emit an info toast"
+        );
+    }
+
+    #[test]
+    fn handle_chrome_double_click_toggles_float_and_last_edge() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut panels = PanelController::default();
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Workbench, DockSide::Left, None);
+        let layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let rect = layout.frame(PanelId::Workbench).home;
+
+        // First double-click: Left -> Float, remembering last_edge = Left.
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                double_clicked: true,
+                ..Default::default()
+            },
+        );
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Float);
+        assert_eq!(place.last_edge, DockSide::Left);
+        assert!(place.open);
+
+        // Second double-click: Float -> last_edge (Left).
+        let float_layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let float_rect = float_layout.frame(PanelId::Workbench).home;
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &float_layout,
+            float_rect,
+            ChromeEvents {
+                double_clicked: true,
+                ..Default::default()
+            },
+        );
+        let place = state.chrome.panels.get(PanelId::Workbench);
+        assert_eq!(place.side, DockSide::Left);
+        assert!(place.open);
+    }
+
+    #[test]
+    fn handle_chrome_resize_clamps_docked_shared_edge_and_floating_panels() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut panels = PanelController::default();
+
+        // Docked Left: positive delta clamps to MAX_WIDTH, negative delta clamps to MIN_WIDTH.
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Workbench, DockSide::Left, None);
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Inspector, DockSide::Right, None);
+        let layout = panels.compute_layout(&ctx, &state, SCREEN);
+        let rect = layout.frame(PanelId::Workbench).home;
+
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Left), egui::vec2(2000.0, 0.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).width,
+            panels::MAX_WIDTH
+        );
+
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &layout,
+            rect,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Left), egui::vec2(-2000.0, 0.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).width,
+            panels::MIN_WIDTH
+        );
+
+        // Docked Right: negative delta grows width (clamped to MAX_WIDTH).
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Inspector,
+            &layout,
+            layout.frame(PanelId::Inspector).home,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Right), egui::vec2(-2000.0, 0.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Inspector).width,
+            panels::MAX_WIDTH
+        );
+
+        // Shared edge (both on Left): resizing Workbench updates Inspector width too.
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Inspector, DockSide::Left, None);
+        let shared_layout = panels.compute_layout(&ctx, &state, SCREEN);
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &shared_layout,
+            shared_layout.frame(PanelId::Workbench).home,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Left), egui::vec2(120.0, 0.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).width,
+            state.chrome.panels.get(PanelId::Inspector).width
+        );
+
+        // Docked Bottom: negative dy grows height (clamped to MAX_HEIGHT), positive shrinks to MIN_HEIGHT.
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Workbench, DockSide::Bottom, None);
+        let bottom_layout = panels.compute_layout(&ctx, &state, SCREEN);
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &bottom_layout,
+            bottom_layout.frame(PanelId::Workbench).home,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Bottom), egui::vec2(0.0, -2000.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).height,
+            panels::MAX_HEIGHT
+        );
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &bottom_layout,
+            bottom_layout.frame(PanelId::Workbench).home,
+            ChromeEvents {
+                resize: Some((Edges::for_side(DockSide::Bottom), egui::vec2(0.0, 2000.0))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.chrome.panels.get(PanelId::Workbench).height,
+            panels::MIN_HEIGHT
+        );
+
+        // Floating: resize respects minimum float dimensions.
+        let float_rect = Rect::from_min_size(Pos2::new(200.0, 120.0), egui::vec2(340.0, 320.0));
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Workbench, DockSide::Float, Some(float_rect));
+        let float_layout = panels.compute_layout(&ctx, &state, SCREEN);
+        panels.handle_chrome(
+            &ctx,
+            &mut state,
+            PanelId::Workbench,
+            &float_layout,
+            float_layout.frame(PanelId::Workbench).home,
+            ChromeEvents {
+                resize: Some((
+                    Edges {
+                        right: true,
+                        bottom: true,
+                        ..Edges::default()
+                    },
+                    egui::vec2(-1000.0, -1000.0),
+                )),
+                ..Default::default()
+            },
+        );
+        let p = state.chrome.panels.get(PanelId::Workbench);
+        assert!(p.float_size[0] >= panels::MIN_FLOAT.x.min(panels::MIN_WIDTH));
+        assert!(p.float_size[1] >= panels::MIN_HEIGHT);
+    }
+
+    #[test]
+    fn show_panels_divider_drag_clamps_split_between_bounds() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let mut analytics = make_analytics(&state);
+        let mut panels = PanelController::default();
+
+        // Dock both panels on the Left so a shared-edge divider is created.
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Workbench, DockSide::Left, None);
+        state
+            .chrome
+            .panels
+            .dock(PanelId::Inspector, DockSide::Left, None);
+        state.chrome.panels.split = 0.5;
+
+        let run_frame = |panels: &mut PanelController,
+                         state: &mut StudioState,
+                         analytics: &mut AnalyticsController,
+                         time: f64,
+                         events: Vec<Event>|
+         -> Option<Rect> {
+            let mut div_rect = None;
+            run_ui_headless(&ctx, raw_input_at(time, events), |ui| {
+                let ctx = ui.ctx();
+                let layout = panels.compute_layout(ctx, state, SCREEN);
+                div_rect = layout.divider.map(|(_, r)| r);
+                let frame = PanelFrame {
+                    layout: &layout,
+                    counters: (0, 0.0, 0),
+                    dt: 1.0 / 60.0,
+                    legend: LegendRange::Unknown,
+                };
+                let _ = panels.show_panels(ctx, state, analytics, frame);
+            });
+            div_rect
+        };
+
+        // Prime spring animations so both panels are visible and the divider rect exists.
+        let mut div_rect = None;
+        for i in 0..20 {
+            div_rect = run_frame(
+                &mut panels,
+                &mut state,
+                &mut analytics,
+                i as f64 * 0.05,
+                vec![],
+            );
+        }
+        let div = div_rect.expect("shared-edge layout should expose a divider");
+        let center = div.center();
+
+        // Press on the divider and drag far downward -> split clamps to 0.8.
+        let _ = run_frame(
+            &mut panels,
+            &mut state,
+            &mut analytics,
+            1.05,
+            vec![
+                Event::PointerMoved(center),
+                Event::PointerButton {
+                    pos: center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &mut panels,
+            &mut state,
+            &mut analytics,
+            1.10,
+            vec![Event::PointerMoved(Pos2::new(center.x, 890.0))],
+        );
+        assert!(
+            (state.chrome.panels.split - 0.8).abs() < 1e-4,
+            "expected split to clamp at 0.8, got {}",
+            state.chrome.panels.split
+        );
+
+        // Drag far upward while still held -> split clamps to 0.2.
+        let _ = run_frame(
+            &mut panels,
+            &mut state,
+            &mut analytics,
+            1.15,
+            vec![Event::PointerMoved(Pos2::new(center.x, 10.0))],
+        );
+        assert!(
+            (state.chrome.panels.split - 0.2).abs() < 1e-4,
+            "expected split to clamp at 0.2, got {}",
+            state.chrome.panels.split
+        );
+
+        let _ = run_frame(
+            &mut panels,
+            &mut state,
+            &mut analytics,
+            1.20,
+            vec![Event::PointerButton {
+                pos: Pos2::new(center.x, 10.0),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+
+    #[test]
+    fn show_dock_and_overlays_escape_precedence_closes_modals_then_toasts_then_selection() {
+        let ctx = egui::Context::default();
+        let mut state = make_state();
+        let analytics = make_analytics(&state);
+        let mut panels = PanelController::default();
+        let mut palette = PaletteState::default();
+        let mut help_focus = ModalFocusState::default();
+
+        palette.open = true;
+        state.runtime.help_open = false;
+        state.notify("active toast", ToastKind::Info);
+        state.tool.selected_orig_id = Some(42);
+        state.runtime.follow_selected = true;
+
+        let run_escape = |panels: &mut PanelController,
+                          state: &mut StudioState,
+                          palette: &mut PaletteState,
+                          help_focus: &mut ModalFocusState,
+                          time: f64| {
+            run_ui_headless(&ctx, raw_input_at(time, vec![escape_event()]), |ui| {
+                let ctx = ui.ctx();
+                let layout = panels.compute_layout(ctx, state, SCREEN);
+                let frame = PanelFrame {
+                    layout: &layout,
+                    counters: (0, 0.0, 0),
+                    dt: 1.0 / 60.0,
+                    legend: LegendRange::Unknown,
+                };
+                let _ = PanelController::show_dock_and_overlays(
+                    ctx,
+                    state,
+                    &analytics,
+                    palette,
+                    help_focus,
+                    frame,
+                    StudioAction::None,
+                );
+            });
+        };
+
+        // 1. Escape with palette open closes only the palette.
+        run_escape(&mut panels, &mut state, &mut palette, &mut help_focus, 0.1);
+        assert!(!palette.open);
+        assert!(!state.chrome.toasts.is_empty());
+        assert_eq!(state.tool.selected_orig_id, Some(42));
+        assert!(state.runtime.follow_selected);
+
+        // 2. Escape with help sheet open closes only the help sheet.
+        state.runtime.help_open = true;
+        run_escape(&mut panels, &mut state, &mut palette, &mut help_focus, 0.2);
+        assert!(!state.runtime.help_open);
+        assert!(!state.chrome.toasts.is_empty());
+        assert_eq!(state.tool.selected_orig_id, Some(42));
+        assert!(state.runtime.follow_selected);
+
+        // 3. Escape with no modal open clears active toasts, preserving selection.
+        run_escape(&mut panels, &mut state, &mut palette, &mut help_focus, 0.3);
+        assert!(state.chrome.toasts.is_empty());
+        assert_eq!(state.tool.selected_orig_id, Some(42));
+        assert!(state.runtime.follow_selected);
+
+        // 4. Escape with no modal and no toasts clears selection and follow mode.
+        run_escape(&mut panels, &mut state, &mut palette, &mut help_focus, 0.4);
+        assert_eq!(state.tool.selected_orig_id, None);
+        assert!(!state.runtime.follow_selected);
+    }
 }

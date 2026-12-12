@@ -91,19 +91,19 @@ fn discrete_cluster_controls(ui: &mut Ui, state: &mut StudioState) {
             .color(text_muted()),
     );
     ui.checkbox(
-        &mut state.visuals.hide_cluster_noise,
+        &mut state.filters.hide_cluster_noise,
         lang.tr(Msg::HideNoise),
     )
     .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
-    let mut iso_on = state.visuals.isolate_cluster_id.is_some();
+    let mut iso_on = state.filters.isolate_cluster_id.is_some();
     ui.horizontal(|ui| {
         if ui
             .checkbox(&mut iso_on, lang.tr(Msg::IsolateCluster))
             .changed()
         {
-            state.visuals.isolate_cluster_id = iso_on.then_some(0);
+            state.filters.isolate_cluster_id = iso_on.then_some(0);
         }
-        if let Some(cid) = &mut state.visuals.isolate_cluster_id {
+        if let Some(cid) = &mut state.filters.isolate_cluster_id {
             ui.label(RichText::new("#").size(12.0).color(text_secondary()));
             ui.add(DragValue::new(cid).speed(0.2).range(0..=100_000));
         }
@@ -133,19 +133,19 @@ fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: Legend
         _ => None,
     };
     colormap_legend_bar(ui, state.visuals.colormap, lang, range);
-    let was_locked = state.visuals.range_lock;
+    let was_locked = state.filters.range_lock;
     ui.checkbox(
-        &mut state.visuals.range_lock,
+        &mut state.filters.range_lock,
         lang.tr(Msg::LockTheColorRange),
     )
     .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
-    if state.visuals.range_lock && !was_locked {
+    if state.filters.range_lock && !was_locked {
         if let LegendRange::Auto(lo, hi) = legend {
-            state.visuals.range_min = lo;
-            state.visuals.range_max = hi;
+            state.filters.range_min = lo;
+            state.filters.range_max = hi;
         }
     }
-    if state.visuals.range_lock {
+    if state.filters.range_lock {
         locked_range_controls(ui, state, lang);
     } else if let LegendRange::Auto(lo, hi) = legend {
         ui.horizontal_wrapped(|ui| {
@@ -159,23 +159,23 @@ fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: Legend
 fn locked_range_controls(ui: &mut Ui, state: &mut StudioState, lang: UiLang) {
     ui.horizontal(|ui| {
         let speed =
-            ((state.visuals.range_max - state.visuals.range_min).abs() * 0.005).max(1e-4) as f64;
+            ((state.filters.range_max - state.filters.range_min).abs() * 0.005).max(1e-4) as f64;
         ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
-        ui.add(DragValue::new(&mut state.visuals.range_min).speed(speed));
+        ui.add(DragValue::new(&mut state.filters.range_min).speed(speed));
         ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
-        ui.add(DragValue::new(&mut state.visuals.range_max).speed(speed));
+        ui.add(DragValue::new(&mut state.filters.range_max).speed(speed));
     });
-    if state.visuals.range_max <= state.visuals.range_min {
-        state.visuals.range_max = state.visuals.range_min + 1e-3;
+    if state.filters.range_max <= state.filters.range_min {
+        state.filters.range_max = state.filters.range_min + 1e-3;
     }
-    let mut filter_on = state.visuals.scalar_filter_mode != ScalarFilterMode::Off;
+    let mut filter_on = state.filters.scalar_filter_mode != ScalarFilterMode::Off;
     ui.horizontal(|ui| {
         if ui
             .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
             .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
             .changed()
         {
-            state.visuals.scalar_filter_mode = if filter_on {
+            state.filters.scalar_filter_mode = if filter_on {
                 ScalarFilterMode::Hide
             } else {
                 ScalarFilterMode::Off
@@ -183,12 +183,12 @@ fn locked_range_controls(ui: &mut Ui, state: &mut StudioState, lang: UiLang) {
         }
         if filter_on {
             ui.selectable_value(
-                &mut state.visuals.scalar_filter_mode,
+                &mut state.filters.scalar_filter_mode,
                 ScalarFilterMode::Hide,
                 lang.tr(Msg::Hide),
             );
             ui.selectable_value(
-                &mut state.visuals.scalar_filter_mode,
+                &mut state.filters.scalar_filter_mode,
                 ScalarFilterMode::Dim,
                 lang.tr(Msg::Dim),
             );
@@ -348,10 +348,10 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
                 .strong()
                 .color(text_secondary()),
         );
-        if state.visuals.slab_axis_mask(is_3d) != 0
+        if state.filters.slab_axis_mask(is_3d) != 0
             && compact_button(ui, lang.tr(Msg::ResetSlab)).clicked()
         {
-            state.visuals.reset_slab(extents);
+            state.filters.reset_slab(extents);
         }
     });
 
@@ -362,24 +362,24 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
     };
     for &(axis, name) in axes {
         let max_ext = extents[axis];
-        let mut enabled = state.visuals.slab_enabled[axis];
+        let mut enabled = state.filters.slab_enabled[axis];
         if ui
             .checkbox(&mut enabled, format!("{} {}", name, lang.tr(Msg::Slab)))
             .changed()
         {
-            state.visuals.slab_enabled[axis] = enabled;
+            state.filters.slab_enabled[axis] = enabled;
             if enabled {
-                state.visuals.slab_min[axis] = state.visuals.slab_min[axis].clamp(0.0, max_ext);
-                state.visuals.slab_max[axis] = state.visuals.slab_max[axis].clamp(0.0, max_ext);
-                if state.visuals.slab_max[axis] <= state.visuals.slab_min[axis] {
-                    state.visuals.slab_min[axis] = 0.0;
-                    state.visuals.slab_max[axis] = max_ext;
+                state.filters.slab_min[axis] = state.filters.slab_min[axis].clamp(0.0, max_ext);
+                state.filters.slab_max[axis] = state.filters.slab_max[axis].clamp(0.0, max_ext);
+                if state.filters.slab_max[axis] <= state.filters.slab_min[axis] {
+                    state.filters.slab_min[axis] = 0.0;
+                    state.filters.slab_max[axis] = max_ext;
                 }
             }
         }
-        if state.visuals.slab_enabled[axis] {
-            let lo = &mut state.visuals.slab_min[axis];
-            let hi = &mut state.visuals.slab_max[axis];
+        if state.filters.slab_enabled[axis] {
+            let lo = &mut state.filters.slab_min[axis];
+            let hi = &mut state.filters.slab_max[axis];
             *lo = lo.clamp(0.0, max_ext);
             *hi = hi.clamp(0.0, max_ext);
             labeled_row(
@@ -498,7 +498,7 @@ particles:
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut state = test_state();
-        assert!(!state.visuals.range_lock);
+        assert!(!state.filters.range_lock);
 
         let _ = run_visuals_frame(&ctx, &mut state, LegendRange::Auto(0.25, 4.75), vec![]);
         let out = run_visuals_frame(&ctx, &mut state, LegendRange::Auto(0.25, 4.75), vec![]);
@@ -511,15 +511,15 @@ particles:
             LegendRange::Auto(0.25, 4.75),
             click_events(lock_pos),
         );
-        assert!(state.visuals.range_lock);
-        assert!((state.visuals.range_min - 0.25).abs() < 1e-6);
-        assert!((state.visuals.range_max - 4.75).abs() < 1e-6);
+        assert!(state.filters.range_lock);
+        assert!((state.filters.range_min - 0.25).abs() < 1e-6);
+        assert!((state.filters.range_max - 4.75).abs() < 1e-6);
 
         // Inverted bounds are automatically repaired on the next frame.
-        state.visuals.range_min = 5.0;
-        state.visuals.range_max = 2.0;
+        state.filters.range_min = 5.0;
+        state.filters.range_max = 2.0;
         let _ = run_visuals_frame(&ctx, &mut state, LegendRange::Locked(5.0, 2.0), vec![]);
-        assert!(state.visuals.range_max > state.visuals.range_min);
+        assert!(state.filters.range_max > state.filters.range_min);
     }
 
     #[test]

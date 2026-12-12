@@ -267,8 +267,8 @@ const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
 
 /// Scrolls this section to the top when its chip was clicked.
 fn jump_anchor(ui: &mut Ui, state: &mut StudioState, k: u8) {
-    if state.analytics.jump_to == Some(k) {
-        state.analytics.jump_to = None;
+    if state.analytics_sim.jump_to == Some(k) {
+        state.analytics_sim.jump_to = None;
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
 }
@@ -294,17 +294,17 @@ pub fn show_analytics_tab(
                 )
                 .clicked()
             {
-                state.analytics.jump_to = Some(k as u8);
+                state.analytics_sim.jump_to = Some(k as u8);
             }
         }
     });
     ui.add_space(2.0);
     if matches!(
-        state.analytics.active_brush,
+        state.analytics_sim.active_brush,
         Some(ActivePlotBrush::Density { axis, .. })
-            if axis != state.analytics.density_axis && axis != state.analytics.materials.axis
+            if axis != state.analytics_sim.density_axis && axis != state.analytics_sim.materials.axis
     ) {
-        state.analytics.active_brush = None;
+        state.analytics_sim.active_brush = None;
     }
     ScrollArea::vertical()
         .id_salt("analytics_scroll")

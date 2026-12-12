@@ -103,7 +103,7 @@ pub(super) fn density_section(
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N7DensityProfile),
-        Some(match state.analytics.density_axis {
+        Some(match state.analytics_sim.density_axis {
             1 => "ρ(y)",
             2 => "ρ(z)",
             _ => "ρ(x)",
@@ -137,18 +137,18 @@ fn density_controls(
         let axes: &[&str] = if is_3d { &["x", "y", "z"] } else { &["x", "y"] };
         for (k, name) in axes.iter().enumerate() {
             if ui
-                .selectable_label(state.analytics.density_axis == k, *name)
+                .selectable_label(state.analytics_sim.density_axis == k, *name)
                 .clicked()
-                && state.analytics.density_axis != k
+                && state.analytics_sim.density_axis != k
             {
-                let old_axis = state.analytics.density_axis;
-                state.analytics.density_axis = k;
+                let old_axis = state.analytics_sim.density_axis;
+                state.analytics_sim.density_axis = k;
                 if matches!(
-                    state.analytics.active_brush,
+                    state.analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics.materials.axis
+                        if axis == old_axis && axis != state.analytics_sim.materials.axis
                 ) {
-                    state.analytics.active_brush = None;
+                    state.analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Density,
@@ -215,8 +215,8 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             )
         })
         .collect();
-    let cur_axis = state.analytics.density_axis;
-    let active_dens_brush = match state.analytics.active_brush {
+    let cur_axis = state.analytics_sim.density_axis;
+    let active_dens_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -231,7 +231,7 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
         ui,
         lang,
         active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
-        &mut state.analytics.active_brush,
+        &mut state.analytics_sim.active_brush,
     );
     let bin_half_w = if d.centers.len() >= 2 {
         (d.centers[1] - d.centers[0]).abs() * 0.5
@@ -261,10 +261,13 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
                 draw_brush_band(plot_ui, lo, hi);
             }
         });
-    if let Some((lo, hi)) =
-        read_horizontal_brush(&resp, 2, &mut state.analytics.brush_drag_anchor, bin_half_w)
-    {
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+    if let Some((lo, hi)) = read_horizontal_brush(
+        &resp,
+        2,
+        &mut state.analytics_sim.brush_drag_anchor,
+        bin_half_w,
+    ) {
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,

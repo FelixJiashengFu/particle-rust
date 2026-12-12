@@ -202,7 +202,7 @@ pub trait SimulationBackend {
 /// A poisoned lock pauses stepping and raises the persistent fault indicator.
 pub fn mark_gpu_fault(state: &mut StudioState) {
     state.sim.paused = true;
-    state.chrome.gpu_fault = true;
+    state.runtime.gpu_fault = true;
 }
 
 impl SimulationBackend for GpuSimHandle {

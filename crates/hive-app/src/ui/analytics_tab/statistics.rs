@@ -149,7 +149,7 @@ fn statistics_samples_and_copy(
         .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
         .clicked()
     {
-        let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let export_cfg = crate::export_helpers::export_config_from_ui(state, false);
         let provenance = crate::export_helpers::provenance_from_studio(
             state,
             &export_cfg,
