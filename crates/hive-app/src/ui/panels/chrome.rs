@@ -146,9 +146,25 @@ pub fn chrome_resize_zones(rect: Rect, side: DockSide) -> Vec<(Rect, Edges, Curs
     zones
 }
 
-/// The grip at the top of a panel (drag to move, double-click to float or dock, right-click
-/// for a menu) and the resize edges. Call inside the panel's card.
+/// The grip at the top of a panel (drag to move, double-click to float or dock, click /
+/// right-click / Enter / Space for a menu) and the resize edges. Call inside the panel's card.
+#[cfg(test)]
 pub fn chrome(
+    ui: &mut Ui,
+    id: PanelId,
+    rect: Rect,
+    side: DockSide,
+    shares_edge: bool,
+    lang: UiLang,
+) -> ChromeEvents {
+    let mut ev = chrome_grip(ui, id, rect, side, shares_edge, lang);
+    chrome_resize_handles(ui, id, rect, side, lang, &mut ev);
+    ev
+}
+
+/// The top drag grip and keyboard-accessible panel options menu. Call inside the panel's card
+/// before interior controls so Tab order matches the top-to-bottom visual layout.
+pub fn chrome_grip(
     ui: &mut Ui,
     id: PanelId,
     rect: Rect,
@@ -158,27 +174,14 @@ pub fn chrome(
 ) -> ChromeEvents {
     let mut ev = ChromeEvents::default();
     let base = Id::unique(("panel_chrome", id.index()));
-    chrome_grip(ui, base, id, rect, side, shares_edge, lang, &mut ev);
-    chrome_resize_handles(ui, base, id, rect, side, lang, &mut ev);
-    ev
-}
-
-#[allow(clippy::too_many_arguments)]
-fn chrome_grip(
-    ui: &mut Ui,
-    base: Id,
-    id: PanelId,
-    rect: Rect,
-    side: DockSide,
-    shares_edge: bool,
-    lang: UiLang,
-    ev: &mut ChromeEvents,
-) {
     let grip = chrome_grip_rect(rect);
     let grip_label = match lang {
-        UiLang::Uk => format!("Перетягнути панель «{}»", id.label(lang)),
-        UiLang::Zh => format!("{}面板拖动把手", id.label(lang)),
-        UiLang::En => format!("{} panel drag grip", id.label(lang)),
+        UiLang::Uk => format!(
+            "Ручка перетягування та меню параметрів панелі «{}»",
+            id.label(lang)
+        ),
+        UiLang::Zh => format!("{}面板拖动把手与选项菜单", id.label(lang)),
+        UiLang::En => format!("{} panel grip and options menu", id.label(lang)),
     };
     let resp = ui
         .interact(grip, base.with("grip"), Sense::click_and_drag())
@@ -209,7 +212,18 @@ fn chrome_grip(
     if resp.double_clicked() {
         ev.double_clicked = true;
     }
-    resp.context_menu(|ui| chrome_context_menu(ui, side, shares_edge, lang, ev));
+    let popup_cmd = if resp.drag_started() || resp.double_clicked() {
+        Some(egui::SetOpenCommand::Bool(false))
+    } else if resp.clicked() || resp.secondary_clicked() {
+        Some(egui::SetOpenCommand::Toggle)
+    } else {
+        None
+    };
+    egui::Popup::menu(&resp)
+        .open_memory(popup_cmd)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| chrome_context_menu(ui, side, shares_edge, lang, &mut ev));
+    ev
 }
 
 fn chrome_context_menu(
@@ -343,15 +357,16 @@ fn chrome_menu_split_controls(ui: &mut Ui, lang: UiLang, ev: &mut ChromeEvents) 
     });
 }
 
-fn chrome_resize_handles(
+/// The edge and corner resize handles for a panel card. Call after interior controls.
+pub fn chrome_resize_handles(
     ui: &mut Ui,
-    base: Id,
     id: PanelId,
     rect: Rect,
     side: DockSide,
     lang: UiLang,
     ev: &mut ChromeEvents,
 ) {
+    let base = Id::unique(("panel_chrome", id.index()));
     let zones = chrome_resize_zones(rect, side);
     let layer_order = ui.layer_id().order;
     for (k, (zone, e, cursor)) in zones.into_iter().enumerate() {

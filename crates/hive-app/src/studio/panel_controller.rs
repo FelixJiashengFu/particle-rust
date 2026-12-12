@@ -366,6 +366,7 @@ impl PanelController {
                 bottom: 12,
             },
             |ui| {
+                let mut ev = panels::chrome_grip(ui, id, rect, frame.side, shares_edge, lang);
                 match id {
                     PanelId::Workbench => Self::workbench_contents(ui, state, cur_step, out),
                     PanelId::Inspector => {
@@ -375,7 +376,8 @@ impl PanelController {
                         out.color_mode_changed |= color_mode_changed;
                     }
                 }
-                panels::chrome(ui, id, rect, frame.side, shares_edge, lang)
+                panels::chrome_resize_handles(ui, id, rect, frame.side, lang, &mut ev);
+                ev
             },
         )
         .inner;
@@ -650,4 +652,93 @@ fn tab_bar(ui: &mut egui::Ui, salt: &str, labels: &[&str], selected: &mut usize)
         |ui| glass::lens_tabs(ui, egui::Id::unique(salt), labels, selected),
     )
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::glass::GlassPrefs;
+    use crate::ui::i18n::UiLang;
+    use hive_core::builtin_presets;
+    use hive_gpu::GpuStatsOut;
+
+    #[test]
+    fn panel_tab_order_visits_top_grip_before_interior_controls() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1480.0, 920.0));
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            1,
+            UiLang::En,
+        )
+        .expect("state");
+        // Show only Workbench so Tab enters its card directly.
+        state.chrome.panels.workbench.open = true;
+        state.chrome.panels.inspector.open = false;
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 6, 0);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut panels = PanelController::default();
+
+        let run_frame = |events: Vec<egui::Event>,
+                         panels: &mut PanelController,
+                         state: &mut StudioState,
+                         analytics: &mut AnalyticsController| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    glass::begin_frame(ui.ctx(), GlassPrefs::default());
+                    let layout = panels.compute_layout(ui.ctx(), state, screen);
+                    let _ = panels.show_panels(
+                        ui.ctx(),
+                        state,
+                        analytics,
+                        &layout,
+                        0,
+                        LegendRange::Unknown,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        // Warmup frames so panel spring settles open and widgets register.
+        for _ in 0..3 {
+            run_frame(vec![], &mut panels, &mut state, &mut analytics);
+        }
+
+        let tab_event = vec![egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+
+        // First Tab focuses the top panel grip before any interior tab bar control.
+        run_frame(tab_event.clone(), &mut panels, &mut state, &mut analytics);
+        let grip_id = egui::Id::unique(("panel_chrome", PanelId::Workbench.index())).with("grip");
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(grip_id),
+            "first Tab inside panel must focus top grip before interior controls"
+        );
+
+        // Next Tab moves from the top grip to the first Workbench tab button.
+        run_frame(tab_event, &mut panels, &mut state, &mut analytics);
+        let first_tab_id = egui::Id::unique("workbench_tabs").with(("tab", 0usize));
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first_tab_id),
+            "second Tab should move from top grip to the first Workbench tab"
+        );
+    }
 }
