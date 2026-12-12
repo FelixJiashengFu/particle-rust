@@ -16,9 +16,14 @@ use serde_json::{json, Value};
 use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
+    resolve_materials_options, save_materials_csv, save_summary_json, save_thermo_csv, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
+use crate::study_bundle::{
+    publish_staged_dir, seal_bundle, sha256_file, validate_output_dir, write_manifest_json,
+    ConditionRef, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
+    STUDY_SCHEMA_V2,
+};
 
 /// Maximum number of discrete values allowed on a single sweep axis (`--param` or `--linspace`).
 pub const MAX_SWEEP_AXIS_VALUES: usize = 10_000;
@@ -336,6 +341,7 @@ struct SweepJob {
     seed: u64,
     applied_overrides: BTreeMap<String, f32>,
     out_path: PathBuf,
+    thermo_csv_path: PathBuf,
     materials_csv_path: Option<PathBuf>,
 }
 
@@ -343,6 +349,7 @@ struct SweepRunOutcome {
     condition_index: usize,
     seed: u64,
     file_name: String,
+    thermo_file_name: String,
     wall_secs: f64,
     observables: BTreeMap<String, f64>,
 }
@@ -433,6 +440,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
     bundle.write_summary_json(&job.out_path)?;
+    save_thermo_csv(&job.thermo_csv_path, &run.history, &cfg.species_names())?;
     if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
         save_materials_csv(mat_path, mat)?;
     }
@@ -443,11 +451,18 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
         .and_then(|s| s.to_str())
         .unwrap_or("run.json")
         .to_string();
+    let thermo_file_name = job
+        .thermo_csv_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("run_thermo.csv")
+        .to_string();
 
     Ok(SweepRunOutcome {
         condition_index: job.condition_index,
         seed: job.seed,
         file_name,
+        thermo_file_name,
         wall_secs: run.wall_secs,
         observables,
     })
@@ -570,24 +585,32 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         condition_overrides.push(applied);
     }
 
-    fs::create_dir_all(&args.out_dir)
-        .with_context(|| format!("failed to create output dir {}", args.out_dir.display()))?;
+    validate_output_dir(&args.out_dir, true)?;
+    let parent = args
+        .out_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
+    let staging = tempfile::tempdir_in(parent)
+        .with_context(|| format!("failed to create staging dir in {}", parent.display()))?;
+    let stage_dir = staging.path();
 
     let mut jobs = Vec::with_capacity(total_jobs);
     for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let out_path = args
-                .out_dir
-                .join(format!("run_c{cond_idx:03}_s{seed}.json"));
-            let materials_csv_path = args.out_materials.then(|| {
-                args.out_dir
-                    .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
-            });
+            let out_path = stage_dir.join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let thermo_csv_path = stage_dir.join(format!("run_c{cond_idx:03}_s{seed}_thermo.csv"));
+            let materials_csv_path = args
+                .out_materials
+                .then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}_materials.csv")));
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
                 applied_overrides: applied.clone(),
                 out_path,
+                thermo_csv_path,
                 materials_csv_path,
             });
         }
@@ -633,12 +656,14 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut condition_stats: Vec<BTreeMap<String, EnsembleStats>> =
         Vec::with_capacity(conditions.len());
     let mut condition_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
+    let mut condition_thermo_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
     let mut seed_counts: Vec<usize> = vec![0; conditions.len()];
 
     for cond_idx in 0..conditions.len() {
         let mut per_obs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for o in outcomes.iter().filter(|o| o.condition_index == cond_idx) {
             condition_files[cond_idx].push(o.file_name.clone());
+            condition_thermo_files[cond_idx].push(o.thermo_file_name.clone());
             seed_counts[cond_idx] += 1;
             for (k, &v) in &o.observables {
                 per_obs.entry(k.clone()).or_default().push(v);
@@ -699,10 +724,10 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "runs": runs_json,
     });
 
-    let summary_path = args.out_dir.join("sweep_summary.json");
+    let summary_path = stage_dir.join("sweep_summary.json");
     save_summary_json(&summary_path, &sweep_summary)?;
 
-    let table_path = args.out_dir.join("sweep_table.csv");
+    let table_path = stage_dir.join("sweep_table.csv");
     write_sweep_table_csv(
         &table_path,
         &axes,
@@ -711,12 +736,63 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         &seed_counts,
     )?;
 
+    let config_sha256 = loaded.file_path.as_deref().map(sha256_file).transpose()?;
+    let manifest = StudyManifestV2 {
+        schema: STUDY_SCHEMA_V2.to_string(),
+        study_kind: StudyKind::Sweep,
+        name: base_cfg.name.clone(),
+        preset: preset_id.map(str::to_string),
+        backend: match args.backend {
+            BackendChoice::Cpu => "cpu".to_string(),
+            BackendChoice::Gpu => "gpu".to_string(),
+        },
+        seeds: seeds.clone(),
+        steps: args.steps,
+        units: "reduced".to_string(),
+        binary_version: APP_VERSION.to_string(),
+        config_sha256,
+        parameter_axes: axes
+            .iter()
+            .map(|a| ParameterAxisRef {
+                path: a.path.clone(),
+                values: a.values.iter().map(|&v| v as f64).collect(),
+            })
+            .collect(),
+        conditions: conditions
+            .iter()
+            .enumerate()
+            .map(|(idx, params)| ConditionRef {
+                condition_index: idx,
+                params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
+                run_files: Some(condition_files[idx].clone()),
+                thermo_files: Some(condition_thermo_files[idx].clone()),
+                config_file: None,
+            })
+            .collect(),
+        artifacts: StudyArtifacts {
+            sweep_summary: Some("sweep_summary.json".to_string()),
+            sweep_table: Some("sweep_table.csv".to_string()),
+            diagnostics: None,
+            ro_crate: "ro-crate-metadata.json".to_string(),
+            ..Default::default()
+        },
+        diagnostics: DiagnosticsStatus::unavailable(),
+        openmm_passed: None,
+    };
+    write_manifest_json(stage_dir, &manifest)?;
+    seal_bundle(
+        stage_dir,
+        &base_cfg.name,
+        "Particle HIVE parameter sweep with per-run summaries, thermodynamic series, and ensemble statistics.",
+    )?;
+    publish_staged_dir(stage_dir, &args.out_dir, true)?;
+
     println!(
         "Sweep complete: {} runs in {:.2}s -> {}, {}",
         outcomes.len(),
         total_wall_secs,
-        summary_path.display(),
-        table_path.display()
+        args.out_dir.join("sweep_summary.json").display(),
+        args.out_dir.join("sweep_table.csv").display()
     );
     Ok(())
 }
@@ -1976,7 +2052,7 @@ mod tests {
         bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
         let job = SweepJob {
             materials_csv_path: None,
-
+            thermo_csv_path: tmp_root.join("direct_job_thermo.csv"),
             condition_index: 0,
             seed: 1,
             applied_overrides: bad_overrides,
@@ -2228,6 +2304,7 @@ particles:
             seed: 1,
             applied_overrides: BTreeMap::new(),
             out_path: out_path.clone(),
+            thermo_csv_path: tmp_root.join("run_c000_s1_thermo.csv"),
             materials_csv_path: None,
         };
 
@@ -2505,5 +2582,74 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cmd_sweep_emits_hive_study_v2_manifest_ro_crate_and_checksums() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sweep_dir = tmp.path().join("sweep_v2");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.targetVelocity=1.0,4.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![17, 42]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 16,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("cmd_sweep");
+
+        let manifest: StudyManifestV2 =
+            serde_json::from_slice(&fs::read(sweep_dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.schema, STUDY_SCHEMA_V2);
+        assert_eq!(manifest.study_kind, StudyKind::Sweep);
+        assert_eq!(manifest.backend, "cpu");
+        assert_eq!(manifest.seeds, vec![17, 42]);
+        assert_eq!(manifest.steps, 16);
+        assert_eq!(manifest.conditions.len(), 2);
+        assert_eq!(manifest.diagnostics.status, "unavailable");
+        assert!(sweep_dir.join("run_c000_s17_thermo.csv").is_file());
+        assert!(sweep_dir.join("run_c001_s42_thermo.csv").is_file());
+        assert!(sweep_dir.join("ro-crate-metadata.json").is_file());
+
+        let sums = fs::read_to_string(sweep_dir.join("SHA256SUMS.txt")).unwrap();
+        let mut count = 0usize;
+        for line in sums.lines() {
+            let (digest, name) = line.split_once("  ").expect("checksum line");
+            assert_eq!(digest, sha256_file(&sweep_dir.join(name)).unwrap());
+            count += 1;
+        }
+        assert!(count >= 12);
+
+        // Non-empty existing output directory must be rejected.
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.targetVelocity=1.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![17]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 10,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("not empty"),
+            "unexpected error: {err}"
+        );
     }
 }

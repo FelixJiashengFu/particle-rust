@@ -31,19 +31,21 @@ args = ["-I", "-B", "/path/to/particle-rust/tools/research_mcp.py", "--root", "/
 
 | Tool | Result · 结果 |
 | --- | --- |
-| `list_studies()` | Seeds, settings, config hash and OpenMM check · 种子、参数、配置哈希与 OpenMM 核对结果 |
-| `sampling_diagnostics(study)` | [Sampling](SAMPLING.md) windows, g, effective counts, SEM, R̂ and warnings · 采样窗口、误差与诊断 |
-| `order_curve(study, seed)` | [Bond order](LOCAL-ORDER.md) by step, with qualifying fraction · 逐帧序参量与合格比例 |
-| `structure_factor(study, seed)` | [S(k)](SCATTERING.md) shells, mode and frame counts · 波数分组、模式数、帧数与强度 |
+| `list_studies()` | Study kind (`research`, `sweep`, `lab`), seeds, settings, config hash and OpenMM check · 研究类型、种子、参数、配置哈希与 OpenMM 核对结果 |
+| `study_conditions(study)` | Paginated condition parameters and observable summaries across `sweep`, `lab`, and `research` bundles · 分页返回多条件参数与可观测量统计 |
+| `paired_comparison(study, baseline, candidate, metric)` | Matched-seed deltas, SEM, and exact two-sided sign test for `sweep` and `lab` studies · 同种子配对差值、标准误与精确双侧符号检验 |
+| `sampling_diagnostics(study)` | [Sampling](SAMPLING.md) windows, g, effective counts, SEM, R̂ and warnings (or structured unavailable status when `diagnostics.json` was not run) · 采样窗口、误差与诊断（未运行时返回结构化未运行状态） |
+| `order_curve(study, seed)` | [Bond order](LOCAL-ORDER.md) by step, with qualifying fraction (research bundles) · 逐帧序参量与合格比例 |
+| `structure_factor(study, seed)` | [S(k)](SCATTERING.md) shells, mode and frame counts (research bundles) · 波数分组、模式数、帧数与强度 |
 
 Check `openmm_passed` before interpreting a study. False flags disagreement with the independent force check, and null means unchecked. Compare `config_sha256` to identify matching input files.
 
-List and curve tools accept `limit` (1–50) and `offset` (0–1,000,000). Continue at `next_offset` until null. Null measurements mean unavailable. Check [sampling](SAMPLING.md) warnings before interpreting curves. A peak in a short trajectory alone cannot establish a phase transition.
+List, condition, and curve tools accept `limit` (1–50) and `offset` (0–1,000,000). Continue at `next_offset` until null. Null measurements mean unavailable. Check [sampling](SAMPLING.md) warnings before interpreting curves. For `hive-study/2` bundles without `diagnostics.json`, `sampling_diagnostics` returns `status: "unavailable"` (`reason: "diagnostics_not_run"`). Run `python tools/research.py diagnose <dir>` to attach per-condition diagnostics. A peak in a short trajectory alone cannot establish a phase transition.
 
-先核对 `config_sha256` 是否对应同一份输入文件，并查看 `openmm_passed`。false 表示独立力场核对未通过，null 表示没有核对。列表与曲线每页 1–50 项。将返回的 `next_offset` 作为下一次的 `offset`，直到它为 null。缺失值不等于零。短轨迹的峰值不能单独证明相变。
+先核对 `config_sha256` 是否对应同一份输入文件，并查看 `openmm_passed`。false 表示独立力场核对未通过，null 表示没有核对。列表、条件与曲线每页 1–50 项。将返回的 `next_offset` 作为下一次的 `offset`，直到它为 null。缺失值不等于零。短轨迹的峰值不能单独证明相变。
 
 ## Scope · 读取范围
 
 - The parent is fixed at launch. Use direct, non-hidden child names (1–128 letters, digits, underscore, hyphen, internal spaces or dots). All study and file lookups use [directory descriptors](https://docs.python.org/3/library/os.html#os.supports_dir_fd) and reject symbolic links. Selected files must be single-link regular files.
-- A listed study needs a `hive-research/1` manifest, diagnostics and the three CSVs for each of 1–64 distinct seeds. JSON is limited to 1 MiB per file, CSV to 64 MiB. The server only checks presence and bounds for thermodynamic CSVs. It projects selected fields from JSON and reads numeric pages from `seed-N-order.csv` and `seed-N-sk.csv`. Listing checks file layout, without verifying scientific correctness or hashes.
-- 只开放启动时指定目录的直接子目录，拒绝隐藏路径、符号链接、存在硬链接的文件及特殊设备。每包支持 1–64 个种子，单份 JSON 上限 1 MiB，单份 CSV 上限 64 MiB。列出结果仅代表文件布局符合要求。请单独核验文件完整性与科学结论。
+- A listed study needs either a legacy `hive-research/1` manifest (with diagnostics and the three CSVs per seed) or a unified `hive-study/2` manifest (`sweep`, `lab`, or `research`) with its required local artifacts. Manifest and diagnostics JSON files are limited to 1 MiB, study summary JSON (`sweep_summary.json`, `study.json`) to 16 MiB, and CSV files to 64 MiB. Listing checks file layout without verifying scientific correctness or hashes; verify checksums separately with `python tools/research.py verify <dir>`.
+- 只开放启动时指定目录的直接子目录，拒绝隐藏路径、符号链接、存在硬链接的文件及特殊设备。支持 `hive-research/1` 与 `hive-study/2`（`sweep`、`lab`、`research`）研究包，每包支持 1–64 个种子，清单与诊断 JSON 上限 1 MiB，汇总 JSON 上限 16 MiB，单份 CSV 上限 64 MiB。列出结果仅代表文件布局符合要求，请单独核验文件完整性与科学结论。

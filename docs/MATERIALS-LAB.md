@@ -79,8 +79,11 @@ The first command samples steps 1,250 through 3,000 every 250 steps. For setting
 | `modes.csv` | 同一帧中每对 ±k 的一个代表。One representative per ±k pair for the same example. |
 | `condition-*.yml` | 每个条件的初态配置。Re-runnable setup for each condition. |
 | `study.json` | 参数、种子、读数、物种索引和示例图数据。Machine-readable plan, measurements, species ordering and example maps. |
+| `manifest.json` | 统一的 `hive-study/2` 清单（`study_kind: "lab"`），供 `research.py verify`、`diagnose` 与只读 MCP 识别。Unified `hive-study/2` manifest for integrity checks and MCP querying. |
+| `ro-crate-metadata.json` | RO-Crate 1.2 元数据。Minimal RO-Crate 1.2 dataset metadata emitted natively without Python. |
+| `SHA256SUMS.txt` | 全部导出文件的 SHA-256 校验和。SHA-256 digests verified with `python tools/research.py verify <dir>`. |
 
-Only the first seed's final frame is included in the maps. Save full trajectories with `run --out-xyz ... --xyz-every ...`. For model assumptions and local residuals see [Theory](THEORY.md).
+Verify any exported Materials Lab study with `python tools/research.py verify <dir>`, optionally attach PyMBAR/R̂ convergence checks with `python tools/research.py diagnose <dir>`, or place it under the `--root` directory served by [Read-only MCP](RESEARCH-MCP.md) to query conditions and matched-seed deltas alongside `sweep` and `hive-research/1` studies. Only the first seed's final frame is included in the maps. Save full trajectories with `run --out-xyz ... --xyz-every ...`. For model assumptions and local residuals see [Theory](THEORY.md).
 
 ## 6. 复算数据 · Reproduction data
 

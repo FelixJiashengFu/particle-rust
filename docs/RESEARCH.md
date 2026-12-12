@@ -65,7 +65,14 @@ After six-place XYZ rounding and single-precision integration the regression lim
 
 ## 复现与 AI 工具 · Reuse and agent access
 
-`manifest.json` records the native argv arrays and binary hash, direct analysis dependencies, source hashes, inputs, strides and optional reference status. The [RO-Crate 1.2](https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html) metadata describes the dataset. `SHA256SUMS.txt` covers payloads and metadata. Verify it before analysis. This detects local changes relative to the checksum list. Obtain a trusted copy separately if authenticity matters. Platform timings and floating-point trajectories may differ between runs. No license is assigned to the user's data.
+`manifest.json` uses either `hive-research/1` (single-condition Python research bundles) or the unified `hive-study/2` contract emitted natively by `particle-hive-rs sweep` and `particle-hive-rs lab` (recording `study_kind`, backend, seeds, steps, parameter axes, condition references, artifact pointers, `binary_version`, diagnostics status, and `openmm_passed`). Every bundle includes [RO-Crate 1.2](https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html) metadata (`ro-crate-metadata.json`) and `SHA256SUMS.txt` covering payloads and metadata. Verify any `research`, `sweep`, or `lab` bundle with `python tools/research.py verify <dir>` before analysis.
+
+To attach per-condition PyMBAR equilibration and split-chain R̂ convergence diagnostics to a native `sweep` or `lab` bundle (`hive-study/2`) and reseal `ro-crate-metadata.json` and `SHA256SUMS.txt`:
+
+```sh
+python tools/research.py diagnose out/sweep-dir
+python tools/research.py verify out/sweep-dir
+```
 
 三个项目技能位于 `.agents/skills`。在支持 Agent Skills 的客户端里打开仓库或解压目录，示例提示如下。技能会指导分析步骤，运行 Python 计算仍需相应依赖。对已有数据可单独接入[只读 MCP](RESEARCH-MCP.md)，不会自动注册或上传研究包。
 
@@ -73,7 +80,7 @@ After six-place XYZ rounding and single-precision integration the regression lim
 - `$hive-structure 比较图库里胶体三个阶段的局部和全局六重序，用方向分辨的 S(k) 复核，说明能否证明相变。`
 - `$hive-qm-bridge 检查这个模型能否映射到真实原子，再决定是否适合做周期 xTB 或分子量化。`
 
-The three project skills cover ensemble auditing, structure interpretation and quantum-reference selection. Each can be used independently of the optional local MCP server. The four read-only MCP tools list studies, report sampling warnings and page through the order and scattering results.
+The three project skills cover ensemble auditing, structure interpretation and quantum-reference selection. Each can be used independently of the optional local MCP server. The six read-only MCP tools list studies across `hive-research/1`, `sweep`, and `lab` bundles, report sampling warnings (or unavailable status), page through condition summaries, compute matched-seed paired comparisons, and page through order and scattering results.
 
 ## 步长减半 · Independent integration check
 

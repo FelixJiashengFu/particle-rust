@@ -21,8 +21,9 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _json(path, value):
-    with path.open("x", encoding="utf-8") as stream:
+def _json(path, value, *, overwrite=False):
+    mode = "w" if overwrite else "x"
+    with path.open(mode, encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
         stream.write("\n")
 
@@ -35,35 +36,240 @@ def _files(directory):
             yield p
 
 
-def _seal(directory):
-    from rocrate.rocrate import ROCrate
+def _write_ro_crate(directory, *, name, description):
+    payload = [p for p in _files(directory) if p.name != "ro-crate-metadata.json"]
+    try:
+        from rocrate.rocrate import ROCrate
 
-    # https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html
-    crate = ROCrate(version="1.2")
-    crate.name = "Particle HIVE ensemble"
-    crate.description = "Reduced-unit trajectory, sampling diagnostics and structure analysis."
-    crate.root_dataset["license"] = "No data reuse license specified. Ask the data owner."
-    for path in _files(directory):
-        crate.add_file(path, dest_path=path.name, properties={"contentSize": str(path.stat().st_size)})
-    crate.metadata.write(directory)
-    with (directory / "SHA256SUMS.txt").open("x", encoding="ascii", newline="\n") as stream:
+        # https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html
+        crate = ROCrate(version="1.2")
+        crate.name = name
+        crate.description = description
+        crate.root_dataset["license"] = "No data reuse license specified. Ask the data owner."
+        for path in payload:
+            crate.add_file(path, dest_path=path.name, properties={"contentSize": str(path.stat().st_size)})
+        crate.metadata.write(directory)
+        return
+    except ImportError:
+        pass
+
+    graph = [
+        {
+            "@id": "ro-crate-metadata.json",
+            "@type": "CreativeWork",
+            "about": {"@id": "./"},
+            "conformsTo": {"@id": "https://w3id.org/ro/crate/1.2"},
+        },
+        {
+            "@id": "./",
+            "@type": "Dataset",
+            "name": name,
+            "description": description,
+            "license": "No data reuse license specified. Ask the data owner.",
+            "hasPart": [{"@id": p.name} for p in payload],
+        },
+    ]
+    for path in payload:
+        graph.append({
+            "@id": path.name,
+            "@type": "File",
+            "contentSize": str(path.stat().st_size),
+        })
+    doc = {"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": graph}
+    _json(directory / "ro-crate-metadata.json", doc, overwrite=True)
+
+
+def _seal(directory, *, name="Particle HIVE ensemble",
+          description="Reduced-unit trajectory, sampling diagnostics and structure analysis.",
+          overwrite=False):
+    _write_ro_crate(directory, name=name, description=description)
+    mode = "w" if overwrite else "x"
+    with (directory / "SHA256SUMS.txt").open(mode, encoding="ascii", newline="\n") as stream:
         for p in _files(directory):
             print(sha256(p), p.name, sep="  ", file=stream)
 
 
 def verify(directory):
     """Verify exact local contents, without opening paths taken from a checksum file."""
+    directory = Path(directory)
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("expected a regular study directory")
     hashes = directory / "SHA256SUMS.txt"
     if hashes.is_symlink() or not hashes.is_file():
         raise ValueError("missing or invalid checksum file")
     entries = {p.name: sha256(p) for p in _files(directory)}
-    if not {"manifest.json", "config.yml", "index.html", "diagnostics.json",
-            "ro-crate-metadata.json"}.issubset(entries):
+    if not {"manifest.json", "ro-crate-metadata.json"}.issubset(entries):
+        raise ValueError("incomplete research bundle")
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("invalid manifest.json") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid manifest.json")
+    schema = manifest.get("schema")
+    if schema == "hive-research/1":
+        required = {"manifest.json", "config.yml", "index.html", "diagnostics.json",
+                    "ro-crate-metadata.json"}
+    elif schema == "hive-study/2":
+        kind = manifest.get("study_kind")
+        if kind == "sweep":
+            required = {"manifest.json", "ro-crate-metadata.json",
+                        "sweep_summary.json", "sweep_table.csv"}
+        elif kind == "lab":
+            required = {"manifest.json", "ro-crate-metadata.json", "study.json",
+                        "summary.csv", "samples.csv", "sites.csv", "modes.csv", "index.html"}
+        elif kind == "research":
+            required = {"manifest.json", "ro-crate-metadata.json", "config.yml", "index.html"}
+        else:
+            raise ValueError(f"unsupported study_kind in hive-study/2 manifest: {kind!r}")
+        artifacts = manifest.get("artifacts")
+        if isinstance(artifacts, dict):
+            for value in artifacts.values():
+                if isinstance(value, str):
+                    required.add(value)
+    else:
+        raise ValueError(f"unsupported manifest schema: {schema!r}")
+    if not required.issubset(entries):
         raise ValueError("incomplete research bundle")
     expected = [f"{digest}  {name}" for name, digest in entries.items()]
     if hashes.read_text(encoding="ascii").splitlines() != expected:
         raise ValueError("checksum mismatch, missing or unexpected files")
     return len(entries)
+
+
+def _safe_local_file(directory, name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+        raise ValueError(f"unsafe bundle filename: {name!r}")
+    path = directory / name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"missing or invalid bundle file: {name}")
+    return path
+
+
+def _lab_condition_series(samples_path, column):
+    grouped = {}
+    with samples_path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(reader.fieldnames):
+            raise ValueError(f"samples.csv missing required columns for {column}")
+        for row in reader:
+            cond = int(row["condition"])
+            seed = int(row["seed"])
+            raw_val = row[column]
+            if raw_val == "":
+                raise ValueError(f"missing {column} value in samples.csv for condition {cond}, seed {seed}")
+            grouped.setdefault((cond, seed), []).append((row["step"], row["time"], raw_val))
+    return grouped
+
+
+def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, detect=True):
+    """Compute per-condition PyMBAR and split-chain R-hat diagnostics for a hive-study/2 bundle."""
+    import sampling
+
+    directory = Path(directory)
+    verify(directory)
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("schema") != "hive-study/2":
+        raise ValueError("diagnose requires a hive-study/2 bundle")
+    kind = manifest.get("study_kind")
+    seeds = manifest.get("seeds")
+    conditions = manifest.get("conditions")
+    if not isinstance(seeds, list) or not seeds or not isinstance(conditions, list) or not conditions:
+        raise ValueError("hive-study/2 manifest missing seeds or conditions")
+
+    if column is None:
+        column = "potential_per_site" if kind == "lab" else "potential_energy"
+
+    condition_reports = []
+    pymbar_version = None
+
+    if kind == "sweep":
+        for cond in conditions:
+            idx = cond["condition_index"]
+            thermo_files = cond.get("thermo_files") or [f"run_c{idx:03}_s{s}_thermo.csv" for s in seeds]
+            if len(thermo_files) != len(seeds):
+                raise ValueError(f"condition {idx}: thermo_files count does not match seeds")
+            paths = [_safe_local_file(directory, name) for name in thermo_files]
+            diag = sampling.diagnose(paths, column=column, start_step=start_step,
+                                     stop_step=stop_step, detect=detect)
+            pymbar_version = diag.get("pymbar_version")
+            runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
+            condition_reports.append({
+                "condition_index": idx,
+                "params": cond.get("params", {}),
+                "runs": runs,
+                "replicas": diag["replicas"],
+            })
+    elif kind == "lab":
+        samples_path = _safe_local_file(directory, "samples.csv")
+        grouped = _lab_condition_series(samples_path, column)
+        with TemporaryDirectory(prefix=".hive-diag-") as tmp:
+            tmp_dir = Path(tmp)
+            for cond in conditions:
+                idx = cond["condition_index"]
+                paths = []
+                for seed in seeds:
+                    rows = grouped.get((idx, seed))
+                    if not rows:
+                        raise ValueError(f"samples.csv missing rows for condition {idx}, seed {seed}")
+                    csv_path = tmp_dir / f"cond-{idx:03}-seed-{seed}.csv"
+                    with csv_path.open("w", encoding="utf-8", newline="") as out_f:
+                        writer = csv.writer(out_f)
+                        writer.writerow(["step", "time", column])
+                        writer.writerows(rows)
+                    paths.append(csv_path)
+                diag = sampling.diagnose(paths, column=column, start_step=start_step,
+                                         stop_step=stop_step, detect=detect)
+                pymbar_version = diag.get("pymbar_version")
+                runs = [dict(seed=seed, **(row | {"file": "samples.csv"}))
+                        for seed, row in zip(seeds, diag["runs"], strict=True)]
+                condition_reports.append({
+                    "condition_index": idx,
+                    "params": cond.get("params", {}),
+                    "runs": runs,
+                    "replicas": diag["replicas"],
+                })
+    elif kind == "research":
+        paths = [_safe_local_file(directory, f"seed-{seed}.csv") for seed in seeds]
+        diag = sampling.diagnose(paths, column=column, start_step=start_step,
+                                 stop_step=stop_step, detect=detect)
+        pymbar_version = diag.get("pymbar_version")
+        runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
+        condition_reports.append({
+            "condition_index": 0,
+            "params": conditions[0].get("params", {}),
+            "runs": runs,
+            "replicas": diag["replicas"],
+        })
+    else:
+        raise ValueError(f"unsupported study_kind: {kind!r}")
+
+    diagnostics_doc = {
+        "schema": "hive-diagnostics/2",
+        "study_kind": kind,
+        "column": column,
+        "detect": detect,
+        "pymbar_version": pymbar_version,
+        "conditions": condition_reports,
+    }
+    _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
+
+    manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"
+    manifest["diagnostics"] = {
+        "status": "available",
+        "file": "diagnostics.json",
+        "column": column,
+    }
+    _json(directory / "manifest.json", manifest, overwrite=True)
+
+    _seal(
+        directory,
+        name=manifest.get("name") or "Particle HIVE study",
+        description=f"Particle HIVE {kind} study with per-condition PyMBAR and R-hat diagnostics.",
+        overwrite=True,
+    )
+    verify(directory)
+    return diagnostics_doc
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
@@ -190,10 +396,25 @@ def main():
                      help="compare forces and energies with single-species force-shifted LJ")
     check = subs.add_parser("verify", help="check all local files against SHA256SUMS.txt")
     check.add_argument("directory", type=Path)
+    diag = subs.add_parser(
+        "diagnose",
+        help="compute per-condition PyMBAR and split-chain R-hat diagnostics for a hive-study/2 bundle",
+    )
+    diag.add_argument("directory", type=Path)
+    diag.add_argument("--column", default=None,
+                      help="observable column (default: potential_energy for sweep/research, potential_per_site for lab)")
+    diag.add_argument("--start-step", type=int, default=0, help="first step to include")
+    diag.add_argument("--stop-step", type=int, help="last step to include")
+    diag.add_argument("--no-detect", action="store_false", dest="detect",
+                      help="skip automatic PyMBAR burn-in detection")
     options = vars(parser.parse_args())
     try:
-        if options.pop("action") == "verify":
+        action = options.pop("action")
+        if action == "verify":
             print(f"Verified {verify(**options)} files")
+        elif action == "diagnose":
+            report = diagnose_bundle(**options)
+            print(f"Diagnosed {len(report['conditions'])} condition(s) -> {options['directory'] / 'diagnostics.json'}")
         else:
             manifest = study(**options)
             print(options["out"] / "index.html")

@@ -1,5 +1,12 @@
 use super::{reading::Metric, study::Study};
-use anyhow::{ensure, Context, Result};
+use crate::export_helpers::APP_VERSION;
+use crate::study_bundle::{
+    publish_staged_dir, seal_bundle, validate_output_dir, write_manifest_json, ConditionRef,
+    DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
+    STUDY_SCHEMA_V2,
+};
+use anyhow::Result;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::{fs, path::Path};
 
@@ -9,7 +16,7 @@ fn field(n: Option<f64>) -> String {
 
 /// Write to a sibling staging directory so a failed export never leaves half a report.
 pub fn write_study(study: &Study, out: &Path) -> Result<()> {
-    ensure!(!out.exists(), "Output already exists: {}", out.display());
+    validate_output_dir(out, false)?;
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -102,7 +109,112 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     }
     fs::write(dir.join("index.html"), super::report::render(study)?)?;
     fs::write(dir.join("study.json"), serde_json::to_vec(study)?)?;
-    ensure!(!out.exists(), "Output path appeared during export");
-    fs::rename(dir, out).context("Could not finalize study folder")?;
+
+    let parameter_axes = match &study.plan.parameter {
+        Some(path) => vec![ParameterAxisRef {
+            path: path.clone(),
+            values: study.plan.values.iter().map(|&v| v as f64).collect(),
+        }],
+        None => Vec::new(),
+    };
+    let conditions = study
+        .conditions
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            let mut params = BTreeMap::new();
+            if let (Some(path), Some(val)) = (&study.plan.parameter, c.value) {
+                params.insert(path.clone(), val as f64);
+            }
+            ConditionRef {
+                condition_index: index,
+                params,
+                run_files: None,
+                thermo_files: None,
+                config_file: Some(format!("condition-{index:02}.yml")),
+            }
+        })
+        .collect();
+    let manifest = StudyManifestV2 {
+        schema: STUDY_SCHEMA_V2.to_string(),
+        study_kind: StudyKind::Lab,
+        name: study.name.clone(),
+        preset: None,
+        backend: "cpu".to_string(),
+        seeds: study.plan.seeds.clone(),
+        steps: study.plan.steps as u64,
+        units: "reduced".to_string(),
+        binary_version: APP_VERSION.to_string(),
+        config_sha256: None,
+        parameter_axes,
+        conditions,
+        artifacts: StudyArtifacts {
+            study_json: Some("study.json".to_string()),
+            summary_csv: Some("summary.csv".to_string()),
+            samples_csv: Some("samples.csv".to_string()),
+            sites_csv: Some("sites.csv".to_string()),
+            modes_csv: Some("modes.csv".to_string()),
+            report_html: Some("index.html".to_string()),
+            diagnostics: None,
+            ro_crate: "ro-crate-metadata.json".to_string(),
+            ..Default::default()
+        },
+        diagnostics: DiagnosticsStatus::unavailable(),
+        openmm_passed: None,
+    };
+    write_manifest_json(dir, &manifest)?;
+    seal_bundle(
+        dir,
+        &study.name,
+        "Materials Lab study with shell measurements, local deformation, and reciprocal modes.",
+    )?;
+    publish_staged_dir(dir, out, false)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::study::{run, Plan};
+    use crate::study_bundle::sha256_file;
+    use hive_core::{find_preset, parse_yaml_config};
+
+    #[test]
+    fn write_study_emits_manifest_ro_crate_and_checksums() {
+        let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+        let mut plan = Plan::new(&cfg);
+        plan.parameter = Some(cfg.live_params[0].path.clone());
+        plan.values = vec![4.0, 28.0];
+        plan.seeds = vec![17, 42];
+        plan.steps = 8;
+        plan.discard = 2;
+        plan.samples = 2;
+        plan.order = 4;
+
+        let study = run(&cfg, plan, |_, _| true).expect("lab study run");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("lab_bundle");
+        write_study(&study, &out).expect("write_study");
+
+        let manifest: StudyManifestV2 =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.schema, STUDY_SCHEMA_V2);
+        assert_eq!(manifest.study_kind, StudyKind::Lab);
+        assert_eq!(manifest.backend, "cpu");
+        assert_eq!(manifest.seeds, vec![17, 42]);
+        assert_eq!(manifest.steps, 8);
+        assert_eq!(manifest.conditions.len(), 2);
+        assert_eq!(manifest.diagnostics.status, "unavailable");
+        assert!(out.join("ro-crate-metadata.json").is_file());
+
+        let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
+        let mut count = 0usize;
+        for line in sums.lines() {
+            let (digest, name) = line.split_once("  ").expect("checksum line");
+            assert_eq!(digest, sha256_file(&out.join(name)).unwrap());
+            count += 1;
+        }
+        assert!(count >= 10);
+    }
 }
