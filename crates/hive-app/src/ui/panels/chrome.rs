@@ -2,7 +2,7 @@ use egui::{CursorIcon, Id, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2};
 
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::theme::{accent, wash};
+use crate::ui::theme::{accent, border};
 
 use super::edges::Edges;
 use super::state::{DockSide, PanelId};
@@ -191,7 +191,7 @@ fn chrome_grip(
         Vec2::new(if active { 46.0 } else { 34.0 }, 4.0),
     );
     ui.painter()
-        .rect_filled(bar, 2.0, if active { accent() } else { wash(70) });
+        .rect_filled(bar, 2.0, if active { accent() } else { border() });
     glass::paint_focus_ring_rect(ui.painter(), &resp, grip, 6.0);
     if resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -376,9 +376,7 @@ fn chrome_resize_handles(
             });
         if hovered_or_dragged {
             let p = ui.painter();
-            let line = |a: Pos2, b: Pos2| {
-                p.line_segment([a, b], Stroke::new(2.0, accent().gamma_multiply(0.7)))
-            };
+            let line = |a: Pos2, b: Pos2| p.line_segment([a, b], Stroke::new(2.0, accent()));
             if e.right && !e.top && !e.bottom {
                 line(
                     Pos2::new(rect.right() - 2.0, rect.center().y - 22.0),
