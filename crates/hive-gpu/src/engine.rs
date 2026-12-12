@@ -11,8 +11,8 @@ use pollster::block_on;
 
 use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
 use crate::readback::{
-    build_particle_snapshot, map_buffer_read_sync, InspectReadbackRing, InspectedParticle,
-    RawSnapshotReadback, SnapshotReadbackRing,
+    build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectReadbackRing,
+    InspectedParticle, RawSnapshotReadback, SnapshotReadbackRequest, SnapshotReadbackRing,
 };
 use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
 
@@ -317,9 +317,7 @@ impl GpuSimulation {
 
         // Always bump generation and drop staging rings on snapshot upload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
-        self.buffer_generation = self.buffer_generation.wrapping_add(1);
-        self.snapshot_ring.clear();
-        self.inspect_ring.clear();
+        self.invalidate_readback_rings();
 
         self.particle_count = particles.len() as u32;
         self.next_orig_id = next_orig_id;
@@ -1006,9 +1004,7 @@ impl GpuSimulation {
         }
         // Always bump generation and drop staging rings on reset/reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
-        self.buffer_generation = self.buffer_generation.wrapping_add(1);
-        self.snapshot_ring.clear();
-        self.inspect_ring.clear();
+        self.invalidate_readback_rings();
 
         self.base_config = base_config.clone();
         self.effective_config = effective_config;
@@ -1047,7 +1043,6 @@ impl GpuSimulation {
             return 0;
         }
         let sid = species_idx.min(sp_count - 1);
-        let def = &self.effective_config.particles[sid].def;
         let is_3d = self.effective_config.simulation.three_dimensions;
         let mut p_pos = pos;
         let mut p_vel = vel;
@@ -1115,9 +1110,7 @@ impl GpuSimulation {
                 return 0;
             };
             self.buffers = new_buffers;
-            self.buffer_generation = self.buffer_generation.wrapping_add(1);
-            self.snapshot_ring.clear();
-            self.inspect_ring.clear();
+            self.invalidate_readback_rings();
             let species_data = self.effective_config.to_gpu_species();
             let pair_data = self.effective_config.to_gpu_pair_table();
             let rxn_data = self.effective_config.to_gpu_reactions();
@@ -1130,6 +1123,7 @@ impl GpuSimulation {
             );
         }
 
+        let def = &self.effective_config.particles[sid].def;
         let inv_mass = 1.0 / def.mass.max(1e-4);
         let new_p = ParticleGpu {
             pos_radius: [p_pos[0], p_pos[1], p_pos[2], def.radius.max(0.0)],
@@ -1356,6 +1350,12 @@ impl GpuSimulation {
         ))
     }
 
+    fn invalidate_readback_rings(&mut self) {
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+    }
+
     /// Queues a non-blocking snapshot copy (`particles_a`, `aux_a`, `stats_out`) into an idle
     /// slot of the double-buffered staging ring and initiates `map_async`.
     /// Returns `false` if all ring slots are currently in-flight.
@@ -1363,14 +1363,16 @@ impl GpuSimulation {
         self.snapshot_ring.request(
             &self.device,
             &self.queue,
-            &self.buffers.particles_a,
-            &self.buffers.aux_a,
-            &self.buffers.stats_out,
-            self.buffers.particle_cap,
-            self.particle_count,
-            self.buffer_generation,
-            self.step_count,
-            self.sim_time,
+            SnapshotReadbackRequest {
+                particles_src: &self.buffers.particles_a,
+                aux_src: &self.buffers.aux_a,
+                stats_src: &self.buffers.stats_out,
+                particle_cap: self.buffers.particle_cap,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+                step: self.step_count,
+                sim_time: self.sim_time,
+            },
         )
     }
 
@@ -1401,16 +1403,18 @@ impl GpuSimulation {
         self.inspect_ring.request(
             &self.device,
             &self.queue,
-            &self.pipelines.reset_picked,
-            &self.pipelines.find_particle,
-            &self.buffers.bg_pick,
-            &self.buffers.pick_params,
-            &self.buffers.picked_out,
-            orig_id,
-            self.particle_count,
-            self.buffer_generation,
-            self.step_count,
-            self.sim_time,
+            InspectReadbackRequest {
+                reset_pipeline: &self.pipelines.reset_picked,
+                find_pipeline: &self.pipelines.find_particle,
+                bg_pick: &self.buffers.bg_pick,
+                pick_params_buf: &self.buffers.pick_params,
+                picked_out_buf: &self.buffers.picked_out,
+                orig_id,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+                step: self.step_count,
+                sim_time: self.sim_time,
+            },
         )
     }
 
