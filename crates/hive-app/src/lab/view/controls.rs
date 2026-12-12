@@ -148,7 +148,7 @@ impl Laboratory {
                 ui.add(DragValue::new(&mut edit.seed)).labelled_by(id)
             });
         }
-        self.changed |= self.edit != old;
+        self.model_changed |= self.edit != old;
     }
 
     fn probe_controls(&mut self, ui: &mut Ui, l: UiLang) {
@@ -189,19 +189,19 @@ impl Laboratory {
             ui.add(DragValue::new(&mut angle).range(0.0..=180.).speed(0.5))
         });
         probe.angle_deg = (angle > 0.).then_some(angle);
-        self.changed |= prev != *probe;
+        self.analysis_changed |= prev != *probe;
         if self.cfg.simulation.three_dimensions {
             ui.horizontal_wrapped(|ui| {
                 ui.label(l.tr(Msg::LabPlane));
                 for (name, axes) in [("XY", [0, 1]), ("XZ", [0, 2]), ("YZ", [1, 2])] {
-                    self.changed |= ui
+                    self.analysis_changed |= ui
                         .selectable_value(&mut self.plan.axes, axes, name)
                         .changed();
                 }
             });
         }
         if self.cfg.simulation.boundary == hive_core::BoundaryMode::Periodic {
-            self.changed |= species_choice(
+            self.analysis_changed |= species_choice(
                 ui,
                 "section-atom",
                 l.tr(Msg::LabDiffraction),
@@ -209,7 +209,7 @@ impl Laboratory {
                 &mut self.plan.scatter_species,
                 all,
             );
-            self.changed |= ui
+            self.analysis_changed |= ui
                 .add(Slider::new(&mut self.plan.order, 4..=48).text("± h, k"))
                 .changed();
         }
@@ -293,7 +293,7 @@ impl Laboratory {
     }
 
     pub(super) fn model_for_output(&self) -> Result<(String, u64)> {
-        if self.show_example && !self.changed {
+        if self.show_example && !self.model_changed {
             let c = self
                 .last
                 .as_ref()
@@ -363,7 +363,7 @@ impl Laboratory {
                 self.cell_controls(ui, l);
             }
             labeled_row(ui, l.tr(Msg::LabSteps), |ui, id| {
-                self.changed |= ui
+                self.analysis_changed |= ui
                     .add(
                         DragValue::new(&mut self.preview_steps)
                             .range(0..=10000)
@@ -373,7 +373,7 @@ impl Laboratory {
                     .changed();
             });
             labeled_row(ui, l.tr(Msg::LabSeed), |ui, id| {
-                self.changed |= ui
+                self.model_changed |= ui
                     .add(DragValue::new(&mut self.seed))
                     .labelled_by(id)
                     .changed();

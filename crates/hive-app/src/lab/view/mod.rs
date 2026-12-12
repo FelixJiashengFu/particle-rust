@@ -63,7 +63,8 @@ pub struct Laboratory {
     case: usize,
     show_example: bool,
     job: Option<(Work, Job)>,
-    changed: bool,
+    model_changed: bool,
+    analysis_changed: bool,
     error: Option<String>,
     status: String,
     captured: bool,
@@ -104,7 +105,8 @@ impl Laboratory {
             case: 0,
             show_example: false,
             job: None,
-            changed: false,
+            model_changed: false,
+            analysis_changed: false,
             error: None,
             status: String::new(),
             captured: false,
@@ -220,14 +222,16 @@ impl Laboratory {
                 self.captured = *kind == Work::Capture;
                 self.ruler.0.clear();
                 self.show_example = false;
-                self.changed = false;
+                self.model_changed = false;
+                self.analysis_changed = false;
             }
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
                 self.case = 0;
                 self.show_example = true;
                 self.ruler.0.clear();
-                self.changed = false;
+                self.model_changed = false;
+                self.analysis_changed = false;
             }
             Ok(Output::Saved(path)) => {
                 self.status = path
@@ -541,24 +545,25 @@ mod tests {
         assert_eq!(text, lab.last.as_ref().unwrap().conditions[1].yaml);
     }
 
-    fn wait_idle(lab: &mut Laboratory) {
+    fn wait_job(lab: &mut Laboratory) {
         let start = std::time::Instant::now();
         while lab.busy() {
             lab.poll(UiLang::Zh);
             assert!(start.elapsed() < std::time::Duration::from_secs(30));
             std::thread::yield_now();
         }
+        assert!(lab.error.is_none(), "{:?}", lab.error);
     }
 
-    fn has_accesskit_text(out: &egui::FullOutput, text: &str) -> bool {
-        let tree = out
-            .platform_output
+    fn has_label(out: &egui::FullOutput, msg: Msg) -> bool {
+        let label = UiLang::Zh.tr(msg);
+        out.platform_output
             .accesskit_update
             .as_ref()
-            .expect("AccessKit update missing");
-        tree.nodes
+            .expect("accesskit enabled")
+            .nodes
             .iter()
-            .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+            .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
     }
 
     fn non_periodic_initial_cell_config(boundary: BoundaryMode) -> SimulationConfig {
@@ -580,8 +585,7 @@ mod tests {
 
             // Entry via Laboratory::prepare succeeds without CrystalEdit::apply error.
             lab.prepare(&ctx, UiLang::Zh, false);
-            wait_idle(&mut lab);
-            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            wait_job(&mut lab);
             assert!(lab.frame.is_some(), "{boundary:?}: missing initial preview");
 
             // Left sidebar hides Msg::LabEdit header and crystal edit inputs.
@@ -589,15 +593,14 @@ mod tests {
             let (_, out) = draw(&ctx, &mut lab, vec![], false);
             for hidden in [Msg::LabEdit, Msg::LabTiles, Msg::LabStrain, Msg::LabCount] {
                 assert!(
-                    !has_accesskit_text(&out, UiLang::Zh.tr(hidden)),
+                    !has_label(&out, hidden),
                     "{boundary:?}: expected {hidden:?} to be hidden"
                 );
             }
 
             // Preview button succeeds and preserves configuration.
             click(&ctx, &mut lab, Msg::LabPreview, false);
-            wait_idle(&mut lab);
-            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            wait_job(&mut lab);
             assert!(lab.frame.is_some());
 
             // YAML export path (model_for_output) and Apply to Studio succeed and preserve config.
@@ -615,8 +618,7 @@ mod tests {
 
             // Reset succeeds without error.
             click(&ctx, &mut lab, Msg::LabReset, false);
-            wait_idle(&mut lab);
-            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            wait_job(&mut lab);
             assert!(lab.frame.is_some());
 
             // Run Scan succeeds without error.
@@ -628,8 +630,7 @@ mod tests {
             click(&ctx, &mut lab, Msg::LabScan, false);
             assert!(lab.scan);
             click(&ctx, &mut lab, Msg::LabRun, false);
-            wait_idle(&mut lab);
-            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            wait_job(&mut lab);
             assert_eq!(lab.last.as_ref().unwrap().conditions.len(), 2);
         }
     }
@@ -647,7 +648,7 @@ mod tests {
         let (_, out) = draw(&ctx, &mut lab, vec![], false);
         for shown in [Msg::LabEdit, Msg::LabTiles, Msg::LabStrain, Msg::LabCount] {
             assert!(
-                has_accesskit_text(&out, UiLang::Zh.tr(shown)),
+                has_label(&out, shown),
                 "expected {shown:?} to be visible for periodic initialCell"
             );
         }
@@ -679,6 +680,249 @@ mod tests {
 
         draw(&ctx, &mut lab, vec![], false);
         let (_, out) = draw(&ctx, &mut lab, vec![], false);
-        assert!(!has_accesskit_text(&out, UiLang::Zh.tr(Msg::LabEdit)));
+        assert!(!has_label(&out, Msg::LabEdit));
+    }
+
+    fn drag_control(ctx: &egui::Context, lab: &mut Laboratory, msg: Msg, dx: f32) {
+        let label = UiLang::Zh.tr(msg);
+        draw(ctx, lab, vec![], false);
+        let (_, out) = draw(ctx, lab, vec![], false);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let (label_id, label_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let target = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.labelled_by().contains(label_id))
+            .map(|(_, node)| node)
+            .unwrap_or(label_node);
+        let b = target.bounds().unwrap();
+        let start =
+            egui::pos2((b.x0 + b.x1) as f32, (b.y0 + b.y1) as f32) / (2. * out.pixels_per_point);
+        let end = egui::pos2(start.x + dx, start.y);
+        draw(
+            ctx,
+            lab,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        draw(ctx, lab, vec![egui::Event::PointerMoved(end)], false);
+        draw(
+            ctx,
+            lab,
+            vec![
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+
+    fn lab_with_scan_example(ctx: &egui::Context) -> Laboratory {
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        lab.plan.steps = 4;
+        lab.plan.discard = 2;
+        lab.plan.samples = 2;
+        lab.plan.order = 5;
+        lab.points = 2;
+        lab.seeds = "13,27".into();
+        let p = lab.scan_plan().unwrap();
+        let Output::Run(study) = worker::experiment(&lab.cfg, p, &|_, _| true).unwrap() else {
+            panic!("expected study")
+        };
+        lab.last = Some(study);
+        lab.case = 1;
+        lab.scan = true;
+        click(ctx, &mut lab, Msg::LabExample, false);
+        assert!(lab.show_example && !lab.scan);
+        assert!(!lab.model_changed && !lab.analysis_changed);
+        lab
+    }
+
+    #[test]
+    fn probe_and_preview_step_edits_preserve_scan_condition_output() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut lab = lab_with_scan_example(&ctx);
+        let expected_yaml = lab.last.as_ref().unwrap().conditions[1].yaml.clone();
+        let expected_seed = lab.last.as_ref().unwrap().conditions[1].trials[0].seed;
+
+        // Open the Neighbor shell collapsing header if it was initialized while on the scan tab.
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        if !has_label(&out, Msg::LabTarget) {
+            click(&ctx, &mut lab, Msg::LabShell, false);
+        }
+
+        // Edit a probe control (target coordination) via the UI.
+        drag_control(&ctx, &mut lab, Msg::LabTarget, 40.);
+        assert!(lab.analysis_changed);
+        assert!(!lab.model_changed);
+
+        // Also edit preview_steps via the UI.
+        drag_control(&ctx, &mut lab, Msg::LabSteps, 40.);
+        assert!(lab.analysis_changed);
+        assert!(!lab.model_changed);
+
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        assert!(has_label(&out, Msg::LabChanged));
+        assert!(!has_label(&out, Msg::LabModelOverride));
+
+        // Save YAML path uses model_for_output().
+        let (yaml, seed) = lab.model_for_output().unwrap();
+        assert_eq!(yaml, expected_yaml);
+        assert_eq!(seed, expected_seed);
+
+        // Load into Studio emits the selected scan condition YAML and first trial seed.
+        let Action::Load(load_yaml, load_seed) = click(&ctx, &mut lab, Msg::LabApply, false) else {
+            panic!("expected Action::Load")
+        };
+        assert_eq!(load_yaml, expected_yaml);
+        assert_eq!(load_seed, expected_seed);
+    }
+
+    #[test]
+    fn model_and_seed_edits_override_scan_condition_and_show_notice() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        // Crystal edit path.
+        let mut lab = lab_with_scan_example(&ctx);
+        let scan_yaml = lab.last.as_ref().unwrap().conditions[1].yaml.clone();
+        drag_control(&ctx, &mut lab, Msg::LabCount, 40.);
+        assert!(lab.model_changed);
+        assert!(!lab.analysis_changed);
+
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        assert!(has_label(&out, Msg::LabChanged));
+        assert!(has_label(&out, Msg::LabModelOverride));
+
+        let expected_yaml = serialize_yaml_config(&lab.prepared().unwrap()).unwrap();
+        assert_ne!(expected_yaml, scan_yaml);
+        let (yaml, seed) = lab.model_for_output().unwrap();
+        assert_eq!(yaml, expected_yaml);
+        assert_eq!(seed, lab.seed);
+
+        let Action::Load(load_yaml, load_seed) = click(&ctx, &mut lab, Msg::LabApply, false) else {
+            panic!("expected Action::Load")
+        };
+        assert_eq!(load_yaml, expected_yaml);
+        assert_eq!(load_seed, lab.seed);
+
+        // Base seed edit path.
+        let mut lab = lab_with_scan_example(&ctx);
+        drag_control(&ctx, &mut lab, Msg::LabSeed, 40.);
+        assert!(lab.model_changed);
+        assert!(!lab.analysis_changed);
+
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        assert!(has_label(&out, Msg::LabChanged));
+        assert!(has_label(&out, Msg::LabModelOverride));
+
+        let expected_yaml = serialize_yaml_config(&lab.prepared().unwrap()).unwrap();
+        let Action::Load(load_yaml, load_seed) = click(&ctx, &mut lab, Msg::LabApply, false) else {
+            panic!("expected Action::Load")
+        };
+        assert_eq!(load_yaml, expected_yaml);
+        assert_eq!(load_seed, lab.seed);
+    }
+
+    #[test]
+    fn jobs_and_example_button_clear_both_dirty_flags() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut lab = lab_with_scan_example(&ctx);
+        let live = Arc::new(
+            hive_core::CpuSimulation::try_new(&lab.cfg, 42)
+                .unwrap()
+                .snapshot(),
+        );
+        lab.live = Some(live);
+
+        // Msg::LabExample resets both flags.
+        lab.model_changed = true;
+        lab.analysis_changed = true;
+        lab.scan = true;
+        click(&ctx, &mut lab, Msg::LabExample, false);
+        assert!(!lab.model_changed && !lab.analysis_changed);
+
+        // Work::Preview clears both flags.
+        lab.model_changed = true;
+        lab.analysis_changed = true;
+        lab.start(&ctx, Work::Preview, UiLang::En).unwrap();
+        wait_job(&mut lab);
+        assert!(!lab.model_changed && !lab.analysis_changed);
+
+        // Work::Capture clears both flags.
+        lab.model_changed = true;
+        lab.analysis_changed = true;
+        lab.start(&ctx, Work::Capture, UiLang::En).unwrap();
+        wait_job(&mut lab);
+        assert!(!lab.model_changed && !lab.analysis_changed);
+
+        // Work::Study clears both flags.
+        lab.model_changed = true;
+        lab.analysis_changed = true;
+        lab.start(&ctx, Work::Study, UiLang::En).unwrap();
+        wait_job(&mut lab);
+        assert!(!lab.model_changed && !lab.analysis_changed);
+    }
+
+    #[test]
+    fn model_override_notice_renders_at_minimum_and_wide_sizes_in_all_locales() {
+        for width in [960., 1480.] {
+            for mut lang in [UiLang::Zh, UiLang::En, UiLang::Uk] {
+                let ctx = egui::Context::default();
+                let preset = hive_core::find_preset("21").unwrap();
+                let mut lab = Laboratory::new(
+                    parse_yaml_config(preset.yaml).unwrap(),
+                    Some(preset.id.into()),
+                    None,
+                    42,
+                );
+                lab.plan.steps = 4;
+                lab.plan.discard = 2;
+                lab.plan.samples = 2;
+                lab.plan.seeds = vec![17, 42];
+                lab.plan.order = 6;
+                let p = lab.scan_plan().unwrap();
+                let Output::Run(study) = worker::experiment(&lab.cfg, p, &|_, _| true).unwrap()
+                else {
+                    panic!()
+                };
+                lab.last = Some(study);
+                lab.show_example = true;
+                lab.model_changed = true;
+                lab.analysis_changed = true;
+                lab.scan = false;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 720.),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    lab.show(ui, &mut lang, false);
+                });
+                out.textures_delta.clear();
+            }
+        }
     }
 }
