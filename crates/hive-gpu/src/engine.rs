@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use hive_core::{
-    try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu,
-    ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu,
-    SimulationConfig, SpeciesGpu, ThermostatMode, ValidatedConfig, MAX_PARTICLE_COUNT,
+    try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, OverrideUpdateError,
+    PairInteractionGpu, ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides,
+    SimUniformsGpu, SimulationConfig, SpeciesGpu, ThermostatMode, ValidatedConfig,
+    MAX_PARTICLE_COUNT,
 };
 use pollster::block_on;
 
@@ -820,16 +821,21 @@ impl GpuSimulation {
         self.local_count_fresh = need_local;
     }
 
-    pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+    pub fn update_overrides(
+        &mut self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<(), OverrideUpdateError> {
         if self.overrides == *overrides {
-            return;
+            return Ok(());
         }
-        let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
-        else {
-            log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
-            return;
-        };
-        let effective = effective.into_inner();
+        let effective = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+            .map_err(|err| {
+                log::warn!(
+                    "Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides: {err}"
+                );
+                OverrideUpdateError::InvalidConfig(err)
+            })?
+            .into_inner();
         let refresh_forces = self.effective_config.force_parameters_differ(&effective);
         let (_, cells) = effective.effective_grid();
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
@@ -843,7 +849,7 @@ impl GpuSimulation {
                 total_cells,
             ) {
                 log::warn!("Rejected RuntimeOverrides exceeding GPU limits: {err:#}");
-                return;
+                return Err(OverrideUpdateError::GpuLimitExceeded(format!("{err:#}")));
             }
             self.grid_dirty = true;
         }
@@ -853,7 +859,7 @@ impl GpuSimulation {
             effective.has_stillinger_weber(),
         ) {
             log::warn!("Rejected RuntimeOverrides exceeding GPU SW limits: {err:#}");
-            return;
+            return Err(OverrideUpdateError::GpuLimitExceeded(format!("{err:#}")));
         }
         // Uploaded frames can carry their own mass and radius. Preserve each cached
         // field until an override actually changes that field for this species.
@@ -894,6 +900,7 @@ impl GpuSimulation {
             self.queue
                 .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
         }
+        Ok(())
     }
 
     pub fn set_brush(&mut self, brush: BrushState) {

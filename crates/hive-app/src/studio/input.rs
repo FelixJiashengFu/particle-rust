@@ -57,8 +57,17 @@ pub fn sync_overrides_to_gpu(state: &mut StudioState, sim: &dyn SimulationBacken
         }
     };
     let ov = effective_overrides_for_gpu(state, step);
-    if let Err(err) = sim.update_overrides(&ov) {
-        sim.report_lock_error(state, &err);
+    match sim.update_overrides(&ov) {
+        Ok(Ok(())) => {
+            state.sim.accepted_overrides = state.sim.overrides.clone();
+        }
+        Ok(Err(err)) => {
+            state.rollback_overrides();
+            state.report_override_error(Msg::OverrideRejectedByEngine, &err.to_string());
+        }
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+        }
     }
 }
 
@@ -106,6 +115,7 @@ pub fn reload_simulation_from_yaml(
                 }
             };
             state.carry_interface_to(&mut new_state);
+            new_state.sim.accepted_overrides = new_state.sim.overrides.clone();
             *state = new_state;
             restart_after_reload(state, sim, analytics, snap, stats);
             if reset_camera {
@@ -205,6 +215,7 @@ pub fn reset_simulation(
             return;
         }
         Ok(Ok((snap, stats))) => {
+            state.sim.accepted_overrides = state.sim.overrides.clone();
             state.chrome.recording = None;
             state.chrome.gpu_fault = false;
             let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
@@ -1458,5 +1469,141 @@ mod tests {
             action_discriminant(run_command_key(key_raw_input(Key::F1, Modifiers::NONE))),
             "ToggleHelp"
         );
+    }
+
+    #[test]
+    fn sync_overrides_rolls_back_on_gpu_limit_error_and_recovers_on_next_valid_edit() {
+        use crate::export_helpers::{export_config_from_ui, provenance_from_studio};
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use crate::ui::i18n::UiLang;
+        use hive_core::{builtin_presets, serialize_yaml_config, OverrideUpdateError};
+
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let sim = MockSimBackend::new(snap);
+
+        // 1. Commit and sync a valid override: engine accepts it and snapshot advances.
+        assert!(state.update_sim_overrides(|s| s.dt = Some(0.005)));
+        sync_overrides_to_gpu(&mut state, &sim);
+        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.005));
+        assert!((state.sim.effective_config.simulation.dt - 0.005).abs() < 1e-6);
+
+        // 2. Next override passes Studio validation but fails GPU prefix-sum limit.
+        sim.set_override_error(Some(OverrideUpdateError::GpuLimitExceeded(
+            "prefix-sum cell limit exceeded".into(),
+        )));
+        assert!(state.set_param_override("simulation.minGridSize", 0.5));
+        sync_overrides_to_gpu(&mut state, &sim);
+
+        // Studio must roll back overrides and effective_config to the last accepted snapshot.
+        assert!(!state.has_param_override("simulation.minGridSize"));
+        assert_eq!(state.sim.overrides, state.sim.accepted_overrides);
+        assert_eq!(state.sim.overrides.sim.dt, Some(0.005));
+        assert!((state.sim.effective_config.simulation.dt - 0.005).abs() < 1e-6);
+        assert_eq!(
+            state.sim.effective_config.simulation.min_grid_size,
+            state.sim.base_config.simulation.min_grid_size
+        );
+
+        // Localized error toast is displayed.
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0]
+            .text
+            .starts_with(UiLang::En.tr(Msg::OverrideRejectedByEngine)));
+        assert!(state.chrome.toasts[0]
+            .text
+            .contains("prefix-sum cell limit exceeded"));
+
+        // Exported provenance and YAML match the active engine configuration.
+        let export_cfg = export_config_from_ui(&state.analytics, false);
+        let prov = provenance_from_studio(&state, &export_cfg, "gpu", None);
+        assert_eq!(prov.overrides, state.sim.accepted_overrides);
+        assert!((prov.dt - 0.005).abs() < 1e-6);
+        let exported_yaml = serialize_yaml_config(&state.sim.effective_config).unwrap();
+        let reparsed = hive_core::parse_yaml_config(&exported_yaml).unwrap();
+        assert!((reparsed.simulation.dt - 0.005).abs() < 1e-6);
+        assert!(
+            (reparsed.simulation.min_grid_size - state.sim.base_config.simulation.min_grid_size)
+                .abs()
+                < 1e-6
+        );
+
+        // 3. Subsequent valid edit succeeds without lockout.
+        sim.set_override_error(None);
+        assert!(state.update_sim_overrides(|s| s.dt = Some(0.006)));
+        sync_overrides_to_gpu(&mut state, &sim);
+        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.006));
+        assert!((state.sim.effective_config.simulation.dt - 0.006).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reset_and_reload_refresh_accepted_overrides_snapshot() {
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use crate::ui::i18n::UiLang;
+        use hive_core::{builtin_presets, OverrideUpdateError};
+
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let mut camera = CameraController::new(box_arr, is_3d);
+        let mut analytics = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
+        let sim = MockSimBackend::new(snap);
+
+        assert!(state.update_sim_overrides(|s| s.dt = Some(0.007)));
+        sync_overrides_to_gpu(&mut state, &sim);
+        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.007));
+
+        // Resetting all overrides clears accepted_overrides too.
+        state.reset_all_overrides();
+        assert!(state.sim.accepted_overrides.is_empty());
+
+        // A subsequent engine error rolls back to empty overrides, not the old 0.007.
+        sim.set_override_error(Some(OverrideUpdateError::GpuLimitExceeded("limit".into())));
+        assert!(state.update_sim_overrides(|s| s.dt = Some(0.009)));
+        sync_overrides_to_gpu(&mut state, &sim);
+        assert!(state.sim.overrides.is_empty());
+        assert!(
+            (state.sim.effective_config.simulation.dt - state.sim.base_config.simulation.dt).abs()
+                < 1e-6
+        );
+
+        // Reloading from YAML resets accepted_overrides to empty as well.
+        sim.set_override_error(None);
+        assert!(state.update_sim_overrides(|s| s.dt = Some(0.008)));
+        sync_overrides_to_gpu(&mut state, &sim);
+        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.008));
+
+        let reloaded = reload_simulation_from_yaml(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            false,
+        );
+        assert!(reloaded);
+        assert!(state.sim.overrides.is_empty());
+        assert!(state.sim.accepted_overrides.is_empty());
     }
 }

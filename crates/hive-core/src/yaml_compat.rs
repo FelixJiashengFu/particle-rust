@@ -62,6 +62,39 @@ impl fmt::Display for ValidationError {
     }
 }
 
+/// Typed error returned when applying [`RuntimeOverrides`] to a simulation engine fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverrideUpdateError {
+    /// The resulting effective configuration failed [`ValidatedConfig::try_new`].
+    InvalidConfig(ValidationError),
+    /// The override passed config validation but exceeded a GPU device or buffer limit.
+    GpuLimitExceeded(String),
+}
+
+impl fmt::Display for OverrideUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(err) => write!(f, "{err}"),
+            Self::GpuLimitExceeded(msg) => write!(f, "GPU limit exceeded: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for OverrideUpdateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidConfig(err) => Some(err),
+            Self::GpuLimitExceeded(_) => None,
+        }
+    }
+}
+
+impl From<ValidationError> for OverrideUpdateError {
+    fn from(err: ValidationError) -> Self {
+        Self::InvalidConfig(err)
+    }
+}
+
 /// A `SimulationConfig` guaranteed to have passed `validate_config` with zero `ValidationLevel::Error` diagnostics.
 ///
 /// The only way to construct a `ValidatedConfig` is through `ValidatedConfig::try_new` (or `TryFrom<SimulationConfig>`).

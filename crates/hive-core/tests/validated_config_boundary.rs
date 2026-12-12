@@ -301,17 +301,23 @@ particles:
 
     let mut bad_ov = RuntimeOverrides::default();
     bad_ov.sim.dt = Some(f32::NAN);
-    sim.update_overrides(&bad_ov);
+    assert!(matches!(
+        sim.update_overrides(&bad_ov),
+        Err(hive_core::OverrideUpdateError::InvalidConfig(_))
+    ));
     assert!((sim.config().simulation.dt - 0.002).abs() < 1e-6);
 
     let mut zero_dt = RuntimeOverrides::default();
     zero_dt.sim.dt = Some(-1.0);
-    sim.update_overrides(&zero_dt);
+    assert!(matches!(
+        sim.update_overrides(&zero_dt),
+        Err(hive_core::OverrideUpdateError::InvalidConfig(_))
+    ));
     assert!((sim.config().simulation.dt - 0.002).abs() < 1e-6);
 
     let mut good_ov = RuntimeOverrides::default();
     good_ov.sim.dt = Some(0.004);
-    sim.update_overrides(&good_ov);
+    sim.update_overrides(&good_ov).expect("valid override");
     assert!((sim.config().simulation.dt - 0.004).abs() < 1e-6);
 
     // Ensure SimulationConfig::default() (no species) fails ValidatedConfig::try_from

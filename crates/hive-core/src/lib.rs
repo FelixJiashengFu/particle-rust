@@ -26,6 +26,6 @@ pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
     canonicalize_param_path, ensure_valid_config, parse_yaml_config, serialize_yaml_config,
-    validate_config, ValidatedConfig, ValidationError, ValidationLevel, ValidationMessage,
-    MAX_YAML_BYTES,
+    validate_config, OverrideUpdateError, ValidatedConfig, ValidationError, ValidationLevel,
+    ValidationMessage, MAX_YAML_BYTES,
 };

@@ -356,7 +356,7 @@ interactions:
     overrides.sim.thermostat = Some(hive_core::ThermostatMode::Berendsen);
     overrides.sim.target_velocity = Some(2.0);
     overrides.sim.target_velocity_strength = Some(1.0);
-    sim.update_overrides(&overrides);
+    sim.update_overrides(&overrides).expect("valid overrides");
     sim.step(3);
     let snap = sim.snapshot();
     assert_eq!(snap.positions.len(), 2300);

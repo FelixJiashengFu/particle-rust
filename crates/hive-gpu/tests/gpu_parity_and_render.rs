@@ -1160,7 +1160,7 @@ fn reactions_and_metadata_uploads_work() {
     ov.sim.boundary = Some(BoundaryMode::SoftWall);
     ov.sim.integrator = Some(IntegratorMode::Langevin);
     ov.sim.thermostat = Some(ThermostatMode::Langevin);
-    gpu.update_overrides(&ov);
+    gpu.update_overrides(&ov).unwrap();
     gpu.set_brush(BrushState {
         mode: BrushMode::Attract,
         position: [70.0, 70.0, 0.0],
@@ -2700,8 +2700,8 @@ interactions:
     overrides
         .params
         .insert("interactions.gravity.A.fx".into(), 4.0);
-    cpu.update_overrides(&overrides);
-    gpu.update_overrides(&overrides);
+    cpu.update_overrides(&overrides).unwrap();
+    gpu.update_overrides(&overrides).unwrap();
 
     assert_eq!(cpu.snapshot().forces[0][0], 4.0);
     assert_eq!(gpu.readback_snapshot().unwrap().forces[0][0], 4.0);
@@ -2834,8 +2834,8 @@ reactions:
     let mut gpu2 = GpuSimulation::new_headless(&active_cfg, 77).unwrap();
     let mut ov = RuntimeOverrides::default();
     ov.params.insert("simulation.conversionRate".into(), 0.0);
-    cpu2.update_overrides(&ov);
-    gpu2.update_overrides(&ov);
+    cpu2.update_overrides(&ov).unwrap();
+    gpu2.update_overrides(&ov).unwrap();
 
     cpu2.step(10);
     gpu2.step(10);
@@ -2965,8 +2965,8 @@ interactions:
         let mut gpu = GpuSimulation::new_headless(&cfg, 91).unwrap();
         let mut ov = RuntimeOverrides::default();
         ov.params.insert(key.into(), 6.0);
-        cpu.update_overrides(&ov);
-        gpu.update_overrides(&ov);
+        cpu.update_overrides(&ov).unwrap();
+        gpu.update_overrides(&ov).unwrap();
 
         cpu.step(80);
         gpu.step(80);
@@ -3112,8 +3112,8 @@ interactions:
 
     let mut overrides = RuntimeOverrides::default();
     overrides.params.insert("particles.A.mass".into(), 5.0);
-    cpu.update_overrides(&overrides);
-    gpu.update_overrides(&overrides);
+    cpu.update_overrides(&overrides).unwrap();
+    gpu.update_overrides(&overrides).unwrap();
 
     // Immediately after the override (before any step), GPU reduce_stats KE must match
     // CPU stats KE and snapshot compute_thermo KE (0.5 * m_new * v^2).
@@ -3279,8 +3279,8 @@ interactions:
         let mut overrides = RuntimeOverrides::default();
         overrides.params.insert("particles.A.mass".into(), 4.5);
         overrides.params.insert("particles.B.radius".into(), 2.2);
-        cpu.update_overrides(&overrides);
-        gpu.update_overrides(&overrides);
+        cpu.update_overrides(&overrides).unwrap();
+        gpu.update_overrides(&overrides).unwrap();
 
         // Immediate post-override stats parity before stepping.
         let cpu_stats0 = cpu.stats();
@@ -3395,7 +3395,7 @@ particles:
     // Apply live radius override WITHOUT stepping.
     let mut overrides = RuntimeOverrides::default();
     overrides.params.insert("particles.A.radius".into(), 3.2);
-    gpu.update_overrides(&overrides);
+    gpu.update_overrides(&overrides).unwrap();
 
     renderer
         .render_to_png(&mut gpu, &cam, &visual, 256, 256, &large_path)
@@ -3613,7 +3613,7 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     let mut overrides = hive_core::RuntimeOverrides::default();
     overrides.params.insert("particles.A.mass".into(), 4.0);
     overrides.params.insert("particles.B.radius".into(), 2.75);
-    sim.update_overrides(&overrides);
+    sim.update_overrides(&overrides).unwrap();
 
     assert_eq!(sim.step_count(), before_step);
     assert_eq!(sim.sim_time(), before_time);
@@ -3646,7 +3646,7 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
 
     // Verify mass floor clamping at 1e-4 -> inv_mass = 1e4.
     overrides.params.insert("particles.A.mass".into(), 0.0);
-    sim.update_overrides(&overrides);
+    sim.update_overrides(&overrides).unwrap();
     let clamped_raw = raw_particles(&mut sim);
     for p in &clamped_raw {
         if p.meta[0] == 0 {
@@ -3656,14 +3656,15 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     }
     // Imported values survive unrelated force refreshes. Changing one field
     // must also preserve the other field and the untouched species.
-    sim.update_overrides(&hive_core::RuntimeOverrides::default());
+    sim.update_overrides(&hive_core::RuntimeOverrides::default())
+        .unwrap();
     let mut imported = sim.readback_snapshot().unwrap();
     imported.species_masses = vec![8.0, 10.0];
     imported.species_radii = vec![1.75, 2.25];
     sim.upload_snapshot(&imported).unwrap();
     let mut edit = hive_core::RuntimeOverrides::default();
     edit.params.insert("simulation.maxForce".into(), 4200.0);
-    sim.update_overrides(&edit);
+    sim.update_overrides(&edit).unwrap();
     let check = |sim: &mut GpuSimulation, masses: [f32; 2], radii: [f32; 2]| {
         let particles = raw_particles(sim);
         let mut expected_ke = 0.0;
@@ -3679,11 +3680,12 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     };
     check(&mut sim, [8.0, 10.0], [1.75, 2.25]);
     edit.params.insert("particles.A.mass".into(), 2_000_000.0);
-    sim.update_overrides(&edit);
+    sim.update_overrides(&edit).unwrap();
     check(&mut sim, [2_000_000.0, 10.0], [1.75, 2.25]);
     edit.params.insert("particles.B.radius".into(), 3.0);
-    sim.update_overrides(&edit);
+    sim.update_overrides(&edit).unwrap();
     check(&mut sim, [2_000_000.0, 10.0], [1.75, 3.0]);
-    sim.update_overrides(&hive_core::RuntimeOverrides::default());
+    sim.update_overrides(&hive_core::RuntimeOverrides::default())
+        .unwrap();
     check(&mut sim, [1.0, 10.0], [1.75, 1.5]);
 }

@@ -15,7 +15,7 @@ use crate::potentials::{
     SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
-use crate::yaml_compat::ValidatedConfig;
+use crate::yaml_compat::{OverrideUpdateError, ValidatedConfig};
 
 #[inline]
 fn wrap_coord(x: f32, size: f32) -> f32 {
@@ -531,16 +531,21 @@ impl CpuSimulation {
         self.sim_time
     }
 
-    pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+    pub fn update_overrides(
+        &mut self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<(), OverrideUpdateError> {
         if self.overrides == *overrides {
-            return;
+            return Ok(());
         }
-        let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
-        else {
-            log::warn!("Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides");
-            return;
-        };
-        let effective = effective.into_inner();
+        let effective = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+            .map_err(|err| {
+                log::warn!(
+                    "Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides: {err}"
+                );
+                OverrideUpdateError::InvalidConfig(err)
+            })?
+            .into_inner();
         let refresh_forces = self.effective_config.force_parameters_differ(&effective);
         let refresh_particle_phys = self.effective_config.particles.len()
             != effective.particles.len()
@@ -569,6 +574,7 @@ impl CpuSimulation {
         if refresh_forces {
             self.initialize_forces();
         }
+        Ok(())
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
@@ -1802,7 +1808,7 @@ interactions:
         let mut overrides = RuntimeOverrides::default();
         overrides.params.insert("particles.A.mass".into(), 4.0);
         overrides.params.insert("particles.B.radius".into(), 2.75);
-        sim.update_overrides(&overrides);
+        sim.update_overrides(&overrides).expect("valid overrides");
 
         assert_eq!(sim.step_count(), before_step);
         assert_eq!(sim.sim_time(), before_time);
@@ -1850,7 +1856,7 @@ interactions:
 
         // Verify mass floor clamping at 1e-4 (inv_mass = 1e4).
         overrides.params.insert("particles.A.mass".into(), 0.0);
-        sim.update_overrides(&overrides);
+        sim.update_overrides(&overrides).expect("valid overrides");
         for p in &sim.particles {
             if p.meta[0] == 0 {
                 assert!(p.vel_inv_mass[3].is_finite());
@@ -1885,7 +1891,7 @@ interactions:
 
         let mut overrides = RuntimeOverrides::default();
         overrides.params.insert("particles.A.mass".into(), 5.0);
-        sim.update_overrides(&overrides);
+        sim.update_overrides(&overrides).expect("valid overrides");
 
         let vy_before = sim.particles[0].vel_inv_mass[1];
         let fy = sim.particles[0].force_pot[1];
