@@ -2,10 +2,7 @@
 
 use std::collections::VecDeque;
 
-use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
-};
+use hive_core::ParticleSnapshot;
 
 /// Default memory budget for the snapshot ring buffer (256 MB).
 pub const DEFAULT_HISTORY_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -238,86 +235,10 @@ impl SnapshotHistory {
     }
 }
 
-const TRAJECTORY_SPECIES_PALETTE: &[&str] = &[
-    "4da6ff", "ff6b6b", "51cf66", "ffd43b", "cc5de8", "22b8cf", "ff922b", "94d82d",
-];
-
-/// Builds a safe, renderable `SimulationConfig` from the first frame of an Extended XYZ trajectory.
-pub fn config_from_trajectory_frame(frame: &ParticleSnapshot, name: String) -> SimulationConfig {
-    let is_3d = frame.is_3d;
-    let width = frame.box_size[0].max(1.0);
-    let height = frame.box_size[1].max(1.0);
-    let depth = if is_3d {
-        frame.box_size[2].max(1.0)
-    } else {
-        1.0
-    };
-
-    // Choose a grid size that keeps cell count well within MAX_GRID_CELLS for any box scale.
-    let max_dim = if is_3d {
-        width.max(height).max(depth)
-    } else {
-        width.max(height)
-    };
-    let min_grid_size = (max_dim / 32.0).max(2.0);
-
-    let species_names: Vec<String> = if frame.species_names.is_empty() {
-        vec!["A".to_string()]
-    } else {
-        frame.species_names.clone()
-    };
-
-    let particles: Vec<SpeciesSpec> = species_names
-        .iter()
-        .enumerate()
-        .map(|(i, sp)| {
-            let color =
-                TRAJECTORY_SPECIES_PALETTE[i % TRAJECTORY_SPECIES_PALETTE.len()].to_string();
-            let radius = frame.species_radii.get(i).copied().unwrap_or(1.5).max(0.2);
-            let mass = frame
-                .species_masses
-                .get(i)
-                .copied()
-                .unwrap_or(1.0)
-                .max(1e-3);
-            SpeciesSpec {
-                name: sp.clone(),
-                def: ParticleDef {
-                    color,
-                    radius,
-                    distribution: 1.0,
-                    mass,
-                    charge: 0.0,
-                    convert_to: None,
-                },
-            }
-        })
-        .collect();
-
-    SimulationConfig {
-        name,
-        description: "Loaded Extended XYZ trajectory".to_string(),
-        simulation: SimSettings {
-            count: frame.len() as u32,
-            min_grid_size,
-            three_dimensions: is_3d,
-            size: BoxSize {
-                width,
-                height,
-                depth,
-            },
-            boundary: frame.boundary,
-            thermostat: ThermostatMode::None,
-            ..SimSettings::default()
-        },
-        particles,
-        ..SimulationConfig::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_analytics::config_from_trajectory_frame;
     use hive_core::BoundaryMode;
 
     fn make_snap(step: u64, n: usize) -> ParticleSnapshot {

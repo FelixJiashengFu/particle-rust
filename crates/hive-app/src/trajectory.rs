@@ -6,7 +6,23 @@ use anyhow::{ensure, Context, Result};
 use glam::DVec3;
 use hive_analytics::scattering::direct_structure_factor;
 use hive_analytics::trajectory::{Fields, Frame, Trajectory};
+use hive_analytics::{
+    compute_rdf, dbscan_clusters, hydrate_trajectory, materials_morphology, number_density,
+    read_extended_xyz_frames, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, DensityProfile, RunProvenance, StructureFactor,
+    TrajectoryHydrationOptions,
+};
+use hive_core::RuntimeOverrides;
 use rayon::prelude::*;
+
+use crate::cli::{AnalysisWindowArgs, MaterialsCliArgs};
+use crate::config_io::load_config_source;
+use crate::export_helpers::{
+    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
+    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    APP_VERSION,
+};
+use crate::orchestration::default_cluster_options;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
@@ -24,8 +40,62 @@ impl Window {
     }
 }
 
+#[derive(Debug, Clone, clap::Args)]
+pub struct BundleArgs {
+    /// Extended XYZ trajectory file (plain or gzipped, periodic or non-periodic)
+    pub trajectory: PathBuf,
+    /// Inclusive lower simulation step bound
+    #[arg(long)]
+    pub start_step: Option<u64>,
+    /// Inclusive upper simulation step bound
+    #[arg(long)]
+    pub stop_step: Option<u64>,
+    /// Optional YAML simulation configuration file to recover ensemble and species metadata
+    #[arg(long, value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+    #[command(flatten)]
+    pub analysis: AnalysisWindowArgs,
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+    /// Export run summary JSON path
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+    /// Export thermodynamics time-series CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
+    /// Export material morphology slab table CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Analysis {
+    /// Hydrate a saved Extended XYZ trajectory into standard summary.json and curve CSV bundles
+    Bundle(Box<BundleArgs>),
     /// Continuous pair survival and endpoint contact probabilities
     ContactSurvival {
         #[command(flatten)]
@@ -92,8 +162,12 @@ pub enum Analysis {
 }
 
 pub fn run(analysis: Analysis) -> Result<()> {
+    if let Analysis::Bundle(args) = analysis {
+        return run_bundle(*args);
+    }
     let mut out = io::BufWriter::new(io::stdout().lock());
     match analysis {
+        Analysis::Bundle(_) => unreachable!("handled above"),
         Analysis::ContactSurvival {
             window,
             tracer,
@@ -542,4 +616,587 @@ fn silicon(
         previous = sites;
     }
     Ok(())
+}
+
+fn run_bundle(args: BundleArgs) -> Result<()> {
+    let loaded_cfg = match &args.config {
+        Some(path) => Some(load_config_source(
+            Some(path.as_path()),
+            None,
+            "01_morse_liquids",
+        )?),
+        None => None,
+    };
+
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let fallback_name = args
+        .trajectory
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz");
+
+    let hydrated = hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(fallback_name),
+            config: loaded_cfg.as_ref().map(|c| &c.config),
+            start_step: args.start_step,
+            stop_step: args.stop_step,
+            thermo_capacity: None,
+            msd_capacity: None,
+            order_history_capacity: None,
+        },
+    )?;
+
+    let cfg = &hydrated.config;
+    let materials_opts = resolve_materials_options(cfg, &args.materials)?;
+
+    let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+
+    let mut provenance = RunProvenance::new(
+        APP_VERSION,
+        0,
+        None,
+        args.config
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| Some(args.trajectory.display().to_string())),
+        cfg.simulation.dt,
+        "trajectory",
+        !cfg.annealing.is_empty(),
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+    provenance.kinetic_only_pressure_through_step = hydrated.kinetic_only_pressure_through_step;
+
+    let final_snap = hydrated
+        .frames
+        .last()
+        .context("hydrated trajectory contains no frames")?;
+
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: cfg,
+        snapshot: final_snap,
+        thermo_history: &hydrated.thermo_history,
+        virial: 0.0,
+        msd_history: Some(hydrated.msd_tracker.history()),
+        msd_origin_time: Some(hydrated.msd_tracker.origin_time()),
+        order_history: Some(&hydrated.order_history),
+        wall_secs: None,
+        export_config: export_cfg.clone(),
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    if let Some(csv_path) = &args.out_csv {
+        save_thermo_csv(csv_path, &hydrated.thermo_history, &cfg.species_names())?;
+        println!("Wrote Thermodynamics CSV: {}", csv_path.display());
+    }
+
+    if let Some(speeds_path) = &args.out_speeds {
+        save_velocity_csv(speeds_path, &bundle.velocity_hist)?;
+        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+    }
+
+    let fallback_rdf = if (args.out_rdf.is_some() || args.out_sq.is_some()) && bundle.rdf.is_none()
+    {
+        Some(compute_rdf(
+            final_snap,
+            cfg,
+            export_cfg.params.rdf_r_max,
+            export_cfg.params.rdf_bins,
+        ))
+    } else {
+        None
+    };
+
+    if let Some(rdf_path) = &args.out_rdf {
+        if let Some(rdf) = bundle.rdf.as_ref().or(fallback_rdf.as_ref()) {
+            save_rdf_csv(rdf_path, rdf)?;
+            println!("Wrote RDF CSV: {}", rdf_path.display());
+        }
+    }
+
+    if let Some(msd_path) = &args.out_msd {
+        save_msd_csv(msd_path, hydrated.msd_tracker.history())?;
+        println!("Wrote MSD CSV: {}", msd_path.display());
+    }
+
+    if let Some(clusters_path) = &args.out_clusters {
+        let computed = if bundle.clusters.is_none() {
+            Some(dbscan_clusters(final_snap, &default_cluster_options(cfg)))
+        } else {
+            None
+        };
+        if let Some(cl) = bundle.clusters.as_ref().or(computed.as_ref()) {
+            save_clusters_csv(clusters_path, cl)?;
+            println!("Wrote Clusters CSV: {}", clusters_path.display());
+        }
+    }
+
+    if let Some(sq_path) = &args.out_sq {
+        let computed = if bundle.structure_factor.is_none() {
+            let rho = number_density(final_snap);
+            bundle
+                .rdf
+                .as_ref()
+                .or(fallback_rdf.as_ref())
+                .and_then(|rdf| {
+                    structure_factor(
+                        &rdf.r_bins,
+                        &rdf.total_gr,
+                        rho,
+                        final_snap.is_3d,
+                        export_cfg.params.sq_q_points,
+                    )
+                })
+                .unwrap_or(StructureFactor {
+                    q: Vec::new(),
+                    s: Vec::new(),
+                    peak: None,
+                })
+        } else {
+            StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            }
+        };
+        let sq = bundle.structure_factor.as_ref().unwrap_or(&computed);
+        save_structure_factor_csv(sq_path, sq)?;
+        println!("Wrote Structure Factor CSV: {}", sq_path.display());
+    }
+
+    if let Some(density_path) = &args.out_density {
+        let fallback = DensityProfile {
+            axis: export_cfg.params.density_axis,
+            centers: Vec::new(),
+            total: Vec::new(),
+            per_species: Vec::new(),
+            segregation: 0.0,
+        };
+        let prof = bundle.density_profile.as_ref().unwrap_or(&fallback);
+        save_density_profile_csv(density_path, prof)?;
+        println!("Wrote Density Profile CSV: {}", density_path.display());
+    }
+
+    if let Some(materials_path) = &args.out_materials {
+        let morphology = match bundle.materials.clone() {
+            Some(m) => m,
+            None => {
+                let opts = materials_opts.ok_or_else(|| {
+                    anyhow::anyhow!("No particle species available for material morphology")
+                })?;
+                materials_morphology(final_snap, opts)?
+            }
+        };
+        save_materials_csv(materials_path, &morphology)?;
+        println!("Wrote Materials CSV: {}", materials_path.display());
+    }
+
+    if let Some(json_path) = &args.out_json {
+        bundle.write_summary_json(json_path)?;
+        println!("Wrote Summary JSON: {}", json_path.display());
+    }
+
+    if let Some(out_dir) = &args.out_dir {
+        let manifest = bundle.write_bundle_dir(out_dir)?;
+        println!(
+            "Wrote Analytics Bundle ({} files): {}",
+            manifest.files.len(),
+            out_dir.display()
+        );
+    }
+
+    let first_step = hydrated.frames.first().map_or(0, |f| f.step);
+    let last_step = final_snap.step;
+    if let Some(latest) = hydrated.thermo_history.latest() {
+        println!(
+            "Hydrated {} frames (steps {first_step}..={last_step}) | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
+            hydrated.frames.len(),
+            latest.temperature,
+            latest.kinetic_energy,
+            latest.potential_energy,
+            latest.total_energy
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    use hive_analytics::{write_extended_xyz, OrderMetrics};
+    use hive_core::{
+        builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, BoundaryMode,
+        CpuSimulation, IntegratorMode, ThermostatMode,
+    };
+
+    use crate::cli::CompareArgs;
+    use crate::experiment::cmd_compare;
+    use crate::studio::analytics_controller::AnalyticsController;
+    use crate::studio::camera_controller::CameraController;
+    use crate::studio::replay::load_trajectory_from_path;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hive_traj_bundle_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write_fixture_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, n_frames: usize) {
+        let mut sim = CpuSimulation::new(cfg, 7);
+        for i in 0..n_frames {
+            if i > 0 {
+                sim.step(5);
+            }
+            let snap = sim.snapshot();
+            let ord = OrderMetrics {
+                psi4_global: 0.35 + 0.01 * i as f32,
+                psi6_global: 0.45 + 0.02 * i as f32,
+                q4_global: 0.25 + 0.01 * i as f32,
+                q6_global: 0.55 + 0.02 * i as f32,
+                per_particle_psi4: vec![0.35 + 0.01 * i as f32; snap.len()],
+                per_particle_psi6: vec![0.45 + 0.02 * i as f32; snap.len()],
+                per_particle_q4: vec![0.25 + 0.01 * i as f32; snap.len()],
+                per_particle_q6: vec![0.55 + 0.02 * i as f32; snap.len()],
+                ..Default::default()
+            };
+            write_extended_xyz(path, &snap, cfg, Some(&ord), None, i > 0)
+                .expect("write fixture frame");
+        }
+    }
+
+    fn default_bundle_args(trajectory: PathBuf) -> BundleArgs {
+        BundleArgs {
+            trajectory,
+            start_step: None,
+            stop_step: None,
+            config: None,
+            analysis: AnalysisWindowArgs::default(),
+            materials: MaterialsCliArgs::default(),
+            include_curves: false,
+            out_dir: None,
+            out_json: None,
+            out_csv: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+        }
+    }
+
+    #[test]
+    fn bundle_writes_full_bundle_for_periodic_and_non_periodic_gzipped_trajectories() {
+        let dir = temp_test_dir("periodic_and_nonperiodic");
+        let preset = &builtin_presets()[0];
+        let base_cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+
+        for (label, boundary) in [
+            ("periodic", BoundaryMode::Periodic),
+            ("nonperiodic", BoundaryMode::SoftWall),
+        ] {
+            let mut cfg = base_cfg.clone();
+            cfg.simulation.count = 24;
+            cfg.simulation.boundary = boundary;
+
+            let traj_path = dir.join(format!("{label}.xyz.gz"));
+            write_fixture_trajectory(&traj_path, &cfg, 6);
+
+            let out_dir = dir.join(format!("bundle_{label}"));
+            let mut args = default_bundle_args(traj_path);
+            args.out_dir = Some(out_dir.clone());
+            run(Analysis::Bundle(Box::new(args))).expect("run trajectory bundle");
+
+            assert!(out_dir.join("manifest.json").is_file());
+            assert!(out_dir.join("summary.json").is_file());
+            for csv in [
+                "thermodynamics.csv",
+                "velocity_histogram.csv",
+                "rdf.csv",
+                "structure_factor.csv",
+                "msd.csv",
+                "density_profile.csv",
+                "clusters.csv",
+                "order_history.csv",
+                "materials.csv",
+            ] {
+                assert!(
+                    out_dir.join(csv).is_file(),
+                    "missing {csv} in {label} bundle"
+                );
+            }
+
+            let summary: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(out_dir.join("summary.json")).expect("read summary"),
+            )
+            .expect("parse summary");
+            assert_eq!(summary["backend"], "trajectory");
+            assert_eq!(summary["provenance"]["backend"], "trajectory");
+            assert_eq!(
+                summary["provenance"]["kinetic_only_pressure_through_step"],
+                25
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_respects_window_materials_config_and_loads_in_compare() {
+        let dir = temp_test_dir("config_materials_compare");
+        let preset = find_preset("18_oled_host_guest").expect("oled preset");
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse oled preset");
+        cfg.simulation.count = 32;
+        cfg.simulation.boundary = BoundaryMode::SoftWall;
+        cfg.simulation.integrator = IntegratorMode::Langevin;
+        cfg.simulation.thermostat = ThermostatMode::Langevin;
+
+        let cfg_path = dir.join("run.yml");
+        fs::write(&cfg_path, serialize_yaml_config(&cfg).expect("yaml")).expect("write run.yml");
+
+        let traj_path = dir.join("droplet.xyz.gz");
+        write_fixture_trajectory(&traj_path, &cfg, 10);
+
+        let bundle_a = dir.join("bundle_a");
+        let mut args_a = default_bundle_args(traj_path.clone());
+        args_a.config = Some(cfg_path.clone());
+        args_a.analysis.equilibration_discard = 0.1;
+        args_a.analysis.msd_fit_skip = 0.1;
+        args_a.materials = MaterialsCliArgs {
+            materials_species_a: Some(cfg.particles[0].name.clone()),
+            materials_species_b: Some(cfg.particles[1].name.clone()),
+            materials_cutoff: Some(2.4),
+            materials_axis: Some("z".to_string()),
+            materials_slabs: Some(16),
+        };
+        args_a.include_curves = true;
+        args_a.out_dir = Some(bundle_a.clone());
+        args_a.out_json = Some(dir.join("summary_a.json"));
+        args_a.out_csv = Some(dir.join("thermo_a.csv"));
+        args_a.out_msd = Some(dir.join("msd_a.csv"));
+        args_a.out_speeds = Some(dir.join("speeds_a.csv"));
+        args_a.out_rdf = Some(dir.join("rdf_a.csv"));
+        args_a.out_sq = Some(dir.join("sq_a.csv"));
+        args_a.out_density = Some(dir.join("density_a.csv"));
+        args_a.out_clusters = Some(dir.join("clusters_a.csv"));
+        args_a.out_materials = Some(dir.join("materials_a.csv"));
+        run(Analysis::Bundle(Box::new(args_a))).expect("run bundle A");
+
+        for file in [
+            "summary_a.json",
+            "thermo_a.csv",
+            "msd_a.csv",
+            "speeds_a.csv",
+            "rdf_a.csv",
+            "sq_a.csv",
+            "density_a.csv",
+            "clusters_a.csv",
+            "materials_a.csv",
+        ] {
+            assert!(dir.join(file).is_file(), "expected {file}");
+        }
+
+        let bundle_b = dir.join("bundle_b");
+        let mut args_b = default_bundle_args(traj_path);
+        args_b.config = Some(cfg_path);
+        args_b.analysis.equilibration_discard = 0.4;
+        args_b.analysis.msd_fit_skip = 0.4;
+        args_b.materials.materials_cutoff = Some(3.2);
+        args_b.out_dir = Some(bundle_b.clone());
+        run(Analysis::Bundle(Box::new(args_b))).expect("run bundle B");
+
+        let sum_a: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(bundle_a.join("summary.json")).expect("read sum A"),
+        )
+        .expect("parse sum A");
+        let sum_b: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(bundle_b.join("summary.json")).expect("read sum B"),
+        )
+        .expect("parse sum B");
+
+        // Config provenance & ensemble preserved
+        assert_eq!(sum_a["integrator"], "Langevin");
+        assert_eq!(sum_a["thermostat"], "Langevin");
+        assert_eq!(sum_a["statistics"]["ensemble"], "nvt");
+        assert_eq!(sum_a["statistics"]["canonical_fluctuations"], true);
+        assert_eq!(
+            sum_a["provenance"]["analytics_params"]["stats_discard"],
+            0.1
+        );
+        assert_eq!(
+            sum_b["provenance"]["analytics_params"]["stats_discard"],
+            0.4
+        );
+        assert_eq!(sum_a["provenance"]["analytics_params"]["msd_fit_skip"], 0.1);
+        assert_eq!(sum_b["provenance"]["analytics_params"]["msd_fit_skip"], 0.4);
+        assert!(
+            (sum_a["provenance"]["analytics_params"]["materials"]["cutoff"]
+                .as_f64()
+                .unwrap()
+                - 2.4)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (sum_b["provenance"]["analytics_params"]["materials"]["cutoff"]
+                .as_f64()
+                .unwrap()
+                - 3.2)
+                .abs()
+                < 1e-5
+        );
+        assert_ne!(
+            sum_a["statistics"]["thermo"]["temperature"]["n"],
+            sum_b["statistics"]["thermo"]["temperature"]["n"]
+        );
+        assert!(sum_a["curves"].is_object());
+
+        // Downstream `compare` accepts generated bundles cleanly
+        let compare_json = dir.join("compare.json");
+        cmd_compare(CompareArgs {
+            baseline: vec![bundle_a.join("summary.json")],
+            against: vec![bundle_b.join("summary.json")],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: Some(compare_json.clone()),
+            out_csv: None,
+        })
+        .expect("compare trajectory bundles");
+        assert!(compare_json.is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gui_replay_and_cli_bundle_hydration_produce_identical_series() {
+        let dir = temp_test_dir("gui_cli_parity");
+        let preset = &builtin_presets()[0];
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 16;
+
+        let traj_path = dir.join("parity.xyz");
+        write_fixture_trajectory(&traj_path, &cfg, 6);
+
+        // 1. Hydrate via GUI Studio replay
+        let mut state = crate::app_state::StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.into()),
+            None,
+            7,
+            UiLang::En,
+        )
+        .expect("init studio state");
+        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let sim = MockSimBackend::new(init_snap.clone());
+        let mut analytics = AnalyticsController::new(&state, init_snap, Default::default());
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        assert!(load_trajectory_from_path(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            &traj_path,
+        ));
+
+        // 2. Hydrate via shared path used by CLI `trajectory bundle`
+        let parsed = read_extended_xyz_frames(&traj_path).expect("read frames");
+        let hydrated = hydrate_trajectory(
+            parsed,
+            &TrajectoryHydrationOptions {
+                name: Some("parity.xyz"),
+                ..Default::default()
+            },
+        )
+        .expect("cli hydrate");
+
+        assert_eq!(
+            analytics.cache.thermo_history.points(),
+            hydrated.thermo_history.points()
+        );
+        assert_eq!(
+            analytics.cache.kinetic_only_pressure_through_step,
+            hydrated.kinetic_only_pressure_through_step
+        );
+        assert_eq!(
+            analytics.cache.msd_tracker.history(),
+            hydrated.msd_tracker.history()
+        );
+        assert_eq!(
+            analytics.cache.msd_tracker.origin_time(),
+            hydrated.msd_tracker.origin_time()
+        );
+        assert_eq!(analytics.cache.order_history, hydrated.order_history);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_rejects_empty_step_window_and_config_species_mismatch() {
+        let dir = temp_test_dir("errors");
+        let preset = &builtin_presets()[0];
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 12;
+
+        let traj_path = dir.join("err.xyz");
+        write_fixture_trajectory(&traj_path, &cfg, 4);
+
+        // Empty step window
+        let mut empty_args = default_bundle_args(traj_path.clone());
+        empty_args.start_step = Some(999);
+        empty_args.stop_step = Some(1500);
+        let err = run(Analysis::Bundle(Box::new(empty_args))).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("No trajectory frames fall within step window"));
+
+        // Mismatched species in --config (valid YAML config whose species don't match trajectory)
+        let mismatch_cfg = hive_core::SimulationConfig {
+            name: "mismatch".to_string(),
+            simulation: cfg.simulation.clone(),
+            particles: vec![hive_core::SpeciesSpec {
+                name: "UnrelatedSpecies".to_string(),
+                def: hive_core::ParticleDef::default(),
+            }],
+            ..hive_core::SimulationConfig::default()
+        };
+        let bad_cfg_path = dir.join("bad.yml");
+        fs::write(
+            &bad_cfg_path,
+            serialize_yaml_config(&mismatch_cfg).expect("yaml"),
+        )
+        .expect("write bad.yml");
+
+        let mut mismatch_args = default_bundle_args(traj_path);
+        mismatch_args.config = Some(bad_cfg_path);
+        let err = run(Analysis::Bundle(Box::new(mismatch_args))).unwrap_err();
+        assert!(err.to_string().contains("Config species mismatch"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

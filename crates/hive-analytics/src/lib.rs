@@ -2,6 +2,7 @@ pub mod bonds;
 pub mod clustering;
 mod deformation;
 pub mod export;
+pub mod hydrate;
 pub mod local;
 pub mod materials;
 pub mod msd;
@@ -27,6 +28,10 @@ pub use export::{
     write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
     write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
     write_velocity_histogram_csv_with_header, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
+};
+pub use hydrate::{
+    config_from_trajectory_frame, hydrate_trajectory, HydratedTrajectory,
+    TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
