@@ -119,7 +119,8 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     }
     glass::hairline_v(ui, 26.0);
     let ortho_active = state.visuals.orthographic;
-    let ortho_btn = egui::Button::new(RichText::new(lang.tr(Msg::Ortho)).size(12.0).color(
+    let ortho_label = lang.tr(Msg::Ortho);
+    let ortho_btn = egui::Button::new(RichText::new(ortho_label).size(12.0).color(
         if ortho_active {
             accent()
         } else {
@@ -133,11 +134,11 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     })
     .corner_radius(CornerRadius::same(10))
     .min_size(Vec2::new(42.0, 28.0));
-    if ui
+    let ortho_resp = ui
         .add(ortho_btn)
-        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO))
-        .clicked()
-    {
+        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO));
+    glass::a11y_selected(&ortho_resp, egui::Role::Button, ortho_active, ortho_label);
+    if ortho_resp.clicked() {
         *action = StudioAction::Camera(CameraAction::ToggleOrthographic);
     }
 }

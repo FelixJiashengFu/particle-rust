@@ -302,6 +302,17 @@ pub fn labeled_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, egui::
     .inner
 }
 
+/// Renders a visible label followed by a `Slider` whose AccessKit node is linked to the label
+/// via `.labelled_by(label_resp.id)` (WCAG 2.2 SC 4.1.2 / ARIA16).
+pub fn labeled_slider(
+    ui: &mut Ui,
+    label: impl Into<egui::WidgetText>,
+    slider: egui::Slider<'_>,
+) -> egui::Response {
+    let label_resp = ui.label(label);
+    ui.add(slider).labelled_by(label_resp.id)
+}
+
 /// Renders a visible label followed by a `ComboBox` whose AccessKit node is linked to the label
 /// via `.labelled_by(label_resp.id)` (WCAG 2.2 SC 4.1.2 / ARIA16).
 pub fn labeled_combo_box<R>(
@@ -637,6 +648,58 @@ mod tests {
         assert!(combo_labels.contains(&"Color mode".to_string()));
         assert!(combo_labels.contains(&"Boundary".to_string()));
     }
+
+    #[test]
+    fn labeled_slider_links_accesskit_labelled_by() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut radius = 12.0f32;
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            labeled_slider(
+                ui,
+                "Cluster radius",
+                egui::Slider::new(&mut radius, 0.5..=20.0),
+            );
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, slider) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Slider)
+            .expect("slider node");
+        assert_eq!(
+            accesskit_resolved_name(&update, slider).as_deref(),
+            Some("Cluster radius")
+        );
+        assert_eq!(slider.numeric_value(), Some(12.0));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn accesskit_resolved_name(
+    update: &egui::accesskit::TreeUpdate,
+    node: &egui::accesskit::Node,
+) -> Option<String> {
+    if let Some(label) = node.label().filter(|s| !s.trim().is_empty()) {
+        return Some(label.to_owned());
+    }
+    node.labelled_by()
+        .iter()
+        .find_map(|id| {
+            update
+                .nodes
+                .iter()
+                .find(|(nid, _)| nid == id)
+                .and_then(|(_, n)| n.value().or_else(|| n.label()))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .map(ToOwned::to_owned)
 }
 
 #[cfg(test)]

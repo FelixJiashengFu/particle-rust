@@ -105,6 +105,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     .desired_width(f32::INFINITY)
                     .desired_rows(26),
             );
+            glass::a11y_name(&resp, lang.tr(Msg::LiveYamlConfigurationEditor));
             if focus_editor {
                 resp.request_focus();
             }
@@ -394,5 +395,46 @@ mod tests {
         assert_eq!(val_id, valid_id);
         assert_eq!(val_node.live(), Some(egui::accesskit::Live::Assertive));
         assert_eq!(val_node.label(), Some("1 ERROR(S): dt must be positive"));
+    }
+
+    #[test]
+    fn yaml_code_editor_exposes_localized_accesskit_name_in_all_locales() {
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let preset = &builtin_presets()[0];
+            let mut state =
+                StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_yaml_tab(ui, &mut state);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let editors: Vec<Option<String>> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    matches!(
+                        n.role(),
+                        egui::Role::MultilineTextInput | egui::Role::TextInput
+                    )
+                })
+                .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update, n))
+                .collect();
+            let expected = lang.tr(Msg::LiveYamlConfigurationEditor);
+            assert!(
+                editors.contains(&Some(expected.to_string())),
+                "{lang:?}: missing YAML editor AccessKit name `{expected}` in {editors:?}"
+            );
+            assert!(
+                editors.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled text editor in yaml_tab: {editors:?}"
+            );
+        }
     }
 }

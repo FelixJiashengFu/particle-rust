@@ -139,12 +139,14 @@ fn palette_search_bar(
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), text_secondary());
+        let search_label = lang.tr(Msg::SearchPresetsToolsColoringAndActions);
         let edit = egui::TextEdit::singleline(&mut palette.query)
-            .hint_text(lang.tr(Msg::SearchPresetsToolsColoringAndActions))
+            .hint_text(search_label)
             .frame(egui::Frame::NONE)
             .font(egui::FontId::proportional(16.0))
             .desired_width(ui.available_width() - 70.0);
         let resp = ui.add(edit);
+        glass::a11y_name(&resp, search_label);
         focus_ring.push(resp.id);
         if palette.focus.take_pending() {
             resp.request_focus();

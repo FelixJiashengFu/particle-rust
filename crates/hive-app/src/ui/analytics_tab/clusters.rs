@@ -6,7 +6,7 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
-    pill_badge, section_header, text_primary,
+    labeled_slider, pill_badge, section_header, text_primary,
 };
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
@@ -51,16 +51,16 @@ pub(super) fn clusters_section(
         );
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr(Msg::ClusterRadius));
-        ui.add(
+        labeled_slider(
+            ui,
+            lang.tr(Msg::ClusterRadius),
             Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
         );
     });
     ui.horizontal_wrapped(|ui| {
         let mut mp = state.analytics.dbscan_min_points as u32;
-        ui.label(lang.tr(Msg::MinPoints));
-        if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
+        if labeled_slider(ui, lang.tr(Msg::MinPoints), Slider::new(&mut mp, 2..=20)).changed() {
             state.analytics.dbscan_min_points = mp as usize;
         }
     });

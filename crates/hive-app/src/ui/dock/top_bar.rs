@@ -118,7 +118,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
         *action = StudioAction::ToggleRecording;
     }
     glass::hairline_v(ui, 30.0);
-    ui.label(
+    let passes_label = ui.label(
         RichText::new(lang.tr(Msg::Passes))
             .size(11.5)
             .color(text_secondary()),
@@ -127,6 +127,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     ui.spacing_mut().slider_width = 96.0;
     if ui
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
+        .labelled_by(passes_label.id)
         .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
         .changed()
     {
