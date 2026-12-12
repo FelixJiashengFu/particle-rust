@@ -14,7 +14,9 @@ use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRing, InspectedParticle,
     RawSnapshotReadback, SnapshotReadbackRing,
 };
-use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
+use crate::types::{
+    BrushState, ColorMode, DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions, VisualUniformsGpu,
+};
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -401,6 +403,36 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u0));
         self.queue
             .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u0));
+        self.clear_overlay_buffers();
+    }
+
+    fn clear_cluster_upload_tail(&self, start_idx: usize) {
+        const CLEAR_CHUNK: [i32; 4096] = [-1; 4096];
+        let mut cursor = start_idx.min(self.buffers.cluster_upload_cap);
+        while cursor < self.buffers.cluster_upload_cap {
+            let count = (self.buffers.cluster_upload_cap - cursor).min(CLEAR_CHUNK.len());
+            self.queue.write_buffer(
+                &self.buffers.cluster_upload,
+                (cursor * 4) as u64,
+                bytemuck::cast_slice(&CLEAR_CHUNK[..count]),
+            );
+            cursor += count;
+        }
+    }
+
+    fn clear_order_params_tail(&self, start_idx: usize) {
+        let start = start_idx.min(self.buffers.order_params_cap);
+        if start >= self.buffers.order_params_cap {
+            return;
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&self.buffers.order_params, (start * 4) as u64, None);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    fn clear_overlay_buffers(&self) {
+        self.clear_cluster_upload_tail(0);
+        self.clear_order_params_tail(0);
     }
 
     fn build_step_uniforms(&self, step_idx: u64) -> SimUniformsGpu {
@@ -1106,15 +1138,22 @@ impl GpuSimulation {
 
     /// Uploads cluster IDs (`-1` = noise/unassigned, `>= 0` = cluster ID) indexed by `orig_id`.
     pub fn upload_clusters(&mut self, cluster_by_orig_id: &[i32]) {
-        if self.particle_count == 0 || cluster_by_orig_id.is_empty() {
+        if self.particle_count == 0 {
             return;
         }
-        let max_len = self.buffers.particle_cap.min(cluster_by_orig_id.len());
-        self.queue.write_buffer(
-            &self.buffers.cluster_upload,
-            0,
-            bytemuck::cast_slice(&cluster_by_orig_id[..max_len]),
+        let upload_len = self.buffers.ensure_cluster_upload_capacity(
+            &self.device,
+            &self.pipelines,
+            cluster_by_orig_id.len(),
         );
+        if upload_len > 0 {
+            self.queue.write_buffer(
+                &self.buffers.cluster_upload,
+                0,
+                bytemuck::cast_slice(&cluster_by_orig_id[..upload_len]),
+            );
+        }
+        self.clear_cluster_upload_tail(upload_len);
 
         let u = self.build_step_uniforms(self.step_count);
         self.queue
@@ -1136,15 +1175,19 @@ impl GpuSimulation {
 
     /// Uploads per-particle order parameters (`psi4`/`psi6`/`q4`/`q6`) indexed by `orig_id`.
     pub fn upload_order_params(&mut self, order_by_orig_id: &[f32]) {
-        if order_by_orig_id.is_empty() {
-            return;
-        }
-        let max_len = self.buffers.particle_cap.min(order_by_orig_id.len());
-        self.queue.write_buffer(
-            &self.buffers.order_params,
-            0,
-            bytemuck::cast_slice(&order_by_orig_id[..max_len]),
+        let upload_len = self.buffers.ensure_order_params_capacity(
+            &self.device,
+            &self.pipelines,
+            order_by_orig_id.len(),
         );
+        if upload_len > 0 {
+            self.queue.write_buffer(
+                &self.buffers.order_params,
+                0,
+                bytemuck::cast_slice(&order_by_orig_id[..upload_len]),
+            );
+        }
+        self.clear_order_params_tail(upload_len);
     }
 
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
@@ -1367,6 +1410,35 @@ impl GpuSimulation {
         self.inspect_ring.has_inflight()
     }
 
+    /// Runs the color and bond extraction compute passes without rendering to a surface,
+    /// returning per-particle RGBA colors and the extracted bond instance count.
+    pub fn evaluate_visual_readback(
+        &mut self,
+        visual: &VisualOptions,
+    ) -> anyhow::Result<(Vec<[f32; 4]>, u32)> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_color_and_bonds(&mut encoder, visual, 50.0);
+        self.queue.submit(Some(encoder.finish()));
+
+        let colors = if self.particle_count == 0 {
+            Vec::new()
+        } else {
+            let bytes = (self.particle_count as u64) * (std::mem::size_of::<[f32; 4]>() as u64);
+            self.read_buffer(
+                &self.buffers.particle_colors,
+                bytes,
+                "particle_colors_readback",
+            )?
+        };
+        let indirect: Vec<DrawIndirectArgsGpu> = self.read_buffer(
+            &self.buffers.bond_indirect,
+            std::mem::size_of::<DrawIndirectArgsGpu>() as u64,
+            "bond_indirect_readback",
+        )?;
+        let bond_count = indirect.first().map_or(0, |args| args.instance_count);
+        Ok((colors, bond_count))
+    }
+
     pub(crate) fn encode_color_and_bonds(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1479,23 +1551,44 @@ fn substep_stats_schedule(
     }
 }
 
+#[inline]
+fn sanitize_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_vec3(v: [f32; 3]) -> [f32; 3] {
+    [sanitize_f32(v[0]), sanitize_f32(v[1]), sanitize_f32(v[2])]
+}
+
 fn pack_snapshot_particles(
     config: &SimulationConfig,
     snapshot: &ParticleSnapshot,
 ) -> (Vec<ParticleGpu>, Vec<AuxParticleGpu>, u32) {
     let n = snapshot.positions.len();
+    let num_species = config.particles.len();
     let mut particles = Vec::with_capacity(n);
     let mut aux = Vec::with_capacity(n);
     let mut max_orig_id_plus_one: u32 = 0;
+    let mut oob_type_count: usize = 0;
+    let mut max_oob_type_id: u32 = 0;
 
     for i in 0..n {
-        let pos = snapshot.positions[i];
-        let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
-        let force = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
-        let pot = snapshot.potential_energies.get(i).copied().unwrap_or(0.0);
-        let unwrapped = snapshot.unwrapped_positions.get(i).copied().unwrap_or(pos);
-        let local_count = snapshot.local_counts.get(i).copied().unwrap_or(0.0);
+        let pos = sanitize_vec3(snapshot.positions[i]);
+        let vel = sanitize_vec3(snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]));
+        let force = sanitize_vec3(snapshot.forces.get(i).copied().unwrap_or([0.0; 3]));
+        let pot = sanitize_f32(snapshot.potential_energies.get(i).copied().unwrap_or(0.0));
+        let unwrapped = sanitize_vec3(snapshot.unwrapped_positions.get(i).copied().unwrap_or(pos));
+        let local_count = sanitize_f32(snapshot.local_counts.get(i).copied().unwrap_or(0.0));
         let type_id = snapshot.types.get(i).copied().unwrap_or(0);
+        if (type_id as usize) >= num_species {
+            oob_type_count += 1;
+            max_oob_type_id = max_oob_type_id.max(type_id);
+        }
         let orig_id = snapshot.orig_ids.get(i).copied().unwrap_or(i as u32);
         let cluster_id = snapshot
             .cluster_ids
@@ -1539,6 +1632,12 @@ fn pack_snapshot_particles(
         aux.push(AuxParticleGpu {
             unwrapped_local: [unwrapped[0], unwrapped[1], unwrapped[2], local_count],
         });
+    }
+
+    if oob_type_count > 0 {
+        log::warn!(
+            "pack_snapshot_particles: {oob_type_count} particle(s) have type_id >= config species count ({num_species}); max type_id={max_oob_type_id}"
+        );
     }
 
     let next_orig_id = max_orig_id_plus_one.max(n as u32);
@@ -1672,6 +1771,59 @@ particles:
         assert_eq!(p_edge[2].meta, [99, 2, u32::MAX, 0]);
         // Missing unwrapped_positions fall back to positions
         assert_eq!(a_edge[2].unwrapped_local, [7.0, 8.0, 9.0, 0.0]);
+    }
+
+    #[test]
+    fn pack_snapshot_particles_sanitizes_non_finite_fields_to_zero() {
+        let cfg = sample_config();
+        let snap = ParticleSnapshot {
+            positions: vec![
+                [f32::NAN, 2.0, f32::INFINITY],
+                [f32::NEG_INFINITY, -1.5, f32::NAN],
+            ],
+            velocities: vec![
+                [f32::INFINITY, f32::NAN, 0.5],
+                [-0.25, f32::NEG_INFINITY, 0.75],
+            ],
+            forces: vec![
+                [1.0, f32::NEG_INFINITY, f32::NAN],
+                [f32::NAN, f32::INFINITY, -2.0],
+            ],
+            potential_energies: vec![f32::NAN, f32::NEG_INFINITY],
+            unwrapped_positions: vec![
+                [f32::INFINITY, 4.0, f32::NAN],
+                [f32::NAN, f32::NEG_INFINITY, 6.0],
+            ],
+            types: vec![0, 99],
+            orig_ids: vec![1, 2],
+            local_counts: vec![f32::INFINITY, f32::NAN],
+            cluster_ids: None,
+            step: 10,
+            sim_time: 0.02,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["A".into(), "B".into()],
+            species_masses: vec![2.0, 0.5],
+            species_radii: vec![1.5, 0.8],
+        };
+
+        let (particles, aux, next_orig_id) = pack_snapshot_particles(&cfg, &snap);
+        assert_eq!(particles.len(), 2);
+        assert_eq!(aux.len(), 2);
+        assert_eq!(next_orig_id, 3);
+
+        assert_eq!(particles[0].pos_radius, [0.0, 2.0, 0.0, 1.5]);
+        assert_eq!(particles[0].vel_inv_mass, [0.0, 0.0, 0.5, 0.5]);
+        assert_eq!(particles[0].force_pot, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(particles[0].meta, [0, 1, u32::MAX, 0]);
+        assert_eq!(aux[0].unwrapped_local, [0.0, 4.0, 0.0, 0.0]);
+
+        assert_eq!(particles[1].pos_radius, [0.0, -1.5, 0.0, 1.0]);
+        assert_eq!(particles[1].vel_inv_mass, [-0.25, 0.0, 0.75, 1.0]);
+        assert_eq!(particles[1].force_pot, [0.0, 0.0, -2.0, 0.0]);
+        assert_eq!(particles[1].meta, [99, 2, u32::MAX, 0]);
+        assert_eq!(aux[1].unwrapped_local, [0.0, 0.0, 6.0, 0.0]);
     }
 
     use super::{
