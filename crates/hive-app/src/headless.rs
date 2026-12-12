@@ -276,6 +276,12 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     export_cfg.params.stats_discard = args.analysis.equilibration_discard;
     export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
     export_cfg.params.materials = materials_opts;
+    if let Some(opts) = materials_opts {
+        export_cfg.params.materials_pairs =
+            hive_analytics::AnalyticsParams::default_materials_pairs(&cfg, opts);
+    } else {
+        export_cfg.params.materials_pairs.clear();
+    }
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
@@ -374,7 +380,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if msd.history().is_empty() {
             msd.sample(&final_snap);
         }
-        save_msd_csv(msd_path, msd.history())?;
+        save_msd_csv(msd_path, msd.history(), &cfg.species_names())?;
         println!("Wrote MSD CSV: {}", msd_path.display());
     }
 

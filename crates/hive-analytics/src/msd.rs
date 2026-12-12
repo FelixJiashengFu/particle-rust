@@ -4,13 +4,18 @@ use hive_core::ParticleSnapshot;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_MSD_CAPACITY: usize = 4096;
+const MAX_MSD_SPECIES: usize = 256;
 
 /// Single mean-squared displacement sample and Einstein self-diffusion coefficient `D`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MsdPoint {
     pub time: f64,
     pub msd: f32,
     pub diffusion_coeff: f32,
+    #[serde(default)]
+    pub per_species_msd: Vec<f32>,
+    #[serde(default)]
+    pub per_species_diffusion: Vec<f32>,
 }
 
 /// Tracks unwrapped particle displacements keyed by persistent `orig_id` across spatial-hash sorts.
@@ -76,26 +81,42 @@ impl MsdTracker {
 
     /// Computes MSD relative to the stored reference frame and appends an [`MsdPoint`] to history.
     pub fn sample(&mut self, snapshot: &ParticleSnapshot) -> MsdPoint {
+        let max_type = snapshot
+            .types
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |t| (t as usize).saturating_add(1));
+        let num_species = snapshot
+            .species_names
+            .len()
+            .max(max_type)
+            .min(MAX_MSD_SPECIES);
+
         if !self.initialized {
             self.reset(snapshot);
             let pt = MsdPoint {
                 time: snapshot.sim_time,
                 msd: 0.0,
                 diffusion_coeff: 0.0,
+                per_species_msd: vec![0.0; num_species],
+                per_species_diffusion: vec![0.0; num_species],
             };
-            self.push_point(pt);
+            self.push_point(pt.clone());
             return pt;
         }
 
-        if let Some(&last) = self.history.last() {
+        if let Some(last) = self.history.last() {
             if snapshot.sim_time <= last.time {
-                return last;
+                return last.clone();
             }
         }
 
         let coords = snapshot_unwrapped_or_pos(snapshot);
         let mut sum_dr2 = 0.0f64;
         let mut matched = 0usize;
+        let mut sp_dr2_sum = vec![0.0f64; num_species];
+        let mut sp_matched = vec![0usize; num_species];
 
         for (idx, &pos) in coords.iter().enumerate() {
             let oid = snapshot.orig_ids.get(idx).copied().unwrap_or(idx as u32);
@@ -111,6 +132,11 @@ impl MsdTracker {
                 if dr2.is_finite() {
                     sum_dr2 += dr2;
                     matched += 1;
+                    let type_id = snapshot.types.get(idx).copied().unwrap_or(0) as usize;
+                    if type_id < num_species {
+                        sp_dr2_sum[type_id] += dr2;
+                        sp_matched[type_id] += 1;
+                    }
                 }
             }
         }
@@ -128,12 +154,31 @@ impl MsdTracker {
             0.0
         };
 
+        let mut per_species_msd = Vec::with_capacity(num_species);
+        let mut per_species_diffusion = Vec::with_capacity(num_species);
+        for s in 0..num_species {
+            let sp_msd = if sp_matched[s] > 0 {
+                sp_dr2_sum[s] / sp_matched[s] as f64
+            } else {
+                0.0
+            };
+            let sp_diff = if dt_elapsed > 1e-12 && sp_matched[s] > 0 {
+                (sp_msd / (2.0 * dim * dt_elapsed)) as f32
+            } else {
+                0.0
+            };
+            per_species_msd.push(sp_msd as f32);
+            per_species_diffusion.push(sp_diff);
+        }
+
         let pt = MsdPoint {
             time: snapshot.sim_time,
             msd: msd as f32,
             diffusion_coeff,
+            per_species_msd,
+            per_species_diffusion,
         };
-        self.push_point(pt);
+        self.push_point(pt.clone());
         pt
     }
 
@@ -152,7 +197,7 @@ impl MsdTracker {
     /// Appends a precomputed [`MsdPoint`] (for example from a background analytics worker)
     /// while respecting the tracker's history capacity and monotonic timestamps.
     pub fn push_sample(&mut self, pt: MsdPoint) {
-        if let Some(&last) = self.history.last() {
+        if let Some(last) = self.history.last() {
             if pt.time <= last.time {
                 return;
             }

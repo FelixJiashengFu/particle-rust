@@ -447,7 +447,11 @@ impl IoWorker {
                         lang.tr(Msg::RdfCsvFailed),
                     ),
                     DialogKind::ExportMsdCsv => (
-                        Some(save_msd_csv(&path, cache.msd_tracker.history())),
+                        Some(save_msd_csv(
+                            &path,
+                            cache.msd_tracker.history(),
+                            &state.sim.effective_config.species_names(),
+                        )),
                         lang.tr(Msg::MsdCsvFailed),
                     ),
                     DialogKind::ExportOrderHistoryCsv => (

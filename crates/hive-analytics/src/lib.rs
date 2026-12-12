@@ -15,13 +15,17 @@ pub mod thermo;
 pub mod trajectory;
 pub mod velocity;
 
-pub use bonds::{detect_bonds, BondSegment};
+pub use bonds::{
+    detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
+    BondSegment,
+};
 pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 pub use export::{
     read_extended_xyz, read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
-    read_extended_xyz_from_reader, write_clusters_csv, write_clusters_csv_with_header,
-    write_density_profile_csv, write_density_profile_csv_with_header, write_extended_xyz,
-    write_extended_xyz_trajectory, write_materials_csv, write_materials_csv_with_header,
+    read_extended_xyz_from_reader, write_bonds_csv, write_bonds_csv_with_header,
+    write_clusters_csv, write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_extended_xyz, write_extended_xyz_trajectory,
+    write_materials_csv, write_materials_csv_with_header, write_materials_pairs_csv_with_header,
     write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
     write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
     write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
@@ -43,9 +47,9 @@ pub use pipeline::{
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{
     blocked_sem, density_profile, diffusion_fit, diffusion_fit_with_origin, ensemble_stats,
-    linear_fit, number_density, rdf_shells, series_stats, structure_factor, thermo_summary,
-    DensityProfile, DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, StructureFactor,
-    ThermoSummary,
+    linear_fit, number_density, per_species_diffusion_fits, rdf_shells, series_stats,
+    structure_factor, thermo_summary, DensityProfile, DiffusionFit, Ensemble, EnsembleStats,
+    RdfShells, SeriesStats, StructureFactor, ThermoSummary,
 };
 pub use thermo::{compute_thermo, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, VelocityHistogram};

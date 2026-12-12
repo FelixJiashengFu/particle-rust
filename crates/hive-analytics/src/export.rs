@@ -21,6 +21,7 @@ pub struct ExtendedXyzFrame {
     pub order_complete: bool,
 }
 
+use crate::bonds::BondAnalysis;
 use crate::clustering::ClusterResult;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
@@ -59,6 +60,11 @@ const OPTIONAL_SUMMARY_NULL_KEYS: &[&str] = &[
     "aggregate_count",
     "largest_aggregate",
     "overlap",
+    "bonds",
+    "mean_length",
+    "min_length",
+    "max_length",
+    "std_length",
 ];
 
 // Optional observables in AnalyticsExportPipeline. Match their full paths: for instance,
@@ -72,6 +78,11 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
     "order_parameters",
     "order_history.latest",
     "density_profile",
+    "bonds",
+    "bonds.mean_length",
+    "bonds.min_length",
+    "bonds.max_length",
+    "bonds.std_length",
     "curves.rdf",
     "curves.structure_factor",
     "curves.structure_factor.peak",
@@ -1371,21 +1382,29 @@ pub fn write_thermo_csv_with_header(
         let max_sp = history
             .points()
             .iter()
-            .map(|p| p.per_species_msqv.len())
+            .map(|p| p.per_species_msqv.len().max(p.per_species_counts.len()))
             .max()
             .unwrap_or(0);
+
+        let sanitized_names: Vec<String> = (0..max_sp)
+            .map(|s| {
+                let fallback = format!("species_{s}");
+                species_names
+                    .get(s)
+                    .map(|raw| sanitize_csv_header(raw, &fallback))
+                    .unwrap_or(fallback)
+            })
+            .collect();
 
         write!(
             w,
             "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure"
         )?;
-        for s in 0..max_sp {
-            let fallback = format!("species_{s}");
-            let name = species_names
-                .get(s)
-                .map(|raw| sanitize_csv_header(raw, &fallback))
-                .unwrap_or(fallback);
+        for name in &sanitized_names {
             write!(w, ",{name}_msqv")?;
+        }
+        for name in &sanitized_names {
+            write!(w, ",{name}_count")?;
         }
         writeln!(w)?;
 
@@ -1405,6 +1424,10 @@ pub fn write_thermo_csv_with_header(
             for s in 0..max_sp {
                 let v = pt.per_species_msqv.get(s).copied().unwrap_or(0.0);
                 write!(w, ",{v:.6}")?;
+            }
+            for s in 0..max_sp {
+                let c = pt.per_species_counts.get(s).copied().unwrap_or(0);
+                write!(w, ",{c}")?;
             }
             writeln!(w)?;
         }
@@ -1487,23 +1510,102 @@ pub fn write_rdf_csv(path: &Path, rdf: &RdfResult) -> Result<()> {
 }
 
 /// Writes the MSD CSV with an optional `#` comment header.
+///
+/// Leading columns are `time,msd,diffusion_coeff`, followed by `<species>_msd` and
+/// `<species>_diffusion_coeff` for each tracked species.
 pub fn write_msd_csv_with_header(
     path: &Path,
     history: &[MsdPoint],
+    species_names: &[String],
     comment_header: Option<&str>,
 ) -> Result<()> {
+    for (idx, pt) in history.iter().enumerate() {
+        ensure_finite_f64(pt.time, &format!("msd[{idx}].time"))?;
+        ensure_finite_f32(pt.msd, &format!("msd[{idx}].msd"))?;
+        ensure_finite_f32(pt.diffusion_coeff, &format!("msd[{idx}].diffusion_coeff"))?;
+        for (s, &v) in pt.per_species_msd.iter().enumerate() {
+            ensure_finite_f32(v, &format!("msd[{idx}].per_species_msd[{s}]"))?;
+        }
+        for (s, &v) in pt.per_species_diffusion.iter().enumerate() {
+            ensure_finite_f32(v, &format!("msd[{idx}].per_species_diffusion[{s}]"))?;
+        }
+    }
+
     write_csv_file(path, comment_header, |w| {
-        writeln!(w, "time,msd,diffusion_coeff")?;
+        let max_sp = history
+            .iter()
+            .map(|p| p.per_species_msd.len().max(p.per_species_diffusion.len()))
+            .max()
+            .unwrap_or(0);
+
+        write!(w, "time,msd,diffusion_coeff")?;
+        for s in 0..max_sp {
+            let fallback = format!("species_{s}");
+            let name = species_names
+                .get(s)
+                .map(|raw| sanitize_csv_header(raw, &fallback))
+                .unwrap_or(fallback);
+            write!(w, ",{name}_msd,{name}_diffusion_coeff")?;
+        }
+        writeln!(w)?;
+
         for pt in history {
-            writeln!(w, "{:.8},{:.6},{:.6}", pt.time, pt.msd, pt.diffusion_coeff)?;
+            write!(w, "{:.8},{:.6},{:.6}", pt.time, pt.msd, pt.diffusion_coeff)?;
+            for s in 0..max_sp {
+                let sp_msd = pt.per_species_msd.get(s).copied().unwrap_or(0.0);
+                let sp_diff = pt.per_species_diffusion.get(s).copied().unwrap_or(0.0);
+                write!(w, ",{sp_msd:.6},{sp_diff:.6}")?;
+            }
+            writeln!(w)?;
         }
         Ok(())
     })
 }
 
 /// Writes mean-squared displacement and Einstein self-diffusion history to CSV.
-pub fn write_msd_csv(path: &Path, history: &[MsdPoint]) -> Result<()> {
-    write_msd_csv_with_header(path, history, None)
+pub fn write_msd_csv(path: &Path, history: &[MsdPoint], species_names: &[String]) -> Result<()> {
+    write_msd_csv_with_header(path, history, species_names, None)
+}
+
+/// Writes MIC-detected bonds CSV with an optional `#` comment header.
+pub fn write_bonds_csv_with_header(
+    path: &Path,
+    analysis: &BondAnalysis,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    for (idx, bond) in analysis.bonds.iter().enumerate() {
+        ensure_finite_f32(bond.length, &format!("bonds[{idx}].length"))?;
+    }
+    write_csv_file(path, comment_header, |w| {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        writeln!(
+            w,
+            "atom_a,atom_b,orig_id_a,orig_id_b,species_a,species_b,pair,length,style,wraps_periodic"
+        )?;
+        for bond in &analysis.bonds {
+            let style = format!("{:?}", bond.kind).to_ascii_lowercase();
+            writeln!(
+                w,
+                "{},{},{},{},{},{},{},{:.6},{},{}",
+                bond.a,
+                bond.b,
+                bond.orig_id_a,
+                bond.orig_id_b,
+                quote(&bond.species_a),
+                quote(&bond.species_b),
+                quote(&bond.pair),
+                bond.length,
+                style,
+                bond.wraps_periodic
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// Writes MIC-detected bonds to CSV.
+pub fn write_bonds_csv(path: &Path, analysis: &BondAnalysis) -> Result<()> {
+    write_bonds_csv_with_header(path, analysis, None)
 }
 
 /// Writes the global order-parameter history CSV with an optional `#` comment header.
@@ -1549,6 +1651,42 @@ pub fn write_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<(
     write_structure_factor_csv_with_header(path, sq, None)
 }
 
+/// Writes one or more pair-resolved materials morphology slab tables to CSV with an optional `#`
+/// comment header. Snapshot metadata and contact observables are repeated per slab so that a
+/// filtered row still identifies the measurement. Undefined values are empty.
+pub fn write_materials_pairs_csv_with_header(
+    path: &Path,
+    morphologies: &[crate::MaterialMorphology],
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_csv_file(path, comment_header, |out| {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        writeln!(out, "step,time_reduced,dimensions,boundary,species_a_id,species_a,species_b_id,species_b,strict_cutoff_reduced_length,count_a,count_b,unique_pairs,coordination_a_to_b,coordination_b_to_a,aggregate_count,largest_aggregate,slab_overlap,axis,slabs,slab_index,lower_reduced_length,upper_reduced_length,slab_count_a,slab_count_b")?;
+        for m in morphologies {
+            let a = quote(&m.species_a_name);
+            let b = quote(&m.species_b_name);
+            let coordination_a = m.coordination_a.map(|v| v.to_string()).unwrap_or_default();
+            let coordination_b = m.coordination_b.map(|v| v.to_string()).unwrap_or_default();
+            let components = m.aggregate_count.map(|v| v.to_string()).unwrap_or_default();
+            let largest = m
+                .largest_aggregate
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let overlap = m.overlap.map(|v| v.to_string()).unwrap_or_default();
+            let axis = ["x", "y", "z"][m.options.axis];
+            let width = m.axis_length / m.options.bins as f64;
+            for (i, (na, nb)) in m.bins_a.iter().zip(&m.bins_b).enumerate() {
+                let low = m.axis_min + i as f64 * width;
+                let high = m.axis_min + (i + 1) as f64 * width;
+                writeln!(out, "{},{},{},{:?},{},{a},{},{b},{},{},{},{},{coordination_a},{coordination_b},{components},{largest},{overlap},{axis},{},{i},{low},{high},{na},{nb}",
+                    m.step, m.sim_time, m.dimensions, m.boundary, m.options.species_a, m.options.species_b,
+                    m.options.cutoff, m.count_a, m.count_b, m.pair_count, m.options.bins)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Writes pair-resolved materials morphology slab table CSV with an optional `#` comment header.
 /// Snapshot metadata and contact observables are repeated per slab so that a filtered row still
 /// identifies the measurement. Undefined values are empty.
@@ -1557,30 +1695,7 @@ pub fn write_materials_csv_with_header(
     m: &crate::MaterialMorphology,
     comment_header: Option<&str>,
 ) -> Result<()> {
-    write_csv_file(path, comment_header, |out| {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let a = quote(&m.species_a_name);
-        let b = quote(&m.species_b_name);
-        let coordination_a = m.coordination_a.map(|v| v.to_string()).unwrap_or_default();
-        let coordination_b = m.coordination_b.map(|v| v.to_string()).unwrap_or_default();
-        let components = m.aggregate_count.map(|v| v.to_string()).unwrap_or_default();
-        let largest = m
-            .largest_aggregate
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let overlap = m.overlap.map(|v| v.to_string()).unwrap_or_default();
-        let axis = ["x", "y", "z"][m.options.axis];
-        let width = m.axis_length / m.options.bins as f64;
-        writeln!(out, "step,time_reduced,dimensions,boundary,species_a_id,species_a,species_b_id,species_b,strict_cutoff_reduced_length,count_a,count_b,unique_pairs,coordination_a_to_b,coordination_b_to_a,aggregate_count,largest_aggregate,slab_overlap,axis,slabs,slab_index,lower_reduced_length,upper_reduced_length,slab_count_a,slab_count_b")?;
-        for (i, (na, nb)) in m.bins_a.iter().zip(&m.bins_b).enumerate() {
-            let low = m.axis_min + i as f64 * width;
-            let high = m.axis_min + (i + 1) as f64 * width;
-            writeln!(out, "{},{},{},{:?},{},{a},{},{b},{},{},{},{},{coordination_a},{coordination_b},{components},{largest},{overlap},{axis},{},{i},{low},{high},{na},{nb}",
-                m.step, m.sim_time, m.dimensions, m.boundary, m.options.species_a, m.options.species_b,
-                m.options.cutoff, m.count_a, m.count_b, m.pair_count, m.options.bins)?;
-        }
-        Ok(())
-    })
+    write_materials_pairs_csv_with_header(path, std::slice::from_ref(m), comment_header)
 }
 
 /// Writes one row per slab. Snapshot metadata and contact observables are repeated

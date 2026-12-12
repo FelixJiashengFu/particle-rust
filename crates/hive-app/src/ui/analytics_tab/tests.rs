@@ -131,6 +131,7 @@ fn sample_thermo_point(i: usize, spike: bool) -> ThermoPoint {
         msqv: 2.0,
         pressure: 0.5 + (i as f32 * 0.2).sin() * 0.02,
         per_species_msqv: Vec::new(),
+        per_species_counts: Vec::new(),
     }
 }
 
@@ -259,6 +260,8 @@ fn analytics_cache_hits_and_invalidates_msd_and_order() {
         time: 6.5,
         msd: 6.5,
         diffusion_coeff: 0.25,
+        per_species_msd: Vec::new(),
+        per_species_diffusion: Vec::new(),
     });
     assert_eq!(cache.msd_gen, gen1 + 1);
     assert!(cache.cached_diffusion_fit.is_none());

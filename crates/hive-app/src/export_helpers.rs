@@ -127,6 +127,7 @@ pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> Ana
             dbscan_species_filter: ui.dbscan_species.map(|idx| vec![idx as u32]),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
             materials: Some(ui.materials),
+            materials_pairs: Vec::new(),
         }
         .sanitized(),
         include_curves,
@@ -170,7 +171,12 @@ pub fn build_studio_export_bundle(
     backend: &str,
     include_curves: bool,
 ) -> AnalyticsExportBundle {
-    let export_config = export_config_from_ui(&state.analytics, include_curves);
+    let mut export_config = export_config_from_ui(&state.analytics, include_curves);
+    export_config.params.materials_pairs = AnalyticsParams::default_materials_pairs(
+        &state.sim.effective_config,
+        state.analytics.materials,
+    );
+    export_config.params = export_config.params.sanitized();
     let provenance = provenance_from_studio(
         state,
         &export_config,
@@ -186,6 +192,7 @@ pub fn build_studio_export_bundle(
         order: cache.order.as_ref(),
         clusters: cache.clusters.as_ref(),
         materials: cache.materials.as_ref().filter(|m| m.step == snapshot.step),
+        bonds: None,
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &state.sim.effective_config,
@@ -239,8 +246,8 @@ pub fn save_rdf_csv(path: &Path, rdf: &RdfResult) -> Result<()> {
     write_rdf_csv(path, rdf)
 }
 
-pub fn save_msd_csv(path: &Path, history: &[MsdPoint]) -> Result<()> {
-    write_msd_csv(path, history)
+pub fn save_msd_csv(path: &Path, history: &[MsdPoint], species_names: &[String]) -> Result<()> {
+    write_msd_csv(path, history, species_names)
 }
 
 pub fn save_order_history_csv(path: &Path, history: &[[f64; 2]], is_3d: bool) -> Result<()> {
@@ -565,6 +572,7 @@ mod tests {
                 msqv: 1.0,
                 pressure: 0.5,
                 per_species_msqv: vec![],
+                per_species_counts: vec![],
             });
         }
 
@@ -577,6 +585,8 @@ mod tests {
                     time: t,
                     msd: m as f32,
                     diffusion_coeff: 0.0,
+                    per_species_msd: vec![],
+                    per_species_diffusion: vec![],
                 }
             })
             .collect();

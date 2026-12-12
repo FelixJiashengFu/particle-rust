@@ -3,6 +3,7 @@
 //! the MSD, the structure of `g(r)` (peaks, coordination number), the static structure factor
 //! `S(q)` and density profiles. Reduced units with `k_B = 1` throughout.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use hive_core::ParticleSnapshot;
@@ -285,20 +286,12 @@ pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<Dif
     diffusion_fit_with_origin(history, is_3d, skip, None)
 }
 
-/// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part),
-/// using `origin_time` as the MSD reference time `t₀` for the log–log exponent `α` when
-/// finite and not after the first retained sample.
-pub fn diffusion_fit_with_origin(
-    history: &[MsdPoint],
+fn diffusion_fit_series(
+    pts: &[(f64, f64)],
     is_3d: bool,
     skip: f64,
     origin_time: Option<f64>,
 ) -> Option<DiffusionFit> {
-    let pts: Vec<(f64, f64)> = history
-        .iter()
-        .map(|p| (p.time, p.msd as f64))
-        .filter(|(t, m)| t.is_finite() && m.is_finite())
-        .collect();
     if pts.len() < 5 {
         return None;
     }
@@ -336,6 +329,57 @@ pub fn diffusion_fit_with_origin(
         t_to: window[window.len() - 1].0,
         n: window.len(),
     })
+}
+
+/// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part),
+/// using `origin_time` as the MSD reference time `t₀` for the log–log exponent `α` when
+/// finite and not after the first retained sample.
+pub fn diffusion_fit_with_origin(
+    history: &[MsdPoint],
+    is_3d: bool,
+    skip: f64,
+    origin_time: Option<f64>,
+) -> Option<DiffusionFit> {
+    let pts: Vec<(f64, f64)> = history
+        .iter()
+        .map(|p| (p.time, p.msd as f64))
+        .filter(|(t, m)| t.is_finite() && m.is_finite())
+        .collect();
+    diffusion_fit_series(&pts, is_3d, skip, origin_time)
+}
+
+/// Fits an independent [`DiffusionFit`] for every species present in `history`.
+pub fn per_species_diffusion_fits(
+    history: &[MsdPoint],
+    species_names: &[String],
+    is_3d: bool,
+    skip: f64,
+    origin_time: Option<f64>,
+) -> BTreeMap<String, DiffusionFit> {
+    let max_sp = history
+        .iter()
+        .map(|p| p.per_species_msd.len())
+        .max()
+        .unwrap_or(0);
+    let mut fits = BTreeMap::new();
+    for s in 0..max_sp {
+        let pts: Vec<(f64, f64)> = history
+            .iter()
+            .filter_map(|p| {
+                let m = p.per_species_msd.get(s).copied()? as f64;
+                (p.time.is_finite() && m.is_finite()).then_some((p.time, m))
+            })
+            .collect();
+        if let Some(fit) = diffusion_fit_series(&pts, is_3d, skip, origin_time) {
+            let name = species_names
+                .get(s)
+                .filter(|n| !n.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("species_{s}"));
+            fits.insert(name, fit);
+        }
+    }
+    fits
 }
 
 /// The shells of `g(r)`.
@@ -775,6 +819,7 @@ mod tests {
                     msqv: 0.0,
                     pressure: 1.0,
                     per_species_msqv: vec![],
+                    per_species_counts: vec![],
                 }
             })
             .collect();
@@ -796,6 +841,8 @@ mod tests {
                     time: t,
                     msd: (6.0 * 0.25 * t) as f32,
                     diffusion_coeff: 0.0,
+                    per_species_msd: vec![],
+                    per_species_diffusion: vec![],
                 }
             })
             .collect();
@@ -811,6 +858,8 @@ mod tests {
                     time: t,
                     msd: (t * t) as f32,
                     diffusion_coeff: 0.0,
+                    per_species_msd: vec![],
+                    per_species_diffusion: vec![],
                 }
             })
             .collect();
@@ -1069,6 +1118,8 @@ mod tests {
                     time: t,
                     msd: (6.0 * 0.25 * t) as f32,
                     diffusion_coeff: 0.25,
+                    per_species_msd: vec![],
+                    per_species_diffusion: vec![],
                 }
             })
             .collect();
