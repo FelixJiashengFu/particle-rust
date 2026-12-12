@@ -17,7 +17,7 @@ use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
-use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title, Msg};
 use crate::ui::palette::{ModalFocusState, PaletteState};
@@ -257,7 +257,7 @@ pub fn step_once(
         analytics.set_cached_snapshot(Arc::new(snap));
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
         let targets = AnalyticsController::step_refresh_targets(state, n_particles);
-        analytics.dispatch_targeted(state, sim, targets);
+        analytics.dispatch_step_refresh(state, sim, targets);
     }
 }
 
@@ -602,6 +602,20 @@ pub fn apply_action(
         StudioAction::StepBack => replay::step_back(state, sim, analytics),
         StudioAction::SeekFrame(idx) => replay::seek_to_frame(state, sim, analytics, idx),
         StudioAction::ReturnToLive => replay::return_to_live(state, sim, analytics),
+        StudioAction::SetReplaySpeed(speed) => {
+            if speed.is_finite() && speed > 0.0 {
+                state.sim.replay_speed = speed.clamp(0.1, 16.0);
+            }
+        }
+        StudioAction::ToggleReplayLoop => {
+            state.sim.replay_loop = !state.sim.replay_loop;
+        }
+        StudioAction::SetCaptureStride(stride) => {
+            analytics.history.set_stride(stride);
+        }
+        StudioAction::SetHistoryMaxBytes(max_bytes) => {
+            analytics.history.set_max_bytes(max_bytes);
+        }
         StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
         StudioAction::ResetSim => reset_simulation(state, sim, analytics),
         StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
@@ -646,7 +660,10 @@ pub fn apply_action(
             ));
         }
         StudioAction::ToggleLeft => state.chrome.panels.toggle(PanelId::Workbench),
-        StudioAction::ToggleRight => state.chrome.panels.toggle(PanelId::Inspector),
+        StudioAction::ToggleRight => {
+            state.chrome.panels.toggle(PanelId::Inspector);
+            analytics.refresh_if_stale(state, sim);
+        }
         StudioAction::SetTool(t) => state.tool.active_tool = t,
         StudioAction::ToggleAutoRotate => {
             state.chrome.auto_rotate = !state.chrome.auto_rotate;
@@ -725,6 +742,7 @@ pub fn apply_action(
         StudioAction::ApplyLayout(preset) => {
             state.chrome.panels.apply_preset(preset);
             panels.clear_drag();
+            analytics.refresh_if_stale(state, sim);
         }
         StudioAction::DockPanel(id, side) => {
             if let Some(layout) = layout {
@@ -814,9 +832,19 @@ pub fn apply_panel_events(
     if events.color_mode_changed {
         analytics.on_color_mode_changed(state, sim);
     }
-    if let Some(kind) = analytics.handle_analytics_action(state, sim, events.analytics_action) {
-        if io.open_dialog(kind, ctx, state.chrome.lang) && kind == DialogKind::ExportMaterialsCsv {
-            io.materials_to_export = analytics.cache.materials.clone();
+    if events.analytics_became_visible {
+        analytics.refresh_if_stale(state, sim);
+    }
+    match events.analytics_action {
+        AnalyticsAction::SeekTime(time) => replay::seek_to_time(state, sim, analytics, time),
+        other => {
+            if let Some(kind) = analytics.handle_analytics_action(state, sim, other) {
+                if io.open_dialog(kind, ctx, state.chrome.lang)
+                    && kind == DialogKind::ExportMaterialsCsv
+                {
+                    io.materials_to_export = analytics.cache.materials.clone();
+                }
+            }
         }
     }
 }

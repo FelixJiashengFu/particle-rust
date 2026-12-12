@@ -41,6 +41,7 @@ pub struct PanelEvents {
     pub open_yaml_dialog: bool,
     pub save_yaml_dialog: bool,
     pub analytics_action: AnalyticsAction,
+    pub analytics_became_visible: bool,
     pub color_mode_changed: bool,
 }
 
@@ -53,6 +54,7 @@ impl Default for PanelEvents {
             open_yaml_dialog: false,
             save_yaml_dialog: false,
             analytics_action: AnalyticsAction::None,
+            analytics_became_visible: false,
             color_mode_changed: false,
         }
     }
@@ -161,6 +163,9 @@ impl PanelController {
             if panels::peek_tab(ctx, id, r, side, lang) {
                 state.chrome.panels.get_mut(id).open = true;
                 self.front_panel = id;
+                if id == PanelId::Inspector && state.chrome.right_tab == RightTab::Analytics {
+                    events.analytics_became_visible = true;
+                }
             }
         }
         if let Some(drag) = self.panel_drag {
@@ -369,10 +374,11 @@ impl PanelController {
                 match id {
                     PanelId::Workbench => Self::workbench_contents(ui, state, cur_step, out),
                     PanelId::Inspector => {
-                        let (analytics_action, color_mode_changed) =
+                        let (analytics_action, color_mode_changed, analytics_became_visible) =
                             Self::inspector_contents(ui, state, analytics, legend);
                         out.analytics_action = analytics_action;
                         out.color_mode_changed |= color_mode_changed;
+                        out.analytics_became_visible |= analytics_became_visible;
                     }
                 }
                 panels::chrome(ui, id, rect, frame.side, shares_edge, lang)
@@ -608,7 +614,7 @@ impl PanelController {
         state: &mut StudioState,
         analytics: &mut AnalyticsController,
         legend: LegendRange,
-    ) -> (AnalyticsAction, bool) {
+    ) -> (AnalyticsAction, bool, bool) {
         let lang = state.chrome.lang;
         let tabs = [
             (RightTab::Visuals, lang.tr(Msg::Visuals)),
@@ -620,8 +626,13 @@ impl PanelController {
             .position(|(t, _)| *t == state.chrome.right_tab)
             .unwrap_or(0);
         let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
+        let mut analytics_became_visible = false;
         if tab_bar(ui, "inspector_tabs", &labels, &mut selected) {
-            state.chrome.right_tab = tabs[selected].0;
+            let next_tab = tabs[selected].0;
+            if next_tab != state.chrome.right_tab && next_tab == RightTab::Analytics {
+                analytics_became_visible = true;
+            }
+            state.chrome.right_tab = next_tab;
         }
         ui.add_space(6.0);
         let mut analytics_action = AnalyticsAction::None;
@@ -637,7 +648,11 @@ impl PanelController {
             }
             RightTab::Appearance => show_appearance_tab(ui, state),
         }
-        (analytics_action, color_mode_changed)
+        (
+            analytics_action,
+            color_mode_changed,
+            analytics_became_visible,
+        )
     }
 }
 
