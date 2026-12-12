@@ -139,6 +139,7 @@ pub struct AsyncReadbacks {
     pub snapshot: Option<RawSnapshotReadback>,
     pub particle: Option<InspectedParticle>,
     pub buffer_generation: u64,
+    pub sim_epoch: u64,
 }
 
 /// Abstraction over the simulation engine used by studio controllers and unit tests.
@@ -183,9 +184,10 @@ pub trait SimulationBackend {
         &self,
         include_stats: bool,
     ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError>;
-    /// Bumps whenever particle buffers are reallocated or reinitialised; stale async
-    /// readbacks and worker results from older generations are discarded.
-    fn buffer_generation(&self) -> Result<u64, SimLockError>;
+    /// Bumps only on full simulation resets/reloads or snapshot uploads; stale analytics
+    /// worker jobs and MSD histories from older epochs are discarded, while buffer growth
+    /// during interactive particle spawning keeps the same epoch.
+    fn sim_epoch(&self) -> Result<u64, SimLockError>;
     /// Queues a non-blocking full snapshot readback. Returns `true` if one was queued.
     fn request_snapshot_readback(&self) -> Result<bool, SimLockError>;
     /// Queues a non-blocking single-particle readback for the inspector.
@@ -308,8 +310,8 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
-    fn buffer_generation(&self) -> Result<u64, SimLockError> {
-        self.with_sim("buffer_generation", |sim| sim.buffer_generation())
+    fn sim_epoch(&self) -> Result<u64, SimLockError> {
+        self.with_sim("sim_epoch", |sim| sim.sim_epoch())
     }
 
     fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
@@ -329,6 +331,7 @@ impl SimulationBackend for GpuSimHandle {
             snapshot: sim.poll_snapshot_readback(),
             particle: sim.poll_particle_readback(),
             buffer_generation: sim.buffer_generation(),
+            sim_epoch: sim.sim_epoch(),
         })
     }
 
@@ -375,6 +378,8 @@ pub mod mock {
         poisoned: bool,
         readback_fails: bool,
         buffer_generation: u64,
+        sim_epoch: u64,
+        pending_async_snapshot: Option<RawSnapshotReadback>,
         snapshot_requests: usize,
         particle_requests: Vec<u32>,
         log: MockCallLog,
@@ -391,6 +396,8 @@ pub mod mock {
                     poisoned: false,
                     readback_fails: false,
                     buffer_generation: 0,
+                    sim_epoch: 0,
+                    pending_async_snapshot: None,
                     snapshot_requests: 0,
                     particle_requests: Vec::new(),
                     log: MockCallLog::default(),
@@ -482,6 +489,24 @@ pub mod mock {
                 g.log.overrides.len(),
             )
         }
+
+        /// Simulates a GPU buffer reallocation caused by `spawn_particle`: increments
+        /// `buffer_generation` without incrementing `sim_epoch` and discards any queued
+        /// async snapshot readback.
+        pub fn simulate_spawn_reallocation(&self) -> u64 {
+            let mut g = self.inner.lock().unwrap();
+            g.buffer_generation = g.buffer_generation.wrapping_add(1);
+            g.pending_async_snapshot = None;
+            g.buffer_generation
+        }
+
+        pub fn current_buffer_generation(&self) -> u64 {
+            self.inner.lock().unwrap().buffer_generation
+        }
+
+        pub fn enqueue_async_snapshot(&self, raw: RawSnapshotReadback) {
+            self.inner.lock().unwrap().pending_async_snapshot = Some(raw);
+        }
     }
 
     impl SimulationBackend for MockSimBackend {
@@ -570,6 +595,8 @@ pub mod mock {
             g.log.overrides.push(overrides.clone());
             g.log.reloads += 1;
             g.buffer_generation += 1;
+            g.sim_epoch += 1;
+            g.pending_async_snapshot = None;
             Ok(Ok((g.snapshot.clone(), g.stats)))
         }
 
@@ -603,6 +630,8 @@ pub mod mock {
             g.sim_time = snapshot.sim_time;
             g.snapshot = snapshot.clone();
             g.buffer_generation += 1;
+            g.sim_epoch += 1;
+            g.pending_async_snapshot = None;
             g.log.snapshot_uploads += 1;
             Ok(Ok(()))
         }
@@ -651,14 +680,14 @@ pub mod mock {
             Ok(snap.map(|snap| (snap, stats)))
         }
 
-        fn buffer_generation(&self) -> Result<u64, SimLockError> {
+        fn sim_epoch(&self) -> Result<u64, SimLockError> {
             let g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
-                    context: "buffer_generation",
+                    context: "sim_epoch",
                 });
             }
-            Ok(g.buffer_generation)
+            Ok(g.sim_epoch)
         }
 
         fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
@@ -684,16 +713,17 @@ pub mod mock {
         }
 
         fn poll_async_readbacks(&self) -> Result<AsyncReadbacks, SimLockError> {
-            let g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
                     context: "poll_async_readbacks",
                 });
             }
             Ok(AsyncReadbacks {
-                snapshot: None,
+                snapshot: g.pending_async_snapshot.take(),
                 particle: None,
                 buffer_generation: g.buffer_generation,
+                sim_epoch: g.sim_epoch,
             })
         }
 

@@ -209,8 +209,8 @@ pub fn return_to_live(
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
     analytics.set_cached_snapshot(Arc::new(snap));
-    match sim.buffer_generation() {
-        Ok(generation) => analytics.attach_generation(generation),
+    match sim.sim_epoch() {
+        Ok(sim_epoch) => analytics.attach_epoch(sim_epoch),
         Err(err) => sim.report_lock_error(state, &err),
     }
     analytics.replay_temperature = None;
@@ -293,8 +293,8 @@ pub fn load_trajectory_from_path(
             return false;
         }
     }
-    let generation = match sim.buffer_generation() {
-        Ok(g) => g,
+    let sim_epoch = match sim.sim_epoch() {
+        Ok(epoch) => epoch,
         Err(err) => {
             sim.report_lock_error(state, &err);
             return false;
@@ -315,7 +315,7 @@ pub fn load_trajectory_from_path(
         frame_orders.push(parsed.order);
     }
 
-    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
+    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, sim_epoch);
 
     // Hydrate thermodynamic time series across all loaded frames.
     analytics.cache.clear_thermo();
@@ -913,7 +913,7 @@ mod tests {
         let (mut state, sim, mut analytics) = setup();
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = crate::app_state::RightTab::Analytics;
-        analytics.attach_generation(sim.buffer_generation().expect("generation"));
+        analytics.attach_epoch(sim.sim_epoch().expect("sim_epoch"));
 
         let snap_10 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 10);
         let snap_20 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 20);

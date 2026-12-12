@@ -44,6 +44,7 @@ pub fn request_headless_adapter(
 pub struct GpuSimulation {
     id: u64,
     buffer_generation: u64,
+    sim_epoch: u64,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     adapter_name: String,
@@ -110,6 +111,7 @@ impl GpuSimulation {
         let mut sim = Self {
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
             buffer_generation: 1,
+            sim_epoch: 1,
             device,
             queue,
             adapter_name: "shared-wgpu-device".to_string(),
@@ -183,6 +185,7 @@ impl GpuSimulation {
         let sim = Self {
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
             buffer_generation: 1,
+            sim_epoch: 1,
             device,
             queue,
             adapter_name: "shared-wgpu-device".to_string(),
@@ -291,9 +294,11 @@ impl GpuSimulation {
                 .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
         }
 
-        // Always bump generation and drop staging rings on snapshot upload so any in-flight
-        // async readbacks or background analytics jobs from the previous state are discarded.
+        // Always bump buffer generation, simulation epoch, and drop staging rings on snapshot
+        // upload so any in-flight async readbacks or background analytics jobs from the previous
+        // state are discarded.
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.sim_epoch = self.sim_epoch.wrapping_add(1);
         self.snapshot_ring.clear();
         self.inspect_ring.clear();
 
@@ -315,6 +320,12 @@ impl GpuSimulation {
 
     pub fn buffer_generation(&self) -> u64 {
         self.buffer_generation
+    }
+
+    /// Monotonic simulation trajectory epoch. Increments only on full simulation reset/reload
+    /// or snapshot upload, not when GPU buffers reallocate to accommodate spawned particles.
+    pub fn sim_epoch(&self) -> u64 {
+        self.sim_epoch
     }
 
     pub fn device(&self) -> &Arc<wgpu::Device> {
@@ -952,9 +963,11 @@ impl GpuSimulation {
             self.buffers
                 .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
         }
-        // Always bump generation and drop staging rings on reset/reload so any in-flight
-        // async readbacks or background analytics jobs from the previous state are discarded.
+        // Always bump buffer generation, simulation epoch, and drop staging rings on reset/reload
+        // so any in-flight async readbacks or background analytics jobs from the previous state
+        // are discarded.
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.sim_epoch = self.sim_epoch.wrapping_add(1);
         self.snapshot_ring.clear();
         self.inspect_ring.clear();
 

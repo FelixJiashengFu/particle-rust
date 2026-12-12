@@ -188,7 +188,7 @@ impl StudioApp {
         let stats = gpu_sim
             .readback_stats()
             .context("initial GPU stats readback failed")?;
-        let initial_generation = gpu_sim.buffer_generation();
+        let initial_epoch = gpu_sim.sim_epoch();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.tool.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -202,7 +202,7 @@ impl StudioApp {
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
         let mut analytics = AnalyticsController::new(&state, snap, stats);
-        analytics.attach_generation(initial_generation);
+        analytics.attach_epoch(initial_epoch);
         analytics.on_color_mode_changed(&mut state, &sim);
         if gui_args.ui_demo == Some(UiDemo::Materials) {
             analytics.handle_analytics_action(
