@@ -47,5 +47,5 @@ pub use stats::{
     DensityProfile, DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, StructureFactor,
     ThermoSummary,
 };
-pub use thermo::{compute_thermo, ThermoHistory, ThermoPoint};
+pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, VelocityHistogram};

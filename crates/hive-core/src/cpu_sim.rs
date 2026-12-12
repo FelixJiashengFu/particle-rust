@@ -531,6 +531,10 @@ impl CpuSimulation {
         self.sim_time
     }
 
+    pub fn particle_count(&self) -> u32 {
+        self.particles.len() as u32
+    }
+
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
         if self.overrides == *overrides {
             return;

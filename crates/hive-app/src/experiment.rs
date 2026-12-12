@@ -398,6 +398,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
             steps: ctx.steps,
             thermo_every: ctx.analysis.thermo_every,
             need_thermo: true,
+            need_msd: true,
             record_order_history: true,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: None,

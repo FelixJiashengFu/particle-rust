@@ -4,13 +4,14 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, density_profile, materials_morphology,
-    number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
-    StructureFactor, ThermoHistory,
+    compute_thermo_from_stats, compute_velocity_histogram, dbscan_clusters, density_profile,
+    materials_morphology, number_density, structure_factor, AnalyticsExportConfig,
+    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
+    RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
-    ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
+    ensure_valid_config, CpuSimulation, GpuStatsOut, ParticleSnapshot, RuntimeOverrides,
+    SimulationConfig,
 };
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
@@ -70,17 +71,38 @@ impl SimBackend {
         }
     }
 
-    fn snapshot(&self) -> Result<ParticleSnapshot> {
+    fn snapshot_with_stats(&mut self) -> Result<(ParticleSnapshot, GpuStatsOut)> {
         match self {
-            Self::Gpu(s) => s.readback_snapshot(),
-            Self::Cpu(s) => Ok(s.snapshot()),
+            Self::Gpu(s) => s.readback_snapshot_with_stats(),
+            Self::Cpu(s) => Ok((s.snapshot(), s.stats())),
         }
     }
 
-    fn virial(&self) -> Result<f32> {
+    fn stats(&self) -> Result<GpuStatsOut> {
         match self {
-            Self::Gpu(s) => Ok(s.readback_stats()?.sum_virial),
-            Self::Cpu(s) => Ok(s.stats().sum_virial),
+            Self::Gpu(s) => s.readback_stats(),
+            Self::Cpu(s) => Ok(s.stats()),
+        }
+    }
+
+    fn step_count(&self) -> u64 {
+        match self {
+            Self::Gpu(s) => s.step_count(),
+            Self::Cpu(s) => s.step_count(),
+        }
+    }
+
+    fn sim_time(&self) -> f64 {
+        match self {
+            Self::Gpu(s) => s.sim_time(),
+            Self::Cpu(s) => s.sim_time(),
+        }
+    }
+
+    fn particle_count(&self) -> usize {
+        match self {
+            Self::Gpu(s) => s.particle_count() as usize,
+            Self::Cpu(s) => s.particle_count() as usize,
         }
     }
 
@@ -97,6 +119,7 @@ pub(crate) struct HeadlessDriverOptions<'a> {
     pub steps: u64,
     pub thermo_every: Option<u64>,
     pub need_thermo: bool,
+    pub need_msd: bool,
     pub record_order_history: bool,
     pub max_heavy_particles: usize,
     pub out_xyz: Option<&'a Path>,
@@ -112,6 +135,10 @@ pub(crate) struct HeadlessDriverOutput {
     pub order_history: Vec<[f64; 2]>,
     pub wall_secs: f64,
     pub last_xyz_step: Option<u64>,
+    #[cfg(test)]
+    pub full_readbacks: usize,
+    #[cfg(test)]
+    pub stats_only_readbacks: usize,
 }
 
 fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
@@ -170,62 +197,145 @@ pub(crate) fn drive_headless_simulation(
     cfg: &SimulationConfig,
     opts: &HeadlessDriverOptions<'_>,
 ) -> Result<HeadlessDriverOutput> {
-    let thermo_stride = resolve_thermo_stride(opts.steps, opts.thermo_every, opts.need_thermo);
+    let sample_stride = resolve_thermo_stride(
+        opts.steps,
+        opts.thermo_every,
+        opts.need_thermo || opts.need_msd,
+    );
     let xyz_stride = opts.out_xyz.is_some().then_some(opts.xyz_stride).flatten();
-    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k));
+    let scalar_fast_path = !opts.need_msd
+        && !opts.record_order_history
+        && xyz_stride.is_none()
+        && cfg.species_count() <= 1;
+    let history_cap = if opts.need_thermo {
+        sample_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k))
+    } else {
+        1
+    };
     let mut history = ThermoHistory::new(history_cap);
     let mut msd = MsdTracker::new();
     let mut order_history: Vec<[f64; 2]> = Vec::new();
     let mut last_xyz_step: Option<u64> = None;
+    let mut last_full_sample: Option<(u64, ParticleSnapshot, f32)> = None;
+    #[cfg(test)]
+    let mut full_readbacks = 0usize;
+    #[cfg(test)]
+    let mut stats_only_readbacks = 0usize;
 
-    if thermo_stride.is_some() || xyz_stride.is_some() {
-        let snap0 = sim.snapshot()?;
-        if thermo_stride.is_some() {
-            history.push(compute_thermo(&snap0, cfg, sim.virial()?));
-            msd.sample(&snap0);
-            if opts.record_order_history {
-                record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
+    if sample_stride.is_some() || xyz_stride.is_some() {
+        if scalar_fast_path && opts.steps > 0 {
+            let stats = sim.stats()?;
+            #[cfg(test)]
+            {
+                stats_only_readbacks += 1;
             }
-        }
-        if xyz_stride.is_some() {
-            if let Some(xyz_path) = opts.out_xyz {
-                save_xyz(xyz_path, &snap0, cfg, None, None, false)?;
-                last_xyz_step = Some(0);
+            if opts.need_thermo {
+                history.push(compute_thermo_from_stats(
+                    stats,
+                    sim.step_count(),
+                    sim.sim_time(),
+                    sim.particle_count(),
+                    cfg,
+                ));
             }
+        } else {
+            let (snap0, stats0) = sim.snapshot_with_stats()?;
+            #[cfg(test)]
+            {
+                full_readbacks += 1;
+            }
+            if sample_stride.is_some() {
+                if opts.need_thermo {
+                    history.push(compute_thermo(&snap0, cfg, stats0.sum_virial));
+                }
+                if opts.need_msd {
+                    msd.sample(&snap0);
+                }
+                if opts.record_order_history {
+                    record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
+                }
+            }
+            if xyz_stride.is_some() {
+                if let Some(xyz_path) = opts.out_xyz {
+                    save_xyz(xyz_path, &snap0, cfg, None, None, false)?;
+                    last_xyz_step = Some(0);
+                }
+            }
+            last_full_sample = Some((0, snap0, stats0.sum_virial));
         }
     }
 
     let t0 = Instant::now();
     let mut done_steps = 0u64;
     while done_steps < opts.steps {
-        let target_step = next_scheduled_step(done_steps, opts.steps, thermo_stride, xyz_stride);
+        let target_step = next_scheduled_step(done_steps, opts.steps, sample_stride, xyz_stride);
         let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
         sim.step(chunk);
         done_steps += chunk as u64;
 
-        let take_thermo =
-            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
+        let take_sample =
+            sample_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
         let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if take_thermo || take_xyz {
-            let snap = sim.snapshot()?;
-            if take_thermo {
-                history.push(compute_thermo(&snap, cfg, sim.virial()?));
-                msd.sample(&snap);
-                if opts.record_order_history {
-                    record_order_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
+        if take_sample || take_xyz {
+            if scalar_fast_path && !take_xyz && done_steps < opts.steps {
+                let stats = sim.stats()?;
+                #[cfg(test)]
+                {
+                    stats_only_readbacks += 1;
                 }
-            }
-            if take_xyz {
-                if let Some(xyz_path) = opts.out_xyz {
-                    save_xyz(xyz_path, &snap, cfg, None, None, last_xyz_step.is_some())?;
-                    last_xyz_step = Some(done_steps);
+                if take_sample && opts.need_thermo {
+                    history.push(compute_thermo_from_stats(
+                        stats,
+                        sim.step_count(),
+                        sim.sim_time(),
+                        sim.particle_count(),
+                        cfg,
+                    ));
                 }
+            } else {
+                let (snap, stats) = sim.snapshot_with_stats()?;
+                #[cfg(test)]
+                {
+                    full_readbacks += 1;
+                }
+                if take_sample {
+                    if opts.need_thermo {
+                        history.push(compute_thermo(&snap, cfg, stats.sum_virial));
+                    }
+                    if opts.need_msd {
+                        msd.sample(&snap);
+                    }
+                    if opts.record_order_history {
+                        record_order_sample(
+                            &mut order_history,
+                            &snap,
+                            cfg,
+                            opts.max_heavy_particles,
+                        );
+                    }
+                }
+                if take_xyz {
+                    if let Some(xyz_path) = opts.out_xyz {
+                        save_xyz(xyz_path, &snap, cfg, None, None, last_xyz_step.is_some())?;
+                        last_xyz_step = Some(done_steps);
+                    }
+                }
+                last_full_sample = Some((done_steps, snap, stats.sum_virial));
             }
         }
     }
 
-    let final_snap = sim.snapshot()?;
-    let final_virial = sim.virial()?;
+    let (final_snap, final_virial) = match last_full_sample {
+        Some((step, snap, virial)) if step == opts.steps => (snap, virial),
+        _ => {
+            #[cfg(test)]
+            {
+                full_readbacks += 1;
+            }
+            let (snap, stats) = sim.snapshot_with_stats()?;
+            (snap, stats.sum_virial)
+        }
+    };
     let wall_secs = t0.elapsed().as_secs_f64();
 
     Ok(HeadlessDriverOutput {
@@ -236,6 +346,10 @@ pub(crate) fn drive_headless_simulation(
         order_history,
         wall_secs,
         last_xyz_step,
+        #[cfg(test)]
+        full_readbacks,
+        #[cfg(test)]
+        stats_only_readbacks,
     })
 }
 
@@ -280,7 +394,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
 
-    let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
+    let need_thermo = args.out_csv.is_some() || need_bundle;
+    let need_msd = need_bundle || args.out_msd.is_some();
     let xyz_stride = args
         .out_xyz
         .is_some()
@@ -293,7 +408,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         &HeadlessDriverOptions {
             steps: args.steps,
             thermo_every: args.analysis.thermo_every,
-            need_thermo: need_thermo_series,
+            need_thermo,
+            need_msd,
             record_order_history: args.out_dir.is_some() || (need_bundle && args.include_curves),
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: args.out_xyz.as_deref(),
@@ -1608,5 +1724,185 @@ annealing:
         let bundle_speeds = std::fs::read_to_string(bundle_dir.join("velocity_histogram.csv"))
             .expect("read bundle speeds");
         assert_eq!(standalone_speeds, bundle_speeds);
+    }
+
+    #[test]
+    fn drive_headless_simulation_avoids_duplicate_final_readback_and_uses_scalar_fast_path() {
+        let single_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 28, height: 28, depth: 28 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let single_cfg = parse_yaml_config(single_yaml).expect("parse single-species config");
+        let overrides = RuntimeOverrides::default();
+
+        // 1. Single-species thermo-only: uses 16-byte stats fast path for intermediate samples
+        //    (steps 0, 5, 10, 15) and exactly 1 full readback at final step 20 (no duplicate).
+        let mut sim_scalar = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create scalar sim");
+        let out_scalar = drive_headless_simulation(
+            &mut sim_scalar,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                steps: 20,
+                thermo_every: Some(5),
+                need_thermo: true,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("scalar drive_headless_simulation");
+        assert_eq!(out_scalar.stats_only_readbacks, 4);
+        assert_eq!(out_scalar.full_readbacks, 1);
+        assert_eq!(out_scalar.history.len(), 5);
+        assert_eq!(out_scalar.final_snap.step, 20);
+
+        // 2. Single-species with MSD enabled: uses full batched readbacks at steps 0, 5, 10, 15, 20
+        //    and reuses step 20 after the loop (5 full readbacks total, never 6).
+        let mut sim_full = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create full sim");
+        let out_full = drive_headless_simulation(
+            &mut sim_full,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                steps: 20,
+                thermo_every: Some(5),
+                need_thermo: true,
+                need_msd: true,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("full drive_headless_simulation");
+        assert_eq!(out_full.stats_only_readbacks, 0);
+        assert_eq!(out_full.full_readbacks, 5);
+        assert_eq!(out_full.history.len(), 5);
+        assert_eq!(out_full.msd.history().len(), 5);
+        assert_eq!(out_full.final_snap.step, 20);
+
+        // Scalar fast path thermo history must match full snapshot thermo history.
+        for (a, b) in out_scalar
+            .history
+            .points()
+            .iter()
+            .zip(out_full.history.points().iter())
+        {
+            assert_eq!(a.step, b.step);
+            assert!((a.time - b.time).abs() <= 1e-12);
+            assert_eq!(a.per_species_msqv.len(), 1);
+            assert_eq!(b.per_species_msqv.len(), 1);
+            for (va, vb, label) in [
+                (a.kinetic_energy, b.kinetic_energy, "ke"),
+                (a.potential_energy, b.potential_energy, "pe"),
+                (a.total_energy, b.total_energy, "etot"),
+                (a.temperature, b.temperature, "temp"),
+                (a.msqv, b.msqv, "msqv"),
+                (a.pressure, b.pressure, "pressure"),
+                (a.per_species_msqv[0], b.per_species_msqv[0], "sp0_msqv"),
+            ] {
+                let tol = 1e-5 * va.abs().max(vb.abs()).max(1.0);
+                assert!(
+                    (va - vb).abs() <= tol,
+                    "step {} {label}: scalar={va} vs full={vb}",
+                    a.step
+                );
+            }
+        }
+
+        // 3. Multi-species thermo-only falls back to full readbacks (to populate per_species_msqv)
+        //    and still performs no duplicate final-step readback.
+        let multi_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 28, height: 28, depth: 28 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+    A-B: { sigma: 2.0, epsilon: 0.5 }
+    B-B: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let multi_cfg = parse_yaml_config(multi_yaml).expect("parse multi-species config");
+        let mut sim_multi = SimBackend::try_new(&multi_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create multi sim");
+        let out_multi = drive_headless_simulation(
+            &mut sim_multi,
+            &multi_cfg,
+            &HeadlessDriverOptions {
+                steps: 20,
+                thermo_every: Some(5),
+                need_thermo: true,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("multi-species drive_headless_simulation");
+        assert_eq!(out_multi.stats_only_readbacks, 0);
+        assert_eq!(out_multi.full_readbacks, 5);
+        assert!(out_multi
+            .history
+            .points()
+            .iter()
+            .all(|pt| pt.per_species_msqv.len() == 2));
+
+        // 4. When the final step was not sampled in-loop (e.g. xyz_stride=10, steps=25),
+        //    one final readback runs after the loop.
+        let dir = TempTestDir::new("unsampled_final_readback");
+        let xyz_path = dir.path("traj.xyz");
+        let mut sim_xyz = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create xyz sim");
+        let out_xyz = drive_headless_simulation(
+            &mut sim_xyz,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                steps: 25,
+                thermo_every: None,
+                need_thermo: false,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: Some(&xyz_path),
+                xyz_stride: Some(10),
+            },
+        )
+        .expect("xyz drive_headless_simulation");
+        // Steps 0, 10, 20 in loop + 1 final readback at step 25.
+        assert_eq!(out_xyz.full_readbacks, 4);
+        assert_eq!(out_xyz.stats_only_readbacks, 0);
+        assert_eq!(out_xyz.final_snap.step, 25);
+        assert_eq!(out_xyz.last_xyz_step, Some(20));
     }
 }
