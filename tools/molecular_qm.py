@@ -1,12 +1,140 @@
 """PySCF single points on isolated molecules or explicitly selected HIVE fragments."""
 
 import argparse
+import errno
 import json
+import os
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from hive_xyz import frames
+
+
+_HARDLINK_FALLBACK_ERRNOS = frozenset(
+    code for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EMLINK")
+    if (code := getattr(errno, name, None)) is not None
+)
+
+
+def publish_file_exclusive(src, dst):
+    """Publish a staged file to dst without ever overwriting an existing path."""
+    src = Path(src)
+    dst = Path(dst)
+    if dst.exists() or dst.is_symlink():
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+    try:
+        os.link(src, dst)
+        return
+    except OSError as error:
+        if error.errno not in _HARDLINK_FALLBACK_ERRNOS:
+            raise
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(dst, flags, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
+            shutil.copyfileobj(inp, out)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
+
+
+class StagedOutputs:
+    """Preflight, stage on the target filesystem, and atomically publish QM outputs."""
+
+    def __init__(self, specs, *, message="choose a distinct fresh output path"):
+        self._specs = []
+        for key, spec in specs.items():
+            if spec is None:
+                continue
+            if isinstance(spec, tuple):
+                target, kind = spec
+            else:
+                target, kind = spec, "file"
+            if target is None:
+                continue
+            if kind not in ("file", "dir"):
+                raise ValueError(f"unsupported output kind: {kind!r}")
+            self._specs.append((key, Path(target), kind))
+        self._message = message
+        self._temp_dirs = []
+        self._staged = {}
+        self._entries = []
+        self._retain = False
+
+    def __getitem__(self, key):
+        return self._staged.get(key)
+
+    def __enter__(self):
+        resolved = [target.resolve() for _, target, _ in self._specs]
+        if len(resolved) != len(set(resolved)):
+            raise ValueError(self._message)
+        for _, target, _ in self._specs:
+            if target.exists() or target.is_symlink():
+                raise ValueError(self._message)
+        by_parent = {}
+        try:
+            for key, target, kind in self._specs:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                parent_key = target.parent.resolve()
+                temp = by_parent.get(parent_key)
+                if temp is None:
+                    temp = TemporaryDirectory(prefix=".qm-stage-", dir=target.parent, delete=False)
+                    by_parent[parent_key] = temp
+                    self._temp_dirs.append(temp)
+                staged = Path(temp.name) / target.name
+                if kind == "dir":
+                    staged.mkdir()
+                self._staged[key] = staged
+                self._entries.append((key, staged, target, kind))
+        except BaseException:
+            self._cleanup()
+            raise
+        return self
+
+    def publish(self):
+        published = []
+        try:
+            for _, staged, target, kind in self._entries:
+                if kind == "dir":
+                    if target.exists() or target.is_symlink():
+                        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+                    staged.rename(target)
+                else:
+                    publish_file_exclusive(staged, target)
+                published.append((staged, target, kind))
+        except BaseException as error:
+            for staged, target, kind in reversed(published):
+                try:
+                    if kind == "dir":
+                        target.rename(staged)
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._retain = True
+            recovery = ", ".join(temp.name for temp in self._temp_dirs)
+            detail = f"failed to publish output ({error}); staged artifacts preserved in {recovery}"
+            if isinstance(error, FileExistsError):
+                raise FileExistsError(detail) from error
+            raise OSError(detail) from error
+
+    def _cleanup(self):
+        for temp in self._temp_dirs:
+            temp.cleanup()
+        self._temp_dirs.clear()
+
+    def __exit__(self, exc_type, exc, tb):
+        if not self._retain:
+            self._cleanup()
+        return False
+
+
+def staged_outputs(*, message="choose a distinct fresh output path", **outputs):
+    """Create a StagedOutputs context manager for one or more file or directory targets."""
+    return StagedOutputs(outputs, message=message)
 
 
 def geometry(args):
