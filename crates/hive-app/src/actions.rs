@@ -21,6 +21,10 @@ pub enum CameraAction {
     PanStep(i8, i8),
     /// Discrete zoom step (`> 0` zooms in, `< 0` zooms out).
     ZoomStep(i8),
+    /// Discrete screen-plane roll step (`> 0` clockwise, `< 0` counter-clockwise).
+    RollStep(i8),
+    /// Reset screen-plane roll to 0 degrees.
+    ResetRoll,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +55,14 @@ pub enum StudioAction {
     ToggleLeft,
     ToggleRight,
     SetTool(InteractiveTool),
+    /// Move the viewport brush reticle by discrete `(right_steps, up_steps)`.
+    MoveBrushReticle(i8, i8),
+    /// Reset the viewport brush reticle to the viewport center.
+    CenterBrushReticle,
+    /// Apply the active brush once (spawn a particle or emit a brief force pulse) at the reticle.
+    ApplyBrushOnce,
+    /// Toggle continuous latched application for force brushes at the reticle.
+    ToggleBrushLatch,
     ToggleAutoRotate,
     ToggleFollow,
     ToggleRecording,

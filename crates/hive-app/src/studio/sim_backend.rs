@@ -360,6 +360,7 @@ pub mod mock {
         pub cluster_uploads: usize,
         pub snapshot_uploads: usize,
         pub spawns: usize,
+        pub spawn_positions: Vec<[f32; 3]>,
         pub poison_reports: usize,
     }
 
@@ -465,6 +466,10 @@ pub mod mock {
 
         pub fn log_snapshot_uploads(&self) -> usize {
             self.inner.lock().unwrap().log.snapshot_uploads
+        }
+
+        pub fn spawn_positions(&self) -> Vec<[f32; 3]> {
+            self.inner.lock().unwrap().log.spawn_positions.clone()
         }
 
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
@@ -576,7 +581,7 @@ pub mod mock {
         fn spawn_particle(
             &self,
             _species_idx: usize,
-            _pos: [f32; 3],
+            pos: [f32; 3],
             _vel: [f32; 3],
         ) -> Result<u32, SimLockError> {
             let mut g = self.inner.lock().unwrap();
@@ -586,6 +591,7 @@ pub mod mock {
                 });
             }
             g.log.spawns += 1;
+            g.log.spawn_positions.push(pos);
             Ok(g.snapshot.len() as u32)
         }
 

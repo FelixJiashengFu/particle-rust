@@ -197,6 +197,8 @@ fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction)
             if is_3d {
                 nav_orbit_row(ui, lang, action);
                 ui.add_space(4.0);
+                nav_roll_row(ui, lang, action);
+                ui.add_space(4.0);
             }
             nav_pan_row(ui, lang, is_3d, action);
             ui.add_space(4.0);
@@ -223,6 +225,26 @@ fn nav_orbit_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
         }
         if step_btn(ui, "↓", lang.tr(Msg::OrbitDownDown)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(0, -1));
+        }
+    });
+}
+
+fn nav_roll_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
+    ui.label(
+        RichText::new(lang.tr(Msg::RollShiftAltArrows))
+            .size(11.5)
+            .color(text_muted()),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if step_btn(ui, "↺", lang.tr(Msg::RollCcwTooltip)) {
+            *action = StudioAction::Camera(CameraAction::RollStep(-1));
+        }
+        if step_btn(ui, "↻", lang.tr(Msg::RollCwTooltip)) {
+            *action = StudioAction::Camera(CameraAction::RollStep(1));
+        }
+        if step_btn(ui, "0°", lang.tr(Msg::ResetCameraRoll)) {
+            *action = StudioAction::Camera(CameraAction::ResetRoll);
         }
     });
 }

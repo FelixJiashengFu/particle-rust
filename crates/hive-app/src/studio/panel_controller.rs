@@ -258,7 +258,9 @@ impl PanelController {
             lang,
         );
         if escape && !overlay_open {
-            if !state.chrome.toasts.is_empty() {
+            if state.tool.brush_latched {
+                state.tool.clear_brush_actuation();
+            } else if !state.chrome.toasts.is_empty() {
                 state.chrome.toasts.clear();
             } else {
                 state.tool.selected_orig_id = None;

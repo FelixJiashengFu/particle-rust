@@ -7,8 +7,8 @@ use crate::ui::i18n::{preset_text, tool_label, UiLang};
 use crate::ui::presets_tab::preset_search_text;
 
 use super::catalog_view::{
-    push_camera_entries, push_color_and_file_entries, push_theme_and_a11y_entries,
-    push_view_and_layout_entries,
+    push_brush_entries, push_camera_entries, push_color_and_file_entries,
+    push_theme_and_a11y_entries, push_view_and_layout_entries,
 };
 use super::search::{entry, PaletteEntry};
 
@@ -45,6 +45,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     out.push(entry(StudioAction::OpenLab,lang.tr(Msg::LabName),lang.tr(Msg::Action),"Ctrl/⌘ L",
         "materials lab crystal strain vacancies diffraction experiment 材料实验室 晶胞 缺陷 空位 倒空间 参数扫描 Лабораторія матеріалів"));
     push_preset_and_tool_entries(&cx, &mut out);
+    push_brush_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);
     push_view_and_layout_entries(&cx, &mut out);
     push_theme_and_a11y_entries(&cx, &mut out);

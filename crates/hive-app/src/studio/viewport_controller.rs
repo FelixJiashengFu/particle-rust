@@ -245,6 +245,9 @@ pub struct ViewportController {
     primary_override: Option<CameraDrag>,
     /// A button held during a modal must be released before the scene can use it again.
     suspend_until_release: bool,
+    /// Last pointer position observed over the viewport, so a stationary cursor does not
+    /// overwrite keyboard or popover reticle nudges on subsequent frames.
+    last_pointer_pos: Option<egui::Pos2>,
 }
 
 impl ViewportController {
@@ -255,6 +258,7 @@ impl ViewportController {
             last_spawn_time: Instant::now(),
             primary_override: None,
             suspend_until_release: false,
+            last_pointer_pos: None,
         }
     }
 
@@ -404,7 +408,7 @@ impl ViewportController {
         &mut self,
         resp: &egui::Response,
         state: &mut StudioState,
-        sim: &GpuSimHandle,
+        sim: &dyn SimulationBackend,
         camera: &mut CameraController,
         analytics: &mut AnalyticsController,
     ) -> (Option<BrushPreview>, BrushState) {
@@ -431,54 +435,94 @@ impl ViewportController {
         let mut active_brush = BrushState::default();
 
         handle_viewport_gestures(resp, camera, state, size);
-        if let Some(hover_pos) = resp.hover_pos() {
-            let uv = [
-                ((hover_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
-                ((hover_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
-            ];
-            if state.tool.active_tool.is_brush() {
-                if let Some(hit) = camera.camera.brush_plane_hit(uv, aspect, is_3d) {
-                    let gpu_mode = match state.tool.active_tool {
-                        InteractiveTool::Attract => BrushMode::Attract,
-                        InteractiveTool::Repel => BrushMode::Repel,
-                        InteractiveTool::Vortex => BrushMode::Vortex,
-                        InteractiveTool::Heat => BrushMode::Heat,
-                        InteractiveTool::Freeze => BrushMode::Freeze,
-                        _ => BrushMode::Off,
-                    };
-                    brush_preview = Some(BrushPreview {
-                        active: true,
-                        mode: gpu_mode,
-                        position: hit,
-                        radius: state.tool.brush_radius,
-                        strength: state.tool.brush_strength,
-                    });
-                    let primary_down = resp.ctx.input(|i| i.pointer.primary_down());
-                    if self.primary_override.is_none()
-                        && ((primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
-                            || resp.clicked())
-                    {
-                        if state.tool.active_tool == InteractiveTool::Spawn {
-                            if resp.clicked()
-                                || self.last_spawn_time.elapsed() >= Duration::from_millis(45)
-                            {
-                                if let Err(err) =
-                                    sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
-                                {
-                                    sim.report_lock_error(state, &err);
-                                }
-                                self.last_spawn_time = Instant::now();
-                            }
-                        } else {
-                            let (view_dir, _, _, _) = camera.camera.basis();
-                            active_brush = BrushState {
-                                mode: gpu_mode,
-                                position: hit,
-                                direction: [view_dir.x, view_dir.y, view_dir.z],
-                                radius: state.tool.brush_radius,
-                                strength: state.tool.brush_strength,
-                            };
+
+        let (primary_down, pointer_delta) = resp
+            .ctx
+            .input(|i| (i.pointer.primary_down(), i.pointer.delta()));
+        let pointer_brush_active = self.primary_override.is_none()
+            && ((primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
+                || resp.clicked());
+
+        if let Some(pointer_pos) = resp.hover_pos().or_else(|| {
+            pointer_brush_active
+                .then(|| resp.interact_pointer_pos())
+                .flatten()
+        }) {
+            let moved = pointer_delta != Vec2::ZERO || self.last_pointer_pos != Some(pointer_pos);
+            self.last_pointer_pos = Some(pointer_pos);
+            if moved || pointer_brush_active {
+                state.tool.brush_cursor_uv = [
+                    ((pointer_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
+                    ((pointer_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
+                ];
+            }
+        } else if !resp.ctx.input(|i| i.pointer.has_pointer()) {
+            self.last_pointer_pos = None;
+        }
+
+        if state.tool.active_tool.is_brush() {
+            if let Some(hit) =
+                camera
+                    .camera
+                    .brush_plane_hit(state.tool.brush_cursor_uv, aspect, is_3d)
+            {
+                let gpu_mode = match state.tool.active_tool {
+                    InteractiveTool::Attract => BrushMode::Attract,
+                    InteractiveTool::Repel => BrushMode::Repel,
+                    InteractiveTool::Vortex => BrushMode::Vortex,
+                    InteractiveTool::Heat => BrushMode::Heat,
+                    InteractiveTool::Freeze => BrushMode::Freeze,
+                    _ => BrushMode::Off,
+                };
+                brush_preview = Some(BrushPreview {
+                    active: true,
+                    mode: gpu_mode,
+                    position: hit,
+                    radius: state.tool.brush_radius,
+                    strength: state.tool.brush_strength,
+                });
+
+                let pulse_active = state.tool.brush_pulse_frames > 0;
+                let latched_active =
+                    state.tool.brush_latched && state.tool.active_tool != InteractiveTool::Spawn;
+
+                if state.tool.active_tool == InteractiveTool::Spawn {
+                    if pulse_active {
+                        state.tool.brush_pulse_frames = 0;
+                        if let Err(err) =
+                            sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
+                        {
+                            sim.report_lock_error(state, &err);
                         }
+                        self.last_spawn_time = Instant::now();
+                    } else if pointer_brush_active
+                        && (resp.clicked()
+                            || self.last_spawn_time.elapsed() >= Duration::from_millis(45))
+                    {
+                        if let Err(err) =
+                            sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
+                        {
+                            sim.report_lock_error(state, &err);
+                        }
+                        self.last_spawn_time = Instant::now();
+                    }
+                } else {
+                    if pointer_brush_active || pulse_active || latched_active {
+                        let (view_dir, _, _, _) = camera.camera.basis();
+                        active_brush = BrushState {
+                            mode: gpu_mode,
+                            position: hit,
+                            direction: [view_dir.x, view_dir.y, view_dir.z],
+                            radius: state.tool.brush_radius,
+                            strength: state.tool.brush_strength,
+                        };
+                    }
+                    if pulse_active {
+                        state.tool.brush_pulse_frames =
+                            state.tool.brush_pulse_frames.saturating_sub(1);
+                    }
+                    if state.tool.brush_pulse_frames > 0 || latched_active {
+                        resp.ctx.request_repaint();
                     }
                 }
             }
@@ -844,5 +888,110 @@ mod tests {
         // Alt-click species 2 again restores all
         vis.isolate_species(2, 3);
         assert!(!vis.any_species_hidden(3));
+    }
+
+    #[test]
+    fn brush_reticle_previews_spawns_and_latches_without_pointer_hover() {
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use crate::ui::i18n::UiLang;
+        use egui::{pos2, vec2, Context, Pos2, RawInput, Rect};
+        use hive_gpu::GpuStatsOut;
+
+        let ctx = Context::default();
+        let size = vec2(640.0, 480.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
+        let mut state =
+            StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+        let mut camera = CameraController::new(box_arr, true);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut viewport = ViewportController::new(None, 1.0);
+        let expected_hit = camera
+            .camera
+            .brush_plane_hit([0.65, 0.35], size.x / size.y, true)
+            .expect("brush plane hit");
+
+        let mut run_interact = |events: Vec<Event>, state: &mut StudioState| {
+            let input = RawInput {
+                events,
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut result = (None, BrushState::default());
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    if let Some(resp) = viewport.input_response(ui, false) {
+                        result = viewport.interact(&resp, state, &sim, &mut camera, &mut analytics);
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            result
+        };
+
+        // All six brush tools render BrushPreview at brush_cursor_uv with no pointer events.
+        state.tool.brush_cursor_uv = [0.65, 0.35];
+        for tool in [
+            InteractiveTool::Attract,
+            InteractiveTool::Repel,
+            InteractiveTool::Vortex,
+            InteractiveTool::Heat,
+            InteractiveTool::Freeze,
+            InteractiveTool::Spawn,
+        ] {
+            state.tool.active_tool = tool;
+            let (preview, active) = run_interact(vec![], &mut state);
+            let preview = preview.expect("BrushPreview should render without hover");
+            assert!(preview.active);
+            for k in 0..3 {
+                assert!((preview.position[k] - expected_hit[k]).abs() < 1e-3);
+            }
+            assert_eq!(active.mode, BrushMode::Off);
+        }
+
+        // Stationary pointer over the viewport does not overwrite a keyboard reticle nudge.
+        state.tool.active_tool = InteractiveTool::Attract;
+        let _ = run_interact(vec![Event::PointerMoved(pos2(100.0, 100.0))], &mut state);
+        assert!((state.tool.brush_cursor_uv[0] - 100.0 / 640.0).abs() < 1e-3);
+        // Simulate keyboard nudge while pointer stays stationary.
+        state.tool.brush_cursor_uv = [0.75, 0.25];
+        let _ = run_interact(vec![], &mut state);
+        assert_eq!(state.tool.brush_cursor_uv, [0.75, 0.25]);
+
+        // Force brush single pulse activates BrushState and counts down to Off.
+        state.tool.brush_pulse_frames = 2;
+        let (_, b1) = run_interact(vec![], &mut state);
+        assert_eq!(b1.mode, BrushMode::Attract);
+        assert_eq!(state.tool.brush_pulse_frames, 1);
+        let (_, b2) = run_interact(vec![], &mut state);
+        assert_eq!(b2.mode, BrushMode::Attract);
+        assert_eq!(state.tool.brush_pulse_frames, 0);
+        let (_, b3) = run_interact(vec![], &mut state);
+        assert_eq!(b3.mode, BrushMode::Off);
+
+        // Latched force brush stays active across frames until cleared.
+        state.tool.brush_latched = true;
+        let (_, bl1) = run_interact(vec![], &mut state);
+        assert_eq!(bl1.mode, BrushMode::Attract);
+        let (_, bl2) = run_interact(vec![], &mut state);
+        assert_eq!(bl2.mode, BrushMode::Attract);
+        state.tool.clear_brush_actuation();
+        let (_, bl3) = run_interact(vec![], &mut state);
+        assert_eq!(bl3.mode, BrushMode::Off);
+
+        // Spawn tool spawns a single particle at the reticle when pulsed, without hover.
+        state.tool.active_tool = InteractiveTool::Spawn;
+        state.tool.brush_cursor_uv = [0.5, 0.5];
+        state.tool.brush_pulse_frames = 1;
+        let (_, b_spawn) = run_interact(vec![], &mut state);
+        assert_eq!(b_spawn.mode, BrushMode::Off);
+        assert_eq!(state.tool.brush_pulse_frames, 0);
+        assert_eq!(sim.spawn_positions().len(), 1);
+        // Next frame without pulse does not spawn again.
+        let _ = run_interact(vec![], &mut state);
+        assert_eq!(sim.spawn_positions().len(), 1);
     }
 }

@@ -156,6 +156,18 @@ fn palette_includes_step_camera_particle_and_panel_actions_bilingually() {
         assert!(search(&all, "分割比例")
             .iter()
             .any(|e| matches!(e.action, StudioAction::AdjustSplit(1))));
+        assert!(search(&all, "roll clockwise")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::RollStep(1)))));
+        assert!(search(&all, "重置滚转")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::ResetRoll))));
+        assert!(search(&all, "reticle left")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::MoveBrushReticle(-1, 0))));
+        assert!(search(&all, "保持")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::ToggleBrushLatch)));
     }
 }
 
