@@ -299,6 +299,50 @@ pub struct MaterialsCliArgs {
     pub materials_slabs: Option<usize>,
 }
 
+/// Optional analytics parameters for `run` and `sweep`.
+#[derive(Debug, Clone, Args, Default, PartialEq)]
+pub struct AnalyticsCliArgs {
+    /// Maximum radial distance r_max for g(r) RDF calculation (> 0)
+    #[arg(long, value_name = "R")]
+    pub rdf_r_max: Option<f32>,
+
+    /// Number of radial bins for g(r) RDF calculation (8..=2000)
+    #[arg(long, value_name = "N")]
+    pub rdf_bins: Option<usize>,
+
+    /// Number of wavevector q points for static structure factor S(q) (16..=2000)
+    #[arg(long, value_name = "N")]
+    pub sq_q_points: Option<usize>,
+
+    /// Slab axis for density profile (`x`, `y`, `z`, or `0`, `1`, `2`)
+    #[arg(long, value_name = "AXIS")]
+    pub density_axis: Option<String>,
+
+    /// Number of slab bins for density profile (4..=400)
+    #[arg(long, value_name = "N")]
+    pub density_bins: Option<usize>,
+
+    /// Number of speed histogram bins for velocity distribution (8..=512)
+    #[arg(long, value_name = "N")]
+    pub velocity_bins: Option<usize>,
+
+    /// DBSCAN clustering neighborhood cutoff radius (> 0)
+    #[arg(long, value_name = "R")]
+    pub dbscan_radius: Option<f32>,
+
+    /// DBSCAN minimum points per core neighborhood (>= 1)
+    #[arg(long, value_name = "N")]
+    pub dbscan_min_points: Option<usize>,
+
+    /// Filter DBSCAN clustering to specific species (names or 0-based indices, comma-separated or repeatable)
+    #[arg(long, value_delimiter = ',', value_name = "SPECIES")]
+    pub dbscan_species: Option<Vec<String>>,
+
+    /// Maximum particle count before omitting heavy O(N*k) analytics in export bundles
+    #[arg(long, value_name = "N")]
+    pub max_heavy_particles: Option<usize>,
+}
+
 /// Shared sampling stride and analysis window options for headless `run` and `sweep`.
 #[derive(Debug, Clone, Args)]
 pub struct AnalysisWindowArgs {
@@ -430,6 +474,9 @@ pub struct RunArgs {
     pub analysis: AnalysisWindowArgs,
 
     #[command(flatten)]
+    pub analytics: AnalyticsCliArgs,
+
+    #[command(flatten)]
     pub materials: MaterialsCliArgs,
 }
 
@@ -485,6 +532,9 @@ pub struct SweepArgs {
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
+
+    #[command(flatten)]
+    pub analytics: AnalyticsCliArgs,
 
     #[command(flatten)]
     pub analysis: AnalysisWindowArgs,
@@ -1273,6 +1323,105 @@ mod tests {
                 assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
                 assert_eq!(s.materials.materials_slabs, Some(16));
                 assert!(s.out_materials);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_and_sweep_analytics_flags() {
+        let cli_run = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "07_ionic_nacl_crystal",
+            "--rdf-r-max",
+            "12.5",
+            "--rdf-bins",
+            "64",
+            "--sq-q-points",
+            "96",
+            "--density-axis",
+            "z",
+            "--density-bins",
+            "24",
+            "--velocity-bins",
+            "48",
+            "--dbscan-radius",
+            "3.25",
+            "--dbscan-min-points",
+            "4",
+            "--dbscan-species",
+            "Na,Cl",
+            "--max-heavy-particles",
+            "5000",
+        ])
+        .expect("parse run with analytics flags");
+        match cli_run.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.analytics.rdf_r_max, Some(12.5));
+                assert_eq!(r.analytics.rdf_bins, Some(64));
+                assert_eq!(r.analytics.sq_q_points, Some(96));
+                assert_eq!(r.analytics.density_axis.as_deref(), Some("z"));
+                assert_eq!(r.analytics.density_bins, Some(24));
+                assert_eq!(r.analytics.velocity_bins, Some(48));
+                assert_eq!(r.analytics.dbscan_radius, Some(3.25));
+                assert_eq!(r.analytics.dbscan_min_points, Some(4));
+                assert_eq!(
+                    r.analytics.dbscan_species,
+                    Some(vec!["Na".to_string(), "Cl".to_string()])
+                );
+                assert_eq!(r.analytics.max_heavy_particles, Some(5000));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "07_ionic_nacl_crystal",
+            "--rdf-r-max",
+            "10.0",
+            "--rdf-bins",
+            "32",
+            "--sq-q-points",
+            "64",
+            "--density-axis",
+            "1",
+            "--density-bins",
+            "16",
+            "--velocity-bins",
+            "20",
+            "--dbscan-radius",
+            "2.8",
+            "--dbscan-min-points",
+            "5",
+            "--dbscan-species",
+            "0",
+            "--dbscan-species",
+            "1",
+            "--max-heavy-particles",
+            "10000",
+            "--out-dir",
+            "results/nacl_sweep",
+        ])
+        .expect("parse sweep with analytics flags");
+        match cli_sweep.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.analytics.rdf_r_max, Some(10.0));
+                assert_eq!(s.analytics.rdf_bins, Some(32));
+                assert_eq!(s.analytics.sq_q_points, Some(64));
+                assert_eq!(s.analytics.density_axis.as_deref(), Some("1"));
+                assert_eq!(s.analytics.density_bins, Some(16));
+                assert_eq!(s.analytics.velocity_bins, Some(20));
+                assert_eq!(s.analytics.dbscan_radius, Some(2.8));
+                assert_eq!(s.analytics.dbscan_min_points, Some(5));
+                assert_eq!(
+                    s.analytics.dbscan_species,
+                    Some(vec!["0".to_string(), "1".to_string()])
+                );
+                assert_eq!(s.analytics.max_heavy_particles, Some(10000));
             }
             other => panic!("unexpected command: {other:?}"),
         }

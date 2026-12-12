@@ -10,7 +10,7 @@ use hive_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
+use crate::clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 use crate::export::{
     write_clusters_csv_with_header, write_density_profile_csv_with_header, write_json_pretty,
     write_materials_csv_with_header, write_msd_csv_with_header,
@@ -77,7 +77,7 @@ impl AnalyticsParams {
             density_axis: 0,
             density_bins: 40,
             velocity_bins: 32,
-            dbscan_radius: 3.6,
+            dbscan_radius: default_cluster_radius(cfg),
             dbscan_min_points: 3,
             dbscan_species_filter: None,
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
