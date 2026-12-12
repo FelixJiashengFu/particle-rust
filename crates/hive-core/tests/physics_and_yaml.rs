@@ -2588,3 +2588,71 @@ fn lattice_start_has_even_spacing_and_seeded_velocities() {
         assert!(ValidatedConfig::try_from(cfg).is_err());
     }
 }
+
+#[test]
+fn canonical_param_path_and_three_body_scope_drift_regressions() {
+    use hive_core::{canonicalize_param_path, ThreeBodyForceRule};
+
+    let yaml = r#"
+simulation:
+  count: 16
+  dt: !param;min=0.0005;max=0.01 0.002
+  size:
+    x: !param;min=20;max=100 50
+    height: 50
+    depth: 50
+particles:
+  Si:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1.0
+interactions:
+  stillinger_weber:
+    Si:
+      lambda: !param;min=1;max=50 21.0
+"#;
+    let cfg = parse_yaml_config(yaml).expect("parse valid config");
+
+    assert_eq!(
+        canonicalize_param_path("simulation.dT", &cfg),
+        canonicalize_param_path("simulation.dt", &cfg)
+    );
+    assert_eq!(
+        canonicalize_param_path("simulation.size.x", &cfg),
+        canonicalize_param_path("simulation.size.width", &cfg)
+    );
+    assert_eq!(
+        canonicalize_param_path("particles.Si.Mass", &cfg),
+        canonicalize_param_path("particles.Si.mass", &cfg)
+    );
+    assert!(cfg.live_params.iter().any(|p| p.path == "simulation.dT"));
+    assert!(cfg
+        .live_params
+        .iter()
+        .any(|p| p.path == "simulation.size.width"));
+
+    // Unrecognized single-token three-body scope must not silently become global.
+    let bad_scope_yaml = yaml.replace("    Si:\n", "    Sii:\n");
+    let err = parse_yaml_config(&bad_scope_yaml)
+        .expect_err("unrecognized single-token stillinger_weber scope must fail");
+    assert!(
+        err.to_string().contains("Sii"),
+        "expected error mentioning typo scope, got: {err}"
+    );
+
+    // Three-body triplet referencing an unknown species must fail validation.
+    let mut bad_triplet_cfg = cfg.clone();
+    bad_triplet_cfg.three_body.push(ThreeBodyForceRule {
+        triplet: Some(["Si".into(), "Unknown".into(), "Si".into()]),
+        kind: ForceKind::StillingerWeber,
+        params: [("lambda".into(), 10.0)].into_iter().collect(),
+    });
+    let val_err = ValidatedConfig::try_new(bad_triplet_cfg)
+        .expect_err("unknown species in three_body triplet must fail validation");
+    assert!(
+        val_err
+            .errors()
+            .any(|m| m.message.contains("Three-body") && m.message.contains("Unknown")),
+        "unexpected validation error: {val_err}"
+    );
+}

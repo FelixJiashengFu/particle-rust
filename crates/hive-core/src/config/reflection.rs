@@ -93,8 +93,27 @@ fn parse_sim_field(name: &str) -> Option<SimField> {
     }
 }
 
+fn parse_size_axis(name: &str) -> Option<SimField> {
+    match normalize_ident(name).as_str() {
+        "x" | "width" => Some(SimField::SizeX),
+        "y" | "height" => Some(SimField::SizeY),
+        "z" | "depth" => Some(SimField::SizeZ),
+        _ => None,
+    }
+}
+
+fn parse_particle_field(name: &str) -> Option<ParticleField> {
+    match normalize_ident(name).as_str() {
+        "radius" => Some(ParticleField::Radius),
+        "mass" => Some(ParticleField::Mass),
+        "charge" => Some(ParticleField::Charge),
+        "distribution" => Some(ParticleField::Distribution),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SimField {
+pub(crate) enum SimField {
     Count,
     InitTemperature,
     SizeX,
@@ -115,12 +134,182 @@ enum SimField {
     ConversionRate,
 }
 
+impl SimField {
+    pub(crate) fn canonical_path(self) -> &'static str {
+        match self {
+            Self::Count => "simulation.count",
+            Self::InitTemperature => "simulation.initTemperature",
+            Self::SizeX => "simulation.size.width",
+            Self::SizeY => "simulation.size.height",
+            Self::SizeZ => "simulation.size.depth",
+            Self::Dt => "simulation.dT",
+            Self::MaxVelocity => "simulation.maxVelocity",
+            Self::MaxForce => "simulation.maxForce",
+            Self::TargetVelocity => "simulation.targetVelocity",
+            Self::TargetVelocityStrength => "simulation.targetVelocityStrength",
+            Self::LangevinGamma => "simulation.langevinGamma",
+            Self::WallSigma => "simulation.wallSigma",
+            Self::WallEpsilon => "simulation.wallEpsilon",
+            Self::CutoffR => "simulation.cutoffR",
+            Self::CutoffD => "simulation.cutoffD",
+            Self::MinGridSize => "simulation.minGridSize",
+            Self::PassesPerFrame => "simulation.passesPerFrame",
+            Self::ConversionRate => "simulation.conversionRate",
+        }
+    }
+
+    pub(crate) fn yaml_leaf_key(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::InitTemperature => "initTemperature",
+            Self::SizeX => "width",
+            Self::SizeY => "height",
+            Self::SizeZ => "depth",
+            Self::Dt => "dT",
+            Self::MaxVelocity => "maxVelocity",
+            Self::MaxForce => "maxForce",
+            Self::TargetVelocity => "targetVelocity",
+            Self::TargetVelocityStrength => "targetVelocityStrength",
+            Self::LangevinGamma => "langevinGamma",
+            Self::WallSigma => "wallSigma",
+            Self::WallEpsilon => "wallEpsilon",
+            Self::CutoffR => "cutoffR",
+            Self::CutoffD => "cutoffD",
+            Self::MinGridSize => "minGridSize",
+            Self::PassesPerFrame => "passesPerFrame",
+            Self::ConversionRate => "conversionRate",
+        }
+    }
+
+    pub(crate) fn is_size_axis(self) -> bool {
+        matches!(self, Self::SizeX | Self::SizeY | Self::SizeZ)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ParticleField {
+pub(crate) enum ParticleField {
     Radius,
     Mass,
     Charge,
     Distribution,
+}
+
+impl ParticleField {
+    pub(crate) fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Radius => "radius",
+            Self::Mass => "mass",
+            Self::Charge => "charge",
+            Self::Distribution => "distribution",
+        }
+    }
+}
+
+/// Unified parsed parameter path shared by reflection, YAML canonicalization, and serialization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CanonicalParamPath<'a> {
+    Simulation(SimField),
+    Particle {
+        species: &'a str,
+        field: ParticleField,
+    },
+    Pairwise {
+        kind: ForceKind,
+        pair: [String; 2],
+        param: &'a str,
+    },
+    ThreeBody {
+        kind: ForceKind,
+        scope: ThreeBodyScopeMatch,
+        param: &'a str,
+    },
+    Individual {
+        kind: ForceKind,
+        target: Option<&'a str>,
+        param: &'a str,
+    },
+}
+
+impl<'a> CanonicalParamPath<'a> {
+    pub(crate) fn parse(path: &'a str, species_names: &[String]) -> Option<Self> {
+        let parts: Vec<&str> = path.split('.').collect();
+        match parts.as_slice() {
+            ["simulation", field] => parse_sim_field(field).map(Self::Simulation),
+            ["simulation", size, axis] if normalize_ident(size) == "size" => {
+                parse_size_axis(axis).map(Self::Simulation)
+            }
+            ["particles", species, field] => {
+                if !species_names.iter().any(|s| s == species) {
+                    return None;
+                }
+                parse_particle_field(field).map(|field| Self::Particle { species, field })
+            }
+            ["interactions", force, param] => {
+                let kind = ForceKind::from_yaml_name(force)?;
+                kind.is_individual().then_some(Self::Individual {
+                    kind,
+                    target: None,
+                    param,
+                })
+            }
+            ["interactions", first, second, param] => {
+                let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(first) {
+                    (k, *second)
+                } else {
+                    (ForceKind::from_yaml_name(second)?, *first)
+                };
+                if kind.is_pairwise() {
+                    let (a, b) = split_pair_name(scope_str, species_names)?;
+                    Some(Self::Pairwise {
+                        kind,
+                        pair: [a, b],
+                        param,
+                    })
+                } else if kind.is_three_body() {
+                    let scope = parse_three_body_scope(scope_str, species_names)?;
+                    Some(Self::ThreeBody { kind, scope, param })
+                } else if kind.is_individual() {
+                    let target = if matches!(scope_str, "global" | "all" | "*") {
+                        None
+                    } else {
+                        Some(scope_str)
+                    };
+                    Some(Self::Individual {
+                        kind,
+                        target,
+                        param,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn to_canonical_string(&self) -> String {
+        match self {
+            Self::Simulation(field) => field.canonical_path().to_string(),
+            Self::Particle { species, field } => {
+                format!("particles.{species}.{}", field.canonical_name())
+            }
+            Self::Pairwise { kind, pair, param } => {
+                SimulationConfig::canonical_pair_param_path(pair, *kind, param)
+            }
+            Self::ThreeBody { kind, scope, param } => {
+                let scope_str = match scope {
+                    ThreeBodyScopeMatch::Global => "global".to_string(),
+                    ThreeBodyScopeMatch::Triplet([a, b, c]) => format!("{a}-{b}-{c}"),
+                };
+                format!("interactions.{}.{scope_str}.{param}", kind.canonical_name())
+            }
+            Self::Individual {
+                kind,
+                target,
+                param,
+            } => SimulationConfig::canonical_indiv_param_path(*target, *kind, param),
+        }
+    }
 }
 
 enum ParamTarget<'a> {
@@ -269,90 +458,48 @@ impl SimulationConfig {
     }
 
     fn resolve_param_path<'a>(&self, path: &'a str) -> Option<ParamTarget<'a>> {
-        let parts: Vec<&str> = path.split('.').collect();
-        if parts.is_empty() {
-            return None;
-        }
-        if parts[0] == "simulation" && parts.len() == 2 {
-            return parse_sim_field(parts[1]).map(ParamTarget::Simulation);
-        }
-        if parts[0] == "simulation" && parts.len() == 3 && normalize_ident(parts[1]) == "size" {
-            let field = match normalize_ident(parts[2]).as_str() {
-                "x" | "width" => SimField::SizeX,
-                "y" | "height" => SimField::SizeY,
-                "z" | "depth" => SimField::SizeZ,
-                _ => return None,
-            };
-            return Some(ParamTarget::Simulation(field));
-        }
-        if parts[0] == "particles" && parts.len() == 3 {
-            let index = self.particles.iter().position(|s| s.name == parts[1])?;
-            let field = match normalize_ident(parts[2]).as_str() {
-                "radius" => ParticleField::Radius,
-                "mass" => ParticleField::Mass,
-                "charge" => ParticleField::Charge,
-                "distribution" => ParticleField::Distribution,
-                _ => return None,
-            };
-            return Some(ParamTarget::Particle { index, field });
-        }
-        if parts[0] == "interactions" && parts.len() == 3 {
-            let kind = ForceKind::from_yaml_name(parts[1])?;
-            if kind.is_individual() {
-                let index = self
-                    .individual
-                    .iter()
-                    .position(|rule| rule.kind == kind && rule.target.is_none())?;
-                return Some(ParamTarget::Individual {
-                    index,
-                    param: parts[2],
-                });
+        let names = self.species_names();
+        match CanonicalParamPath::parse(path, &names)? {
+            CanonicalParamPath::Simulation(field) => Some(ParamTarget::Simulation(field)),
+            CanonicalParamPath::Particle { species, field } => {
+                let index = self.particles.iter().position(|s| s.name == species)?;
+                Some(ParamTarget::Particle { index, field })
             }
-            return None;
-        }
-        if parts[0] == "interactions" && parts.len() == 4 {
-            let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(parts[1]) {
-                (k, parts[2])
-            } else {
-                let k = ForceKind::from_yaml_name(parts[2])?;
-                (k, parts[1])
-            };
-            let param = parts[3];
-            if kind.is_pairwise() {
-                let names = self.species_names();
-                let (a, b) = split_pair_name(scope_str, &names)?;
+            CanonicalParamPath::Pairwise {
+                kind,
+                pair: [a, b],
+                param,
+            } => {
                 let index = self.pairwise.iter().position(|rule| {
                     rule.kind == kind
                         && ((rule.pair[0] == a && rule.pair[1] == b)
                             || (rule.pair[0] == b && rule.pair[1] == a))
                 })?;
-                return Some(ParamTarget::Pairwise { index, param });
-            } else if kind.is_three_body() {
-                let names = self.species_names();
-                let want = parse_three_body_scope(scope_str, &names)?;
+                Some(ParamTarget::Pairwise { index, param })
+            }
+            CanonicalParamPath::ThreeBody { kind, scope, param } => {
                 let index = self.three_body.iter().position(|rule| {
-                    let matches_scope = match (&want, &rule.triplet) {
+                    let matches_scope = match (&scope, &rule.triplet) {
                         (ThreeBodyScopeMatch::Global, None) => true,
                         (ThreeBodyScopeMatch::Triplet(t), Some(r)) => t == r,
                         _ => false,
                     };
                     rule.kind == kind && matches_scope
                 })?;
-                return Some(ParamTarget::ThreeBody { index, param });
-            } else if kind.is_individual() {
-                let want_target = if matches!(scope_str, "global" | "all" | "*") {
-                    None
-                } else {
-                    Some(scope_str)
-                };
+                Some(ParamTarget::ThreeBody { index, param })
+            }
+            CanonicalParamPath::Individual {
+                kind,
+                target,
+                param,
+            } => {
                 let index = self
                     .individual
                     .iter()
-                    .position(|rule| rule.kind == kind && rule.target.as_deref() == want_target)?;
-                return Some(ParamTarget::Individual { index, param });
+                    .position(|rule| rule.kind == kind && rule.target.as_deref() == target)?;
+                Some(ParamTarget::Individual { index, param })
             }
         }
-        None
     }
 
     pub fn set_param_by_path(&mut self, path: &str, value: f32) -> bool {
@@ -542,5 +689,66 @@ fn set_param_case_insensitive(params: &mut BTreeMap<String, f32>, key: &str, val
         params.insert(existing_key, val);
     } else {
         params.insert(key.to_string(), val);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_param_path_normalizes_sim_size_particle_and_interactions() {
+        let species = vec!["Si".to_string(), "O".to_string()];
+
+        assert_eq!(
+            CanonicalParamPath::parse("simulation.dt", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("simulation.dT")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("simulation.dT", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("simulation.dT")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("simulation.size.x", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("simulation.size.width")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("simulation.size.width", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("simulation.size.width")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("particles.Si.Mass", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("particles.Si.mass")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("particles.Unknown.mass", &species),
+            None
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("interactions.stillinger_weber.Si.lambda", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("interactions.stillinger_weber.Si-Si-Si.lambda")
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("interactions.stillinger_weber.Typo.lambda", &species),
+            None
+        );
+        assert_eq!(
+            CanonicalParamPath::parse("interactions.gravity.force", &species)
+                .map(|p| p.to_canonical_string())
+                .as_deref(),
+            Some("interactions.gravity.global.force")
+        );
     }
 }
