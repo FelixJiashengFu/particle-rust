@@ -77,7 +77,7 @@ impl Laboratory {
     }
 
     fn cell_controls(&mut self, ui: &mut Ui, l: UiLang) {
-        if self.cfg.simulation.initial_cell.is_none() {
+        if !self.can_edit_crystal() {
             return;
         }
         let old = self.edit.clone();
@@ -292,7 +292,7 @@ impl Laboratory {
         }
     }
 
-    fn model_for_output(&self) -> Result<(String, u64)> {
+    pub(super) fn model_for_output(&self) -> Result<(String, u64)> {
         if self.show_example && !self.changed {
             let c = self
                 .last
@@ -358,7 +358,7 @@ impl Laboratory {
         if self.scan {
             self.scan_controls(ui, l);
         } else {
-            if self.cfg.simulation.initial_cell.is_some() {
+            if self.can_edit_crystal() {
                 section_header(ui, l.tr(Msg::LabEdit));
                 self.cell_controls(ui, l);
             }

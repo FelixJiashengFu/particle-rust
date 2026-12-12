@@ -1,7 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use egui::{Color32, RichText, Ui};
 use hive_core::{
-    builtin_presets, crystal::CrystalEdit, parse_yaml_config, serialize_yaml_config,
+    builtin_presets, crystal::CrystalEdit, parse_yaml_config, serialize_yaml_config, BoundaryMode,
     ParticleSnapshot, SimulationConfig,
 };
 use std::sync::Arc;
@@ -119,8 +119,13 @@ impl Laboratory {
             .unwrap_or_else(|| self.cfg.name.clone())
     }
 
+    fn can_edit_crystal(&self) -> bool {
+        self.cfg.simulation.initial_cell.is_some()
+            && self.cfg.simulation.boundary == BoundaryMode::Periodic
+    }
+
     fn prepared(&self) -> Result<SimulationConfig> {
-        if self.cfg.simulation.initial_cell.is_none() {
+        if !self.can_edit_crystal() {
             return Ok(self.cfg.clone());
         }
         let mut edit = self.edit.clone();
@@ -534,5 +539,146 @@ mod tests {
         };
         assert_eq!(seed, 13);
         assert_eq!(text, lab.last.as_ref().unwrap().conditions[1].yaml);
+    }
+
+    fn wait_idle(lab: &mut Laboratory) {
+        let start = std::time::Instant::now();
+        while lab.busy() {
+            lab.poll(UiLang::Zh);
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+    }
+
+    fn has_accesskit_text(out: &egui::FullOutput, text: &str) -> bool {
+        let tree = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("AccessKit update missing");
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+    }
+
+    fn non_periodic_initial_cell_config(boundary: BoundaryMode) -> SimulationConfig {
+        let mut cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        assert!(cfg.simulation.initial_cell.is_some());
+        cfg.simulation.boundary = boundary;
+        hive_core::ensure_valid_config(&cfg).unwrap();
+        cfg
+    }
+
+    #[test]
+    fn non_periodic_initial_cell_supports_full_lab_workflow_and_hides_crystal_controls() {
+        for boundary in [BoundaryMode::Reflect, BoundaryMode::SoftWall] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let cfg = non_periodic_initial_cell_config(boundary);
+            let mut lab = Laboratory::new(cfg.clone(), None, None, 42);
+            assert!(!lab.can_edit_crystal());
+
+            // Entry via Laboratory::prepare succeeds without CrystalEdit::apply error.
+            lab.prepare(&ctx, UiLang::Zh, false);
+            wait_idle(&mut lab);
+            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            assert!(lab.frame.is_some(), "{boundary:?}: missing initial preview");
+
+            // Left sidebar hides Msg::LabEdit header and crystal edit inputs.
+            draw(&ctx, &mut lab, vec![], false);
+            let (_, out) = draw(&ctx, &mut lab, vec![], false);
+            for hidden in [Msg::LabEdit, Msg::LabTiles, Msg::LabStrain, Msg::LabCount] {
+                assert!(
+                    !has_accesskit_text(&out, UiLang::Zh.tr(hidden)),
+                    "{boundary:?}: expected {hidden:?} to be hidden"
+                );
+            }
+
+            // Preview button succeeds and preserves configuration.
+            click(&ctx, &mut lab, Msg::LabPreview, false);
+            wait_idle(&mut lab);
+            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            assert!(lab.frame.is_some());
+
+            // YAML export path (model_for_output) and Apply to Studio succeed and preserve config.
+            let (exported_yaml, exported_seed) = lab.model_for_output().unwrap();
+            assert_eq!(exported_seed, 42);
+            assert_eq!(parse_yaml_config(&exported_yaml).unwrap(), cfg);
+
+            let Action::Load(applied_yaml, applied_seed) =
+                click(&ctx, &mut lab, Msg::LabApply, false)
+            else {
+                panic!("{boundary:?}: expected Action::Load from Apply to Studio");
+            };
+            assert_eq!(applied_seed, 42);
+            assert_eq!(parse_yaml_config(&applied_yaml).unwrap(), cfg);
+
+            // Reset succeeds without error.
+            click(&ctx, &mut lab, Msg::LabReset, false);
+            wait_idle(&mut lab);
+            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            assert!(lab.frame.is_some());
+
+            // Run Scan succeeds without error.
+            lab.plan.steps = 4;
+            lab.plan.discard = 2;
+            lab.plan.samples = 2;
+            lab.points = 2;
+            lab.seeds = "13,27".into();
+            click(&ctx, &mut lab, Msg::LabScan, false);
+            assert!(lab.scan);
+            click(&ctx, &mut lab, Msg::LabRun, false);
+            wait_idle(&mut lab);
+            assert!(lab.error.is_none(), "{boundary:?}: {:?}", lab.error);
+            assert_eq!(lab.last.as_ref().unwrap().conditions.len(), 2);
+        }
+    }
+
+    #[test]
+    fn periodic_initial_cell_keeps_crystal_controls_and_edits_and_switches_cleanly() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let periodic = parse_yaml_config(hive_core::find_preset("22").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(periodic.clone(), Some("22_mos2".into()), None, 42);
+        assert!(lab.can_edit_crystal());
+
+        // Periodic model displays crystal edit controls.
+        draw(&ctx, &mut lab, vec![], false);
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        for shown in [Msg::LabEdit, Msg::LabTiles, Msg::LabStrain, Msg::LabCount] {
+            assert!(
+                has_accesskit_text(&out, UiLang::Zh.tr(shown)),
+                "expected {shown:?} to be visible for periodic initialCell"
+            );
+        }
+
+        // Tiling, strain, vacancy, and substitution edits still apply via prepared().
+        lab.edit = CrystalEdit {
+            tiles: [2, 1, 1],
+            strain_percent: [2., -1., 0.],
+            edits: 5,
+            from: Some("S".into()),
+            to: None,
+            seed: 42,
+        };
+        let edited_vacancy = lab.prepared().unwrap();
+        assert_eq!(
+            edited_vacancy.simulation.count,
+            periodic.simulation.count * 2 - 5
+        );
+
+        lab.edit.to = Some("Mo".into());
+        let edited_sub = lab.prepared().unwrap();
+        assert_eq!(edited_sub.simulation.count, periodic.simulation.count * 2);
+
+        // Switching to a non-periodic initialCell model hides crystal controls and avoids stale edit errors.
+        let non_periodic = non_periodic_initial_cell_config(BoundaryMode::Reflect);
+        lab.cfg = non_periodic.clone();
+        assert!(!lab.can_edit_crystal());
+        assert_eq!(lab.prepared().unwrap(), non_periodic);
+
+        draw(&ctx, &mut lab, vec![], false);
+        let (_, out) = draw(&ctx, &mut lab, vec![], false);
+        assert!(!has_accesskit_text(&out, UiLang::Zh.tr(Msg::LabEdit)));
     }
 }
