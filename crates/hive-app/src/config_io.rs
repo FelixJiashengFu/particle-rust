@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
-    builtin_presets, find_preset, parse_yaml_config, validate_config, SimulationConfig,
-    ValidationLevel, MAX_YAML_BYTES,
+    builtin_presets, canonicalize_param_path, find_preset, parse_yaml_config, validate_config,
+    RuntimeOverrides, SimulationConfig, ValidationLevel, MAX_YAML_BYTES,
 };
 
 /// Reads a YAML file from disk while enforcing `MAX_YAML_BYTES`, safely handling non-regular files.
@@ -99,6 +99,59 @@ pub fn load_config_source(
         preset_id: Some(fallback.id.to_string()),
         file_path: None,
     })
+}
+
+/// Validates and canonicalizes a dotted parameter path against `base_cfg`.
+pub(crate) fn validate_and_canonicalize_path(
+    raw_path: &str,
+    sample_value: f32,
+    base_cfg: &SimulationConfig,
+    flag_desc: &str,
+) -> Result<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        bail!("Empty parameter path in `{flag_desc}`.");
+    }
+    let canon = canonicalize_param_path(trimmed, base_cfg).unwrap_or_else(|| trimmed.to_string());
+    let mut probe = base_cfg.clone();
+    if !probe.set_param_by_path(&canon, sample_value) {
+        bail!(
+            "Unknown or unsupported parameter path `{trimmed}` in `{flag_desc}`. \
+             Expected `simulation.<field>`, `simulation.size.<x|y|z>`, \
+             `particles.<species>.<field>`, or `interactions.<force>.<scope>.<param>`."
+        );
+    }
+    Ok(canon)
+}
+
+/// Parses a finite `f32` value for CLI override and sweep flags.
+pub(crate) fn parse_finite_f32(raw: &str, context_desc: &str) -> Result<f32> {
+    let val: f32 = raw
+        .trim()
+        .parse()
+        .with_context(|| format!("Invalid numeric value `{raw}` in `{context_desc}`"))?;
+    if !val.is_finite() {
+        bail!("Non-finite numeric value `{raw}` in `{context_desc}`.");
+    }
+    Ok(val)
+}
+
+/// Parses and validates repeatable `--set PATH=VALUE` arguments against `base_cfg`.
+pub fn parse_and_validate_set_overrides(
+    specs: &[String],
+    base_cfg: &SimulationConfig,
+) -> Result<RuntimeOverrides> {
+    let mut overrides = RuntimeOverrides::default();
+    for spec in specs {
+        let Some((raw_path, raw_val)) = spec.split_once('=') else {
+            bail!("Invalid `--set` argument `{spec}`: expected `PATH=VALUE`.");
+        };
+        let flag_desc = format!("--set {spec}");
+        let val = parse_finite_f32(raw_val, &flag_desc)?;
+        let path = validate_and_canonicalize_path(raw_path, val, base_cfg, &flag_desc)?;
+        overrides.params.insert(path, val);
+    }
+    Ok(overrides)
 }
 
 /// Scales box dimensions proportionally with particle count to keep density constant during benchmarks.
@@ -433,5 +486,37 @@ mod tests {
 
         assert!(cmd_validate(std::slice::from_ref(&tmp)).is_err());
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn validate_set_overrides_accepts_valid_and_rejects_unknown() {
+        let cfg = parse_yaml_config(find_preset("06_stillinger_weber_3d").unwrap().yaml).unwrap();
+        let overrides = parse_and_validate_set_overrides(
+            &[
+                "interactions.stillinger_weber.Si-Si-Si.lambda=30".to_string(),
+                "simulation.targetVelocity=2.5".to_string(),
+                "simulation.count=64".to_string(),
+            ],
+            &cfg,
+        )
+        .expect("valid overrides");
+        let applied = cfg.apply_overrides(&overrides);
+        assert_eq!(applied.simulation.count, 64);
+        assert!((applied.simulation.target_velocity - 2.5).abs() < 1e-5);
+        assert!(
+            (applied
+                .get_param_by_path("interactions.stillinger_weber.Si-Si-Si.lambda")
+                .unwrap()
+                - 30.0)
+                .abs()
+                < 1e-5
+        );
+
+        let err =
+            parse_and_validate_set_overrides(&["interactions.unknown.path=1.0".to_string()], &cfg)
+                .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Unknown or unsupported parameter path"));
     }
 }

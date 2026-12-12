@@ -19,8 +19,9 @@ use crate::cli::{
     BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs,
     RunArgs,
 };
-use crate::config_io::{load_config_source, scale_benchmark_config};
-use crate::experiment::parse_and_validate_set_overrides;
+use crate::config_io::{
+    load_config_source, parse_and_validate_set_overrides, scale_benchmark_config,
+};
 use crate::export_helpers::{
     resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
     save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
