@@ -92,6 +92,44 @@ class ResearchReportTests(unittest.TestCase):
             self.render()
         self.assertFalse((self.directory / "index.html").exists())
 
+    def test_multi_observable_and_sk_window_caption(self):
+        self.add_run(17, dim=3)
+        self.add_run(42, dim=3)
+        for seed in (17, 42):
+            (self.directory / f"seed-{seed}-sk.csv").write_text(
+                "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n"
+                "0.1,0.2,0.15,3,6,12,3,1.42\n", encoding="utf-8"
+            )
+        self.diagnostics["column"] = "temperature"
+        self.diagnostics["sk_start_step"] = 200
+        self.diagnostics["sk_window_mode"] = "manual"
+        self.diagnostics["warnings"] = ["short_sk_window"]
+        self.diagnostics["replicas"] = dict(rhat=1.005, common_start_step=40, common_n=6, warnings=[])
+        self.diagnostics["observables"] = {
+            "potential_energy": dict(
+                column="potential_energy", source="thermo", detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=dict(rhat=1.005, common_start_step=40, common_n=6, warnings=[]),
+            ),
+            "mean_q6": dict(
+                column="mean_q6", source="order", dimensions=3, detect=True,
+                runs=[dict(file="seed-17-order.csv", t0_step=0, n=3, retained=3, mean=0.9,
+                           g=None, n_eff=None, sem=None, warnings=["short_tail"]),
+                      dict(file="seed-42-order.csv", t0_step=0, n=3, retained=3, mean=0.88,
+                           g=None, n_eff=None, sem=None, warnings=["short_tail"])],
+                replicas=dict(rhat=None, common_start_step=0, common_n=3, warnings=["short_tail"]),
+                ensemble_mean=0.89, ensemble_sem=0.01,
+            ),
+        }
+        page = self.render()
+        self.assertIn("Multi-observable summary", page)
+        self.assertIn("mean_q6", page)
+        self.assertIn("step ≥ 200", page)
+        self.assertIn("6 帧 / frames", page)
+        self.assertNotIn("Full window, k ≠ 0", page)
+        self.assertIn("fell back to latest frame", page)
+        self.assertNotIn("http", page.replace("http-equiv", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

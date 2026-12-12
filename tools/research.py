@@ -76,10 +76,31 @@ def _execute(directory, binary, args, output=subprocess.PIPE):
     return result.stdout
 
 
+def _select_sk_start_step(diagnostics, xyz_steps, start_step=None):
+    """Choose the aligned S(k) start step from manual override or post-equilibration diagnostics."""
+    if not xyz_steps:
+        raise ValueError("no XYZ frames available for structure factor")
+    last_xyz_step = max(xyz_steps)
+    if start_step is not None:
+        return start_step, "manual", []
+    candidates = []
+    for obs in diagnostics.get("observables", {}).values():
+        if obs.get("source") == "thermo":
+            rep = obs.get("replicas")
+            candidates.append(rep["common_start_step"] if rep is not None else obs["runs"][0]["t0_step"])
+    if not candidates:
+        rep = diagnostics.get("replicas")
+        candidates.append(rep["common_start_step"] if rep is not None else diagnostics["runs"][0]["t0_step"])
+    auto_start = max(candidates)
+    if auto_start > last_xyz_step:
+        return last_xyz_step, "auto", ["short_sk_window"]
+    return auto_start, "auto", []
+
+
 def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-              cutoff, check_lj, k_max):
+              cutoff, check_lj, k_max, start_step=None):
     from local_order import iter_order
-    from sampling import diagnose
+    from sampling import diagnose_bundle
     from research_report import write_report
 
     shutil.copyfile(config, directory / "config.yml")
@@ -99,19 +120,21 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
                                   for name in modules}
     _execute(directory, binary, ["validate", "config.yml"])
     thermo = []
+    orders = []
     comparisons = []
+    xyz_steps = None
+    # Phase 1: run trajectories, compute local order, and optionally audit against OpenMM.
     for seed in seeds:
         print(f"Seed {seed} · {steps} steps · {backend}", file=sys.stderr)
         prefix = f"seed-{seed}"
         xyz = prefix + ".xyz.gz"
         thermo.append(directory / (prefix + ".csv"))
+        order_path = directory / (prefix + "-order.csv")
+        orders.append(order_path)
         run = ["run", "config.yml", "--backend", backend, "--seed", str(seed), "--steps", str(steps),
                "--thermo-every", str(thermo_every), "--xyz-every", str(xyz_every),
                "--out-xyz", xyz, "--out-csv", thermo[-1].name, "--out-json", prefix + ".json"]
-        spectrum = ["trajectory", "structure-factor", xyz]
-        if k_max is not None:
-            spectrum += ["--k-max", str(k_max)]
-        manifest["commands"].extend([run, spectrum])
+        manifest["commands"].append(run)
         _execute(directory, binary, run)
         summary = json.loads((directory / (prefix + ".json")).read_text(encoding="utf-8"))
         provenance = summary["provenance"]
@@ -119,14 +142,18 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
             raise ValueError("annealing schedule present, use standalone tools on fixed-condition windows")
         if provenance["seed"] != seed or summary["step"] != steps or provenance["backend"] != backend:
             raise ValueError("native provenance does not match the requested run")
-        with (directory / (prefix + "-sk.csv")).open("x", encoding="utf-8") as output:
-            _execute(directory, binary, spectrum, output)
-        with (directory / (prefix + "-order.csv")).open("x", newline="", encoding="utf-8") as output:
+        seed_xyz_steps = []
+        with order_path.open("x", newline="", encoding="utf-8") as output:
             for i, row in enumerate(iter_order(directory / xyz, cutoff, gsd=directory / (prefix + ".gsd"))):
                 if i == 0:
                     writer = csv.DictWriter(output, fieldnames=list(row))
                     writer.writeheader()
                 writer.writerow(row)
+                seed_xyz_steps.append(int(row["step"]))
+        if xyz_steps is None:
+            xyz_steps = seed_xyz_steps
+        elif seed_xyz_steps != xyz_steps:
+            raise ValueError("replicas need matching XYZ frame steps")
         if check_lj:
             from openmm_check import audit
             sigma, epsilon, rc = check_lj
@@ -134,7 +161,24 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
             _json(directory / (prefix + "-openmm.json"), report)
             comparisons.append(report["passed"])
     manifest["openmm_passed"] = all(comparisons) if check_lj else None
-    _json(directory / "diagnostics.json", diagnose(thermo))
+    diagnostics = diagnose_bundle(thermo, orders)
+    sk_start_step, sk_window_mode, sk_warnings = _select_sk_start_step(diagnostics, xyz_steps, start_step)
+    diagnostics["sk_start_step"] = sk_start_step
+    diagnostics["sk_window_mode"] = sk_window_mode
+    diagnostics["warnings"] = sk_warnings
+    manifest["sk_start_step"] = sk_start_step
+    manifest["sk_window_mode"] = sk_window_mode
+    # Phase 2: compute static structure factors over the aligned post-equilibration window.
+    for seed in seeds:
+        prefix = f"seed-{seed}"
+        xyz = prefix + ".xyz.gz"
+        spectrum = ["trajectory", "structure-factor", xyz, "--start-step", str(sk_start_step)]
+        if k_max is not None:
+            spectrum += ["--k-max", str(k_max)]
+        manifest["commands"].append(spectrum)
+        with (directory / (prefix + "-sk.csv")).open("x", encoding="utf-8") as output:
+            _execute(directory, binary, spectrum, output)
+    _json(directory / "diagnostics.json", diagnostics)
     _json(directory / "manifest.json", manifest)
     write_report(directory)
     _seal(directory)
@@ -143,7 +187,7 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
 
 
 def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff,
-          check_lj=None, k_max=None):
+          check_lj=None, k_max=None, start_step=None):
     """Never replace an existing study or publish a partially written result."""
     if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(
             s < 0 or s >= 2**64 for s in seeds):
@@ -151,6 +195,8 @@ def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every
     if (min(steps, thermo_every, xyz_every) <= 0 or steps % thermo_every or steps % xyz_every
             or steps // thermo_every < 7 or (check_lj and xyz_every % thermo_every)):
         raise ValueError("use aligned, positive strides, >=8 thermo samples and thermo at each audit frame")
+    if start_step is not None and (type(start_step) is not int or not 0 <= start_step <= steps):
+        raise ValueError("start_step must be an integer between 0 and steps")
     if any(not math.isfinite(v) or v <= 0 for v in
            [cutoff, *(check_lj or []), *([] if k_max is None else [k_max])]):
         raise ValueError("radii, LJ parameters and k_max must be finite and positive")
@@ -164,7 +210,7 @@ def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every
         stage = Path(tmp) / "result"
         stage.mkdir()
         manifest = _generate(stage, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-                             cutoff, check_lj, k_max)
+                             cutoff, check_lj, k_max, start_step=start_step)
         if out.exists() or out.is_symlink():
             raise ValueError(f"output already exists: {out}")
         stage.rename(out)
@@ -186,6 +232,8 @@ def main():
     run.add_argument("--xyz-every", type=int, default=40)
     run.add_argument("--cutoff", type=float, required=True, help="local-order neighbor radius")
     run.add_argument("--k-max", type=float, help="largest wavenumber, in rad / model length")
+    run.add_argument("--start-step", type=int, default=None,
+                     help="first step for S(k) window (default: automatic post-equilibration)")
     run.add_argument("--check-lj", type=float, nargs=3, metavar=("SIGMA", "EPSILON", "RC"),
                      help="compare forces and energies with single-species force-shifted LJ")
     check = subs.add_parser("verify", help="check all local files against SHA256SUMS.txt")
