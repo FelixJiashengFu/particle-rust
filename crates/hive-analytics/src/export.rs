@@ -587,16 +587,14 @@ pub(crate) fn parse_extxyz_header_kv(line: &str) -> Vec<(String, String)> {
 }
 
 fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
-    let parts: Vec<&str> = raw.split(':').collect();
+    // Bound the temporary list too. Each property needs a name, type and width.
+    let parts: Vec<&str> = raw.split(':').take(3 * MAX_EXTXYZ_COLUMNS + 1).collect();
+    if parts.len() > 3 * MAX_EXTXYZ_COLUMNS {
+        bail!("Extended XYZ Properties descriptor exceeds the maximum allowed number of properties ({MAX_EXTXYZ_COLUMNS})");
+    }
     let (chunks, remainder) = parts.as_chunks::<3>();
     if parts.is_empty() || !remainder.is_empty() {
         bail!("invalid Extended XYZ Properties descriptor `{raw}`");
-    }
-    if chunks.len() > MAX_EXTXYZ_COLUMNS {
-        bail!(
-            "Extended XYZ Properties descriptor declares {} properties, exceeding the maximum allowed columns ({MAX_EXTXYZ_COLUMNS})",
-            chunks.len()
-        );
     }
     let mut specs = Vec::with_capacity(chunks.len());
     let mut total_cols: usize = 0;
@@ -942,7 +940,7 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 );
             }
             line_no += 1;
-            let tokens: Vec<&str> = line_buf.split_whitespace().collect();
+            let tokens: Vec<&str> = line_buf.split_whitespace().take(required_cols).collect();
             if tokens.len() < required_cols {
                 bail!(
                     "line {line_no}: expected at least {required_cols} columns, got {}",
@@ -2147,6 +2145,22 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
             err.to_string().contains("exceeds the maximum allowed"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[test]
+    fn extxyz_limits_descriptor_fields_and_ignores_trailing_row_tokens() {
+        let many = "extra:R:1:".repeat(MAX_EXTXYZ_COLUMNS);
+        let input = format!("1\nProperties={many}pos:R:3\n1 2 3\n");
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(input)).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("maximum allowed number of properties"));
+
+        let width = MAX_EXTXYZ_COLUMNS - 3;
+        let row = "0 ".repeat(width);
+        let input = format!("1\nProperties=extra:R:{width}:pos:R:3\n{row}1 2 3 ignored\n");
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(input)).unwrap();
+        assert_eq!(frames[0].snapshot.positions, vec![[1.0, 2.0, 3.0]]);
     }
 
     #[test]
