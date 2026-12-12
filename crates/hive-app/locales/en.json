@@ -344,6 +344,7 @@
   "loaded": "Loaded",
   "loaded_dropped": "Loaded dropped",
   "loaded_trajectory": "Loaded trajectory",
+  "loading_trajectory": "Loading trajectory",
   "local": "local",
   "lock_the_color_range": "Lock the color range",
   "lorch_windowed_fourier_transform_hansen_verlet": "Lorch-windowed Fourier transform. Hansen–Verlet empirical freezing criterion for simple 3D liquids",

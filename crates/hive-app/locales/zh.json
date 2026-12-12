@@ -344,6 +344,7 @@
   "loaded": "已载入",
   "loaded_dropped": "已拖入加载",
   "loaded_trajectory": "已加载轨迹",
+  "loading_trajectory": "正在加载轨迹",
   "local": "局部",
   "lock_the_color_range": "锁定色标范围",
   "lorch_windowed_fourier_transform_hansen_verlet": "Lorch 窗傅里叶变换。三维简单液体的 Hansen–Verlet 冻结经验判据",

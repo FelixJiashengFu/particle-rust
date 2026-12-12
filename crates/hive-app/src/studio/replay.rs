@@ -6,12 +6,14 @@
 //! `AnalyticsController::poll_if_needed`), so recorded frames never leak into the live thermo
 //! and MSD series.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hive_analytics::{compute_thermo, read_extended_xyz_frames};
-use hive_core::{ParticleSnapshot, RuntimeOverrides};
+use hive_analytics::{
+    compute_thermo, read_extended_xyz_frames, MsdTracker, OrderMetrics, ThermoPoint,
+};
+use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
@@ -223,76 +225,152 @@ pub fn return_to_live(
     );
 }
 
-/// Loads an Extended XYZ trajectory: rebuilds a config from its first frame, shows that frame
-/// and leaves the studio paused in replay mode. The running simulation is left untouched if the
-/// file cannot be read or the GPU rejects the configuration.
-pub fn load_trajectory_from_path(
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    analytics: &mut AnalyticsController,
-    layout: Option<&StudioLayout>,
-    path: &Path,
-) -> bool {
+/// Parsed trajectory frames, synthesized config, and precomputed multi-frame analytics
+/// produced on a background worker thread before committing to the GPU and UI.
+pub struct PreparedTrajectory {
+    pub path: PathBuf,
+    pub config: SimulationConfig,
+    pub frames: Vec<ParticleSnapshot>,
+    pub thermo_points: Vec<ThermoPoint>,
+    pub msd_tracker: MsdTracker,
+    pub embedded_order_history: Option<Vec<[f64; 2]>>,
+    pub first_order: Option<OrderMetrics>,
+}
+
+/// Displays a localized trajectory load failure toast without touching the running simulation.
+pub fn report_trajectory_load_failed(state: &mut StudioState, detail: &str) {
     let lang = state.chrome.lang;
-    let failed = |state: &mut StudioState, detail: String| {
-        state.set_status(
-            format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
-            true,
-        );
-        false
-    };
+    state.set_status(
+        format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
+        true,
+    );
+}
+
+/// Runs size validation, gzip decompression, Extended XYZ parsing, config synthesis, and
+/// multi-frame analytics hydration (thermo, MSD, embedded order history) off the GUI thread.
+pub fn prepare_trajectory_from_path(path: &Path) -> Result<PreparedTrajectory, String> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
-            return failed(
-                state,
-                format!(
-                    "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
-                    path.display()
-                ),
-            );
+            return Err(format!(
+                "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
+                path.display()
+            ));
         }
         Ok(_) => {}
-        Err(e) => return failed(state, format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     }
-    let parsed_frames = match read_extended_xyz_frames(path) {
-        Ok(frames) => frames,
-        Err(e) => return failed(state, format!("{e:#}")),
-    };
+    let parsed_frames = read_extended_xyz_frames(path).map_err(|e| format!("{e:#}"))?;
     let frame_count = parsed_frames.len();
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("trajectory.xyz")
         .to_string();
-    let cfg = config_from_trajectory_frame(&parsed_frames[0].snapshot, name);
-    let mut new_state =
-        match StudioState::from_config(cfg, Some(path.to_path_buf()), state.sim.seed, lang) {
-            Ok(s) => s,
-            Err(e) => return failed(state, format!("{e:#}")),
+    let config = config_from_trajectory_frame(&parsed_frames[0].snapshot, name);
+
+    let mut frames = Vec::with_capacity(frame_count);
+    let mut frame_orders = Vec::with_capacity(frame_count);
+    let first_order_complete = parsed_frames[0].order_complete;
+    for parsed in parsed_frames {
+        frames.push(parsed.snapshot);
+        frame_orders.push(parsed.order);
+    }
+
+    let mut thermo_points = Vec::with_capacity(frame_count);
+    for frame in &frames {
+        thermo_points.push(compute_thermo(frame, &config, 0.0));
+    }
+
+    let mut msd_tracker = MsdTracker::new();
+    msd_tracker.reset(&frames[0]);
+    msd_tracker.sample(&frames[0]);
+    for frame in &frames[1..] {
+        msd_tracker.sample(frame);
+    }
+
+    let has_embedded_order = frame_orders.iter().any(Option::is_some);
+    let (embedded_order_history, first_order) = if has_embedded_order {
+        let mut order_history: Vec<[f64; 2]> = Vec::new();
+        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
+            if let Some(ord) = maybe_ord {
+                let value = if frame.is_3d {
+                    ord.q6_global
+                } else {
+                    ord.psi6_global
+                } as f64;
+                if value.is_finite() && order_history.last().is_none_or(|p| frame.sim_time > p[0]) {
+                    order_history.push([frame.sim_time, value]);
+                    if order_history.len() > 1024 {
+                        let excess = order_history.len() - 1024;
+                        order_history.drain(0..excess);
+                    }
+                }
+            }
+        }
+        let first_ord = if first_order_complete {
+            frame_orders[0].clone()
+        } else {
+            None
         };
+        (Some(order_history), first_ord)
+    } else {
+        (None, None)
+    };
+
+    Ok(PreparedTrajectory {
+        path: path.to_path_buf(),
+        config,
+        frames,
+        thermo_points,
+        msd_tracker,
+        embedded_order_history,
+        first_order,
+    })
+}
+
+/// Commits a background-prepared trajectory on the GUI thread: reloads the GPU directly from
+/// frame 0, moves precomputed analytics into `AnalyticsController`, loads frames into
+/// `SnapshotHistory`, fits the camera, and shows the loaded toast. Leaves the active simulation
+/// untouched if validation or GPU buffer allocation fails.
+pub fn commit_prepared_trajectory(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    prepared: PreparedTrajectory,
+) -> bool {
+    let lang = state.chrome.lang;
+    let frame_count = prepared.frames.len();
+    let mut new_state = match StudioState::from_config(
+        prepared.config,
+        Some(prepared.path.clone()),
+        state.sim.seed,
+        lang,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            report_trajectory_load_failed(state, &format!("{e:#}"));
+            return false;
+        }
+    };
 
     // GPU first: if it rejects the new config, the current run and interface stay as they were.
-    let stats = match sim.reload_config(
+    let stats = match sim.reload_config_from_snapshot(
         &new_state.sim.effective_config,
         &RuntimeOverrides::default(),
-        new_state.sim.seed,
+        &prepared.frames[0],
     ) {
-        Ok(Ok((_, stats))) => stats,
-        Ok(Err(err)) => return failed(state, format!("{err:#}")),
+        Ok(Ok(stats)) => stats,
+        Ok(Err(err)) => {
+            report_trajectory_load_failed(state, &format!("{err:#}"));
+            return false;
+        }
         Err(err) => {
             sim.report_lock_error(state, &err);
             return false;
         }
     };
-    match sim.upload_snapshot(&parsed_frames[0].snapshot) {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => return failed(state, format!("{err:#}")),
-        Err(err) => {
-            sim.report_lock_error(state, &err);
-            return false;
-        }
-    }
     let generation = match sim.buffer_generation() {
         Ok(g) => g,
         Err(err) => {
@@ -307,75 +385,43 @@ pub fn load_trajectory_from_path(
     state.chrome.follow_selected = false;
     state.chrome.recording = None;
 
-    let mut frames = Vec::with_capacity(frame_count);
-    let mut frame_orders = Vec::with_capacity(frame_count);
-    let first_order_complete = parsed_frames[0].order_complete;
-    for parsed in parsed_frames {
-        frames.push(parsed.snapshot);
-        frame_orders.push(parsed.order);
-    }
+    analytics.restart_analytics(
+        state,
+        Arc::new(prepared.frames[0].clone()),
+        stats,
+        generation,
+    );
 
-    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
-
-    // Hydrate thermodynamic time series across all loaded frames.
+    // Move precomputed thermodynamic time series across all loaded frames.
     analytics.cache.clear_thermo();
-    for (index, frame) in frames.iter().enumerate() {
-        let point = compute_thermo(frame, &state.sim.effective_config, 0.0);
-        if index == 0 {
-            analytics.replay_temperature = Some(point.temperature);
-        }
+    if let Some(first_pt) = prepared.thermo_points.first() {
+        analytics.replay_temperature = Some(first_pt.temperature);
+    }
+    for point in prepared.thermo_points {
         analytics.cache.push_thermo(point);
     }
-
     analytics.cache.kinetic_only_pressure_through_step =
         analytics.cache.thermo_history.latest().map(|p| p.step);
 
-    // Hydrate MSD series from frame 0 as the reference origin across all loaded frames.
-    analytics.cache.reset_msd(&frames[0]);
-    analytics.cache.sample_msd(&frames[0]);
-    for frame in &frames[1..] {
-        analytics.cache.sample_msd(frame);
-    }
+    // Move precomputed MSD series from frame 0 as the reference origin.
+    analytics.cache.replace_msd_tracker(prepared.msd_tracker);
 
-    // Seed order_history from embedded per-frame order columns when present.
-    if frame_orders.iter().any(Option::is_some) {
-        analytics.cache.order_history.clear();
-        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
-            if let Some(ord) = maybe_ord {
-                let value = if frame.is_3d {
-                    ord.q6_global
-                } else {
-                    ord.psi6_global
-                } as f64;
-                if value.is_finite()
-                    && analytics
-                        .cache
-                        .order_history
-                        .last()
-                        .is_none_or(|p| frame.sim_time > p[0])
-                {
-                    analytics.cache.order_history.push([frame.sim_time, value]);
-                    if analytics.cache.order_history.len() > 1024 {
-                        let excess = analytics.cache.order_history.len() - 1024;
-                        analytics.cache.order_history.drain(0..excess);
-                    }
-                }
-            }
-        }
-        if first_order_complete {
-            if let Some(ord) = frame_orders[0].clone() {
-                analytics.cache.set_order_precomputed(
-                    ord,
-                    frames[0].orig_ids.clone(),
-                    frames[0].sim_time,
-                    frames[0].is_3d,
-                    false,
-                );
-            }
+    // Move precomputed order_history and frame-0 order metrics when present.
+    if let Some(order_history) = prepared.embedded_order_history {
+        analytics.cache.order_history = order_history;
+        analytics.cache.order_gen = analytics.cache.order_gen.wrapping_add(1);
+        if let Some(ord) = prepared.first_order {
+            analytics.cache.set_order_precomputed(
+                ord,
+                prepared.frames[0].orig_ids.clone(),
+                prepared.frames[0].sim_time,
+                prepared.frames[0].is_3d,
+                false,
+            );
         }
     }
 
-    analytics.history.load_trajectory(frames);
+    analytics.history.load_trajectory(prepared.frames);
     analytics.on_color_mode_changed(state, sim);
 
     camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
@@ -384,13 +430,33 @@ pub fn load_trajectory_from_path(
         format!(
             "{}: {} ({} {})",
             lang.tr(Msg::LoadedTrajectory),
-            path.display(),
+            prepared.path.display(),
             frame_count,
             lang.tr(Msg::Frames)
         ),
         ToastKind::Success,
     );
     true
+}
+
+/// Synchronously loads an Extended XYZ trajectory (used by unit tests). Interactive Studio
+/// entry points enqueue background loads on `IoWorker` and commit via `commit_prepared_trajectory`.
+#[cfg(test)]
+pub fn load_trajectory_from_path(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    path: &Path,
+) -> bool {
+    match prepare_trajectory_from_path(path) {
+        Ok(prepared) => commit_prepared_trajectory(state, sim, camera, analytics, layout, prepared),
+        Err(detail) => {
+            report_trajectory_load_failed(state, &detail);
+            false
+        }
+    }
 }
 
 /// Whether `path` names an Extended XYZ file (plain or gzipped, opened as a trajectory rather
@@ -689,8 +755,17 @@ mod tests {
         assert!(analytics.history.is_loaded_from_file());
         assert_eq!(analytics.replay_temperature, Some(0.0));
         assert_eq!(analytics.cache.thermo_history.points()[0].step, 20);
-        assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
-        assert_eq!(sim.log_snapshot().1, 1, "one config reload");
+        assert_eq!(
+            sim.log_snapshot_reloads(),
+            1,
+            "direct snapshot config reload invoked once"
+        );
+        assert_eq!(sim.log_snapshot().1, 0, "random reload_config not called");
+        assert_eq!(
+            sim.log_snapshot_uploads(),
+            0,
+            "redundant upload_snapshot not called"
+        );
         assert!(camera.pending_fit);
 
         // Scrubbing then works on the loaded frames, and Resume live branches from the frame.

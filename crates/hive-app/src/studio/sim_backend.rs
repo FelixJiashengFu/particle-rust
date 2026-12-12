@@ -162,6 +162,14 @@ pub trait SimulationBackend {
         overrides: &RuntimeOverrides,
         seed: u64,
     ) -> Result<ReloadResult, SimLockError>;
+    /// Reloads the simulation configuration directly from `snapshot` without random particle
+    /// initialization, initial force passes, or full snapshot readback; returns only `GpuStatsOut`.
+    fn reload_config_from_snapshot(
+        &self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<GpuReadback<GpuStatsOut>, SimLockError>;
     fn spawn_particle(
         &self,
         species_idx: usize,
@@ -263,6 +271,18 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
+    fn reload_config_from_snapshot(
+        &self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<GpuReadback<GpuStatsOut>, SimLockError> {
+        self.with_sim("reload_config_from_snapshot", |sim| {
+            sim.reload_config_from_snapshot(config, overrides, snapshot)?;
+            sim.readback_stats()
+        })
+    }
+
     fn spawn_particle(
         &self,
         species_idx: usize,
@@ -356,6 +376,7 @@ pub mod mock {
         pub steps: Vec<u32>,
         pub overrides: Vec<RuntimeOverrides>,
         pub reloads: usize,
+        pub snapshot_reloads: usize,
         pub order_uploads: usize,
         pub cluster_uploads: usize,
         pub snapshot_uploads: usize,
@@ -467,6 +488,10 @@ pub mod mock {
             self.inner.lock().unwrap().log.snapshot_uploads
         }
 
+        pub fn log_snapshot_reloads(&self) -> usize {
+            self.inner.lock().unwrap().log.snapshot_reloads
+        }
+
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
             let g = self.inner.lock().unwrap();
             (g.snapshot_requests, g.particle_requests.clone())
@@ -571,6 +596,27 @@ pub mod mock {
             g.log.reloads += 1;
             g.buffer_generation += 1;
             Ok(Ok((g.snapshot.clone(), g.stats)))
+        }
+
+        fn reload_config_from_snapshot(
+            &self,
+            _config: &SimulationConfig,
+            overrides: &RuntimeOverrides,
+            snapshot: &ParticleSnapshot,
+        ) -> Result<GpuReadback<GpuStatsOut>, SimLockError> {
+            let mut g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "reload_config_from_snapshot",
+                });
+            }
+            g.step = snapshot.step;
+            g.sim_time = snapshot.sim_time;
+            g.snapshot = snapshot.clone();
+            g.log.overrides.push(overrides.clone());
+            g.log.snapshot_reloads += 1;
+            g.buffer_generation += 1;
+            Ok(Ok(g.stats))
         }
 
         fn spawn_particle(

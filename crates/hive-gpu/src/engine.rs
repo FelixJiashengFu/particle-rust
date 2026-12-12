@@ -982,6 +982,96 @@ impl GpuSimulation {
         Ok(())
     }
 
+    /// Reloads the simulation configuration directly from a `ParticleSnapshot` without generating
+    /// random particles or running initial force passes. If validation or GPU buffer allocation
+    /// fails, the existing simulation state and buffers are left untouched.
+    pub fn reload_config_from_snapshot(
+        &mut self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> anyhow::Result<()> {
+        let (effective_config, effective_overrides) = match ValidatedConfig::try_new(
+            config.apply_overrides(overrides),
+        ) {
+            Ok(eff) => (eff.into_inner(), overrides.clone()),
+            Err(err) if *overrides != RuntimeOverrides::default() => {
+                log::warn!(
+                        "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config_from_snapshot: {err}"
+                    );
+                (
+                    ValidatedConfig::try_new(config.clone())?.into_inner(),
+                    RuntimeOverrides::default(),
+                )
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
+        let species_data = effective_config.to_gpu_species();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = effective_config.to_gpu_reactions();
+        let (_, grid_cells) = effective_config.effective_grid();
+        let total_cells = grid_cells[0]
+            .saturating_mul(grid_cells[1])
+            .saturating_mul(grid_cells[2]);
+
+        let sw_enabled = effective_config.has_stillinger_weber();
+        let need_realloc = particles.len() > self.buffers.particle_cap
+            || species_data.len() > self.buffers.species_cap
+            || rxn_data.len() > self.buffers.reaction_cap;
+
+        if need_realloc {
+            self.buffers = GpuBuffers::allocate(
+                &self.device,
+                &self.queue,
+                &mut self.pipelines,
+                particles.len(),
+                species_data.len(),
+                rxn_data.len(),
+                total_cells,
+                sw_enabled,
+            )?;
+        } else {
+            if total_cells != self.buffers.total_cells {
+                self.buffers.refresh_prefix_sum_count(
+                    &self.device,
+                    &self.queue,
+                    &mut self.pipelines,
+                    total_cells,
+                )?;
+            }
+            self.buffers
+                .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
+        }
+
+        // Always bump generation and drop staging rings on reload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+
+        self.base_config = config.clone();
+        self.overrides = effective_overrides;
+        self.effective_config = effective_config;
+        self.particle_count = particles.len() as u32;
+        self.next_orig_id = next_orig_id;
+        self.has_convert_to = self
+            .effective_config
+            .particles
+            .iter()
+            .any(|p| p.def.convert_to.is_some());
+        self.step_count = snapshot.step;
+        self.sim_time = snapshot.sim_time;
+        self.rng_seed = (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9;
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
+
+        self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        self.refresh_snapshot_stats();
+        Ok(())
+    }
+
     /// Spawns an additional particle at `pos` with velocity `vel`, returning its assigned `orig_id`.
     pub fn spawn_particle(&mut self, species_idx: usize, pos: [f32; 3], vel: [f32; 3]) -> u32 {
         let sp_count = self.effective_config.species_count();
