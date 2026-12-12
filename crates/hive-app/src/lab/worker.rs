@@ -105,9 +105,12 @@ pub fn captured(frame: &ParticleSnapshot, plan: &Plan) -> Result<Output> {
 pub fn experiment(
     cfg: &SimulationConfig,
     plan: Plan,
+    provenance: super::provenance::ProvenanceInput,
     progress: &dyn Fn(u64, u64) -> bool,
 ) -> Result<Output> {
-    Ok(Output::Run(Arc::new(study::run(cfg, plan, progress)?)))
+    Ok(Output::Run(Arc::new(study::run_with_provenance(
+        cfg, plan, provenance, progress,
+    )?)))
 }
 
 #[cfg(test)]

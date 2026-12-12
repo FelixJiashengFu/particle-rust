@@ -96,6 +96,9 @@ pub struct Lab {
     /// Distinct comma-separated parameter values. Omit for a single condition.
     #[arg(long, value_delimiter = ',')]
     values: Vec<f32>,
+    /// Condition index used as the paired baseline (default 0).
+    #[arg(long, default_value_t = 0)]
+    baseline: usize,
     #[arg(long, value_delimiter = ',', default_value = "17,42,73")]
     seeds: Vec<u64>,
     #[arg(long, default_value_t = 600)]
@@ -134,8 +137,10 @@ pub struct Lab {
 }
 
 pub fn lab(args: Lab) -> Result<()> {
-    use super::study::{run, Plan};
-    let cfg = args.source.load()?.config;
+    use super::provenance::ProvenanceInput;
+    use super::study::{run_with_provenance, Plan};
+    let loaded = args.source.load()?;
+    let cfg = loaded.config;
     let mut p = Plan::new(&cfg);
     if !args.values.is_empty() {
         p.parameter = Some(match args.param {
@@ -148,6 +153,7 @@ pub fn lab(args: Lab) -> Result<()> {
         });
     }
     p.values = args.values;
+    p.baseline = args.baseline;
     p.seeds = args.seeds;
     p.steps = args.steps;
     p.discard = args.discard.unwrap_or(args.steps / 2);
@@ -187,7 +193,14 @@ pub fn lab(args: Lab) -> Result<()> {
         p.scatter_species = species(&v)?;
     }
     ensure!(!args.out.exists(), "Choose a new output folder");
-    let study = run(&cfg, p, |_, _| true)?;
+    let provenance = ProvenanceInput {
+        origin: "cli".to_owned(),
+        cli_args: Some(std::env::args().collect()),
+        source_preset: loaded.preset_id,
+        source_config_path: loaded.file_path.map(|path| path.display().to_string()),
+        input_yaml: Some(loaded.yaml_text),
+    };
+    let study = run_with_provenance(&cfg, p, provenance, |_, _| true)?;
     super::export::write_study(&study, &args.out)?;
     println!(
         "{} conditions × {} seeds × {} frames at {}",

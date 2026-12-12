@@ -659,6 +659,340 @@ pub fn density_profile(
     })
 }
 
+/// Exact two-sided binomial sign test p-value for `positive` vs `negative` non-zero pairs.
+/// Sums exact binomial tails relative to the modal term so all weights stay at most one,
+/// even when the central binomial coefficient overflows `f64`.
+pub fn sign_test(positive: usize, negative: usize) -> Option<f64> {
+    let n = positive + negative;
+    if n == 0 {
+        return None;
+    }
+    let cutoff = positive.min(negative);
+    let mode = n / 2;
+    if cutoff == mode {
+        return Some(1.0);
+    }
+    let mut weight = 1.0;
+    let mut total = if n.is_multiple_of(2) { 1.0 } else { 2.0 };
+    let mut tail = 0.0;
+    for k in (0..mode).rev() {
+        weight *= (k + 1) as f64 / (n - k) as f64;
+        total += 2.0 * weight;
+        if k <= cutoff {
+            tail += 2.0 * weight;
+        }
+    }
+    Some(tail / total)
+}
+
+/// Step-down Holm–Bonferroni multiple-testing p-value adjustment.
+/// `None` and non-finite entries remain `None` and do not count toward the family size `m`.
+pub fn holm_bonferroni(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
+    let mut out = vec![None; p_values.len()];
+    let mut valid: Vec<(usize, f64)> = p_values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &p)| {
+            let v = p?;
+            (v.is_finite() && (0.0..=1.0).contains(&v)).then_some((i, v))
+        })
+        .collect();
+    let m = valid.len();
+    if m == 0 {
+        return out;
+    }
+    valid.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut running_max = 0.0f64;
+    for (rank, &(idx, p)) in valid.iter().enumerate() {
+        let adj = (p * (m - rank) as f64).min(1.0);
+        running_max = running_max.max(adj);
+        out[idx] = Some(running_max);
+    }
+    out
+}
+
+/// Two-sided 95% Student-t critical value `t_{0.975, df}` for `df >= 1`.
+pub fn t_critical_95(df: usize) -> Option<f64> {
+    const TABLE: [f64; 30] = [
+        12.706_204_736_432_095,
+        4.302_652_729_911_275,
+        3.182_446_305_284_263,
+        2.776_445_105_197_799,
+        2.570_581_836_614_739_5,
+        2.446_911_848_791_680_6,
+        2.364_624_251_010_299_3,
+        2.306_004_135_033_370_4,
+        2.262_157_162_740_991_5,
+        2.228_138_851_964_938_5,
+        2.200_985_160_082_949,
+        2.178_812_829_663_417_7,
+        2.160_368_656_461_012_7,
+        2.144_786_687_916_927_3,
+        2.131_449_545_559_323,
+        2.119_905_299_221_011_2,
+        2.109_815_577_833_180_6,
+        2.100_922_040_240_96,
+        2.093_024_054_408_263,
+        2.085_963_447_265_836_4,
+        2.079_613_844_727_662,
+        2.073_873_067_904_014_7,
+        2.068_657_610_419_040_6,
+        2.063_898_561_628_020_5,
+        2.059_538_552_753_294,
+        2.055_529_438_642_871,
+        2.051_830_516_480_283_3,
+        2.048_407_141_795_244,
+        2.045_229_642_132_703,
+        2.042_272_456_301_237_3,
+    ];
+    if df == 0 {
+        return None;
+    }
+    if df <= TABLE.len() {
+        return Some(TABLE[df - 1]);
+    }
+    // Cornish–Fisher expansion around z = Φ⁻¹(0.975) for df > 30.
+    let v = df as f64;
+    let z = 1.959_963_984_540_054;
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z5 = z3 * z2;
+    let z7 = z5 * z2;
+    Some(
+        z + (z3 + z) / (4.0 * v)
+            + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * v * v)
+            + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * v * v * v),
+    )
+}
+
+/// Two-sided 95% Student-t confidence interval `[low, high]` for a sample mean of `n` paired
+/// observations with standard error `sem`.
+pub fn paired_t_ci95(mean: f64, sem: f64, n: usize) -> Option<[f64; 2]> {
+    if n < 2 || !mean.is_finite() || !sem.is_finite() || sem < 0.0 {
+        return None;
+    }
+    let t = t_critical_95(n - 1)?;
+    let half = t * sem;
+    let lo = mean - half;
+    let hi = mean + half;
+    (lo.is_finite() && hi.is_finite()).then_some([lo, hi])
+}
+
+/// Pure-Rust inverse standard normal CDF `Φ⁻¹(p)` (Acklam's rational approximation,
+/// relative accuracy better than `1.15e-9` across `(0, 1)`).
+fn ndtri(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969_683_028_665_376e1,
+        2.209_460_984_245_205e2,
+        -2.759_285_104_469_687e2,
+        1.383_577_518_672_69e2,
+        -3.066_479_806_614_716e1,
+        2.506_628_277_459_239e0,
+    ];
+    const B: [f64; 5] = [
+        -5.447_609_879_822_406e1,
+        1.615_858_368_580_409e2,
+        -1.556_989_798_598_866e2,
+        6.680_131_188_771_972e1,
+        -1.328_068_155_288_572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784_894_002_430_293e-3,
+        -3.223_964_580_411_365e-1,
+        -2.400_758_277_161_838e0,
+        -2.549_732_539_343_734e0,
+        4.374_664_141_464_968e0,
+        2.938_163_982_698_783e0,
+    ];
+    const D: [f64; 4] = [
+        7.784_695_709_041_462e-3,
+        3.224_671_290_700_398e-1,
+        2.445_134_137_142_996e0,
+        3.754_408_661_907_416e0,
+    ];
+    const P_LOW: f64 = 0.02425;
+    const P_HIGH: f64 = 1.0 - P_LOW;
+
+    if p <= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if p >= 1.0 {
+        return f64::INFINITY;
+    }
+    if p < P_LOW {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= P_HIGH {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    }
+}
+
+/// Split-chain rank-normalized `R-hat` across independent replica trajectories
+/// (Vehtari et al. 2021, modeled on `tools/sampling.py`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitRhat {
+    pub count: usize,
+    pub common_n: usize,
+    pub rhat_bulk: Option<f64>,
+    pub rhat_folded: Option<f64>,
+    pub rhat: Option<f64>,
+    pub warnings: Vec<String>,
+}
+
+const MIN_RHAT_SAMPLES: usize = 8;
+
+/// Split-chain scale ratio after Blom normal scores with average ranks for ties.
+fn rank_rhat(halves: &[Vec<f64>]) -> Option<f64> {
+    let m = halves.len();
+    let n = halves.first()?.len();
+    if m < 2 || n < 2 {
+        return None;
+    }
+    if halves.iter().all(|row| row.iter().all(|&v| v == row[0])) {
+        return None;
+    }
+    let total = m * n;
+    let mut indexed: Vec<(usize, f64)> = Vec::with_capacity(total);
+    for (r, row) in halves.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            indexed.push((r * n + c, v));
+        }
+    }
+    indexed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut scores = vec![0.0f64; total];
+    let mut i = 0;
+    while i < total {
+        let mut j = i + 1;
+        while j < total && indexed[j].1 == indexed[i].1 {
+            j += 1;
+        }
+        // 1-based average rank for ties: ((i + 1) + j) / 2.0
+        let avg_rank = 0.5 * ((i + 1 + j) as f64);
+        let z = ndtri((avg_rank - 0.375) / (total as f64 + 0.25));
+        for &(pos, _) in &indexed[i..j] {
+            scores[pos] = z;
+        }
+        i = j;
+    }
+    let mut means = Vec::with_capacity(m);
+    let mut within_sum = 0.0;
+    for r in 0..m {
+        let slice = &scores[r * n..(r + 1) * n];
+        let mean = slice.iter().sum::<f64>() / n as f64;
+        let var = slice.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        means.push(mean);
+        within_sum += var;
+    }
+    let within = within_sum / m as f64;
+    if !within.is_finite() || within <= 0.0 {
+        return None;
+    }
+    let grand_mean = means.iter().sum::<f64>() / m as f64;
+    let between_var = means.iter().map(|v| (v - grand_mean).powi(2)).sum::<f64>() / (m - 1) as f64;
+    let ratio = 1.0 - 1.0 / (n as f64) + between_var / within;
+    (ratio.is_finite() && ratio >= 0.0).then(|| ratio.sqrt())
+}
+
+/// Computes cross-seed rank-normalized split-chain `R-hat` (bulk and folded) over the
+/// common suffix of two or more replica series. Returns `None` when fewer than 2 chains
+/// are provided.
+pub fn split_rhat(chains: &[&[f64]]) -> Option<SplitRhat> {
+    if chains.len() < 2 {
+        return None;
+    }
+    let common_n = chains.iter().map(|c| c.len()).min().unwrap_or(0);
+    let mut warnings = Vec::new();
+    if common_n < MIN_RHAT_SAMPLES {
+        warnings.push("short_tail".to_owned());
+    }
+    let common: Vec<&[f64]> = chains.iter().map(|c| &c[c.len() - common_n..]).collect();
+    if common.iter().any(|c| c.iter().any(|v| !v.is_finite())) {
+        warnings.push("non_finite".to_owned());
+    }
+    if common_n > 0
+        && common.iter().any(|c| {
+            let (lo, hi) = c
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                    (a.min(v), b.max(v))
+                });
+            lo == hi
+        })
+    {
+        warnings.push("constant".to_owned());
+    }
+    if common_n > 0 {
+        'pair: for i in 0..common.len() {
+            for j in (i + 1)..common.len() {
+                if common[i] == common[j] {
+                    warnings.push("identical_series".to_owned());
+                    break 'pair;
+                }
+            }
+        }
+    }
+    if !warnings.is_empty() {
+        return Some(SplitRhat {
+            count: chains.len(),
+            common_n,
+            rhat_bulk: None,
+            rhat_folded: None,
+            rhat: None,
+            warnings,
+        });
+    }
+    let half = common_n / 2;
+    let mut halves: Vec<Vec<f64>> = Vec::with_capacity(chains.len() * 2);
+    for c in &common {
+        halves.push(c[..half].to_vec());
+    }
+    for c in &common {
+        halves.push(c[common_n - half..].to_vec());
+    }
+    let rhat_bulk = rank_rhat(&halves);
+    let mut flat: Vec<f64> = halves.iter().flat_map(|h| h.iter().copied()).collect();
+    flat.sort_by(f64::total_cmp);
+    let median = if flat.len().is_multiple_of(2) {
+        0.5 * (flat[flat.len() / 2 - 1] + flat[flat.len() / 2])
+    } else {
+        flat[flat.len() / 2]
+    };
+    let folded_halves: Vec<Vec<f64>> = halves
+        .iter()
+        .map(|h| h.iter().map(|&v| (v - median).abs()).collect())
+        .collect();
+    let rhat_folded = rank_rhat(&folded_halves);
+    let rhat = match (rhat_bulk, rhat_folded) {
+        (Some(b), Some(f)) => {
+            let max_r = b.max(f);
+            if max_r > 1.01 {
+                warnings.push("check_replica_agreement".to_owned());
+            }
+            Some(max_r)
+        }
+        _ => {
+            warnings.push("zero_within_variance".to_owned());
+            None
+        }
+    };
+    Some(SplitRhat {
+        count: chains.len(),
+        common_n,
+        rhat_bulk,
+        rhat_folded,
+        rhat,
+        warnings,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1090,5 +1424,61 @@ mod tests {
             diffusion_fit_with_origin(&wrapped, true, 0.3, Some(wrapped[0].time + 10.0)).unwrap();
         assert_eq!(nan_origin.alpha, without_origin.alpha);
         assert_eq!(future_origin.alpha, without_origin.alpha);
+    }
+
+    #[test]
+    fn sign_test_and_holm_bonferroni_and_paired_ci() {
+        assert_eq!(sign_test(0, 0), None);
+        assert!((sign_test(4, 1).unwrap() - 0.375).abs() < 1e-15);
+        assert_eq!(sign_test(0, 3), Some(0.25));
+        assert_eq!(sign_test(6, 0), Some(0.03125));
+        assert_eq!(sign_test(5000, 5000), Some(1.0));
+        assert_eq!(sign_test(0, 1100), Some(0.0));
+        assert!((sign_test(600, 400).unwrap() - 2.728_464_156_065_976e-10).abs() < 1e-22);
+
+        let adj = holm_bonferroni(&[Some(0.01), None, Some(0.04), Some(0.03), Some(0.005)]);
+        assert!((adj[4].unwrap() - 0.02).abs() < 1e-12);
+        assert!((adj[0].unwrap() - 0.03).abs() < 1e-12);
+        assert!((adj[3].unwrap() - 0.06).abs() < 1e-12);
+        assert!((adj[2].unwrap() - 0.06).abs() < 1e-12);
+        assert_eq!(adj[1], None);
+
+        assert!(paired_t_ci95(1.0, 0.2, 1).is_none());
+        let [lo, hi] = paired_t_ci95(10.0, 0.5, 3).unwrap();
+        let half = 4.302_652_729_911_275 * 0.5;
+        assert!((lo - (10.0 - half)).abs() < 1e-12);
+        assert!((hi - (10.0 + half)).abs() < 1e-12);
+        assert!((t_critical_95(1000).unwrap() - 1.9623).abs() < 1e-3);
+    }
+
+    #[test]
+    fn split_rhat_distinguishes_mixed_and_diverged_replicas() {
+        // Well-mixed stationary chains with different seeds should have R-hat close to 1.0.
+        let c1 = ar1(200, 0.2, 11);
+        let c2 = ar1(200, 0.2, 29);
+        let c3 = ar1(200, 0.2, 47);
+        let mixed = split_rhat(&[&c1, &c2, &c3]).unwrap();
+        assert!(
+            mixed.rhat.unwrap() < 1.05,
+            "mixed chains R-hat should be near 1.0, got {:?}",
+            mixed.rhat
+        );
+
+        // Diverged chains with shifted means should have large R-hat and trigger warning.
+        let shifted: Vec<f64> = c2.iter().map(|x| x + 8.0).collect();
+        let bad = split_rhat(&[&c1, &shifted, &c3]).unwrap();
+        assert!(bad.rhat.unwrap() > 1.2, "got {:?}", bad.rhat);
+        assert!(bad.warnings.iter().any(|w| w == "check_replica_agreement"));
+
+        // Short chains and identical chains emit structured warnings.
+        let short = split_rhat(&[&c1[..6], &c2[..6]]).unwrap();
+        assert!(short.rhat.is_none());
+        assert!(short.warnings.iter().any(|w| w == "short_tail"));
+
+        let dup = split_rhat(&[&c1, &c1]).unwrap();
+        assert!(dup.rhat.is_none());
+        assert!(dup.warnings.iter().any(|w| w == "identical_series"));
+
+        assert!(split_rhat(&[&c1]).is_none());
     }
 }
