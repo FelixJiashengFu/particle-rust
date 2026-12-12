@@ -2588,3 +2588,208 @@ fn lattice_start_has_even_spacing_and_seeded_velocities() {
         assert!(ValidatedConfig::try_from(cfg).is_err());
     }
 }
+
+#[test]
+fn pair_table_precomputes_max_cutoff_sq_yukawa_shift_and_mie_c() {
+    use hive_core::{
+        ForceKind, PairwiseForceRule, ParticleDef, SimulationConfig, SpeciesSpec,
+        ThreeBodyForceRule,
+    };
+    use std::collections::BTreeMap;
+
+    let make_cfg =
+        |pairwise: Vec<PairwiseForceRule>, three_body: Vec<ThreeBodyForceRule>| SimulationConfig {
+            particles: vec![SpeciesSpec {
+                name: "A".into(),
+                def: ParticleDef::default(),
+            }],
+            pairwise,
+            three_body,
+            ..Default::default()
+        };
+
+    // 1. Finite-only combination: WCA (r_cut = 1.1224621 * 2.0) + Yukawa (cutoff = 5.0) + shifted LJ (rc = 3.5).
+    // max_cutoff_sq should be 5.0^2 = 25.0, harm_gauss[2] stays 3.5, harm_gauss[3] holds Yukawa v_shift.
+    let finite_cfg = make_cfg(
+        vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Wca,
+                params: BTreeMap::from([("sigma".into(), 2.0), ("epsilon".into(), 1.5)]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Yukawa,
+                params: BTreeMap::from([
+                    ("strength".into(), 4.0),
+                    ("kappa".into(), 0.3),
+                    ("cutoff".into(), 5.0),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::LennardJones,
+                params: BTreeMap::from([
+                    ("sigma".into(), 1.0),
+                    ("epsilon".into(), 1.0),
+                    ("shiftedForceCutoff".into(), 3.5),
+                ]),
+            },
+        ],
+        vec![],
+    );
+    let finite_entry = finite_cfg.try_to_gpu_pair_table().unwrap()[0];
+    assert!((finite_entry.morse[3] - 25.0).abs() < 1e-5);
+    assert!((finite_entry.harm_gauss[2] - 3.5).abs() < 1e-6);
+    let expected_v_shift = 4.0 * (-0.3f32 * 5.0).exp() / 5.0;
+    assert!((finite_entry.harm_gauss[3] - expected_v_shift).abs() < 1e-6);
+
+    // 2. Finite-only WCA + Tersoff + SW + Harmonic (cutoff > 0): max_cutoff_sq picks the largest finite cutoff.
+    let multi_finite_cfg = make_cfg(
+        vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Wca,
+                params: BTreeMap::from([("sigma".into(), 1.5), ("epsilon".into(), 1.0)]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::TersoffSimple,
+                params: BTreeMap::from([("cutoffR".into(), 2.8), ("cutoffD".into(), 0.2)]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Harmonic,
+                params: BTreeMap::from([
+                    ("k".into(), 5.0),
+                    ("r0".into(), 1.2),
+                    ("cutoff".into(), 2.5),
+                ]),
+            },
+        ],
+        vec![ThreeBodyForceRule {
+            triplet: None,
+            kind: ForceKind::StillingerWeber,
+            params: BTreeMap::from([("sigma".into(), 2.0), ("a".into(), 1.8)]),
+        }],
+    );
+    let multi_finite_entry = multi_finite_cfg.try_to_gpu_pair_table().unwrap()[0];
+    // SW r_cut = 1.8 * 2.0 = 3.6 > Tersoff upper (3.0) > Harmonic (2.5) > WCA (1.6837)
+    assert!((multi_finite_entry.morse[3] - 3.6 * 3.6).abs() < 1e-4);
+
+    // 3. Mixed finite + unbounded pairs must set max_cutoff_sq = 0.0.
+    for unbounded_rule in [
+        PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Morse,
+            params: BTreeMap::from([("De".into(), 1.0), ("a".into(), 1.0), ("re".into(), 1.0)]),
+        },
+        PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::LennardJones,
+            params: BTreeMap::from([("sigma".into(), 1.0), ("epsilon".into(), 1.0)]),
+        },
+        PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Gaussian,
+            params: BTreeMap::from([("A".into(), 1.0), ("sigma".into(), 1.0), ("r0".into(), 0.0)]),
+        },
+        PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Buckingham,
+            params: BTreeMap::from([("A".into(), 10.0), ("B".into(), 2.0), ("C".into(), 1.0)]),
+        },
+        PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Mie,
+            params: BTreeMap::from([
+                ("sigma".into(), 1.0),
+                ("epsilon".into(), 1.0),
+                ("n".into(), 12.0),
+                ("m".into(), 6.0),
+            ]),
+        },
+    ] {
+        let mixed_cfg = make_cfg(
+            vec![
+                PairwiseForceRule {
+                    pair: ["A".into(), "A".into()],
+                    kind: ForceKind::Wca,
+                    params: BTreeMap::from([("sigma".into(), 1.0), ("epsilon".into(), 1.0)]),
+                },
+                unbounded_rule,
+            ],
+            vec![],
+        );
+        let entry = mixed_cfg.try_to_gpu_pair_table().unwrap()[0];
+        assert_eq!(entry.morse[3], 0.0);
+    }
+
+    // 4. Yukawa and Harmonic with cutoff <= 0.0 must have max_cutoff_sq = 0.0 and Yukawa v_shift = 0.0.
+    let zero_cut_cfg = make_cfg(
+        vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Yukawa,
+                params: BTreeMap::from([
+                    ("strength".into(), 2.5),
+                    ("kappa".into(), 0.5),
+                    ("cutoff".into(), 0.0),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Harmonic,
+                params: BTreeMap::from([
+                    ("k".into(), 10.0),
+                    ("r0".into(), 1.0),
+                    ("cutoff".into(), -1.0),
+                ]),
+            },
+        ],
+        vec![],
+    );
+    let zero_cut_entry = zero_cut_cfg.try_to_gpu_pair_table().unwrap()[0];
+    assert_eq!(zero_cut_entry.morse[3], 0.0);
+    assert_eq!(zero_cut_entry.harm_gauss[3], 0.0);
+
+    // 5. Mie precomputed normalization constant c: valid (10, 6) and invalid (6, 6) fallback to (12, 6).
+    let mie_valid_cfg = make_cfg(
+        vec![PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Mie,
+            params: BTreeMap::from([
+                ("sigma".into(), 1.2),
+                ("epsilon".into(), 0.8),
+                ("n".into(), 10.0),
+                ("m".into(), 6.0),
+            ]),
+        }],
+        vec![],
+    );
+    let mie_valid = mie_valid_cfg.try_to_gpu_pair_table().unwrap()[0];
+    let expected_c_10_6 = (10.0f32 / 4.0) * (10.0f32 / 6.0).powf(6.0 / 4.0);
+    assert_eq!(mie_valid.mie_gauss[2], 10.0);
+    assert_eq!(mie_valid.mie_gauss[3], 6.0);
+    assert!((mie_valid.gaussian[3] - expected_c_10_6).abs() < 1e-5);
+    assert_eq!(mie_valid.morse[3], 0.0);
+
+    let mie_invalid_cfg = make_cfg(
+        vec![PairwiseForceRule {
+            pair: ["A".into(), "A".into()],
+            kind: ForceKind::Mie,
+            params: BTreeMap::from([
+                ("sigma".into(), 1.2),
+                ("epsilon".into(), 0.8),
+                ("n".into(), 6.0),
+                ("m".into(), 6.0),
+            ]),
+        }],
+        vec![],
+    );
+    let mie_invalid = mie_invalid_cfg.try_to_gpu_pair_table().unwrap()[0];
+    assert_eq!(mie_invalid.mie_gauss[2], 12.0);
+    assert_eq!(mie_invalid.mie_gauss[3], 6.0);
+    // For (12, 6), C = (12/6) * (12/6)^(6/6) = 4.0
+    assert!((mie_invalid.gaussian[3] - 4.0).abs() < 1e-5);
+}

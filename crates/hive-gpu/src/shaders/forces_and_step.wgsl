@@ -108,7 +108,7 @@ fn eval_tersoff(r: f32, local_count: f32, ta: vec4<f32>, tb: vec4<f32>) -> vec2<
     return vec2<f32>(v, f);
 }
 
-fn eval_yukawa(r: f32, strength: f32, kappa: f32, cutoff: f32) -> vec2<f32> {
+fn eval_yukawa(r: f32, strength: f32, kappa: f32, cutoff: f32, v_shift: f32) -> vec2<f32> {
     if (cutoff > 0.0 && r >= cutoff) {
         return vec2<f32>(0.0, 0.0);
     }
@@ -116,10 +116,6 @@ fn eval_yukawa(r: f32, strength: f32, kappa: f32, cutoff: f32) -> vec2<f32> {
     let kap = max(kappa, 0.0);
     let e = exp(clamp(-kap * r_safe, -60.0, 0.0));
     let vr = strength * e / r_safe;
-    var v_shift = 0.0;
-    if (cutoff > 0.0) {
-        v_shift = strength * exp(clamp(-kap * cutoff, -60.0, 0.0)) / cutoff;
-    }
     let f = vr * (1.0 / r_safe + kap);
     return vec2<f32>(vr - v_shift, f);
 }
@@ -154,16 +150,9 @@ fn eval_harmonic(r: f32, k: f32, r0: f32, cutoff: f32) -> vec2<f32> {
     return vec2<f32>(0.5 * k * dr * dr, -k * dr);
 }
 
-fn eval_mie(r: f32, sigma: f32, epsilon: f32, n_in: f32, m_in: f32) -> vec2<f32> {
-    var n = n_in;
-    var m = m_in;
-    if (abs(n - m) < 1e-3 || n <= 0.0 || m <= 0.0) {
-        n = 12.0;
-        m = 6.0;
-    }
+fn eval_mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32, c: f32) -> vec2<f32> {
     let r_safe = max(r, R_SAFE_MIN);
     let sr = clamp(sigma / r_safe, MIE_RATIO_MIN, SIGMA_RATIO_MAX);
-    let c = (n / (n - m)) * exp(clamp((m / (n - m)) * log(n / m), EXP_CLAMP_MIN, EXP_CLAMP_MAX));
     let log_sr = log(sr);
     let sr_n = exp(clamp(n * log_sr, EXP_CLAMP_MIN, EXP_CLAMP_MAX));
     let sr_m = exp(clamp(m * log_sr, EXP_CLAMP_MIN, EXP_CLAMP_MAX));
@@ -211,8 +200,7 @@ fn eval_sw_two_body(r: f32, sw_two: vec4<f32>, sw_three: vec4<f32>) -> vec2<f32>
     return vec2<f32>(v, f);
 }
 
-fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair: f32) -> vec2<f32> {
-    let flags = entry.p_meta.x;
+fn eval_pairwise(pair_idx: u32, flags: u32, r: f32, local_count: f32, max_f_pair: f32) -> vec2<f32> {
     if (flags == 0u) {
         return vec2<f32>(0.0, 0.0);
     }
@@ -220,11 +208,12 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
     var total_f = 0.0;
 
     if ((flags & PAIR_LENNARD_JONES) != 0u) {
-        let rc = entry.harm_gauss.z;
+        let rc = pair_table[pair_idx].harm_gauss.z;
         if (rc <= 0.0 || r < rc) {
-            var vf = eval_lj(r, entry.lj_wca.x, entry.lj_wca.y);
+            let lj_params = pair_table[pair_idx].lj_wca.xy;
+            var vf = eval_lj(r, lj_params.x, lj_params.y);
             if (rc > 0.0) {
-                let edge = eval_lj(rc, entry.lj_wca.x, entry.lj_wca.y);
+                let edge = eval_lj(rc, lj_params.x, lj_params.y);
                 vf = vec2<f32>(vf.x - edge.x + (r - rc) * edge.y, vf.y - edge.y);
             }
             total_v += vf.x;
@@ -232,47 +221,57 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
         }
     }
     if ((flags & PAIR_MORSE) != 0u) {
-        let vf = eval_morse(r, entry.morse.x, entry.morse.y, entry.morse.z);
+        let morse_params = pair_table[pair_idx].morse.xyz;
+        let vf = eval_morse(r, morse_params.x, morse_params.y, morse_params.z);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_TERSOFF_SIMPLE) != 0u) {
-        let vf = eval_tersoff(r, local_count, entry.tersoff_a, entry.tersoff_b);
+        let vf = eval_tersoff(r, local_count, pair_table[pair_idx].tersoff_a, pair_table[pair_idx].tersoff_b);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_YUKAWA) != 0u) {
-        let vf = eval_yukawa(r, entry.yukawa_harm.x, entry.yukawa_harm.y, entry.yukawa_harm.z);
+        let yukawa_params = pair_table[pair_idx].yukawa_harm.xyz;
+        let v_shift = pair_table[pair_idx].harm_gauss.w;
+        let vf = eval_yukawa(r, yukawa_params.x, yukawa_params.y, yukawa_params.z, v_shift);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_WCA) != 0u) {
-        let vf = eval_wca(r, entry.lj_wca.z, entry.lj_wca.w);
+        let wca_params = pair_table[pair_idx].lj_wca.zw;
+        let vf = eval_wca(r, wca_params.x, wca_params.y);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_BUCKINGHAM) != 0u) {
-        let vf = eval_buckingham(r, entry.buckingham.x, entry.buckingham.y, entry.buckingham.z, entry.buckingham.w);
+        let buck = pair_table[pair_idx].buckingham;
+        let vf = eval_buckingham(r, buck.x, buck.y, buck.z, buck.w);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_HARMONIC) != 0u) {
-        let vf = eval_harmonic(r, entry.yukawa_harm.w, entry.harm_gauss.x, entry.harm_gauss.y);
+        let harm_k = pair_table[pair_idx].yukawa_harm.w;
+        let harm_params = pair_table[pair_idx].harm_gauss.xy;
+        let vf = eval_harmonic(r, harm_k, harm_params.x, harm_params.y);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_MIE) != 0u) {
-        let vf = eval_mie(r, entry.mie_gauss.x, entry.mie_gauss.y, entry.mie_gauss.z, entry.mie_gauss.w);
+        let mie_params = pair_table[pair_idx].mie_gauss;
+        let mie_c = pair_table[pair_idx].gaussian.w;
+        let vf = eval_mie(r, mie_params.x, mie_params.y, mie_params.z, mie_params.w, mie_c);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_GAUSSIAN) != 0u) {
-        let vf = eval_gaussian(r, entry.gaussian.x, entry.gaussian.y, entry.gaussian.z);
+        let gauss_params = pair_table[pair_idx].gaussian.xyz;
+        let vf = eval_gaussian(r, gauss_params.x, gauss_params.y, gauss_params.z);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_STILLINGER_WEBER) != 0u) {
-        let vf = eval_sw_two_body(r, entry.sw_two, entry.sw_three);
+        let vf = eval_sw_two_body(r, pair_table[pair_idx].sw_two, pair_table[pair_idx].sw_three);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
@@ -347,23 +346,28 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
                     if (j == id) {
                         continue;
                     }
-                    let pj = particles_in[j];
-                    let dr = min_image(pos_i, pj.pos_radius.xyz);
+                    let pj_pos = particles_in[j].pos_radius.xyz;
+                    let dr = min_image(pos_i, pj_pos);
                     let dist_sq = dot(dr, dr);
                     if (dist_sq < 1e-10) {
                         continue;
                     }
-                    let r = sqrt(dist_sq);
-                    let type_j = pj.p_meta.x;
-                    let entry = pair_table[type_i * num_species + type_j];
-
-                    if (entry.p_meta.x != 0u) {
-                        let vf = eval_pairwise(entry, r, local_i, max_f);
-                        let dir = dr / r;
-                        total_force += dir * vf.y;
-                        total_pe += 0.5 * vf.x;
-                        total_virial += 0.5 * r * vf.y;
+                    let type_j = particles_in[j].p_meta.x;
+                    let pair_idx = type_i * num_species + type_j;
+                    let flags = pair_table[pair_idx].p_meta.x;
+                    if (flags == 0u) {
+                        continue;
                     }
+                    let max_cutoff_sq = pair_table[pair_idx].morse.w;
+                    if (max_cutoff_sq > 0.0 && dist_sq >= max_cutoff_sq) {
+                        continue;
+                    }
+                    let r = sqrt(dist_sq);
+                    let vf = eval_pairwise(pair_idx, flags, r, local_i, max_f);
+                    let dir = dr / r;
+                    total_force += dir * vf.y;
+                    total_pe += 0.5 * vf.x;
+                    total_virial += 0.5 * r * vf.y;
                 }
             }
         }

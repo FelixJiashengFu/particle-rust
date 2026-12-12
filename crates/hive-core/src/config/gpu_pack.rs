@@ -6,6 +6,7 @@ use crate::gpu_types::{
     PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE, PAIR_STILLINGER_WEBER,
     PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
 };
+use crate::potentials::{EXP_CLAMP_MAX, EXP_CLAMP_MIN, R_SAFE_MIN};
 
 use super::reflection::{get_param_any, get_param_opt, normalize_ident};
 use super::schema::{ForceKind, SimulationConfig};
@@ -349,6 +350,32 @@ impl SimulationConfig {
             }
         }
 
+        // Precompute Yukawa energy shift, Mie normalization constant, and pair-level max_cutoff_sq
+        // in unused padding lanes without altering the 240-byte PairInteractionGpu ABI.
+        for entry in &mut table {
+            let flags = entry.meta[0];
+            if flags == 0 {
+                continue;
+            }
+            if flags & PAIR_YUKAWA != 0 {
+                let strength = entry.yukawa_harm[0];
+                let kappa = entry.yukawa_harm[1].max(0.0);
+                let cutoff = entry.yukawa_harm[2];
+                entry.harm_gauss[3] = if cutoff > 0.0 {
+                    strength * (-kappa * cutoff).clamp(-60.0, 0.0).exp() / cutoff
+                } else {
+                    0.0
+                };
+            }
+            if flags & PAIR_MIE != 0 {
+                let (n, m) = sanitize_mie_exponents(entry.mie_gauss[2], entry.mie_gauss[3]);
+                entry.mie_gauss[2] = n;
+                entry.mie_gauss[3] = m;
+                entry.gaussian[3] = compute_mie_normalization(n, m);
+            }
+            entry.morse[3] = compute_pair_max_cutoff_sq(entry);
+        }
+
         Ok(table)
     }
 
@@ -371,6 +398,102 @@ impl SimulationConfig {
                 })
             })
             .collect()
+    }
+}
+
+fn sanitize_mie_exponents(n: f32, m: f32) -> (f32, f32) {
+    if (n - m).abs() < 1e-3 || n <= 0.0 || m <= 0.0 {
+        (12.0, 6.0)
+    } else {
+        (n, m)
+    }
+}
+
+fn compute_mie_normalization(n: f32, m: f32) -> f32 {
+    (n / (n - m))
+        * ((m / (n - m)) * (n / m).ln())
+            .clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX)
+            .exp()
+}
+
+fn compute_pair_max_cutoff_sq(entry: &PairInteractionGpu) -> f32 {
+    let flags = entry.meta[0];
+    if flags == 0 {
+        return 0.0;
+    }
+    // Any unbounded potential disables early cutoff rejection.
+    if flags & (PAIR_MORSE | PAIR_BUCKINGHAM | PAIR_MIE | PAIR_GAUSSIAN) != 0 {
+        return 0.0;
+    }
+
+    let mut max_r = 0.0f32;
+    let mut has_finite = false;
+
+    if flags & PAIR_LENNARD_JONES != 0 {
+        let rc = entry.harm_gauss[2];
+        if rc > 0.0 && rc.is_finite() {
+            max_r = max_r.max(rc);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_TERSOFF_SIMPLE != 0 {
+        let upper = entry.tersoff_b[2] + entry.tersoff_b[3].max(1e-5);
+        if upper > 0.0 && upper.is_finite() {
+            max_r = max_r.max(upper);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_YUKAWA != 0 {
+        let cutoff = entry.yukawa_harm[2];
+        if cutoff > 0.0 && cutoff.is_finite() {
+            max_r = max_r.max(cutoff);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_WCA != 0 {
+        // 2^(1/6) = 1.122462048309373, matching potentials::wca and eval_wca.
+        let r_cut = 1.122_462_1 * entry.lj_wca[2];
+        if r_cut > 0.0 && r_cut.is_finite() {
+            max_r = max_r.max(r_cut);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_HARMONIC != 0 {
+        let cutoff = entry.harm_gauss[1];
+        if cutoff > 0.0 && cutoff.is_finite() {
+            max_r = max_r.max(cutoff);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_STILLINGER_WEBER != 0 {
+        let sig = entry.sw_two[1].max(R_SAFE_MIN);
+        let r_cut = entry.sw_two[2] * sig;
+        if r_cut > 0.0 && r_cut.is_finite() {
+            max_r = max_r.max(r_cut);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+
+    if !has_finite {
+        return 0.0;
+    }
+    let max_sq = max_r * max_r;
+    if max_sq.is_finite() {
+        max_sq
+    } else {
+        0.0
     }
 }
 
