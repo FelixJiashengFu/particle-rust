@@ -2,7 +2,8 @@ use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,
     stillinger_weber_three_body_precomputed, stillinger_weber_two_body, tersoff_simple, wca,
-    yukawa, SwPrecomputedPair,
+    yukawa, StillingerWeberThreeBodyParams, StillingerWeberTwoBodyParams, SwPrecomputedPair,
+    TersoffSimpleParams,
 };
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
@@ -42,13 +43,19 @@ fn all_9_pairwise_potentials_match_finite_difference() {
         &[2.1, 2.5, 3.0, 4.2],
         2e-3,
     );
+    let tersoff_params = TersoffSimpleParams {
+        big_a: 3264.7,
+        big_b: 95.373,
+        lambda1: 3.2394,
+        lambda2: 1.3258,
+        beta: 0.33675,
+        n: 22.956,
+        cutoff_r: 3.0,
+        cutoff_d: 0.2,
+    };
     assert_force_matches_fd(
         "TersoffSimple(lc=2.4)",
-        |r| {
-            tersoff_simple(
-                r, 2.4, 3264.7, 95.373, 3.2394, 1.3258, 0.33675, 22.956, 3.0, 0.2,
-            )
-        },
+        |r| tersoff_simple(r, 2.4, tersoff_params),
         &[1.6, 2.2, 2.7, 2.95, 3.1, 3.5],
         5e-3,
     );
@@ -114,9 +121,27 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
     let gamma = 1.20;
     let cos0 = -1.0 / 3.0;
 
+    let sw2_params = StillingerWeberTwoBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        big_a,
+        big_b,
+        p: 4.0,
+        q: 0.0,
+    };
+    let sw3_params = StillingerWeberThreeBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        lambda,
+        gamma,
+        cos_theta0: cos0,
+    };
+
     assert_force_matches_fd(
         "SW_2body",
-        |r| stillinger_weber_two_body(r, eps, sig, a_cut, big_a, big_b, 4.0, 0.0),
+        |r| stillinger_weber_two_body(r, sw2_params),
         &[1.9, 2.35, 3.0, 3.6, 4.0],
         3e-3,
     );
@@ -126,36 +151,17 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
     let p_j = Vec3::new(12.2, 10.4, 10.1);
     let p_k = Vec3::new(9.2, 11.9, 10.8);
 
-    let (e0, fi, fj, fk) =
-        stillinger_weber_three_body(p_j - p_i, p_k - p_i, eps, sig, a_cut, lambda, gamma, cos0);
+    let (e0, fi, fj, fk) = stillinger_weber_three_body(p_j - p_i, p_k - p_i, sw3_params);
     assert!(e0 > 0.0);
     assert!((fi + fj + fk).length() < 1e-4, "3-body momentum non-zero");
 
     let h = 1e-3f32;
     let axes = [Vec3::X, Vec3::Y, Vec3::Z];
     for (ax_idx, ax) in axes.iter().enumerate() {
-        let ep = stillinger_weber_three_body(
-            p_j - (p_i + *ax * h),
-            p_k - (p_i + *ax * h),
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
-        let em = stillinger_weber_three_body(
-            p_j - (p_i - *ax * h),
-            p_k - (p_i - *ax * h),
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
+        let ep =
+            stillinger_weber_three_body(p_j - (p_i + *ax * h), p_k - (p_i + *ax * h), sw3_params).0;
+        let em =
+            stillinger_weber_three_body(p_j - (p_i - *ax * h), p_k - (p_i - *ax * h), sw3_params).0;
         let fd_i = -(ep - em) / (2.0 * h);
         assert!(
             (fi[ax_idx] - fd_i).abs() / fi[ax_idx].abs().max(1.0) < 3e-3,
@@ -163,28 +169,8 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
             fi[ax_idx]
         );
 
-        let ep_j = stillinger_weber_three_body(
-            (p_j + *ax * h) - p_i,
-            p_k - p_i,
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
-        let em_j = stillinger_weber_three_body(
-            (p_j - *ax * h) - p_i,
-            p_k - p_i,
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
+        let ep_j = stillinger_weber_three_body((p_j + *ax * h) - p_i, p_k - p_i, sw3_params).0;
+        let em_j = stillinger_weber_three_body((p_j - *ax * h) - p_i, p_k - p_i, sw3_params).0;
         let fd_j = -(ep_j - em_j) / (2.0 * h);
         assert!(
             (fj[ax_idx] - fd_j).abs() / fj[ax_idx].abs().max(1.0) < 3e-3,
@@ -327,9 +313,17 @@ fn stillinger_weber_precomputed_matches_reference_and_conserves_momentum() {
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.5, 0.0, 0.0)), // collinear
     ];
 
+    let sw3_params = StillingerWeberThreeBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        lambda,
+        gamma,
+        cos_theta0: cos0,
+    };
+
     for (u, v) in triplets {
-        let (e_ref, fi_ref, fj_ref, fk_ref) =
-            stillinger_weber_three_body(u, v, eps, sig, a_cut, lambda, gamma, cos0);
+        let (e_ref, fi_ref, fj_ref, fk_ref) = stillinger_weber_three_body(u, v, sw3_params);
         let pa = SwPrecomputedPair::new(u, u.length(), sig, a_cut, gamma)
             .expect("valid pair u within cutoff");
         let pb = SwPrecomputedPair::new(v, v.length(), sig, a_cut, gamma)

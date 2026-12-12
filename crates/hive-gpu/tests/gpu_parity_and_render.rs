@@ -3523,7 +3523,16 @@ interactions:
         let u = glam::Vec3::from_array(snap.min_image_delta(snap.positions[j], snap.positions[i]));
         let v = glam::Vec3::from_array(snap.min_image_delta(snap.positions[k], snap.positions[i]));
         let (energy, fi, fj, fk) = hive_core::potentials::stillinger_weber_three_body(
-            u, v, 2.168, 2.0951, 1.8, 21.0, 1.2, -0.3333333,
+            u,
+            v,
+            hive_core::potentials::StillingerWeberThreeBodyParams {
+                epsilon: 2.168,
+                sigma: 2.0951,
+                a_cut: 1.8,
+                lambda: 21.0,
+                gamma: 1.2,
+                cos_theta0: -0.3333333,
+            },
         );
         expected_force[i] += fi;
         expected_force[j] += fj;
