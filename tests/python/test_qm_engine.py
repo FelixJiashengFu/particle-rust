@@ -2,16 +2,20 @@ import os
 import sys
 import unittest
 from importlib.util import find_spec
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
+import _paths  # noqa: F401
 from molecular_qm import geometry
 from qm_engine import Engine, calculate, check_cuda_dft, command, compare
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def args(*flags):
-    return command().parse_args(["tests/fixtures/qm-water.xyz", "--basis", "sto-3g", *flags])
+    return command().parse_args([str(ROOT / "tests/fixtures/qm-water.xyz"), "--basis", "sto-3g", *flags])
 
 
 class EngineTests(unittest.TestCase):
@@ -30,14 +34,15 @@ class EngineTests(unittest.TestCase):
 
     def test_parity_thresholds(self):
         z = np.zeros((2, 3))
-        compare(0., z, 1e-8, z)
+        compare(0.0, z, 1e-8, z)
         for de, df in [(1e-4, 0), (0, 1e-3), (0, np.nan)]:
             with self.assertRaises(RuntimeError):
-                compare(0., z, de, z + df)
+                compare(0.0, z, de, z + df)
 
     @unittest.skipUnless(find_spec("pyscf"), "needs PySCF")
     def test_force_matches_energy_gradient(self):
         from pyscf.lib import param
+
         for flags in [[], ["--density-fit"]]:
             opts = args(*flags)
             engine = Engine(opts)

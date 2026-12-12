@@ -1,17 +1,20 @@
+import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
+
 import numpy as np
 
+import _paths  # noqa: F401
 from qm_neb import calculate, calculator, command, endpoints
 
-FIX = Path(__file__).resolve().parents[1] / "tests/fixtures"
+FIX = Path(__file__).resolve().parents[2] / "tests/fixtures"
 
 
 def options(*flags):
-    return command().parse_args([str(FIX / "qm-nh3-a.xyz"), str(FIX / "qm-nh3-b.xyz"),
-                                 "--basis", "sto-3g", "--images", "5", *flags])
+    return command().parse_args(
+        [str(FIX / "qm-nh3-a.xyz"), str(FIX / "qm-nh3-b.xyz"), "--basis", "sto-3g", "--images", "5", *flags]
+    )
 
 
 class BandTests(unittest.TestCase):
@@ -27,9 +30,11 @@ class BandTests(unittest.TestCase):
     @unittest.skipUnless(find_spec("ase"), "needs ASE")
     def test_ase_units(self):
         from ase import Atoms
+
         class Fake:
             def point(self, symbols, xyz):
-                return 1., -np.ones_like(xyz)
+                return 1.0, -np.ones_like(xyz)
+
         atom = Atoms("He", calculator=calculator(Fake()))
         self.assertAlmostEqual(atom.get_potential_energy(), 27.21139, places=4)
         self.assertAlmostEqual(atom.get_forces()[0, 1], -51.42207, places=4)

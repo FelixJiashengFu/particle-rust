@@ -3,16 +3,16 @@
 import argparse
 import csv
 import hashlib
-from importlib.metadata import version
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
@@ -57,8 +57,13 @@ def verify(directory):
     if hashes.is_symlink() or not hashes.is_file():
         raise ValueError("missing or invalid checksum file")
     entries = {p.name: sha256(p) for p in _files(directory)}
-    if not {"manifest.json", "config.yml", "index.html", "diagnostics.json",
-            "ro-crate-metadata.json"}.issubset(entries):
+    if not {
+        "manifest.json",
+        "config.yml",
+        "index.html",
+        "diagnostics.json",
+        "ro-crate-metadata.json",
+    }.issubset(entries):
         raise ValueError("incomplete research bundle")
     expected = [f"{digest}  {name}" for name, digest in entries.items()]
     if hashes.read_text(encoding="ascii").splitlines() != expected:
@@ -67,8 +72,7 @@ def verify(directory):
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
-    result = subprocess.run([binary, *args], cwd=directory, stdout=output,
-                            stderr=subprocess.PIPE, text=True)
+    result = subprocess.run([binary, *args], cwd=directory, stdout=output, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError(f"{args[0]} failed ({result.returncode}): {result.stderr.strip()}")
     if result.stderr:
@@ -76,27 +80,42 @@ def _execute(directory, binary, args, output=subprocess.PIPE):
     return result.stdout
 
 
-def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-              cutoff, check_lj, k_max):
+def _generate(
+    directory, config, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff, check_lj, k_max
+):
     from local_order import iter_order
-    from sampling import diagnose
     from research_report import write_report
+    from sampling import diagnose
 
     shutil.copyfile(config, directory / "config.yml")
-    manifest = dict(schema="hive-research/1", seeds=seeds, steps=steps, backend=backend,
-                    thermo_every=thermo_every, xyz_every=xyz_every, cutoff=cutoff, k_max=k_max,
-                    check_lj=check_lj, units="reduced", commands=[],
-                    binary=_execute(directory, binary, ["--version"]).strip(),
-                    binary_sha256=sha256(binary), config_sha256=sha256(directory / "config.yml"),
-                    python=platform.python_version(), platform=platform.system() + "-" + platform.machine(),
-                    packages={name: version(name) for name in
-                              ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")})
+    manifest = dict(
+        schema="hive-research/1",
+        seeds=seeds,
+        steps=steps,
+        backend=backend,
+        thermo_every=thermo_every,
+        xyz_every=xyz_every,
+        cutoff=cutoff,
+        k_max=k_max,
+        check_lj=check_lj,
+        units="reduced",
+        commands=[],
+        binary=_execute(directory, binary, ["--version"]).strip(),
+        binary_sha256=sha256(binary),
+        config_sha256=sha256(directory / "config.yml"),
+        python=platform.python_version(),
+        platform=platform.system() + "-" + platform.machine(),
+        packages={
+            name: version(name) for name in ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")
+        },
+    )
     modules = ["research", "sampling", "local_order", "hive_xyz", "research_report"]
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
         modules.append("openmm_check")
-    manifest["scripts_sha256"] = {name + ".py": sha256(Path(__file__).with_name(name + ".py"))
-                                  for name in modules}
+    manifest["scripts_sha256"] = {
+        name + ".py": sha256(Path(__file__).with_name(name + ".py")) for name in modules
+    }
     _execute(directory, binary, ["validate", "config.yml"])
     thermo = []
     comparisons = []
@@ -105,9 +124,26 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
         prefix = f"seed-{seed}"
         xyz = prefix + ".xyz.gz"
         thermo.append(directory / (prefix + ".csv"))
-        run = ["run", "config.yml", "--backend", backend, "--seed", str(seed), "--steps", str(steps),
-               "--thermo-every", str(thermo_every), "--xyz-every", str(xyz_every),
-               "--out-xyz", xyz, "--out-csv", thermo[-1].name, "--out-json", prefix + ".json"]
+        run = [
+            "run",
+            "config.yml",
+            "--backend",
+            backend,
+            "--seed",
+            str(seed),
+            "--steps",
+            str(steps),
+            "--thermo-every",
+            str(thermo_every),
+            "--xyz-every",
+            str(xyz_every),
+            "--out-xyz",
+            xyz,
+            "--out-csv",
+            thermo[-1].name,
+            "--out-json",
+            prefix + ".json",
+        ]
         spectrum = ["trajectory", "structure-factor", xyz]
         if k_max is not None:
             spectrum += ["--k-max", str(k_max)]
@@ -129,6 +165,7 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
                 writer.writerow(row)
         if check_lj:
             from openmm_check import audit
+
             sigma, epsilon, rc = check_lj
             report = audit(directory / xyz, thermo[-1], sigma=sigma, epsilon=epsilon, rc=rc)
             _json(directory / (prefix + "-openmm.json"), report)
@@ -142,17 +179,24 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
     return manifest
 
 
-def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff,
-          check_lj=None, k_max=None):
+def study(
+    config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff, check_lj=None, k_max=None
+):
     """Never replace an existing study or publish a partially written result."""
-    if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(
-            s < 0 or s >= 2**64 for s in seeds):
+    if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(s < 0 or s >= 2**64 for s in seeds):
         raise ValueError("use 1 to 64 distinct unsigned 64-bit seeds")
-    if (min(steps, thermo_every, xyz_every) <= 0 or steps % thermo_every or steps % xyz_every
-            or steps // thermo_every < 7 or (check_lj and xyz_every % thermo_every)):
+    if (
+        min(steps, thermo_every, xyz_every) <= 0
+        or steps % thermo_every
+        or steps % xyz_every
+        or steps // thermo_every < 7
+        or (check_lj and xyz_every % thermo_every)
+    ):
         raise ValueError("use aligned, positive strides, >=8 thermo samples and thermo at each audit frame")
-    if any(not math.isfinite(v) or v <= 0 for v in
-           [cutoff, *(check_lj or []), *([] if k_max is None else [k_max])]):
+    if any(
+        not math.isfinite(v) or v <= 0
+        for v in [cutoff, *(check_lj or []), *([] if k_max is None else [k_max])]
+    ):
         raise ValueError("radii, LJ parameters and k_max must be finite and positive")
     if not config.is_file() or config.stat().st_size > 1024 * 1024:
         raise ValueError("use a regular HIVE YAML file up to 1 MiB")
@@ -163,8 +207,9 @@ def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every
     with TemporaryDirectory(prefix=".hive-", dir=out.parent) as tmp:
         stage = Path(tmp) / "result"
         stage.mkdir()
-        manifest = _generate(stage, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-                             cutoff, check_lj, k_max)
+        manifest = _generate(
+            stage, config, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff, check_lj, k_max
+        )
         if out.exists() or out.is_symlink():
             raise ValueError(f"output already exists: {out}")
         stage.rename(out)
@@ -177,8 +222,13 @@ def main():
     run = subs.add_parser("run", help="create a new study for a periodic, fixed-composition YAML")
     run.add_argument("config", type=Path)
     run.add_argument("--out", type=Path, required=True)
-    run.add_argument("--binary", type=Path, default=os.environ.get("HIVE_BIN"),
-                     required=not os.environ.get("HIVE_BIN"), help="trusted v0.9+ executable or HIVE_BIN")
+    run.add_argument(
+        "--binary",
+        type=Path,
+        default=os.environ.get("HIVE_BIN"),
+        required=not os.environ.get("HIVE_BIN"),
+        help="trusted v0.9+ executable or HIVE_BIN",
+    )
     run.add_argument("--seeds", type=int, nargs="+", default=[17, 42, 73])
     run.add_argument("--backend", choices=["cpu", "gpu"], default="cpu")
     run.add_argument("--steps", type=int, default=400)
@@ -186,8 +236,13 @@ def main():
     run.add_argument("--xyz-every", type=int, default=40)
     run.add_argument("--cutoff", type=float, required=True, help="local-order neighbor radius")
     run.add_argument("--k-max", type=float, help="largest wavenumber, in rad / model length")
-    run.add_argument("--check-lj", type=float, nargs=3, metavar=("SIGMA", "EPSILON", "RC"),
-                     help="compare forces and energies with single-species force-shifted LJ")
+    run.add_argument(
+        "--check-lj",
+        type=float,
+        nargs=3,
+        metavar=("SIGMA", "EPSILON", "RC"),
+        help="compare forces and energies with single-species force-shifted LJ",
+    )
     check = subs.add_parser("verify", help="check all local files against SHA256SUMS.txt")
     check.add_argument("directory", type=Path)
     options = vars(parser.parse_args())

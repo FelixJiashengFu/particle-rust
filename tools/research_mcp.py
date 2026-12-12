@@ -1,25 +1,33 @@
 """Serve completed HIVE research bundles over read-only MCP stdio (macOS/Linux)."""
 
 import argparse
-from contextlib import contextmanager
 import csv
-from itertools import islice
 import json
 import math
 import os
-from pathlib import Path
 import re
 import stat
+from contextlib import contextmanager
+from itertools import islice
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-
 MAX_JSON = 1024 * 1024
 MAX_CSV = 64 * MAX_JSON
 MAX_SEEDS = 64
-ORDER = ("step", "time", "dimensions", "particles", "cutoff", "min_neighbors",
-         "qualified_sites", "qualified_fraction", "mean_coordination")
+ORDER = (
+    "step",
+    "time",
+    "dimensions",
+    "particles",
+    "cutoff",
+    "min_neighbors",
+    "qualified_sites",
+    "qualified_fraction",
+    "mean_coordination",
+)
 SPECTRUM = ("k_min", "k_max", "k_mean", "modes", "frames", "particles", "dimensions", "s_k")
 MANIFEST = ("seeds", "steps", "backend", "cutoff", "thermo_every", "xyz_every")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
@@ -82,8 +90,12 @@ def _bundle(root, study):
             _require(len(set(seeds)) == len(seeds))
             _require(meta["backend"] in ("cpu", "gpu", "auto"))
             _require(_numeric(meta["cutoff"]) and meta["cutoff"] > 0)
-            _require(all(type(meta[k]) is int and 0 < meta[k] < 2**64
-                         for k in ("steps", "xyz_every", "thermo_every")))
+            _require(
+                all(
+                    type(meta[k]) is int and 0 < meta[k] < 2**64
+                    for k in ("steps", "xyz_every", "thermo_every")
+                )
+            )
             # Report audit failures and configuration identity without exposing commands or paths.
             if "units" in raw:
                 _require(raw["units"] == "reduced")
@@ -113,8 +125,11 @@ def _diagnostic(row, fields):
     result = {key: row[key] for key in fields}
     _require(all(v is None or _numeric(v) for v in result.values()))
     warnings = row["warnings"]
-    _require(isinstance(warnings, list) and len(warnings) <= 12
-             and all(re.fullmatch("[a-z_]{1,64}", w) for w in warnings))
+    _require(
+        isinstance(warnings, list)
+        and len(warnings) <= 12
+        and all(re.fullmatch("[a-z_]{1,64}", w) for w in warnings)
+    )
     return dict(result, warnings=warnings)
 
 
@@ -128,8 +143,13 @@ def _curve(root, study, seed, suffix, offset, limit):
             if suffix == "sk":
                 _require(keys == SPECTRUM)
             else:
-                _require(keys in (ORDER + ("mean_abs_psi6", "global_psi6"),
-                                  ORDER + ("mean_q4", "global_q4", "mean_q6", "global_q6")))
+                _require(
+                    keys
+                    in (
+                        ORDER + ("mean_abs_psi6", "global_psi6"),
+                        ORDER + ("mean_q4", "global_q4", "mean_q6", "global_q6"),
+                    )
+                )
             rows = []
             for record in islice(records, offset, offset + limit + 1):
                 row = {}
@@ -144,11 +164,17 @@ def _curve(root, study, seed, suffix, offset, limit):
                 if suffix == "order":
                     _require(row["dimensions"] == (2 if "global_psi6" in row else 3))
                     _require(0 <= row["qualified_fraction"] <= 1)
-                    _require(all((row[k] is None) == (row["qualified_sites"] == 0)
-                                 for k in keys[len(ORDER):]))
+                    _require(
+                        all((row[k] is None) == (row["qualified_sites"] == 0) for k in keys[len(ORDER) :])
+                    )
                 rows.append(row)
-            return dict(study=study, seed=seed, offset=offset, rows=rows[:limit],
-                        next_offset=offset + limit if len(rows) > limit else None)
+            return dict(
+                study=study,
+                seed=seed,
+                offset=offset,
+                rows=rows[:limit],
+                next_offset=offset + limit if len(rows) > limit else None,
+            )
 
 
 def server(root):
@@ -159,7 +185,7 @@ def server(root):
     def list_studies(offset: int = 0, limit: int = 10) -> dict[str, object]:
         """List studies and seeds. Flag failed OpenMM checks (null means unchecked). Limit 1..50."""
         _page(offset, limit)
-        studies = []
+        studies: list[dict[str, object]] = []
         skip = offset
         for name in sorted(os.listdir(root)):
             try:
@@ -189,10 +215,10 @@ def server(root):
             checks = data["replicas"]
             _require((checks is None) == (len(runs) == 1))
             if checks is not None:
-                checks = _diagnostic(checks, ("count", "common_start_step", "common_n",
-                                              "rhat", "rhat_bulk", "rhat_folded"))
-            return dict(study=study, column=data["column"], detect=data["detect"],
-                        runs=runs, replicas=checks)
+                checks = _diagnostic(
+                    checks, ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
+                )
+            return dict(study=study, column=data["column"], detect=data["detect"], runs=runs, replicas=checks)
 
     @mcp.tool(annotations=READ_ONLY)
     def order_curve(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:

@@ -1,14 +1,14 @@
 """End-to-end checks for the native materials lab and its data contract."""
+
 import csv
 import json
 import math
 import os
+import subprocess
+import unittest
 from pathlib import Path
 from statistics import mean, stdev
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
-
 
 BIN = os.environ.get("HIVE_BIN")
 
@@ -23,15 +23,27 @@ class LabTests(unittest.TestCase):
     def test_edited_cell_can_be_reopened_without_overwriting(self):
         with TemporaryDirectory() as tmp:
             model = Path(tmp) / "vacancy.yml"
-            cmd = [BIN, "crystal", "--preset", "21", "--from", "C", "--edits", "1",
-                   "--strain=2,0,0", "--out", model]
+            cmd = [
+                BIN,
+                "crystal",
+                "--preset",
+                "21",
+                "--from",
+                "C",
+                "--edits",
+                "1",
+                "--strain=2,0,0",
+                "--out",
+                model,
+            ]
             subprocess.check_call(cmd)
             original = model.read_bytes()
             self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
             self.assertEqual(model.read_bytes(), original)
             out = Path(tmp) / "study"
-            subprocess.check_call([BIN, "lab", model, "--steps", "4", "--samples", "2",
-                                   "--seeds", "42", "--out", out])
+            subprocess.check_call(
+                [BIN, "lab", model, "--steps", "4", "--samples", "2", "--seeds", "42", "--out", out]
+            )
             data = rows(out / "sites.csv")
             self.assertEqual(len(data), 391)
             self.assertEqual(sum(r["coordination"] == "2" for r in data), 3)
@@ -41,8 +53,24 @@ class LabTests(unittest.TestCase):
     def test_paired_sem_uses_seed_means_and_last_map_matches_saved_frame(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp) / "run"
-            cmd = [BIN, "lab", "--preset", "21", "--values", "4,65", "--steps", "24",
-                   "--discard", "8", "--samples", "4", "--order", "8", "--out", out]
+            cmd = [
+                BIN,
+                "lab",
+                "--preset",
+                "21",
+                "--values",
+                "4,65",
+                "--steps",
+                "24",
+                "--discard",
+                "8",
+                "--samples",
+                "4",
+                "--order",
+                "8",
+                "--out",
+                out,
+            ]
             subprocess.check_call(cmd)
             self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
             samples = rows(out / "samples.csv")
@@ -51,9 +79,15 @@ class LabTests(unittest.TestCase):
             study = json.loads((out / "study.json").read_bytes())
             metric = "angle_rms_deg"
             summary = [r for r in rows(out / "summary.csv") if r["metric"] == metric]
-            grouped = [[mean(float(r[metric]) for r in samples
-                             if r["seed"] == str(s) and r["condition"] == str(i))
-                        for s in study["plan"]["seeds"]] for i in (0, 1)]
+            grouped = [
+                [
+                    mean(
+                        float(r[metric]) for r in samples if r["seed"] == str(s) and r["condition"] == str(i)
+                    )
+                    for s in study["plan"]["seeds"]
+                ]
+                for i in (0, 1)
+            ]
             differences = [b - a for a, b in zip(*grouped, strict=True)]
             self.assertAlmostEqual(float(summary[1]["paired_delta_vs_0"]), mean(differences))
             self.assertAlmostEqual(float(summary[1]["paired_sem"]), stdev(differences) / math.sqrt(3))

@@ -1,12 +1,11 @@
 """Render an offline, self-contained HTML view of a HIVE research directory."""
 
 import csv
-from html import escape
 import json
 import math
-from pathlib import Path
 import re
-
+from html import escape
+from pathlib import Path
 
 COLORS = ("#006f68", "#a64710", "#5549ad", "#126099", "#9e2866", "#52671b")
 WARNINGS = {
@@ -78,25 +77,32 @@ def _stroke(i):
 
 
 def _figure(title, traces, xkey, ykey, caption):
-    series = [[(_number(r[xkey]), _number(r[ykey]) if r[ykey] != "" else None) for r in rows]
-              for rows in traces]
+    series = [
+        [(_number(r[xkey]), _number(r[ykey]) if r[ykey] != "" else None) for r in rows] for rows in traces
+    ]
     xs = [x for line in series for x, _ in line]
     ys = [y for line in series for _, y in line if y is not None]
     if not ys:
-        return (f"<figure><figcaption>{title}</figcaption><p>无合格粒子 · No qualifying sites</p>"
-                f"<p>{caption}</p></figure>")
+        return (
+            f"<figure><figcaption>{title}</figcaption><p>无合格粒子 · No qualifying sites</p>"
+            f"<p>{caption}</p></figure>"
+        )
 
     xmin, xmax = min(xs), max(xs)
     ymin, ymax = min(ys), max(ys)
     margin = (ymax - ymin) * 0.055 or max(1, abs(ymax)) * 0.05
     ymin, ymax = ymin - margin, ymax + margin
-    svg = [f'<svg viewBox="0 0 540 245" role="img" aria-label="{title}">'
-           f'<title>{title} · {_fmt(min(ys))} – {_fmt(max(ys))}</title>']
+    svg = [
+        f'<svg viewBox="0 0 540 245" role="img" aria-label="{title}">'
+        f"<title>{title} · {_fmt(min(ys))} – {_fmt(max(ys))}</title>"
+    ]
     for j in range(5):
         y = 18 + j * 45
         tick = ymax - (ymax - ymin) * j / 4
-        svg.append(f'<path d="M90 {y} H510" stroke="#d7e4df"/>'
-                   f'<text x="82" y="{y + 5}" text-anchor="end">{tick:.4g}</text>')
+        svg.append(
+            f'<path d="M90 {y} H510" stroke="#d7e4df"/>'
+            f'<text x="82" y="{y + 5}" text-anchor="end">{tick:.4g}</text>'
+        )
         if xmax > xmin or j == 2:
             x = 90 + j * 105
             tick = xmin + (xmax - xmin) * j / 4
@@ -112,12 +118,13 @@ def _figure(title, traces, xkey, ykey, caption):
             py = 18 + (ymax - y) * 180 / (ymax - ymin)
             if move or xkey == "k_mean":
                 dots.append(f'<circle cx="{px:.2f}" cy="{py:.2f}" r="2.7"/>')
-            points.append(f'{"M" if move else "L"}{px:.2f},{py:.2f}')
+            points.append(f"{'M' if move else 'L'}{px:.2f},{py:.2f}")
             move = False
-        svg.append(f'<g class="curve{i}"><path fill="none" {_stroke(i)} d="{"".join(points)}"/>'
-                   f'<g fill="{COLORS[i % len(COLORS)]}">{"".join(dots)}</g></g>')
-    return (f'<figure><figcaption>{title}</figcaption>{"".join(svg)}</svg>'
-            f'<p>{caption}</p></figure>')
+        svg.append(
+            f'<g class="curve{i}"><path fill="none" {_stroke(i)} d="{"".join(points)}"/>'
+            f'<g fill="{COLORS[i % len(COLORS)]}">{"".join(dots)}</g></g>'
+        )
+    return f"<figure><figcaption>{title}</figcaption>{''.join(svg)}</svg><p>{caption}</p></figure>"
 
 
 def _warnings(report):
@@ -139,8 +146,10 @@ def _check(path, seed):
     status, style = ("通过 / PASS", "") if check["passed"] else ("未通过 / FAIL", "warn")
     if check.get("reason") == "no_resolvable_interaction":
         status = "相互作用信号不足 / Inconclusive"
-    return (f'<li class="{style}"><b>Seed {seed} · {status}</b>'
-            f'max |ΔFᵢ| = {_fmt(force)}<br>max |ΔU| = {_fmt(energy)}<br>{_links([path.name])}</li>')
+    return (
+        f'<li class="{style}"><b>Seed {seed} · {status}</b>'
+        f"max |ΔFᵢ| = {_fmt(force)}<br>max |ΔU| = {_fmt(energy)}<br>{_links([path.name])}</li>"
+    )
 
 
 def write_report(directory):
@@ -160,15 +169,21 @@ def write_report(directory):
         energy.append(_csv(directory / run["file"]))
         order.append(_csv(directory / f"{name}-order.csv"))
         spectra.append(_csv(directory / f"{name}-sk.csv"))
-        cells = "".join(f'<td data-label="{label}">{_fmt(run[k])}</td>'
-                        for k, label in zip(("mean", "g", "n_eff", "sem"), ("均值 Mean", "g", "N_eff", "SEM")))
-        table.append(f'<tr><th scope="row">{seed}</th><td data-label="起点 t₀">{int(run["t0_step"])}</td>'
-                     f'<td data-label="保留 Retained">{int(run["retained"])}/{int(run["n"])}</td>{cells}'
-                     f'<td class="{"warn" if run["warnings"] else ""}">{_warnings(run) or "—"}</td></tr>')
-        toggles.append(f'main:has(#run{i}:not(:checked)) .curve{i}{{display:none}}')
-        legend.append(f'<label><input id="run{i}" type="checkbox" checked>'
-                      f'<svg width="42" height="12" aria-hidden="true">'
-                      f'<path d="M0 5 H38" {_stroke(i)}/></svg> Seed {seed}</label>')
+        cells = "".join(
+            f'<td data-label="{label}">{_fmt(run[k])}</td>'
+            for k, label in zip(("mean", "g", "n_eff", "sem"), ("均值 Mean", "g", "N_eff", "SEM"))
+        )
+        table.append(
+            f'<tr><th scope="row">{seed}</th><td data-label="起点 t₀">{int(run["t0_step"])}</td>'
+            f'<td data-label="保留 Retained">{int(run["retained"])}/{int(run["n"])}</td>{cells}'
+            f'<td class="{"warn" if run["warnings"] else ""}">{_warnings(run) or "—"}</td></tr>'
+        )
+        toggles.append(f"main:has(#run{i}:not(:checked)) .curve{i}{{display:none}}")
+        legend.append(
+            f'<label><input id="run{i}" type="checkbox" checked>'
+            f'<svg width="42" height="12" aria-hidden="true">'
+            f'<path d="M0 5 H38" {_stroke(i)}/></svg> Seed {seed}</label>'
+        )
         files = [name + ext for ext in (".csv", "-order.csv", "-sk.csv", ".xyz.gz", ".gsd", ".json")]
         links.append(f'<nav aria-label="Seed {seed}">{_links(files)}</nav>')
 
@@ -177,24 +192,48 @@ def write_report(directory):
     label, metric = ("⟨|ψ₆|⟩", "mean_abs_psi6") if dim == 2 else ("⟨q₆⟩", "mean_q6")
     fractions = [_number(row["qualified_fraction"]) for trace in order for row in trace]
     rep = data["replicas"]
-    rhat = (f'R̂ <b>{_fmt(rep["rhat"])}</b> · 共同起点 / Common start {int(rep["common_start_step"])}'
-            if rep else 'R̂ — 单副本 / One run')
+    rhat = (
+        f"R̂ <b>{_fmt(rep['rhat'])}</b> · 共同起点 / Common start {int(rep['common_start_step'])}"
+        if rep
+        else "R̂ — 单副本 / One run"
+    )
     alert = f'<p class="warn">{_warnings(rep)}</p>' if rep and rep["warnings"] else ""
     window = "自动选窗 / Automatic" if data["detect"] else "指定窗口 / Manual"
     figures = [
-        _figure("势能 · Potential energy", energy, "step", "potential_energy",
-                "模拟步数 · Step &nbsp; / &nbsp; 全时段 · Full run"),
-        _figure("势能细节 · Potential energy, second half", [r[len(r)//2:] for r in energy],
-                "step", "potential_energy", "模拟步数 · Step &nbsp; / &nbsp; 后半段放大 · Independent scale"),
-        _figure("静态结构因子 · S(k)", spectra, "k_mean", "s_k",
-                "k · rad / model length &nbsp; / &nbsp; 全窗平均，排除零波矢 · Full window, k ≠ 0"),
-        _figure(f"局部有序 · Local order {label}", order, "step", metric,
-                f'步数 · Step &nbsp; / &nbsp; 邻居数 · Neighbors ≥ {int(meta["min_neighbors"])}, '
-                f'r &lt; {_fmt(meta["cutoff"])}<br>合格粒子比例 · Eligible fraction '
-                f'{min(fractions):.1%} – {max(fractions):.1%}'),
+        _figure(
+            "势能 · Potential energy",
+            energy,
+            "step",
+            "potential_energy",
+            "模拟步数 · Step &nbsp; / &nbsp; 全时段 · Full run",
+        ),
+        _figure(
+            "势能细节 · Potential energy, second half",
+            [r[len(r) // 2 :] for r in energy],
+            "step",
+            "potential_energy",
+            "模拟步数 · Step &nbsp; / &nbsp; 后半段放大 · Independent scale",
+        ),
+        _figure(
+            "静态结构因子 · S(k)",
+            spectra,
+            "k_mean",
+            "s_k",
+            "k · rad / model length &nbsp; / &nbsp; 全窗平均，排除零波矢 · Full window, k ≠ 0",
+        ),
+        _figure(
+            f"局部有序 · Local order {label}",
+            order,
+            "step",
+            metric,
+            f"步数 · Step &nbsp; / &nbsp; 邻居数 · Neighbors ≥ {int(meta['min_neighbors'])}, "
+            f"r &lt; {_fmt(meta['cutoff'])}<br>合格粒子比例 · Eligible fraction "
+            f"{min(fractions):.1%} – {max(fractions):.1%}",
+        ),
     ]
-    common = _links(["config.yml", "diagnostics.json", "manifest.json", "ro-crate-metadata.json",
-                     "SHA256SUMS.txt"])
+    common = _links(
+        ["config.yml", "diagnostics.json", "manifest.json", "ro-crate-metadata.json", "SHA256SUMS.txt"]
+    )
     html = f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">

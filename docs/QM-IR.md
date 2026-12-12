@@ -14,7 +14,7 @@ python3 tools/qm_ir.py "$water" --method pbe --basis def2-svp \
   --mass 0=15.994915 --mass 1=1.007825 --mass 2=1.007825 > h2o.json
 python3 tools/qm_ir.py "$water" --method pbe --basis def2-svp \
   --mass 0=15.994915 --mass 1=2.014102 --mass 2=2.014102 > d2o.json
-python3 -m unittest discover -s tools -p 'test_qm_ir.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_ir.py'
 ```
 
 | Mode in this example | H₂O / cm⁻¹ | D₂O / cm⁻¹ | H₂O / km mol⁻¹ | D₂O / km mol⁻¹ |

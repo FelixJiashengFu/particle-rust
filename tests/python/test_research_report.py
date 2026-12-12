@@ -1,10 +1,11 @@
 """Check offline report linkage and missing-data behavior."""
 
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
+import _paths  # noqa: F401
 from research_report import write_report
 
 
@@ -17,10 +18,22 @@ class ResearchReportTests(unittest.TestCase):
 
     def add_run(self, seed, dim=2, missing=False):
         name = f"seed-{seed}"
-        self.diagnostics["runs"].append(dict(file=name + ".csv", t0_step=0, n=8, retained=8,
-                                             mean=1, g=None, n_eff=None, sem=None, warnings=["constant"]))
+        self.diagnostics["runs"].append(
+            dict(
+                file=name + ".csv",
+                t0_step=0,
+                n=8,
+                retained=8,
+                mean=1,
+                g=None,
+                n_eff=None,
+                sem=None,
+                warnings=["constant"],
+            )
+        )
         (self.directory / f"{name}.csv").write_text(
-            "step,potential_energy\n" + "".join(f"{i},1\n" for i in range(8)), encoding="utf-8")
+            "step,potential_energy\n" + "".join(f"{i},1\n" for i in range(8)), encoding="utf-8"
+        )
         (self.directory / f"{name}-sk.csv").write_text("k_mean,s_k\n0.5,1\n", encoding="utf-8")
         key = "mean_abs_psi6" if dim == 2 else "mean_q6"
         with (self.directory / f"{name}-order.csv").open("w", encoding="utf-8") as f:
@@ -36,8 +49,9 @@ class ResearchReportTests(unittest.TestCase):
     def test_two_replicas_and_gaps(self):
         self.add_run(17)
         self.add_run(42)
-        self.diagnostics["replicas"] = dict(rhat=1.61, common_start_step=2,
-                                            warnings=["check_replica_agreement"])
+        self.diagnostics["replicas"] = dict(
+            rhat=1.61, common_start_step=2, warnings=["check_replica_agreement"]
+        )
         page = self.render()
         self.assertEqual(page.count('role="img"'), 4)
         self.assertIn("1.61", page)
@@ -57,10 +71,12 @@ class ResearchReportTests(unittest.TestCase):
         for seed in (17, 42, 73):
             self.add_run(seed, dim=3)
             if seed != 73:
-                result = dict(max_abs_force_error=0.000427, max_abs_energy_error=0.4 if seed == 42
-                              else 0.00011, passed=seed == 17)
-                (self.directory / f"seed-{seed}-openmm.json").write_text(
-                    json.dumps(result), encoding="utf-8")
+                result = dict(
+                    max_abs_force_error=0.000427,
+                    max_abs_energy_error=0.4 if seed == 42 else 0.00011,
+                    passed=seed == 17,
+                )
+                (self.directory / f"seed-{seed}-openmm.json").write_text(json.dumps(result), encoding="utf-8")
         self.diagnostics["replicas"] = dict(rhat=None, common_start_step=0, warnings=["constant"])
         page = self.render()
         self.assertIn("Seed 17 · 通过 / PASS", page)
@@ -82,7 +98,7 @@ class ResearchReportTests(unittest.TestCase):
 
     def test_reject_unsafe_filenames_and_nonfinite_data(self):
         self.add_run(17)
-        run, = self.diagnostics["runs"]
+        (run,) = self.diagnostics["runs"]
         run["file"] = "../seed-17.csv"
         with self.assertRaisesRegex(ValueError, "CSV name"):
             self.render()

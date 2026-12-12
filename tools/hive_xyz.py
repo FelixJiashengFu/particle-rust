@@ -2,11 +2,11 @@
 
 import argparse
 import csv
-from dataclasses import dataclass
 import gzip
-from pathlib import Path
 import shlex
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -69,8 +69,7 @@ def _read_frame(stream, count, required):
     dim = flags.count("T")
     lattice = np.array(header["Lattice"].split(), dtype=float).reshape(3, 3)
     box = lattice.diagonal()[:dim]
-    if (not np.isfinite(lattice).all() or np.any(box <= 0)
-            or np.any(lattice != np.diag(lattice.diagonal()))):
+    if not np.isfinite(lattice).all() or np.any(box <= 0) or np.any(lattice != np.diag(lattice.diagonal())):
         raise ValueError("expected a positive orthorhombic cell")
     width, at = _columns(header["Properties"], required)
     rows = []
@@ -88,7 +87,7 @@ def _read_frame(stream, count, required):
     vectors = {}
     for key in required:
         start = at[key]
-        data = np.array([r[start:start + 3] for r in rows], dtype=float)
+        data = np.array([r[start : start + 3] for r in rows], dtype=float)
         if not np.isfinite(data).all() or (dim == 2 and np.any(data[:, 2] != 0)):
             raise ValueError(f"invalid {key} for {dim}D frame")
         vectors[key] = data[order, :dim]
@@ -110,8 +109,9 @@ def frames(path, required, start=0, stop=None):
                         raise ValueError("non-increasing Step or Time")
                     if not np.array_equal(frame.box, previous.box):
                         raise ValueError("box changed")
-                    if (not np.array_equal(frame.ids, previous.ids)
-                            or not np.array_equal(frame.species, previous.species)):
+                    if not np.array_equal(frame.ids, previous.ids) or not np.array_equal(
+                        frame.species, previous.species
+                    ):
                         raise ValueError("particle ids or species changed")
             except (ValueError, OverflowError) as exc:
                 raise ValueError(f"frame {number}: {exc}") from exc
@@ -126,8 +126,7 @@ def lag_grid(steps, times, maximum):
     stride = np.diff(steps)
     dt = (times[-1] - times[0]) / (len(times) - 1)
     # HIVE writes Time to eight decimal places. Require uniform steps too.
-    if np.any(stride != stride[0]) or not np.allclose(
-            np.diff(times), dt, rtol=1e-5, atol=2e-8):
+    if np.any(stride != stride[0]) or not np.allclose(np.diff(times), dt, rtol=1e-5, atol=2e-8):
         raise ValueError("uneven sampling, use --stop-step to omit a short final interval")
     if maximum is None:
         maximum = len(times) // 2

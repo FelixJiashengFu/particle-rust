@@ -12,7 +12,7 @@ python3 tools/qm_relax.py tests/fixtures/qm-water.xyz --method pbe --basis def2-
   --out relaxed.xyz > relaxation.json
 python3 tools/molecular_qm.py relaxed.xyz --method pbe --basis def2-svp \
   --modes > modes.json
-python3 -m unittest discover -s tools -p 'test_qm_relax.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_relax.py'
 ```
 
 For this example the energy decreased by 0.000594 Hartree. An independent

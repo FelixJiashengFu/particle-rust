@@ -1,15 +1,15 @@
+import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import numpy as np
 
+import _paths  # noqa: F401
 from molecular_qm import geometry
 from qm_embedding import calculate, command, environment
 
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 WATER = ROOT / "tests/fixtures/qm-water.xyz"
 
 
@@ -18,12 +18,12 @@ class EmbeddingTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.file = Path(temp.name) / "charges.csv"
-        self.args = command().parse_args([str(WATER), "--basis", "sto-3g",
-                                          "--charges", str(self.file)])
+        self.args = command().parse_args([str(WATER), "--basis", "sto-3g", "--charges", str(self.file)])
 
     def set_field(self, q=0.2, z=3.0):
-        self.file.write_text("id,charge_e,x_angstrom,y_angstrom,z_angstrom\n"
-                             f"10,{q},0,0,{z}\n11,{-q},0,0,-3\n")
+        self.file.write_text(
+            f"id,charge_e,x_angstrom,y_angstrom,z_angstrom\n10,{q},0,0,{z}\n11,{-q},0,0,-3\n"
+        )
 
     def test_invalid_sites(self):
         ids, _, xyz = geometry(self.args)
@@ -34,9 +34,24 @@ class EmbeddingTests(unittest.TestCase):
 
     def test_hive_ids_and_images(self):
         path = ROOT / "docs/phase-gallery/frames/ionic-film.xyz.gz"
-        args = command().parse_args([str(path), "--ids", "0", "227", "--element", "Cl=Cl",
-                                     "--element", "Na=Na", "--step", "50000",
-                                     "--angstrom-per-unit", "1", "--charges", str(self.file)])
+        args = command().parse_args(
+            [
+                str(path),
+                "--ids",
+                "0",
+                "227",
+                "--element",
+                "Cl=Cl",
+                "--element",
+                "Na=Na",
+                "--step",
+                "50000",
+                "--angstrom-per-unit",
+                "1",
+                "--charges",
+                str(self.file),
+            ]
+        )
         ids, _, xyz = geometry(args)
         self.file.write_text("id,charge_e\n253,1\n107,-1\n")
         ext, pos, *_ = environment(args, ids, xyz)
@@ -61,10 +76,10 @@ class EmbeddingTests(unittest.TestCase):
         self.assertAlmostEqual(sum(a["delta_mulliken_e"] for a in result["qm_sites"]), 0)
         h = 0.0001
         energies = []
-        for z in (3-h, 3+h):
+        for z in (3 - h, 3 + h):
             self.set_field(z=z)
             energies.append(calculate(self.args)["total_energy_eh"])
-        f = 0.5291772109 * (energies[0] - energies[1]) / (2*h)
+        f = 0.5291772109 * (energies[0] - energies[1]) / (2 * h)
         self.assertAlmostEqual(f, result["external_sites"][0]["force_eh_per_bohr"][2], places=7)
 
 

@@ -12,7 +12,7 @@ Use Python 3.12 on macOS or Linux, or a Linux environment in WSL. A client start
 
 ```bash
 python -m pip install mcp==1.30.0
-python -m unittest discover -s tools -p 'test_research_mcp.py' -v
+python -m unittest discover -s tests/python -p 'test_research_mcp.py' -v
 ```
 
 For [Codex](https://developers.openai.com/codex/mcp/), a trusted project's `.codex/config.toml` can include this example. Replace all three paths with absolute paths. Point `--root` to a **dedicated parent directory** containing one subdirectory per study, such as `/data/hive/lj-a/manifest.json` and `/data/hive/lj-b/manifest.json`. Only connect clients that may receive the study names, selected metadata and numerical results. A client may send tool responses to its model provider.

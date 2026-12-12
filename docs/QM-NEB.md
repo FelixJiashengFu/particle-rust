@@ -3,7 +3,7 @@
 Install ase, numpy and pyscf. From the root:
 
     python tools/qm_neb.py tests/fixtures/qm-nh3-a.xyz tests/fixtures/qm-nh3-b.xyz --basis sto-3g --images 5 --peak peak.xyz > band.json
-    python -m unittest discover -s tools -p test_qm_neb.py
+    python -m unittest discover -s tests/python -p test_qm_neb.py
 
 Use aligned endpoints with identical atom mapping including equivalent atoms.
 The first can be a [HIVE selection](MOLECULAR-QM.md), the product must be a

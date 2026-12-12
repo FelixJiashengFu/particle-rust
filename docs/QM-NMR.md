@@ -14,7 +14,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/qm_nmr.py tests/fixtures/qm-tms.xyz --basis def2-svp > tms.json
 python3 tools/qm_nmr.py tests/fixtures/qm-water.xyz --basis def2-svp \
   --reference-json tms.json --reference-ids 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 > sample.json
-python3 -m unittest discover -s tools -p 'test_qm_nmr.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_nmr.py'
 ```
 
 The [idealized TMS fixture](../tests/fixtures/qm-tms.xyz) has tetrahedral bond

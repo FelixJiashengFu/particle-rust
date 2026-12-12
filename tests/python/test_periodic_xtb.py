@@ -1,20 +1,21 @@
+import unittest
 from importlib.util import find_spec
 from pathlib import Path
-import unittest
 
 import numpy as np
 
+import _paths  # noqa: F401
 from hive_xyz import frames
 from periodic_xtb import analyze, atom_numbers, evaluate, parser
 
-
-FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/qm-si8.xyz"
+FIXTURE = Path(__file__).resolve().parents[2] / "tests/fixtures/qm-si8.xyz"
 
 
 class PeriodicTests(unittest.TestCase):
     def setUp(self):
-        self.args = parser().parse_args([str(FIXTURE), "--steps", "0", "1",
-                                        "--atomic-number", "Si=14", "--angstrom-per-unit", "1"])
+        self.args = parser().parse_args(
+            [str(FIXTURE), "--steps", "0", "1", "--atomic-number", "Si=14", "--angstrom-per-unit", "1"]
+        )
 
     def test_missing_step_or_force_column(self):
         self.args.steps = [2]
@@ -68,9 +69,10 @@ class PeriodicTests(unittest.TestCase):
         f.vectors["force"] = np.ones_like(f.vectors["pos"])
         row = evaluate(f, self.args)
         forces = np.array([a["force_ev_per_angstrom"] for a in row["atoms"]])
-        self.assertAlmostEqual(forces[0, 0], (energies[0] - energies[1]) / (2*h), delta=0.001)
-        self.assertAlmostEqual(row["force_component_rmse_ev_per_angstrom"],
-                               np.sqrt(np.mean((forces - 2)**2)))
+        self.assertAlmostEqual(forces[0, 0], (energies[0] - energies[1]) / (2 * h), delta=0.001)
+        self.assertAlmostEqual(
+            row["force_component_rmse_ev_per_angstrom"], np.sqrt(np.mean((forces - 2) ** 2))
+        )
 
 
 if __name__ == "__main__":

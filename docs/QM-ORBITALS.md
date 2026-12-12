@@ -10,7 +10,7 @@ python3 -m pip install pyscf==2.15.1 plotly==7.2.0 scikit-image==0.26.0
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/qm_orbitals.py tests/fixtures/qm-water.xyz --method pbe \
   --out water-fields --html > water-fields.json
-python3 -m unittest discover -s tools -p 'test_qm_orbitals.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_orbitals.py'
 ```
 
 ![Water HOMO at PBE/def2-SVP with opposite phases in teal and orange](qm-water-homo.png)

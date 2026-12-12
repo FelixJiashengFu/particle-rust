@@ -16,9 +16,9 @@ def contacts(frame, tracer, site, cutoff):
     # Bound temporary displacement storage even for asymmetric mixtures.
     block = max(1, 65536 // len(right))
     for start in range(0, len(left), block):
-        dr = left[start:start + block, None, :] - right[None, :, :]
+        dr = left[start : start + block, None, :] - right[None, :, :]
         dr -= frame.box * np.rint(dr / frame.box)
-        i, j = np.nonzero(np.sum(dr * dr, axis=-1) <= cutoff ** 2)
+        i, j = np.nonzero(np.sum(dr * dr, axis=-1) <= cutoff**2)
         # Within-species ranks are stable because the reader sorts and checks ids.
         pairs.update(((i + start) * len(right) + j).tolist())
     return pairs
@@ -41,11 +41,16 @@ def survival(history, grid):
             endpoint[lag] += len(initial & current)
     for lag, time in enumerate(grid):
         n = total[lag]
-        yield dict(lag_frames=lag, lag_time=time, origins=len(history) - lag,
-                   pair_origins=n, continuous_pairs=continuous[lag],
-                   endpoint_pairs=endpoint[lag],
-                   survival=continuous[lag] / n if n else None,
-                   endpoint_probability=endpoint[lag] / n if n else None)
+        yield dict(
+            lag_frames=lag,
+            lag_time=time,
+            origins=len(history) - lag,
+            pair_origins=n,
+            continuous_pairs=continuous[lag],
+            endpoint_pairs=endpoint[lag],
+            survival=continuous[lag] / n if n else None,
+            endpoint_probability=endpoint[lag] / n if n else None,
+        )
 
 
 def analyze(selected, args):

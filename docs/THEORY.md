@@ -154,7 +154,7 @@ particle-hive-rs sweep presets/17_dynamic_ion_traps.yml --backend cpu \
   --out-dir binding-sweep
 particle-hive-rs paired-sweep binding-sweep --baseline 0 --candidate 1 \
   --metric statistics.thermo.potential.mean > energy-differences.json
-python3 -m unittest discover -s tools -p 'test_paired_sweep.py'
+python3 -m unittest discover -s tests/python -p 'test_paired_sweep.py'
 ```
 
 Check the condition parameters in the report. The metric is a dotted path
