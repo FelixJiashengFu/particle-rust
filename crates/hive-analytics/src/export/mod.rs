@@ -22,7 +22,7 @@ pub use json::{
 pub(crate) use xyz_read::{parse_extxyz_header_kv, trajectory_reader};
 pub use xyz_read::{
     read_extended_xyz, read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
-    read_extended_xyz_from_reader, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
+    read_extended_xyz_from_reader, ExtendedXyzFrame, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
 };
 pub use xyz_write::{write_extended_xyz, write_extended_xyz_trajectory};
 
