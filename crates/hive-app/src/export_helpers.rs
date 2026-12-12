@@ -217,7 +217,7 @@ pub fn save_xyz(
 /// Writes every buffered history frame as one multi-frame Extended XYZ trajectory.
 pub fn save_trajectory_xyz(
     path: &Path,
-    snapshots: &[ParticleSnapshot],
+    snapshots: &[impl std::borrow::Borrow<ParticleSnapshot>],
     config: &SimulationConfig,
 ) -> Result<()> {
     write_extended_xyz_trajectory(path, snapshots, config)

@@ -237,7 +237,7 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
             let live = if self.state.sim.playback_mode == PlaybackMode::Replay {
-                self.analytics.history.current().cloned().map(Arc::new)
+                self.analytics.history.current()
             } else if self.state.sim.effective_config.simulation.count as usize
                 <= hive_analytics::local::MAX_LAB_PARTICLES
             {

@@ -89,10 +89,11 @@ pub struct AnalyticsController {
 
 impl AnalyticsController {
     pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
+        let snap = Arc::new(snap);
         let mut cache = AnalyticsCache::new();
         populate_initial_analytics(&mut cache, state, &snap, stats);
         let mut history = SnapshotHistory::default();
-        history.push(snap.clone());
+        history.push(Arc::clone(&snap));
         let (worker, worker_fault_detail) = match AnalyticsWorker::try_new() {
             Ok(worker) => (Some(worker), None),
             Err(err) => {
@@ -107,7 +108,7 @@ impl AnalyticsController {
             worker_fault_notified: None,
             worker_fault_detail,
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
-            cached_snapshot: Some(Arc::new(snap)),
+            cached_snapshot: Some(snap),
             snapshot_gen: 1,
             cached_legend_range: None,
             inspected_particle: None,
@@ -217,16 +218,16 @@ impl AnalyticsController {
         }
         // A fresh run starts a fresh timeline.
         self.history.clear();
-        self.history.push((*snap).clone());
+        self.history.push(Arc::clone(&snap));
         self.replay_temperature = None;
         self.set_cached_snapshot(snap);
     }
 
     /// Live frames feed the rewind buffer at its capture stride; frames shown while replaying
     /// never do (they are already in the buffer).
-    fn capture_for_history(&mut self, state: &StudioState, snap: &ParticleSnapshot) {
+    fn capture_for_history(&mut self, state: &StudioState, snap: &Arc<ParticleSnapshot>) {
         if Self::is_live(state) && self.history.should_capture(snap.step) {
-            self.history.push(snap.clone());
+            self.history.push(Arc::clone(snap));
         }
     }
 
@@ -1002,21 +1003,20 @@ mod tests {
 
         ctrl.capture_for_history(
             &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1),
+            &Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1)),
         );
         assert_eq!(ctrl.history.len(), 1, "inside the stride: skipped");
 
-        ctrl.capture_for_history(
-            &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride),
-        );
+        let captured = Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride));
+        ctrl.capture_for_history(&state, &captured);
         assert_eq!(ctrl.history.len(), 2);
         assert_eq!(ctrl.history.last_step(), Some(stride));
+        assert!(Arc::ptr_eq(&ctrl.history.current().unwrap(), &captured));
 
         state.sim.playback_mode = PlaybackMode::Replay;
         ctrl.capture_for_history(
             &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5),
+            &Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5)),
         );
         assert_eq!(ctrl.history.len(), 2, "replayed frames are not re-captured");
     }
@@ -1032,20 +1032,21 @@ mod tests {
             GpuStatsOut::default(),
         );
         ctrl.history
-            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+            .push(Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 50)));
         ctrl.replay_temperature = Some(1.0);
         assert_eq!(ctrl.history.len(), 2);
 
-        ctrl.restart_analytics(
-            &state,
-            Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0)),
-            GpuStatsOut::default(),
-            2,
-        );
+        let restarted = Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0));
+        ctrl.restart_analytics(&state, Arc::clone(&restarted), GpuStatsOut::default(), 2);
 
         assert_eq!(ctrl.history.len(), 1);
         assert_eq!(ctrl.history.cursor(), 0);
         assert!(ctrl.replay_temperature.is_none());
+        assert!(Arc::ptr_eq(&ctrl.history.current().unwrap(), &restarted));
+        assert!(Arc::ptr_eq(
+            ctrl.cached_snapshot.as_ref().unwrap(),
+            &restarted
+        ));
     }
 
     #[test]
@@ -1060,7 +1061,7 @@ mod tests {
             GpuStatsOut::default(),
         );
         ctrl.history
-            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+            .push(Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 50)));
         let live = ctrl.telemetry(&state, 50, 0.1, 12);
         assert_eq!(live.timeline.mode, PlaybackMode::Live);
         assert_eq!(live.timeline.frame_count, 2);

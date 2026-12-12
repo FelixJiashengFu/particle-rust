@@ -245,7 +245,8 @@ pub fn step_once(
     let stepped = sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some());
     // A failed readback keeps the last cached snapshot and statistics.
     if let Some((stats, snap)) = readback_or_report(state, sim, stepped) {
-        analytics.history.push(snap.clone());
+        let snap = Arc::new(snap);
+        analytics.history.push(Arc::clone(&snap));
         analytics.last_stats = stats;
         analytics.cache.push_thermo(compute_thermo(
             &snap,
@@ -254,7 +255,7 @@ pub fn step_once(
         ));
         analytics.cache.sample_msd(&snap);
         let n_particles = snap.len();
-        analytics.set_cached_snapshot(Arc::new(snap));
+        analytics.set_cached_snapshot(snap);
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
         let targets = AnalyticsController::step_refresh_targets(state, n_particles);
         analytics.dispatch_targeted(state, sim, targets);
