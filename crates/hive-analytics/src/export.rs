@@ -14,8 +14,8 @@ pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum number of frames accepted when parsing an Extended XYZ trajectory.
 pub const MAX_TRAJECTORY_FRAMES: usize = 100_000;
 
-/// Strict upper bound on the total number of columns declared in an Extended XYZ `Properties` header.
-const MAX_EXTXYZ_PROPERTY_COLS: usize = 1024;
+/// Maximum total number of columns allowed in an Extended XYZ `Properties` specification.
+pub const MAX_EXTXYZ_COLUMNS: usize = 4096;
 
 /// A single Extended XYZ trajectory frame with optional per-particle order metrics parsed from
 /// embedded `psi4`/`psi6`/`q4`/`q6` columns.
@@ -590,7 +590,11 @@ pub(crate) fn parse_extxyz_header_kv(line: &str) -> Vec<(String, String)> {
 }
 
 fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
-    let parts: Vec<&str> = raw.split(':').collect();
+    // Bound the temporary list too. Each property needs a name, type and width.
+    let parts: Vec<&str> = raw.split(':').take(3 * MAX_EXTXYZ_COLUMNS + 1).collect();
+    if parts.len() > 3 * MAX_EXTXYZ_COLUMNS {
+        bail!("Extended XYZ Properties descriptor exceeds the maximum allowed number of properties ({MAX_EXTXYZ_COLUMNS})");
+    }
     let (chunks, remainder) = parts.as_chunks::<3>();
     if parts.is_empty() || !remainder.is_empty() {
         bail!("invalid Extended XYZ Properties descriptor `{raw}`");
@@ -605,85 +609,63 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
         if cols == 0 {
             bail!("zero column count for property `{}`", chunk[0]);
         }
-        let require_cols = |expected: usize| -> Result<()> {
-            if cols != expected {
-                bail!(
-                    "expected {expected} column{} for `{}` property, got {cols}",
-                    if expected == 1 { "" } else { "s" },
-                    chunk[0]
-                );
-            }
-            Ok(())
-        };
+        if cols > MAX_EXTXYZ_COLUMNS {
+            bail!(
+                "column count {cols} for property `{}` exceeds the maximum allowed ({MAX_EXTXYZ_COLUMNS})",
+                chunk[0]
+            );
+        }
         let kind = match name.as_str() {
-            "species" | "element" | "type" => {
-                require_cols(1)?;
-                PropKind::Species
-            }
-            "pos" | "position" | "positions" => {
-                require_cols(3)?;
-                PropKind::Pos
-            }
-            "velo" | "vel" | "velocity" | "velocities" => {
-                require_cols(3)?;
-                PropKind::Velo
-            }
-            "force" | "forces" => {
-                require_cols(3)?;
-                PropKind::Force
-            }
-            "id" | "orig_id" => {
-                require_cols(1)?;
-                PropKind::Id
-            }
-            "pe" | "potential_energy" | "energy" => {
-                require_cols(1)?;
-                PropKind::PotentialEnergy
-            }
+            "species" | "element" | "type" => PropKind::Species,
+            "pos" | "position" | "positions" => PropKind::Pos,
+            "velo" | "vel" | "velocity" | "velocities" => PropKind::Velo,
+            "force" | "forces" => PropKind::Force,
+            "id" | "orig_id" => PropKind::Id,
+            "pe" | "potential_energy" | "energy" => PropKind::PotentialEnergy,
             "unwrapped_pos" | "unwrapped_position" | "unwrapped_positions" => {
-                require_cols(3)?;
                 PropKind::UnwrappedPos
             }
-            "local_count" => {
-                require_cols(1)?;
-                PropKind::LocalCount
-            }
-            "cluster_id" => {
-                require_cols(1)?;
-                PropKind::ClusterId
-            }
-            "mass" => {
-                require_cols(1)?;
-                PropKind::Mass
-            }
-            "radius" => {
-                require_cols(1)?;
-                PropKind::Radius
-            }
-            "psi4" => {
-                require_cols(1)?;
-                PropKind::Psi4
-            }
-            "psi6" => {
-                require_cols(1)?;
-                PropKind::Psi6
-            }
-            "q4" => {
-                require_cols(1)?;
-                PropKind::Q4
-            }
-            "q6" => {
-                require_cols(1)?;
-                PropKind::Q6
-            }
+            "local_count" => PropKind::LocalCount,
+            "cluster_id" => PropKind::ClusterId,
+            "mass" => PropKind::Mass,
+            "radius" => PropKind::Radius,
+            "psi4" => PropKind::Psi4,
+            "psi6" => PropKind::Psi6,
+            "q4" => PropKind::Q4,
+            "q6" => PropKind::Q6,
             _ => PropKind::Other,
         };
+        match kind {
+            PropKind::Pos | PropKind::Velo | PropKind::Force | PropKind::UnwrappedPos => {
+                if cols != 3 {
+                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
+                }
+            }
+            PropKind::Species
+            | PropKind::Id
+            | PropKind::PotentialEnergy
+            | PropKind::LocalCount
+            | PropKind::ClusterId
+            | PropKind::Mass
+            | PropKind::Radius
+            | PropKind::Psi4
+            | PropKind::Psi6
+            | PropKind::Q4
+            | PropKind::Q6 => {
+                if cols != 1 {
+                    bail!("expected 1 column for `{}` property, got {cols}", chunk[0]);
+                }
+            }
+            PropKind::Other => {}
+        }
         total_cols = total_cols.checked_add(cols).ok_or_else(|| {
-            anyhow::anyhow!("Extended XYZ Properties total column count overflows")
+            anyhow::anyhow!(
+                "total Extended XYZ Properties column count overflowed (maximum allowed is {MAX_EXTXYZ_COLUMNS})"
+            )
         })?;
-        if total_cols > MAX_EXTXYZ_PROPERTY_COLS {
+        if total_cols > MAX_EXTXYZ_COLUMNS {
             bail!(
-                "Extended XYZ Properties total column count {total_cols} exceeds maximum allowed ({MAX_EXTXYZ_PROPERTY_COLS})"
+                "total Extended XYZ Properties column count {total_cols} exceeds the maximum allowed ({MAX_EXTXYZ_COLUMNS})"
             );
         }
         specs.push(PropSpec { kind, cols });
@@ -756,6 +738,26 @@ pub fn estimate_extended_xyz_frame_bytes(frame: &ExtendedXyzFrame) -> usize {
         .saturating_add(cluster_bytes)
         .saturating_add(order_bytes)
         .saturating_add(species_bytes)
+}
+
+fn scalar_token<'a>(slice: &[&'a str], line_no: usize) -> Result<&'a str> {
+    match slice {
+        [tok] => Ok(*tok),
+        _ => bail!(
+            "line {line_no}: expected 1 column for scalar property, got {}",
+            slice.len()
+        ),
+    }
+}
+
+fn vec3_tokens<'a>(slice: &[&'a str], line_no: usize) -> Result<[&'a str; 3]> {
+    match slice {
+        [x, y, z] => Ok([*x, *y, *z]),
+        _ => bail!(
+            "line {line_no}: expected 3 columns for vector property, got {}",
+            slice.len()
+        ),
+    }
 }
 
 fn parse_f32_finite(tok: &str, field: &str, line_no: usize) -> Result<f32> {
@@ -950,15 +952,17 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
                 },
             ]
         });
-        let mut required_cols: usize = 0;
-        for spec in &prop_specs {
-            required_cols = required_cols.checked_add(spec.cols).ok_or_else(|| {
-                anyhow::anyhow!("line {line_no}: Properties column count overflow")
+        let required_cols = prop_specs
+            .iter()
+            .try_fold(0usize, |acc, s| acc.checked_add(s.cols))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "line {line_no}: total Extended XYZ Properties column count overflowed"
+                )
             })?;
-        }
-        if required_cols > MAX_EXTXYZ_PROPERTY_COLS {
+        if required_cols > MAX_EXTXYZ_COLUMNS {
             bail!(
-                "line {line_no}: Properties column count {required_cols} exceeds maximum allowed ({MAX_EXTXYZ_PROPERTY_COLS})"
+                "line {line_no}: total Extended XYZ Properties column count {required_cols} exceeds the maximum allowed ({MAX_EXTXYZ_COLUMNS})"
             );
         }
 
@@ -1043,7 +1047,7 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
                 );
             }
             line_no += 1;
-            let tokens: Vec<&str> = line_buf.split_whitespace().collect();
+            let tokens: Vec<&str> = line_buf.split_whitespace().take(required_cols).collect();
             if tokens.len() < required_cols {
                 bail!(
                     "line {line_no}: expected at least {required_cols} columns, got {}",
@@ -1069,19 +1073,19 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
             let mut q4 = 0.0f32;
             let mut q6 = 0.0f32;
 
-            let token_at = |idx: usize| -> Result<&str> {
-                tokens.get(idx).copied().ok_or_else(|| {
+            for spec in &prop_specs {
+                let next_col = col.checked_add(spec.cols).ok_or_else(|| {
+                    anyhow::anyhow!("line {line_no}: Extended XYZ column offset overflowed")
+                })?;
+                let slice = tokens.get(col..next_col).ok_or_else(|| {
                     anyhow::anyhow!(
-                        "line {line_no}: expected column {idx}, but row only has {} columns",
+                        "line {line_no}: expected at least {next_col} columns, got {}",
                         tokens.len()
                     )
-                })
-            };
-
-            for spec in &prop_specs {
+                })?;
                 match spec.kind {
                     PropKind::Species => {
-                        let sp_name = token_at(col)?;
+                        let sp_name = scalar_token(slice, line_no)?;
                         sp_name_for_row = Some(sp_name);
                         sp_id = if let Some(&existing) = species_map.get(sp_name) {
                             existing
@@ -1103,48 +1107,53 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
                         };
                     }
                     PropKind::Pos => {
-                        pos[0] = parse_f32_finite(token_at(col)?, "pos.x", line_no)?;
-                        pos[1] = parse_f32_finite(token_at(col + 1)?, "pos.y", line_no)?;
-                        pos[2] = parse_f32_finite(token_at(col + 2)?, "pos.z", line_no)?;
+                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
+                        pos[0] = parse_f32_finite(tx, "pos.x", line_no)?;
+                        pos[1] = parse_f32_finite(ty, "pos.y", line_no)?;
+                        pos[2] = parse_f32_finite(tz, "pos.z", line_no)?;
                         if pos[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Velo => {
-                        vel[0] = parse_f32_finite(token_at(col)?, "velo.x", line_no)?;
-                        vel[1] = parse_f32_finite(token_at(col + 1)?, "velo.y", line_no)?;
-                        vel[2] = parse_f32_finite(token_at(col + 2)?, "velo.z", line_no)?;
+                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
+                        vel[0] = parse_f32_finite(tx, "velo.x", line_no)?;
+                        vel[1] = parse_f32_finite(ty, "velo.y", line_no)?;
+                        vel[2] = parse_f32_finite(tz, "velo.z", line_no)?;
                         if vel[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Force => {
-                        frc[0] = parse_f32_finite(token_at(col)?, "force.x", line_no)?;
-                        frc[1] = parse_f32_finite(token_at(col + 1)?, "force.y", line_no)?;
-                        frc[2] = parse_f32_finite(token_at(col + 2)?, "force.z", line_no)?;
+                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
+                        frc[0] = parse_f32_finite(tx, "force.x", line_no)?;
+                        frc[1] = parse_f32_finite(ty, "force.y", line_no)?;
+                        frc[2] = parse_f32_finite(tz, "force.z", line_no)?;
                     }
                     PropKind::Id => {
-                        let tok = token_at(col)?;
+                        let tok = scalar_token(slice, line_no)?;
                         oid = tok.parse::<u32>().with_context(|| {
                             format!("line {line_no}: invalid particle id `{tok}`")
                         })?;
                     }
                     PropKind::PotentialEnergy => {
-                        pe = parse_f32_finite(token_at(col)?, "pe", line_no)?;
+                        pe = parse_f32_finite(scalar_token(slice, line_no)?, "pe", line_no)?;
                     }
                     PropKind::UnwrappedPos => {
-                        unwrapped[0] =
-                            parse_f32_finite(token_at(col)?, "unwrapped_pos.x", line_no)?;
-                        unwrapped[1] =
-                            parse_f32_finite(token_at(col + 1)?, "unwrapped_pos.y", line_no)?;
-                        unwrapped[2] =
-                            parse_f32_finite(token_at(col + 2)?, "unwrapped_pos.z", line_no)?;
+                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
+                        unwrapped[0] = parse_f32_finite(tx, "unwrapped_pos.x", line_no)?;
+                        unwrapped[1] = parse_f32_finite(ty, "unwrapped_pos.y", line_no)?;
+                        unwrapped[2] = parse_f32_finite(tz, "unwrapped_pos.z", line_no)?;
                     }
                     PropKind::LocalCount => {
-                        local_count = parse_f32_finite(token_at(col)?, "local_count", line_no)?;
+                        local_count = parse_f32_finite(
+                            scalar_token(slice, line_no)?,
+                            "local_count",
+                            line_no,
+                        )?;
                     }
                     PropKind::ClusterId => {
-                        let tok = token_at(col)?;
+                        let tok = scalar_token(slice, line_no)?;
                         let raw_cid = tok.parse::<i32>().with_context(|| {
                             format!("line {line_no}: invalid cluster_id `{tok}`")
                         })?;
@@ -1155,34 +1164,32 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
                         };
                     }
                     PropKind::Mass => {
-                        let m = parse_f32_finite(token_at(col)?, "mass", line_no)?;
+                        let m = parse_f32_finite(scalar_token(slice, line_no)?, "mass", line_no)?;
                         if m > 0.0 {
                             row_mass = Some(m);
                         }
                     }
                     PropKind::Radius => {
-                        let r = parse_f32_finite(token_at(col)?, "radius", line_no)?;
+                        let r = parse_f32_finite(scalar_token(slice, line_no)?, "radius", line_no)?;
                         if r > 0.0 {
                             row_radius = Some(r);
                         }
                     }
                     PropKind::Psi4 => {
-                        psi4 = parse_f32_finite(token_at(col)?, "psi4", line_no)?;
+                        psi4 = parse_f32_finite(scalar_token(slice, line_no)?, "psi4", line_no)?;
                     }
                     PropKind::Psi6 => {
-                        psi6 = parse_f32_finite(token_at(col)?, "psi6", line_no)?;
+                        psi6 = parse_f32_finite(scalar_token(slice, line_no)?, "psi6", line_no)?;
                     }
                     PropKind::Q4 => {
-                        q4 = parse_f32_finite(token_at(col)?, "q4", line_no)?;
+                        q4 = parse_f32_finite(scalar_token(slice, line_no)?, "q4", line_no)?;
                     }
                     PropKind::Q6 => {
-                        q6 = parse_f32_finite(token_at(col)?, "q6", line_no)?;
+                        q6 = parse_f32_finite(scalar_token(slice, line_no)?, "q6", line_no)?;
                     }
                     PropKind::Other => {}
                 }
-                col = col.checked_add(spec.cols).ok_or_else(|| {
-                    anyhow::anyhow!("line {line_no}: Properties column offset overflow")
-                })?;
+                col = next_col;
             }
 
             if let Some(m) = row_mass {
@@ -2230,36 +2237,104 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
     }
 
     #[test]
-    fn rejects_overflowing_and_invalid_properties_column_counts_without_panic() {
-        // ~50-byte payload whose Properties column counts wrap usize::MAX + 1 in release builds.
-        let crafted = format!("1\nProperties=a:I:{}:b:I:1:pos:R:3\nA 0 0 0\n", usize::MAX);
-        assert!(crafted.len() <= 64);
-        let err = read_extended_xyz_frames_from_reader(Cursor::new(&crafted))
-            .expect_err("overflowing Properties column counts must return Err");
+    fn rejects_overflowing_and_oversized_extxyz_property_columns() {
+        // Explicit 64-bit u64::MAX literal (also reproduces usize::MAX overflow on 64-bit targets).
+        let literal_overflow = "1\nProperties=x:R:18446744073709551615:pos:R:3\n0 0\n";
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(literal_overflow))
+            .expect_err("overflowing Properties column count must return Err, not panic");
         assert!(
-            format!("{err:#}").contains("overflow") || format!("{err:#}").contains("exceeds"),
+            !err.to_string().is_empty(),
+            "expected non-empty error message"
+        );
+
+        // Platform-independent usize::MAX overflow.
+        let usize_max_overflow = format!("1\nProperties=x:R:{}:pos:R:3\n0 0\n", usize::MAX);
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(usize_max_overflow))
+            .expect_err("usize::MAX Properties column count must return Err");
+        assert!(
+            err.to_string().contains("exceeds the maximum allowed"),
             "unexpected error: {err:#}"
         );
 
-        // Scalar property with cols != 1 must be rejected.
-        let bad_scalar = "1\nProperties=species:S:2:pos:R:3\nA B 0 0 0\n";
-        assert!(read_extended_xyz_frames_from_reader(Cursor::new(bad_scalar)).is_err());
-
-        // Another scalar property (mass) with cols != 1 must be rejected.
-        let bad_mass = "1\nProperties=species:S:1:pos:R:3:mass:R:2\nA 0 0 0 1 2\n";
-        assert!(read_extended_xyz_frames_from_reader(Cursor::new(bad_mass)).is_err());
-
-        // Total columns exceeding MAX_EXTXYZ_PROPERTY_COLS via Other property must be rejected.
-        let too_many_cols = format!(
-            "1\nProperties=species:S:1:pos:R:3:extra:R:{}\nA 0 0 0\n",
-            MAX_EXTXYZ_PROPERTY_COLS
-        );
-        let err = read_extended_xyz_frames_from_reader(Cursor::new(too_many_cols))
-            .expect_err("excessive Properties columns must return Err");
+        // Multi-property cumulative sum overflow where each property is below usize::MAX.
+        let half_plus = (usize::MAX / 2) + 2;
+        let multi_overflow =
+            format!("1\nProperties=a:R:{half_plus}:b:R:{half_plus}:pos:R:3\n0 0 0\n");
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(multi_overflow))
+            .expect_err("multi-property sum overflow must return Err");
         assert!(
-            format!("{err:#}").contains("exceeds maximum allowed"),
+            err.to_string().contains("exceeds the maximum allowed"),
             "unexpected error: {err:#}"
         );
+
+        // Cumulative sum exceeding MAX_EXTXYZ_COLUMNS while each individual property is within cap.
+        let half_cap = (MAX_EXTXYZ_COLUMNS / 2) + 1;
+        let cumulative_over_cap = format!("1\nProperties=a:R:{half_cap}:b:R:{half_cap}\n0\n");
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(cumulative_over_cap))
+            .expect_err("cumulative column count above MAX_EXTXYZ_COLUMNS must return Err");
+        assert!(
+            err.to_string().contains("exceeds the maximum allowed"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn extxyz_limits_descriptor_fields_and_ignores_trailing_row_tokens() {
+        let many = "extra:R:1:".repeat(MAX_EXTXYZ_COLUMNS);
+        let input = format!("1\nProperties={many}pos:R:3\n1 2 3\n");
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(input)).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("maximum allowed number of properties"));
+
+        let width = MAX_EXTXYZ_COLUMNS - 3;
+        let row = "0 ".repeat(width);
+        let input = format!("1\nProperties=extra:R:{width}:pos:R:3\n{row}1 2 3 ignored\n");
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(input)).unwrap();
+        assert_eq!(frames[0].snapshot.positions, vec![[1.0, 2.0, 3.0]]);
+    }
+
+    #[test]
+    fn rejects_scalar_extxyz_properties_with_multiple_columns() {
+        for prop in [
+            "species:S:2",
+            "id:I:2",
+            "pe:R:2",
+            "local_count:R:2",
+            "cluster_id:I:2",
+            "mass:R:2",
+            "radius:R:2",
+            "psi4:R:2",
+            "psi6:R:2",
+            "q4:R:2",
+            "q6:R:2",
+        ] {
+            let input = format!("1\nProperties={prop}:pos:R:3\n0 0 1.0 2.0 3.0\n");
+            let err = read_extended_xyz_frames_from_reader(Cursor::new(input))
+                .expect_err(&format!("scalar property `{prop}` with cols > 1 must fail"));
+            assert!(
+                err.to_string().contains("expected 1 column"),
+                "unexpected error for `{prop}`: {err:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_valid_extxyz_with_extra_other_columns() {
+        let data = "\
+2
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:custom_tag:S:1:pos:R:3:dipole:R:4:id:I:1 Step=7 Time=1.5
+Ar tagA 1.0 2.0 3.0 0.1 0.2 0.3 0.4 42
+Ne tagB 4.0 5.0 6.0 0.5 0.6 0.7 0.8 99
+";
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(data))
+            .expect("valid Extended XYZ with extra Other columns should parse");
+        assert_eq!(frames.len(), 1);
+        let snap = &frames[0].snapshot;
+        assert_eq!(snap.step, 7);
+        assert_eq!(snap.species_names, vec!["Ar", "Ne"]);
+        assert_eq!(snap.positions, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+        assert_eq!(snap.orig_ids, vec![42, 99]);
     }
 
     #[test]

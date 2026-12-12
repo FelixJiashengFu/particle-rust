@@ -33,7 +33,16 @@ impl InitialCell {
             let n = self.repeat[axis] as usize;
             let offset = cell % n;
             cell /= n;
-            (offset as f32 + site.at[axis]) * (size[axis] / n as f32)
+            if size[axis] <= 0.0 {
+                return 0.0;
+            }
+            let pos =
+                (((offset as f64 + site.at[axis] as f64) * size[axis] as f64) / n as f64) as f32;
+            if pos >= size[axis] {
+                size[axis].next_down()
+            } else {
+                pos
+            }
         })
     }
 }
