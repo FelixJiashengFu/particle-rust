@@ -158,7 +158,44 @@ fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Sanitizes a CSV column header by stripping quotes and replacing spaces/commas with `_`.
+fn is_formula_trigger(c: char) -> bool {
+    matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')
+}
+
+fn needs_formula_neutralization(raw: &str) -> bool {
+    raw.chars().next().is_some_and(is_formula_trigger)
+        || raw
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(is_formula_trigger)
+}
+
+/// Formats an untrusted CSV text cell or header with spreadsheet formula neutralization
+/// and RFC 4180 quoting.
+///
+/// Any value whose first character or first non-whitespace character is a spreadsheet formula
+/// trigger (`=`, `+`, `-`, `@`, `\t`, or `\r`) is prefixed with a single quote (`'`) so
+/// spreadsheet software treats it as plain text. If the resulting field contains `,`, `"`,
+/// `\n`, or `\r`, it is wrapped in double quotes with internal `"` characters doubled.
+pub fn format_csv_field(raw: &str) -> String {
+    let neutralized;
+    let field = if needs_formula_neutralization(raw) {
+        neutralized = format!("'{raw}");
+        neutralized.as_str()
+    } else {
+        raw
+    };
+
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// Sanitizes a CSV column header by stripping quotes, replacing spaces/commas with `_`,
+/// and prefixing `col_` if the resulting header would start with a spreadsheet formula trigger.
 fn sanitize_csv_header(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.trim().chars() {
@@ -175,6 +212,8 @@ fn sanitize_csv_header(raw: &str, fallback: &str) -> String {
     let trimmed = out.trim_matches('_');
     if trimmed.is_empty() {
         fallback.to_string()
+    } else if trimmed.starts_with(['=', '+', '-', '@']) {
+        format!("col_{trimmed}")
     } else {
         trimmed.to_string()
     }
@@ -1558,9 +1597,8 @@ pub fn write_materials_csv_with_header(
     comment_header: Option<&str>,
 ) -> Result<()> {
     write_csv_file(path, comment_header, |out| {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let a = quote(&m.species_a_name);
-        let b = quote(&m.species_b_name);
+        let a = format_csv_field(&m.species_a_name);
+        let b = format_csv_field(&m.species_b_name);
         let coordination_a = m.coordination_a.map(|v| v.to_string()).unwrap_or_default();
         let coordination_b = m.coordination_b.map(|v| v.to_string()).unwrap_or_default();
         let components = m.aggregate_count.map(|v| v.to_string()).unwrap_or_default();
@@ -2025,5 +2063,67 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
             format!("{err:#}").contains("exceeds maximum allowed size"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[test]
+    fn format_csv_field_neutralizes_formulas_and_applies_rfc4180_quoting() {
+        // Normal identifiers remain untouched.
+        assert_eq!(format_csv_field("ligand"), "ligand");
+        assert_eq!(format_csv_field("monomer"), "monomer");
+        assert_eq!(
+            format_csv_field("thermodynamics.temperature"),
+            "thermodynamics.temperature"
+        );
+        assert_eq!(format_csv_field(""), "");
+
+        // Formula trigger characters at start are prefixed with single quote.
+        assert_eq!(format_csv_field("=1+1"), "'=1+1");
+        assert_eq!(format_csv_field("+1+1"), "'+1+1");
+        assert_eq!(format_csv_field("-1+1"), "'-1+1");
+        assert_eq!(format_csv_field("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(format_csv_field("\t=1+1"), "'\t=1+1");
+        assert_eq!(format_csv_field("\r=1+1"), "\"'\r=1+1\"");
+        assert_eq!(format_csv_field("\rfoo"), "\"'\rfoo\"");
+
+        // Leading whitespace before a formula trigger is also neutralized.
+        assert_eq!(format_csv_field("  =2+2"), "'  =2+2");
+        assert_eq!(format_csv_field(" +cmd"), "' +cmd");
+        assert_eq!(format_csv_field("\n=2+2"), "\"'\n=2+2\"");
+
+        // RFC 4180 quoting for commas, quotes, newlines, and carriage returns.
+        assert_eq!(
+            format_csv_field("particles.a,+1+1.radius"),
+            "\"particles.a,+1+1.radius\""
+        );
+        assert_eq!(format_csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(
+            format_csv_field("thermodynamics.x,col2\n=2+2"),
+            "\"thermodynamics.x,col2\n=2+2\""
+        );
+
+        // Combined formula trigger and RFC 4180 special characters.
+        assert_eq!(format_csv_field("=1+1,\"a\"\nb"), "\"'=1+1,\"\"a\"\"\nb\"");
+    }
+
+    #[test]
+    fn sanitize_csv_header_blocks_leading_formula_triggers() {
+        assert_eq!(sanitize_csv_header("ligand", "species_0"), "ligand");
+        assert_eq!(sanitize_csv_header("Host-Guest", "pair_0"), "Host-Guest");
+        assert_eq!(
+            sanitize_csv_header("Heavy \"A\", 1", "species_0"),
+            "Heavy_A_1"
+        );
+        assert_eq!(sanitize_csv_header("   ", "species_1"), "species_1");
+
+        assert_eq!(sanitize_csv_header("=1+1", "species_0"), "col_=1+1");
+        assert_eq!(sanitize_csv_header("+1+1", "species_0"), "col_+1+1");
+        assert_eq!(sanitize_csv_header("-1+1", "species_0"), "col_-1+1");
+        assert_eq!(sanitize_csv_header("@SUM(A1)", "species_0"), "col_@SUM(A1)");
+        assert_eq!(sanitize_csv_header("\t=1+1", "species_0"), "col_=1+1");
+        assert_eq!(sanitize_csv_header("\r=1+1", "species_0"), "col_=1+1");
+        assert_eq!(sanitize_csv_header("\"=1+1\"", "species_0"), "col_=1+1");
+        assert_eq!(sanitize_csv_header("'=1+1", "species_0"), "col_=1+1");
+        assert_eq!(sanitize_csv_header("=1+1-=1+1", "pair_0"), "col_=1+1-=1+1");
+        assert_eq!(sanitize_csv_header("a,\n=2+2", "species_0"), "a_=2+2");
     }
 }

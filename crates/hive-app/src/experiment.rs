@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
+    ensemble_stats, format_csv_field, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
 };
 use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use rayon::prelude::*;
@@ -485,11 +485,17 @@ fn write_sweep_table_csv(
 
     write!(w, "condition_index")?;
     for axis in axes {
-        write!(w, ",{}", axis.path)?;
+        write!(w, ",{}", format_csv_field(&axis.path))?;
     }
     write!(w, ",n_seeds")?;
     for key in &obs_keys {
-        write!(w, ",{key}_mean,{key}_std,{key}_sem")?;
+        write!(
+            w,
+            ",{},{},{}",
+            format_csv_field(&format!("{key}_mean")),
+            format_csv_field(&format!("{key}_std")),
+            format_csv_field(&format!("{key}_sem"))
+        )?;
     }
     writeln!(w)?;
 
@@ -1079,7 +1085,7 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
         writeln!(
             w,
             "{},{},{:.8},{:.8},{},{},{:.8},{:.8},{},{:.8},{},{},{},{},{},{}",
-            r.observable,
+            format_csv_field(&r.observable),
             r.baseline.n,
             r.baseline.mean,
             r.baseline.std,
@@ -2505,5 +2511,134 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn write_compare_csv_encodes_untrusted_observable_keys_and_preserves_negative_numbers() {
+        let dir = std::env::temp_dir().join(format!(
+            "hive_compare_csv_injection_{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("diff.csv");
+
+        let make_row = |observable: &str, delta: f64| ObservableComparison {
+            observable: observable.to_string(),
+            baseline: ComparisonStats {
+                n: 2,
+                mean: 1.0,
+                std: 0.1,
+                sem: Some(0.05),
+                min: 0.9,
+                max: 1.1,
+            },
+            candidate: ComparisonStats {
+                n: 2,
+                mean: 1.0 + delta,
+                std: 0.1,
+                sem: Some(0.05),
+                min: 0.9 + delta,
+                max: 1.1 + delta,
+            },
+            delta,
+            rel_delta: Some(delta),
+            combined_sem: Some(0.07),
+            z_score: Some(delta / 0.07),
+            baseline_sem_source: SemSource::Ensemble,
+            candidate_sem_source: SemSource::Ensemble,
+        };
+
+        let rows = vec![
+            make_row("thermodynamics.temperature", -1.25),
+            make_row("thermodynamics.x,col2\n=2+2", -0.5),
+            make_row("=1+1", 0.25),
+            make_row("+1+1", 0.0),
+            make_row("-1+1", 0.0),
+            make_row("@SUM(A1)", 0.0),
+            make_row("\t=cmd", 0.0),
+            make_row("\r=evil,\"q\"", 0.0),
+        ];
+
+        write_compare_csv(&path, &rows).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+
+        // Normal alphanumeric observable and negative numeric values remain unquoted/unprefixed.
+        assert!(text.contains("\nthermodynamics.temperature,2,1.00000000,0.10000000,0.05000000,2,-0.25000000,0.10000000,0.05000000,-1.25000000,-1.25000000,"));
+        // Comma + newline payload is RFC 4180 quoted and does not split into a new row starting with "=2+2,".
+        assert!(text.contains("\n\"thermodynamics.x,col2\n=2+2\",2,"));
+        assert!(!text.lines().any(|line| line.starts_with("=2+2,")));
+        // Formula prefixes are neutralized with leading single quote.
+        assert!(text.contains("\n'=1+1,2,"));
+        assert!(text.contains("\n'+1+1,2,"));
+        assert!(text.contains("\n'-1+1,2,"));
+        assert!(text.contains("\n'@SUM(A1),2,"));
+        assert!(text.contains("\n'\t=cmd,2,"));
+        assert!(text.contains("\n\"'\r=evil,\"\"q\"\"\",2,"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_sweep_table_csv_encodes_axis_and_observable_headers() {
+        let dir = std::env::temp_dir().join(format!(
+            "hive_sweep_csv_injection_{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sweep_table.csv");
+
+        let axes = vec![
+            SweepAxis {
+                path: "particles.a,+1+1.radius".into(),
+                values: vec![-1.5],
+            },
+            SweepAxis {
+                path: "=evil\"axis\nline2".into(),
+                values: vec![2.0],
+            },
+        ];
+        let mut params = BTreeMap::new();
+        params.insert("particles.a,+1+1.radius".into(), -1.5);
+        params.insert("=evil\"axis\nline2".into(), 2.0);
+
+        let mut stats = BTreeMap::new();
+        stats.insert(
+            "thermodynamics.temperature".into(),
+            EnsembleStats {
+                n: 1,
+                mean: 1.0,
+                std: 0.0,
+                sem: 0.0,
+                min: 1.0,
+                max: 1.0,
+            },
+        );
+        stats.insert(
+            "=obs,1".into(),
+            EnsembleStats {
+                n: 1,
+                mean: -2.5,
+                std: 0.0,
+                sem: 0.0,
+                min: -2.5,
+                max: -2.5,
+            },
+        );
+
+        write_sweep_table_csv(&path, &axes, &[params], &[stats], &[1]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+
+        // Untrusted axis paths and observable headers are quoted and formula-neutralized.
+        assert!(!text.contains(",particles.a,+1+1.radius,"));
+        assert!(text.contains(",\"particles.a,+1+1.radius\","));
+        assert!(text.contains(",\"'=evil\"\"axis\nline2\","));
+        assert!(text.contains(",\"'=obs,1_mean\",\"'=obs,1_std\",\"'=obs,1_sem\""));
+        assert!(text.contains(",thermodynamics.temperature_mean,thermodynamics.temperature_std,thermodynamics.temperature_sem"));
+        // Negative numeric cells remain unprefixed.
+        assert!(text.contains("\n0,-1.5,2,1,-2.50000000,0.00000000,0.00000000,1.00000000,"));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
