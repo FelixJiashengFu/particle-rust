@@ -20,25 +20,39 @@ _HARDLINK_FALLBACK_ERRNOS = frozenset(
 
 
 def publish_file_exclusive(src, dst):
-    """Publish a staged file to dst without ever overwriting an existing path."""
+    """Exclusively create dst and return the file identity for rollback."""
     src = Path(src)
     dst = Path(dst)
     if dst.exists() or dst.is_symlink():
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+    identity = src.stat()
     try:
         os.link(src, dst)
-        return
+        return identity
     except OSError as error:
         if error.errno not in _HARDLINK_FALLBACK_ERRNOS:
             raise
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(dst, flags, 0o666)
+    identity = None
     try:
-        with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
-            shutil.copyfileobj(inp, out)
+        with os.fdopen(fd, "wb") as out:
+            identity = os.fstat(out.fileno())
+            with src.open("rb") as inp:
+                shutil.copyfileobj(inp, out)
     except BaseException:
-        dst.unlink(missing_ok=True)
+        if identity is not None and _still_published(dst, identity):
+            dst.unlink(missing_ok=True)
         raise
+    return identity
+
+
+def _still_published(target, identity):
+    """Do not roll back a path another writer has already replaced."""
+    try:
+        return os.path.samestat(target.lstat(), identity)
+    except OSError:
+        return False
 
 
 class StagedOutputs:
@@ -69,7 +83,8 @@ class StagedOutputs:
 
     def __enter__(self):
         resolved = [target.resolve() for _, target, _ in self._specs]
-        if len(resolved) != len(set(resolved)):
+        targets = set(resolved)
+        if len(resolved) != len(targets) or any(targets.intersection(p.parents) for p in targets):
             raise ValueError(self._message)
         for _, target, _ in self._specs:
             if target.exists() or target.is_symlink():
@@ -101,12 +116,15 @@ class StagedOutputs:
                 if kind == "dir":
                     if target.exists() or target.is_symlink():
                         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+                    identity = staged.stat()
                     staged.rename(target)
                 else:
-                    publish_file_exclusive(staged, target)
-                published.append((staged, target, kind))
+                    identity = publish_file_exclusive(staged, target)
+                published.append((staged, target, kind, identity))
         except BaseException as error:
-            for staged, target, kind in reversed(published):
+            for staged, target, kind, identity in reversed(published):
+                if not _still_published(target, identity):
+                    continue
                 try:
                     if kind == "dir":
                         target.rename(staged)

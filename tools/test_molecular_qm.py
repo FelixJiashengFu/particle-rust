@@ -145,6 +145,43 @@ class StagedOutputsTests(unittest.TestCase):
             # Earlier staging directory in writable parent must be cleaned up on preflight failure.
             self.assertEqual(list(writable.iterdir()), [])
 
+    def test_output_cannot_be_another_outputs_parent(self):
+        outer = self.root / "plot.svg"
+        inner = outer / "spectrum.csv"
+        for a, b in [(outer, inner), (inner, outer)]:
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                with staged_outputs(first=a, second=b):
+                    self.fail("overlapping output paths must fail before compute")
+            self.assertFalse(outer.exists())
+
+    def test_rollback_preserves_another_writers_replacement(self):
+        publish = molecular_qm.publish_file_exclusive
+        for fallback in [False, True]:
+            with self.subTest(fallback=fallback):
+                first = self.root / f"plot-{fallback}.svg"
+                second = self.root / f"result-{fallback}.csv"
+
+                def race(src, dst):
+                    if dst == second:
+                        replacement = self.root / "replacement"
+                        replacement.write_text("other writer")
+                        replacement.replace(first)
+                        raise FileExistsError("second output taken")
+                    if fallback:
+                        with patch("molecular_qm.os.link", side_effect=OSError(errno.EXDEV, "copy")):
+                            return publish(src, dst)
+                    return publish(src, dst)
+
+                with patch("molecular_qm.publish_file_exclusive", side_effect=race):
+                    with self.assertRaises(FileExistsError):
+                        with staged_outputs(a=first, b=second) as stage:
+                            stage["a"].write_text("plot")
+                            stage["b"].write_text("spectrum")
+                            stage.publish()
+                self.assertEqual(first.read_text(), "other writer")
+                self.assertEqual(stage["a"].read_text(), "plot")
+                self.assertEqual(stage["b"].read_text(), "spectrum")
+
     def test_nested_parent_creation_and_cleanup_on_success_and_compute_error(self):
         file_target = self.root / "nested/sub/out.xyz"
         with staged_outputs(out=file_target) as stage:
