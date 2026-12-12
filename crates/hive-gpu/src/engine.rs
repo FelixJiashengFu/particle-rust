@@ -5,7 +5,8 @@ use anyhow::Context;
 use hive_core::{
     try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu,
     ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu,
-    SimulationConfig, SpeciesGpu, ThermostatMode, ValidatedConfig, MAX_PARTICLE_COUNT,
+    SimulationConfig, SpeciesGpu, SwTripletGpu, ThermostatMode, ValidatedConfig,
+    MAX_PARTICLE_COUNT,
 };
 use pollster::block_on;
 
@@ -89,6 +90,7 @@ impl GpuSimulation {
 
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let sw_triplet_data = effective_config.try_to_gpu_sw_triplets()?;
         let rxn_data = effective_config.to_gpu_reactions();
 
         let buffers = GpuBuffers::allocate(
@@ -137,6 +139,7 @@ impl GpuSimulation {
             &init.aux,
             &species_data,
             &pair_data,
+            &sw_triplet_data,
             &rxn_data,
         );
         sim.initialize_forces();
@@ -162,6 +165,7 @@ impl GpuSimulation {
 
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let sw_triplet_data = effective_config.try_to_gpu_sw_triplets()?;
         let rxn_data = effective_config.to_gpu_reactions();
 
         let buffers = GpuBuffers::allocate(
@@ -205,7 +209,14 @@ impl GpuSimulation {
             local_count_fresh: false,
         };
 
-        sim.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        sim.upload_initial_buffers(
+            &particles,
+            &aux,
+            &species_data,
+            &pair_data,
+            &sw_triplet_data,
+            &rxn_data,
+        );
         sim.refresh_snapshot_stats();
         Ok(sim)
     }
@@ -256,6 +267,7 @@ impl GpuSimulation {
             pack_snapshot_particles(&self.effective_config, snapshot);
         let species_data = self.effective_config.to_gpu_species();
         let pair_data = self.effective_config.try_to_gpu_pair_table()?;
+        let sw_triplet_data = self.effective_config.try_to_gpu_sw_triplets()?;
         let rxn_data = self.effective_config.to_gpu_reactions();
         let (_, grid_cells) = self.effective_config.effective_grid();
         let total_cells = grid_cells[0]
@@ -304,7 +316,14 @@ impl GpuSimulation {
         self.grid_dirty = true;
         self.local_count_fresh = false;
 
-        self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        self.upload_initial_buffers(
+            &particles,
+            &aux,
+            &species_data,
+            &pair_data,
+            &sw_triplet_data,
+            &rxn_data,
+        );
         self.refresh_snapshot_stats();
         Ok(())
     }
@@ -360,6 +379,7 @@ impl GpuSimulation {
         aux: &[AuxParticleGpu],
         species: &[SpeciesGpu],
         pair_table: &[PairInteractionGpu],
+        sw_triplets: &[SwTripletGpu],
         reactions: &[ReactionRuleGpu],
     ) {
         if !particles.is_empty() {
@@ -381,6 +401,12 @@ impl GpuSimulation {
                 0,
                 bytemuck::cast_slice(pair_table),
             );
+        }
+        if let Some(sw) = self.buffers.sw.as_ref() {
+            if !sw_triplets.is_empty() {
+                self.queue
+                    .write_buffer(&sw.sw_triplets, 0, bytemuck::cast_slice(sw_triplets));
+            }
         }
         if !reactions.is_empty() {
             self.queue
@@ -870,6 +896,7 @@ impl GpuSimulation {
         self.effective_config = effective;
 
         let pair_table = self.effective_config.to_gpu_pair_table();
+        let sw_triplets = self.effective_config.to_gpu_sw_triplets();
         let reactions = self.effective_config.to_gpu_reactions();
 
         if !species.is_empty() {
@@ -882,6 +909,12 @@ impl GpuSimulation {
                 0,
                 bytemuck::cast_slice(&pair_table),
             );
+        }
+        if let Some(sw) = self.buffers.sw.as_ref() {
+            if !sw_triplets.is_empty() {
+                self.queue
+                    .write_buffer(&sw.sw_triplets, 0, bytemuck::cast_slice(&sw_triplets));
+            }
         }
         if !reactions.is_empty() {
             self.queue
@@ -918,6 +951,7 @@ impl GpuSimulation {
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let sw_triplet_data = effective_config.try_to_gpu_sw_triplets()?;
         let rxn_data = effective_config.to_gpu_reactions();
         let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
@@ -976,6 +1010,7 @@ impl GpuSimulation {
             &init.aux,
             &species_data,
             &pair_data,
+            &sw_triplet_data,
             &rxn_data,
         );
         self.initialize_forces();
@@ -1062,12 +1097,14 @@ impl GpuSimulation {
             self.inspect_ring.clear();
             let species_data = self.effective_config.to_gpu_species();
             let pair_data = self.effective_config.to_gpu_pair_table();
+            let sw_triplet_data = self.effective_config.to_gpu_sw_triplets();
             let rxn_data = self.effective_config.to_gpu_reactions();
             self.upload_initial_buffers(
                 &snap_particles,
                 &snap_aux,
                 &species_data,
                 &pair_data,
+                &sw_triplet_data,
                 &rxn_data,
             );
         }

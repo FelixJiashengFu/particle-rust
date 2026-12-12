@@ -2,7 +2,7 @@ use std::fmt;
 
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, MAX_GRID_CELLS,
+    SpeciesGpu, SwTripletGpu, MAX_GRID_CELLS,
 };
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
@@ -259,10 +259,14 @@ impl GpuLimitsValidator {
         Ok((num_l1, num_l2))
     }
 
-    /// Validates the lazily allocated Stillinger-Weber neighbor buffers (`sw_bonds` and
-    /// `sw_counts`) for `particle_count` particles against `max_buffer_size` and
-    /// `max_storage_buffer_binding_size`.
-    pub fn validate_sw_buffers(&self, particle_count: usize) -> Result<(), GpuLimitError> {
+    /// Validates the lazily allocated Stillinger-Weber buffers (`sw_bonds`, `sw_counts`, and
+    /// `sw_triplets_buf`) for `particle_count` particles and `species_count` species against
+    /// `max_buffer_size` and `max_storage_buffer_binding_size`.
+    pub fn validate_sw_buffers(
+        &self,
+        particle_count: usize,
+        species_count: usize,
+    ) -> Result<(), GpuLimitError> {
         let particle_cap = particle_count.max(64);
         let particle_cap_u64 =
             u64::try_from(particle_cap).map_err(|_| GpuLimitError::Overflow {
@@ -281,6 +285,28 @@ impl GpuLimitsValidator {
         let sw_counts_bytes = Self::checked_buffer_bytes(particle_cap_u64, 4, "sw_counts")?;
         self.validate_storage_buffer("sw_bonds", sw_bonds_bytes.max(64))?;
         self.validate_storage_buffer("sw_counts", sw_counts_bytes.max(64))?;
+
+        let species_cap = species_count.max(1) as u64;
+        let arm_pairs = species_cap
+            .checked_mul(species_cap.checked_add(1).ok_or(GpuLimitError::Overflow {
+                context: "sw_triplets_entries",
+            })?)
+            .ok_or(GpuLimitError::Overflow {
+                context: "sw_triplets_entries",
+            })?
+            / 2;
+        let triplet_entries =
+            species_cap
+                .checked_mul(arm_pairs)
+                .ok_or(GpuLimitError::Overflow {
+                    context: "sw_triplets_entries",
+                })?;
+        let sw_triplets_bytes = Self::checked_buffer_bytes(
+            triplet_entries,
+            std::mem::size_of::<SwTripletGpu>() as u64,
+            "sw_triplets_buf",
+        )?;
+        self.validate_storage_buffer("sw_triplets_buf", sw_triplets_bytes.max(64))?;
         Ok(())
     }
 
@@ -434,7 +460,7 @@ impl GpuLimitsValidator {
         self.validate_buffer_size("sim_uniform_ring", uniform_ring_bytes)?;
 
         if sw_enabled {
-            self.validate_sw_buffers(particle_count)?;
+            self.validate_sw_buffers(particle_count, species_count)?;
         }
 
         Ok(())
@@ -676,7 +702,7 @@ mod tests {
         let v = GpuLimitsValidator::new(limits);
 
         // 4096 particles -> sw_bonds = 4096 * 32 * 32 = 4 MiB <= 16 MiB.
-        v.validate_sw_buffers(4096)
+        v.validate_sw_buffers(4096, 2)
             .expect("4096-particle SW buffers should fit within 16 MiB");
         v.validate_simulation_workload_with_sw(4096, 2, 1, 1024, true)
             .expect("4096-particle SW workload should fit within 16 MiB");
@@ -695,5 +721,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn sw_triplet_table_validated_against_storage_binding_limit() {
+        let limits = wgpu::Limits {
+            max_buffer_size: 256 * 1024 * 1024,
+            max_storage_buffer_binding_size: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let v = GpuLimitsValidator::new(limits);
+
+        // 128 species -> pair_table_buf = 128^2 * 240 = 3.93 MB <= 16 MiB,
+        // sw_triplets_buf = 128 * 128 * 129 / 2 * 16 = 16.91 MB > 16 MiB.
+        v.validate_simulation_workload_with_sw(64, 128, 1, 1024, false)
+            .expect("non-SW workload should not check sw_triplets_buf");
+        let err = v
+            .validate_simulation_workload_with_sw(64, 128, 1, 1024, true)
+            .expect_err("oversized sw_triplets_buf must be rejected");
+        assert!(matches!(
+            err,
+            GpuLimitError::StorageBindingSizeExceeded {
+                label: "sw_triplets_buf",
+                ..
+            }
+        ));
+
+        // 64 species -> sw_triplets_buf = 64 * 64 * 65 / 2 * 16 = 2.13 MB <= 16 MiB.
+        v.validate_simulation_workload_with_sw(64, 64, 1, 1024, true)
+            .expect("64-species SW triplet table should fit within 16 MiB");
     }
 }

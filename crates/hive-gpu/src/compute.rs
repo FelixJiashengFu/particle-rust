@@ -2,8 +2,9 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use hive_core::{
-    AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
+    sw_triplet_count, AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu,
+    ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT,
+    MAX_SPECIES_COUNT,
 };
 use wgpu::util::DeviceExt;
 
@@ -393,7 +394,7 @@ impl ComputePipelines {
                 bgl_storage(5, false),
                 bgl_storage(6, false),
                 bgl_storage(7, false),
-                bgl_storage(8, false),
+                bgl_storage(8, true),
             ],
         });
         let pl_sw_eval = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -651,6 +652,7 @@ impl ComputePipelines {
 pub struct SwBuffers {
     pub sw_bonds: wgpu::Buffer,
     pub sw_counts: wgpu::Buffer,
+    pub sw_triplets: wgpu::Buffer,
     pub bg_sw_build: wgpu::BindGroup,
     pub bg_sw_eval: wgpu::BindGroup,
 }
@@ -859,13 +861,13 @@ impl GpuBuffers {
                 device,
                 pipelines,
                 particle_cap,
+                species_cap,
                 &allocated.uniforms.uniform_ring,
                 &allocated.particles.particles_b,
                 &allocated.grid.cell_offsets,
                 &allocated.grid.cell_counts,
                 &allocated.interactions.pair_table,
                 &allocated.particles.particles_a,
-                &allocated.particles.virial,
             ))
         } else {
             None
@@ -1000,6 +1002,22 @@ impl GpuBuffers {
                 .ok_or_else(|| anyhow::anyhow!("GPU buffer `sw_bonds` slot count overflow."))?;
             checked_bytes(sw_slots, std::mem::size_of::<SwBondGpu>(), "sw_bonds")?;
             checked_bytes(particle_cap, 4, "sw_counts")?;
+            let arm_pairs = species_cap
+                .checked_mul(species_cap.checked_add(1).ok_or_else(|| {
+                    anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
+                })?)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
+                })?
+                / 2;
+            let triplet_entries = species_cap.checked_mul(arm_pairs).ok_or_else(|| {
+                anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
+            })?;
+            checked_bytes(
+                triplet_entries,
+                std::mem::size_of::<SwTripletGpu>(),
+                "sw_triplets_buf",
+            )?;
         }
         Ok(())
     }
@@ -1643,19 +1661,22 @@ impl GpuBuffers {
         device: &wgpu::Device,
         pipelines: &ComputePipelines,
         particle_cap: usize,
+        species_cap: usize,
         uniform_ring: &wgpu::Buffer,
         particles_b: &wgpu::Buffer,
         cell_offsets: &wgpu::Buffer,
         cell_counts: &wgpu::Buffer,
         pair_table: &wgpu::Buffer,
         particles_a: &wgpu::Buffer,
-        virial: &wgpu::Buffer,
     ) -> SwBuffers {
         let sw_bonds_bytes =
             (particle_cap * SW_MAX_BONDS_PER_PARTICLE * std::mem::size_of::<SwBondGpu>()) as u64;
         let sw_counts_bytes = (particle_cap * 4) as u64;
+        let sw_triplets_bytes =
+            (sw_triplet_count(species_cap) * std::mem::size_of::<SwTripletGpu>()) as u64;
         let sw_bonds = create_rw_storage(device, "sw_bonds", sw_bonds_bytes, false);
         let sw_counts = create_rw_storage(device, "sw_counts", sw_counts_bytes, false);
+        let sw_triplets = create_rw_storage(device, "sw_triplets_buf", sw_triplets_bytes, false);
 
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
         let dyn_ring = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -1737,7 +1758,7 @@ impl GpuBuffers {
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: virial.as_entire_binding(),
+                    resource: sw_triplets.as_entire_binding(),
                 },
             ],
         });
@@ -1745,6 +1766,7 @@ impl GpuBuffers {
         SwBuffers {
             sw_bonds,
             sw_counts,
+            sw_triplets,
             bg_sw_build,
             bg_sw_eval,
         }
@@ -1760,18 +1782,19 @@ impl GpuBuffers {
     ) -> anyhow::Result<()> {
         if sw_enabled {
             if self.sw.is_none() {
-                GpuLimitsValidator::from_device(device).validate_sw_buffers(self.particle_cap)?;
+                GpuLimitsValidator::from_device(device)
+                    .validate_sw_buffers(self.particle_cap, self.species_cap)?;
                 self.sw = Some(Self::allocate_sw_buffers(
                     device,
                     pipelines,
                     self.particle_cap,
+                    self.species_cap,
                     &self.uniform_ring,
                     &self.particles_b,
                     &self.cell_offsets,
                     &self.cell_counts,
                     &self.pair_table,
                     &self.particles_a,
-                    &self.virial,
                 ));
             }
         } else {

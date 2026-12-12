@@ -409,9 +409,16 @@ fn parse_interactions(
                 });
             }
         } else if kind.is_three_body() {
-            let parts: Vec<&str> = scope.split('-').map(str::trim).collect();
-            let triplet = if matches!(scope, "global" | "all" | "*") {
+            let trimmed = scope.trim();
+            let parts: Vec<&str> = trimmed.split('-').map(str::trim).collect();
+            let triplet = if matches!(trimmed, "global" | "all" | "*") {
                 None
+            } else if species_names.iter().any(|s| s == trimmed) {
+                Some([
+                    trimmed.to_string(),
+                    trimmed.to_string(),
+                    trimmed.to_string(),
+                ])
             } else if parts.len() == 3 {
                 Some([
                     parts[0].to_string(),
@@ -424,10 +431,12 @@ fn parse_interactions(
                     parts[1].to_string(),
                     parts[1].to_string(),
                 ])
-            } else if species_names.iter().any(|s| s == scope) {
-                Some([scope.to_string(), scope.to_string(), scope.to_string()])
             } else {
-                None
+                Some([
+                    trimmed.to_string(),
+                    trimmed.to_string(),
+                    trimmed.to_string(),
+                ])
             };
             three_body.push(ThreeBodyForceRule {
                 triplet,
@@ -1577,10 +1586,31 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     }
 
     for rule in &cfg.three_body {
+        if let Some(triplet) = &rule.triplet {
+            for (idx, sp) in triplet.iter().enumerate() {
+                if !names.contains(sp.as_str()) && !triplet[..idx].iter().any(|prev| prev == sp) {
+                    msgs.push(ValidationMessage {
+                        level: ValidationLevel::Error,
+                        message: format!(
+                            "Three-body interaction `{}` references unknown species `{sp}`.",
+                            rule.kind.canonical_name()
+                        ),
+                    });
+                }
+            }
+        }
+        let scope_label = rule
+            .triplet
+            .as_ref()
+            .map(|[a, b, c]| format!("{a}-{b}-{c}"))
+            .unwrap_or_else(|| "global".to_string());
         for (k, &v) in &rule.params {
             check_finite(
                 &mut msgs,
-                &format!("interactions.{}.{k}", rule.kind.canonical_name()),
+                &format!(
+                    "interactions.{}.{scope_label}.{k}",
+                    rule.kind.canonical_name()
+                ),
                 v,
             );
         }

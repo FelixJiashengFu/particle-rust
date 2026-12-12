@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use hive_core::gpu_types::{
     AuxParticleGpu, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu,
-    INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
+    SwTripletGpu, INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
     PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE,
     PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
 };
@@ -155,6 +155,11 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                 ("bond_params", offset_of!(PairInteractionGpu, bond_params)),
                 ("bond_color", offset_of!(PairInteractionGpu, bond_color)),
             ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "SwTripletGpu",
+            rust_size: size_of::<SwTripletGpu>(),
+            fields: &[("params", offset_of!(SwTripletGpu, params))],
         },
         ExpectedStructLayout {
             wgsl_name: "ThermoStateGpu",

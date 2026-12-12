@@ -6,7 +6,8 @@ use crate::config::{
     MAX_GRID_CELLS,
 };
 use crate::gpu_types::{
-    AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SpeciesGpu,
+    sw_triplet_index, AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu,
+    ReactionRuleGpu, SpeciesGpu, SwTripletGpu,
 };
 use crate::init::{init_particles, try_init_particles};
 use crate::potentials::{
@@ -137,11 +138,9 @@ impl<T> SendPtr<T> {
 #[derive(Copy, Clone)]
 struct SwNeighbor {
     idx: usize,
+    type_id: usize,
     u: Vec3,
     pre: SwPrecomputedPair,
-    epsilon: f32,
-    lambda: f32,
-    cos_theta0: f32,
 }
 
 /// Persistent per-chunk Stillinger-Weber workspace reused across steps to avoid
@@ -457,6 +456,7 @@ pub struct CpuSimulation {
     sw_scratch: Vec<SwChunkScratch>,
     species_gpu: Vec<SpeciesGpu>,
     pair_table: Vec<PairInteractionGpu>,
+    sw_triplets: Vec<SwTripletGpu>,
     reactions_gpu: Vec<ReactionRuleGpu>,
     step: u64,
     sim_time: f64,
@@ -493,6 +493,7 @@ impl CpuSimulation {
         seed: u64,
     ) -> anyhow::Result<Self> {
         let pair_table = config.try_to_gpu_pair_table()?;
+        let sw_triplets = config.try_to_gpu_sw_triplets()?;
         let mut sim = Self {
             base_config: config.clone(),
             effective_config: config.clone(),
@@ -504,6 +505,7 @@ impl CpuSimulation {
             sw_scratch: Vec::new(),
             species_gpu: config.to_gpu_species(),
             pair_table,
+            sw_triplets,
             reactions_gpu: config.to_gpu_reactions(),
             step: 0,
             sim_time: 0.0,
@@ -556,6 +558,7 @@ impl CpuSimulation {
         self.effective_config = effective;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
+        self.sw_triplets = self.effective_config.to_gpu_sw_triplets();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
         if refresh_particle_phys {
             let species_gpu = &self.species_gpu;
@@ -590,6 +593,7 @@ impl CpuSimulation {
         self.aux = init.aux;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
+        self.sw_triplets = self.effective_config.to_gpu_sw_triplets();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
         self.step = 0;
         self.sim_time = 0.0;
@@ -1138,6 +1142,7 @@ impl CpuSimulation {
         let aux = &self.aux;
         let species_gpu = &self.species_gpu;
         let pair_table = &self.pair_table;
+        let sw_triplets = &self.sw_triplets;
         let grid = &self.grid;
 
         let total_virial: f64 = self.sw_scratch[..actual_chunks]
@@ -1235,11 +1240,9 @@ impl CpuSimulation {
                                                 ) {
                                                     scratch.neighbors.push(SwNeighbor {
                                                         idx: j,
+                                                        type_id: type_j,
                                                         u,
                                                         pre,
-                                                        epsilon: entry.sw_two[0],
-                                                        lambda: entry.sw_three[3],
-                                                        cos_theta0: entry.sw_angle[1],
                                                     });
                                                 }
                                             }
@@ -1256,13 +1259,21 @@ impl CpuSimulation {
                         let na = scratch.neighbors[a];
                         for b in (a + 1)..n_nb {
                             let nb = scratch.neighbors[b];
+                            let Some(&triplet) = sw_triplets
+                                .get(sw_triplet_index(type_i, na.type_id, nb.type_id, n_species))
+                            else {
+                                continue;
+                            };
+                            if triplet.params[3] <= 0.0 {
+                                continue;
+                            }
                             let (v3, f_center, f_arm_a, f_arm_b) =
                                 stillinger_weber_three_body_precomputed(
                                     &na.pre,
                                     &nb.pre,
-                                    na.epsilon,
-                                    na.lambda,
-                                    na.cos_theta0,
+                                    triplet.params[0],
+                                    triplet.params[1],
+                                    triplet.params[2],
                                 );
                             let pe_share = v3 / 3.0;
                             net_force_i += f_center;

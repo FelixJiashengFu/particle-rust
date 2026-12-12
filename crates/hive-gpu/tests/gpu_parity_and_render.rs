@@ -3687,3 +3687,299 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     sim.update_overrides(&hive_core::RuntimeOverrides::default());
     check(&mut sim, [1.0, 10.0], [1.75, 1.5]);
 }
+
+#[test]
+fn gpu_vs_cpu_parity_and_momentum_conservation_heterogeneous_three_species_sw() {
+    use hive_core::{AuxParticleGpu, ParticleGpu, ParticleSnapshot};
+
+    let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.25
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "ff5555", radius: 0.8, mass: 1.5, distribution: 1 }
+  B: { color: "55ff55", radius: 0.9, mass: 2.0, distribution: 1 }
+  C: { color: "5555ff", radius: 0.7, mass: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-B:
+      epsilon: 1.9
+      sigma: 1.85
+      a: 1.8
+      lambda: 18.0
+      gamma: 1.15
+      cosTheta0: -0.3333333
+    B-A-B:
+      epsilon: 1.5
+      sigma: 1.95
+      a: 1.75
+      lambda: 15.0
+      gamma: 1.25
+      cosTheta0: -0.5
+    A-B-C:
+      epsilon: 2.3
+      sigma: 2.1
+      a: 1.85
+      lambda: 24.0
+      gamma: 1.05
+      cosTheta0: 0.0
+    C-A-B:
+      epsilon: 1.7
+      sigma: 1.9
+      a: 1.7
+      lambda: 16.0
+      gamma: 1.2
+      cosTheta0: -0.2
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+
+    let assert_cpu_gpu_snapshot_parity =
+        |label: &str,
+         cpu_snap: &ParticleSnapshot,
+         cpu_virial: f32,
+         gpu_snap: &ParticleSnapshot,
+         gpu_virial: f32,
+         force_tol: f32,
+         scalar_tol: f32| {
+            assert_eq!(cpu_snap.len(), gpu_snap.len(), "{label}: len mismatch");
+            let mut cpu_pe = 0.0f64;
+            let mut gpu_pe = 0.0f64;
+            for (ci, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+                let gi = gpu_snap
+                    .orig_ids
+                    .iter()
+                    .position(|&id| id == oid)
+                    .expect("matching orig_id on GPU");
+                for axis in 0..3 {
+                    let df = (cpu_snap.forces[ci][axis] - gpu_snap.forces[gi][axis]).abs();
+                    assert!(
+                        df <= force_tol,
+                        "{label}: force mismatch orig_id={oid} axis={axis}: cpu={} gpu={} diff={df}",
+                        cpu_snap.forces[ci][axis],
+                        gpu_snap.forces[gi][axis],
+                    );
+                }
+                cpu_pe += cpu_snap.potential_energies[ci] as f64;
+                gpu_pe += gpu_snap.potential_energies[gi] as f64;
+            }
+            let pe_diff = (cpu_pe - gpu_pe).abs() as f32;
+            assert!(
+                pe_diff <= scalar_tol * (cpu_pe.abs() as f32).max(1.0),
+                "{label}: PE mismatch cpu={cpu_pe} gpu={gpu_pe} diff={pe_diff}"
+            );
+            let vir_diff = (cpu_virial - gpu_virial).abs();
+            assert!(
+                vir_diff <= scalar_tol * cpu_virial.abs().max(1.0),
+                "{label}: virial mismatch cpu={cpu_virial} gpu={gpu_virial} diff={vir_diff}"
+            );
+        };
+
+    // 1) Three-particle heterogeneous triplet in both forward and reversed orderings.
+    let make_p = |id: u32, tid: u32, pos: [f32; 3], mass: f32| {
+        (
+            ParticleGpu {
+                pos_radius: [pos[0], pos[1], pos[2], 0.8],
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0 / mass],
+                force_pot: [0.0; 4],
+                meta: [tid, id, u32::MAX, 0],
+            },
+            AuxParticleGpu {
+                unwrapped_local: [pos[0], pos[1], pos[2], 0.0],
+            },
+        )
+    };
+    let (p0, a0) = make_p(0, 0, [8.0, 8.0, 8.0], 1.5);
+    let (p1, a1) = make_p(1, 1, [10.2, 8.3, 8.1], 2.0);
+    let (p2, a2) = make_p(2, 2, [7.6, 10.1, 8.4], 1.0);
+
+    for (order_label, ps, auxs) in [
+        ("3body_fwd", vec![p0, p1, p2], vec![a0, a1, a2]),
+        ("3body_rev", vec![p2, p1, p0], vec![a2, a1, a0]),
+    ] {
+        let mut cpu = CpuSimulation::from_particles(&cfg, ps, auxs, 11);
+        let init_snap = cpu.snapshot();
+        let mut gpu = GpuSimulation::new_headless_from_snapshot(&cfg, &init_snap).unwrap();
+        // Step 1 with zero initial velocity evaluates fresh forces on both backends.
+        cpu.step(1);
+        gpu.step(1);
+        let cpu_snap = cpu.snapshot();
+        let gpu_snap = gpu.readback_snapshot().unwrap();
+        let cpu_stats = cpu.stats();
+        let gpu_stats = gpu.readback_stats().unwrap();
+
+        let sum_f: [f32; 3] = gpu_snap.forces.iter().fold([0.0; 3], |acc, f| {
+            [acc[0] + f[0], acc[1] + f[1], acc[2] + f[2]]
+        });
+        let sum_norm = (sum_f[0] * sum_f[0] + sum_f[1] * sum_f[1] + sum_f[2] * sum_f[2]).sqrt();
+        assert!(
+            sum_norm < 1e-5,
+            "{order_label}: GPU 3-particle forces must sum to 0, got {sum_f:?} (norm={sum_norm})"
+        );
+        assert_cpu_gpu_snapshot_parity(
+            order_label,
+            &cpu_snap,
+            cpu_stats.sum_virial,
+            &gpu_snap,
+            gpu_stats.sum_virial,
+            1e-4,
+            1e-4,
+        );
+    }
+
+    // 2) N-particle fast-path (<= 32 neighbors): 100 NVE steps momentum conservation + CPU/GPU parity.
+    let mut cpu_n = CpuSimulation::new(&cfg, 9001);
+    let mut gpu_n = GpuSimulation::new_headless(&cfg, 9001).unwrap();
+    let total_momentum = |snap: &ParticleSnapshot| -> [f64; 3] {
+        let mut p = [0.0f64; 3];
+        for (i, v) in snap.velocities.iter().enumerate() {
+            let m = snap.species_masses[snap.types[i] as usize] as f64;
+            p[0] += m * v[0] as f64;
+            p[1] += m * v[1] as f64;
+            p[2] += m * v[2] as f64;
+        }
+        p
+    };
+    let p0_gpu = total_momentum(&gpu_n.readback_snapshot().unwrap());
+    cpu_n.step(100);
+    gpu_n.step(100);
+    let cpu_snap_n = cpu_n.snapshot();
+    let gpu_snap_n = gpu_n.readback_snapshot().unwrap();
+    let p100_gpu = total_momentum(&gpu_snap_n);
+    let dp_gpu = ((p100_gpu[0] - p0_gpu[0]).powi(2)
+        + (p100_gpu[1] - p0_gpu[1]).powi(2)
+        + (p100_gpu[2] - p0_gpu[2]).powi(2))
+    .sqrt();
+    assert!(
+        dp_gpu < 1e-3,
+        "GPU multi-species SW momentum drift over 100 NVE steps too large: dp={dp_gpu} (init={p0_gpu:?}, final={p100_gpu:?})"
+    );
+    assert_cpu_gpu_snapshot_parity(
+        "fast_path_100_steps",
+        &cpu_snap_n,
+        cpu_n.stats().sum_virial,
+        &gpu_snap_n,
+        gpu_n.readback_stats().unwrap().sum_virial,
+        5e-2,
+        5e-3,
+    );
+
+    // 3) Dense fallback (> 32 neighbors) with three heterogeneous species in both forward & reversed order.
+    let dense_yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 4.5
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.15
+  size: { width: 5.2, height: 5.2, depth: 5.2 }
+particles:
+  A: { color: "ff5555", radius: 0.05, mass: 1.2, distribution: 1 }
+  B: { color: "55ff55", radius: 0.05, mass: 1.8, distribution: 1 }
+  C: { color: "5555ff", radius: 0.05, mass: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-C:
+      epsilon: 2.1
+      sigma: 2.05
+      a: 1.8
+      lambda: 22.0
+      gamma: 1.15
+      cosTheta0: -0.25
+    A-B-B:
+      epsilon: 1.8
+      sigma: 1.95
+      a: 1.8
+      lambda: 17.0
+      gamma: 1.2
+      cosTheta0: -0.3333333
+    B-A-B:
+      epsilon: 1.6
+      sigma: 2.0
+      a: 1.8
+      lambda: 14.0
+      gamma: 1.25
+      cosTheta0: -0.5
+    C-A-B:
+      epsilon: 1.9
+      sigma: 2.0
+      a: 1.8
+      lambda: 19.0
+      gamma: 1.1
+      cosTheta0: 0.1
+"#;
+    let dense_cfg = parse_yaml_config(dense_yaml).unwrap();
+    let init_dense = hive_core::try_init_particles(&dense_cfg, 7331).unwrap();
+    let mut rev_particles = init_dense.particles.clone();
+    let mut rev_aux = init_dense.aux.clone();
+    rev_particles.reverse();
+    rev_aux.reverse();
+
+    // Confirm geometry actually exercises > 32 in-cutoff SW neighbors.
+    let mut max_sw_nb = 0usize;
+    let pair_tbl = dense_cfg.to_gpu_pair_table();
+    let n_sp = dense_cfg.particles.len();
+    for (i, &pi) in init_dense.particles.iter().enumerate() {
+        let mut cnt = 0usize;
+        let ti = pi.meta[0] as usize;
+        for (j, &pj) in init_dense.particles.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let tj = pj.meta[0] as usize;
+            let entry = pair_tbl[ti * n_sp + tj];
+            if (entry.meta[0] & hive_core::gpu_types::PAIR_STILLINGER_WEBER) == 0 {
+                continue;
+            }
+            let r_cut = entry.sw_two[2] * entry.sw_two[1].max(1e-4);
+            let mut dx = pj.pos_radius[0] - pi.pos_radius[0];
+            let mut dy = pj.pos_radius[1] - pi.pos_radius[1];
+            let mut dz = pj.pos_radius[2] - pi.pos_radius[2];
+            dx -= (dx / 5.2).round() * 5.2;
+            dy -= (dy / 5.2).round() * 5.2;
+            dz -= (dz / 5.2).round() * 5.2;
+            let r = (dx * dx + dy * dy + dz * dz).sqrt();
+            if r > 1e-5 && r < r_cut {
+                cnt += 1;
+            }
+        }
+        max_sw_nb = max_sw_nb.max(cnt);
+    }
+    assert!(
+        max_sw_nb > 32,
+        "Expected > 32 heterogeneous SW neighbors to hit dense fallback, got {max_sw_nb}"
+    );
+
+    for (label, ps, auxs) in [
+        ("dense_fwd", init_dense.particles, init_dense.aux),
+        ("dense_rev", rev_particles, rev_aux),
+    ] {
+        let mut cpu_d = CpuSimulation::from_particles(&dense_cfg, ps, auxs, 7331);
+        let init_snap = cpu_d.snapshot();
+        let mut gpu_d = GpuSimulation::new_headless_from_snapshot(&dense_cfg, &init_snap).unwrap();
+        cpu_d.step(3);
+        gpu_d.step(3);
+        assert_cpu_gpu_snapshot_parity(
+            label,
+            &cpu_d.snapshot(),
+            cpu_d.stats().sum_virial,
+            &gpu_d.readback_snapshot().unwrap(),
+            gpu_d.readback_stats().unwrap().sum_virial,
+            5e-2,
+            5e-3,
+        );
+    }
+}
