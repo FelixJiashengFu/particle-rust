@@ -5,6 +5,12 @@ pub use hive_core::GpuStatsOut;
 /// Maximum number of GPU-extracted bonds per frame.
 pub const MAX_GPU_BONDS: u32 = 262_144;
 
+/// Maximum number of particles tracked in the GPU trail ring buffer.
+pub const MAX_TRAIL_PARTICLES: u32 = 8_192;
+
+/// Number of history position slots per particle in the GPU trail ring buffer.
+pub const TRAIL_RING_SLOTS: u32 = 128;
+
 /// Maximum number of precomputed Stillinger-Weber neighbors stored per particle on the GPU.
 /// Particles exceeding this count fall back to spatial-grid scanning without truncation.
 pub const SW_MAX_BONDS_PER_PARTICLE: usize = 32;
@@ -576,12 +582,34 @@ pub struct DrawIndirectArgsGpu {
     pub first_instance: u32,
 }
 
-/// 32-byte line vertex for simulation box, spatial grid, brush ring, highlight, and trails.
+/// 32-byte line vertex for simulation box, spatial grid, and brush ring overlays.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct LineVertexGpu {
     pub pos: [f32; 4],
     pub color: [f32; 4],
+}
+
+/// 16-byte per-particle ring metadata stored in the GPU trail buffer (`trail_update.wgsl`, `trails.wgsl`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct TrailMetaGpu {
+    /// Next write slot index in `0..TRAIL_RING_SLOTS`.
+    pub head: u32,
+    /// Number of valid recorded positions in `0..=TRAIL_RING_SLOTS`.
+    pub count: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+/// 32-byte uniform parameters for GPU trail history updates and rendering.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct TrailUniformsGpu {
+    /// `[particle_count, max_particles, trail_length (clamped 2..=128), use_jump_thresh (0/1)]`
+    pub counts: [u32; 4],
+    /// `[jump_thresh2, 0.0, 0.0, 0.0]`
+    pub params: [f32; 4],
 }
 
 /// 32-byte dynamic GPU thermostat & reduction scratch state.

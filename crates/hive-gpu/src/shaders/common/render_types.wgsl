@@ -29,3 +29,17 @@ struct BondInstanceGpu {
     pos_b_style: vec4<f32>,
     color: vec4<f32>,
 };
+
+const TRAIL_RING_SLOTS: u32 = 128u;
+
+struct TrailMetaGpu {
+    head: u32,
+    count: u32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct TrailUniformsGpu {
+    counts: vec4<u32>,
+    params: vec4<f32>,
+};

@@ -1,9 +1,8 @@
-use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use anyhow::Context;
 use glam::Vec3;
-use hive_core::{BoundaryMode, ParticleSnapshot};
+use hive_core::BoundaryMode;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera3D;
@@ -11,7 +10,7 @@ use crate::engine::GpuSimulation;
 use crate::readback::map_buffer_read_sync;
 use crate::types::{
     BackgroundUniformsGpu, BrushMode, CameraUniformsGpu, LineVertexGpu, SceneBackground,
-    VisualOptions,
+    TrailMetaGpu, TrailUniformsGpu, VisualOptions, MAX_TRAIL_PARTICLES, TRAIL_RING_SLOTS,
 };
 
 const OFFSCREEN_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -42,7 +41,18 @@ struct RendererBuffers {
     camera_buf: wgpu::Buffer,
     blit_params_buf: wgpu::Buffer,
     background_buf: wgpu::Buffer,
+    trail_uniform_buf: wgpu::Buffer,
     line_vbuf: wgpu::Buffer,
+}
+
+struct GpuTrailResources {
+    capacity: u32,
+    meta_buf: wgpu::Buffer,
+    positions_buf: wgpu::Buffer,
+    bg_update: wgpu::BindGroup,
+    bg_render: wgpu::BindGroup,
+    bound_sim_id: u64,
+    bound_sim_gen: u64,
 }
 
 /// Offscreen 3D ray-impostor + bond + overlay renderer shared by `egui_wgpu` and headless PNG export.
@@ -60,6 +70,7 @@ pub struct SceneRenderer {
     camera_buf: wgpu::Buffer,
     blit_params_buf: wgpu::Buffer,
     background_buf: wgpu::Buffer,
+    trail_uniform_buf: wgpu::Buffer,
 
     line_vbuf: wgpu::Buffer,
     line_vbuf_cap: usize,
@@ -68,10 +79,14 @@ pub struct SceneRenderer {
     bgl_sphere: wgpu::BindGroupLayout,
     bgl_bonds: wgpu::BindGroupLayout,
     bgl_blit: wgpu::BindGroupLayout,
+    bgl_trail_update: wgpu::BindGroupLayout,
+    bgl_trail_render: wgpu::BindGroupLayout,
 
     sphere_pipeline: wgpu::RenderPipeline,
     bond_pipeline: wgpu::RenderPipeline,
     lines_pipeline: wgpu::RenderPipeline,
+    trail_update_pipeline: wgpu::ComputePipeline,
+    trail_render_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
 
@@ -84,13 +99,17 @@ pub struct SceneRenderer {
     bound_sim_id: u64,
     bound_sim_gen: u64,
 
+    trail_gpu: Option<GpuTrailResources>,
     trail_sim_id: u64,
-    last_trail_step: u64,
-    trails: HashMap<u32, VecDeque<[f32; 3]>>,
-    /// Snapshot behind the trails, and what it was read at: `(sim id, buffer generation, step,
-    /// particle count)`. Read back again only when one of those changes, so a paused simulation
-    /// costs no GPU readback per frame.
-    overlay_snapshot: Option<((u64, u64, u64, u32), ParticleSnapshot)>,
+    trail_sim_gen: u64,
+    last_trail_step: Option<u64>,
+    last_trail_uniforms: Option<TrailUniformsGpu>,
+    trail_active_instances: u32,
+    trail_vertex_count: u32,
+    #[cfg(test)]
+    trail_update_dispatch_count: u64,
+    #[cfg(test)]
+    last_line_vbuf_upload_bytes: usize,
 }
 
 impl SceneRenderer {
@@ -103,6 +122,8 @@ impl SceneRenderer {
         let (bgl_sphere, sphere_pipeline) = Self::create_sphere_pipeline(device);
         let (bgl_bonds, bond_pipeline) = Self::create_bond_pipeline(device);
         let (lines_pipeline, bg_lines) = Self::create_lines_pipeline(device, &buffers.camera_buf);
+        let (bgl_trail_update, trail_update_pipeline) = Self::create_trail_update_pipeline(device);
+        let (bgl_trail_render, trail_render_pipeline) = Self::create_trail_render_pipeline(device);
         let (background_pipeline, bg_background) =
             Self::create_background_pipeline(device, &buffers.background_buf);
         let (bgl_blit, blit_pipeline, bg_blit) =
@@ -120,15 +141,20 @@ impl SceneRenderer {
             camera_buf: buffers.camera_buf,
             blit_params_buf: buffers.blit_params_buf,
             background_buf: buffers.background_buf,
+            trail_uniform_buf: buffers.trail_uniform_buf,
             line_vbuf: buffers.line_vbuf,
             line_vbuf_cap: INITIAL_LINE_VERTEX_CAP,
             line_vertex_count: 0,
             bgl_sphere,
             bgl_bonds,
             bgl_blit,
+            bgl_trail_update,
+            bgl_trail_render,
             sphere_pipeline,
             bond_pipeline,
             lines_pipeline,
+            trail_update_pipeline,
+            trail_render_pipeline,
             blit_pipeline,
             background_pipeline,
             bg_sphere: None,
@@ -138,10 +164,17 @@ impl SceneRenderer {
             bg_background,
             bound_sim_id: 0,
             bound_sim_gen: 0,
+            trail_gpu: None,
             trail_sim_id: 0,
-            last_trail_step: u64::MAX,
-            trails: HashMap::new(),
-            overlay_snapshot: None,
+            trail_sim_gen: 0,
+            last_trail_step: None,
+            last_trail_uniforms: None,
+            trail_active_instances: 0,
+            trail_vertex_count: 0,
+            #[cfg(test)]
+            trail_update_dispatch_count: 0,
+            #[cfg(test)]
+            last_line_vbuf_upload_bytes: 0,
         }
     }
 
@@ -196,6 +229,11 @@ impl SceneRenderer {
             contents: bytemuck::bytes_of(&BackgroundUniformsGpu::default()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let trail_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("trail_uniforms"),
+            contents: bytemuck::bytes_of(&TrailUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lines_vertex_buffer"),
             size: (INITIAL_LINE_VERTEX_CAP * std::mem::size_of::<LineVertexGpu>()) as u64,
@@ -206,6 +244,7 @@ impl SceneRenderer {
             camera_buf,
             blit_params_buf,
             background_buf,
+            trail_uniform_buf,
             line_vbuf,
         }
     }
@@ -390,6 +429,94 @@ impl SceneRenderer {
             }],
         });
         (pipeline, bg)
+    }
+
+    fn create_trail_update_pipeline(
+        device: &wgpu::Device,
+    ) -> (wgpu::BindGroupLayout, wgpu::ComputePipeline) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_trail_update"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                storage_ro_entry(1, wgpu::ShaderStages::COMPUTE),
+                storage_rw_entry(2, wgpu::ShaderStages::COMPUTE),
+                storage_rw_entry(3, wgpu::ShaderStages::COMPUTE),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("trail_update_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::TRAIL_UPDATE.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_trail_update"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("trail_update_pipeline"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        (bgl, pipeline)
+    }
+
+    fn create_trail_render_pipeline(
+        device: &wgpu::Device,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_render_trails"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX),
+                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_ro_entry(3, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("trails_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::TRAILS.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_trails"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let targets = Self::offscreen_color_target();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("trail_render_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: OFFSCREEN_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        (bgl, pipeline)
     }
 
     fn create_background_pipeline(
@@ -629,7 +756,7 @@ impl SceneRenderer {
         camera: &Camera3D,
         visual: &VisualOptions,
     ) {
-        let mut verts: Vec<LineVertexGpu> = Vec::with_capacity(1024);
+        let mut verts: Vec<LineVertexGpu> = Vec::with_capacity(256);
         let cfg = sim.config();
         let is_3d = cfg.simulation.three_dimensions;
         let box_arr = cfg.simulation.size.as_array(is_3d);
@@ -647,40 +774,11 @@ impl SceneRenderer {
             }
         }
 
-        // Particle trails. (The selection halo is drawn by the sphere shader on the GPU, so a
-        // selected particle no longer costs a full readback every frame.)
-        if visual.show_trails && sim.particle_count() > 0 && sim.particle_count() <= 8192 {
-            let key = (
-                sim.id(),
-                sim.buffer_generation(),
-                sim.step_count(),
-                sim.particle_count(),
-            );
-            let stale = self
-                .overlay_snapshot
-                .as_ref()
-                .is_none_or(|(k, _)| *k != key);
-            if stale {
-                match sim.readback_snapshot() {
-                    Ok(snap) => self.overlay_snapshot = Some((key, snap)),
-                    Err(err) => {
-                        log::error!("Failed to read back snapshot for overlay trails: {err:#}");
-                    }
-                }
-            }
-            if let Some((cached_key, snap)) = self.overlay_snapshot.take() {
-                self.update_and_push_trails(&mut verts, sim.id(), &snap, visual.trail_length);
-                self.overlay_snapshot = Some((cached_key, snap));
-            }
-        } else {
-            self.overlay_snapshot = None;
-            if !self.trails.is_empty() {
-                self.trails.clear();
-                self.last_trail_step = u64::MAX;
-            }
-        }
-
         self.line_vertex_count = verts.len() as u32;
+        #[cfg(test)]
+        {
+            self.last_line_vbuf_upload_bytes = 0;
+        }
         if !verts.is_empty() {
             if verts.len() > self.line_vbuf_cap {
                 self.line_vbuf_cap = verts.len().next_power_of_two();
@@ -691,71 +789,265 @@ impl SceneRenderer {
                     mapped_at_creation: false,
                 });
             }
-            queue.write_buffer(&self.line_vbuf, 0, bytemuck::cast_slice(&verts));
+            let bytes = bytemuck::cast_slice(&verts);
+            queue.write_buffer(&self.line_vbuf, 0, bytes);
+            #[cfg(test)]
+            {
+                self.last_line_vbuf_upload_bytes = bytes.len();
+            }
         }
     }
 
-    fn update_and_push_trails(
-        &mut self,
-        verts: &mut Vec<LineVertexGpu>,
-        sim_id: u64,
-        snap: &ParticleSnapshot,
-        trail_len: u32,
-    ) {
-        let max_len = (trail_len as usize).clamp(2, 128);
-        if self.trail_sim_id != sim_id || snap.step < self.last_trail_step {
-            self.trails.clear();
-            self.trail_sim_id = sim_id;
-            self.last_trail_step = u64::MAX;
+    fn create_trail_update_bind_group(
+        &self,
+        device: &wgpu::Device,
+        sim: &GpuSimulation,
+        meta_buf: &wgpu::Buffer,
+        positions_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_trail_update"),
+            layout: &self.bgl_trail_update,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.trail_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: sim.buffers.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: meta_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: positions_buf.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_trail_render_bind_group(
+        &self,
+        device: &wgpu::Device,
+        meta_buf: &wgpu::Buffer,
+        positions_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_trail_render"),
+            layout: &self.bgl_trail_render,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.trail_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: meta_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: positions_buf.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn allocate_trail_resources(
+        &self,
+        device: &wgpu::Device,
+        sim: &GpuSimulation,
+        capacity: u32,
+    ) -> GpuTrailResources {
+        let meta_size = (capacity as u64) * (std::mem::size_of::<TrailMetaGpu>() as u64);
+        let pos_size = (capacity as u64)
+            * (TRAIL_RING_SLOTS as u64)
+            * (std::mem::size_of::<[f32; 4]>() as u64);
+        let usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
+        let meta_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("trail_meta_buffer"),
+            size: meta_size,
+            usage,
+            mapped_at_creation: false,
+        });
+        let positions_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("trail_positions_ring_buffer"),
+            size: pos_size,
+            usage,
+            mapped_at_creation: false,
+        });
+        let bg_update = self.create_trail_update_bind_group(device, sim, &meta_buf, &positions_buf);
+        let bg_render = self.create_trail_render_bind_group(device, &meta_buf, &positions_buf);
+        GpuTrailResources {
+            capacity,
+            meta_buf,
+            positions_buf,
+            bg_update,
+            bg_render,
+            bound_sim_id: sim.id(),
+            bound_sim_gen: sim.buffer_generation(),
         }
-        if snap.step != self.last_trail_step {
-            for (&oid, &pos) in snap.orig_ids.iter().zip(snap.positions.iter()) {
-                let q = self.trails.entry(oid).or_default();
-                if q.back().copied() != Some(pos) {
-                    q.push_back(pos);
-                    while q.len() > max_len {
-                        q.pop_front();
-                    }
-                }
-            }
-            self.last_trail_step = snap.step;
+    }
+
+    fn prepare_gpu_trails(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        sim: &GpuSimulation,
+        visual: &VisualOptions,
+    ) {
+        let n_particles = sim.particle_count();
+        if !visual.show_trails || n_particles == 0 || n_particles > MAX_TRAIL_PARTICLES {
+            self.trail_gpu = None;
+            self.trail_sim_id = 0;
+            self.trail_sim_gen = 0;
+            self.last_trail_step = None;
+            self.last_trail_uniforms = None;
+            self.trail_active_instances = 0;
+            self.trail_vertex_count = 0;
+            return;
         }
 
-        let jump_thresh2 = if snap.boundary == BoundaryMode::Periodic {
-            let min_dim = if snap.is_3d {
-                snap.box_size[0].min(snap.box_size[1]).min(snap.box_size[2])
+        let sim_id = sim.id();
+        let sim_gen = sim.buffer_generation();
+        let step = sim.step_count();
+        let needed_instances = n_particles
+            .max(sim.next_orig_id())
+            .clamp(1, MAX_TRAIL_PARTICLES);
+
+        let needs_reset = self.trail_sim_id != sim_id
+            || self.trail_sim_gen != sim_gen
+            || self.last_trail_step.is_some_and(|prev| step < prev);
+
+        let current_cap = self.trail_gpu.as_ref().map_or(0, |r| r.capacity);
+        if current_cap == 0 {
+            let cap = needed_instances
+                .next_power_of_two()
+                .min(MAX_TRAIL_PARTICLES);
+            self.trail_gpu = Some(self.allocate_trail_resources(device, sim, cap));
+            self.trail_sim_id = sim_id;
+            self.trail_sim_gen = sim_gen;
+            self.last_trail_step = None;
+        } else if current_cap < needed_instances {
+            let new_cap = needed_instances
+                .next_power_of_two()
+                .min(MAX_TRAIL_PARTICLES);
+            let new_res = self.allocate_trail_resources(device, sim, new_cap);
+            if !needs_reset {
+                if let Some(old_res) = &self.trail_gpu {
+                    let old_meta_bytes =
+                        (old_res.capacity as u64) * (std::mem::size_of::<TrailMetaGpu>() as u64);
+                    let old_pos_bytes = (old_res.capacity as u64)
+                        * (TRAIL_RING_SLOTS as u64)
+                        * (std::mem::size_of::<[f32; 4]>() as u64);
+                    encoder.copy_buffer_to_buffer(
+                        &old_res.meta_buf,
+                        0,
+                        &new_res.meta_buf,
+                        0,
+                        old_meta_bytes,
+                    );
+                    encoder.copy_buffer_to_buffer(
+                        &old_res.positions_buf,
+                        0,
+                        &new_res.positions_buf,
+                        0,
+                        old_pos_bytes,
+                    );
+                }
             } else {
-                snap.box_size[0].min(snap.box_size[1])
-            };
-            (min_dim * 0.4).powi(2)
+                self.trail_sim_id = sim_id;
+                self.trail_sim_gen = sim_gen;
+                self.last_trail_step = None;
+            }
+            self.trail_gpu = Some(new_res);
         } else {
-            f32::INFINITY
+            if needs_reset {
+                if let Some(res) = &self.trail_gpu {
+                    encoder.clear_buffer(&res.meta_buf, 0, None);
+                }
+                self.trail_sim_id = sim_id;
+                self.trail_sim_gen = sim_gen;
+                self.last_trail_step = None;
+            }
+            let need_rebind = self
+                .trail_gpu
+                .as_ref()
+                .is_some_and(|r| r.bound_sim_id != sim_id || r.bound_sim_gen != sim_gen);
+            if need_rebind {
+                let bg = {
+                    let res = self.trail_gpu.as_ref().expect("trail_gpu present");
+                    self.create_trail_update_bind_group(
+                        device,
+                        sim,
+                        &res.meta_buf,
+                        &res.positions_buf,
+                    )
+                };
+                if let Some(res) = &mut self.trail_gpu {
+                    res.bg_update = bg;
+                    res.bound_sim_id = sim_id;
+                    res.bound_sim_gen = sim_gen;
+                }
+            }
+        }
+
+        let capacity = self
+            .trail_gpu
+            .as_ref()
+            .expect("trail_gpu allocated")
+            .capacity;
+        let trail_len = visual.trail_length.clamp(2, TRAIL_RING_SLOTS);
+        let cfg = sim.config();
+        let is_3d = cfg.simulation.three_dimensions;
+        let box_arr = cfg.simulation.size.as_array(is_3d);
+        let (use_jump_thresh, jump_thresh2) = if cfg.simulation.boundary == BoundaryMode::Periodic {
+            let min_dim = if is_3d {
+                box_arr[0].min(box_arr[1]).min(box_arr[2])
+            } else {
+                box_arr[0].min(box_arr[1])
+            };
+            (1u32, (min_dim * 0.4).powi(2))
+        } else {
+            (0u32, 0.0)
         };
 
-        for q in self.trails.values() {
-            if q.len() < 2 {
-                continue;
+        let trail_u = TrailUniformsGpu {
+            counts: [n_particles, capacity, trail_len, use_jump_thresh],
+            params: [jump_thresh2, 0.0, 0.0, 0.0],
+        };
+        if self.last_trail_uniforms != Some(trail_u) {
+            queue.write_buffer(&self.trail_uniform_buf, 0, bytemuck::bytes_of(&trail_u));
+            self.last_trail_uniforms = Some(trail_u);
+        }
+
+        self.trail_active_instances = needed_instances.min(capacity);
+        self.trail_vertex_count = (trail_len - 1) * 2;
+
+        // Dispatch trail update compute pass only on initial capture or when step_count advances.
+        if self.last_trail_step != Some(step) {
+            if let Some(res) = &self.trail_gpu {
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("trail_update_pass"),
+                    timestamp_writes: None,
+                });
+                cpass.set_pipeline(&self.trail_update_pipeline);
+                cpass.set_bind_group(0, &res.bg_update, &[]);
+                cpass.dispatch_workgroups(n_particles.div_ceil(64), 1, 1);
             }
-            let denom = (q.len() - 1) as f32;
-            for i in 0..(q.len() - 1) {
-                let a = q[i];
-                let b = q[i + 1];
-                let dx = b[0] - a[0];
-                let dy = b[1] - a[1];
-                let dz = b[2] - a[2];
-                if dx * dx + dy * dy + dz * dz > jump_thresh2 {
-                    continue;
-                }
-                let t0 = i as f32 / denom;
-                let t1 = (i + 1) as f32 / denom;
-                verts.push(LineVertexGpu {
-                    pos: [a[0], a[1], a[2], 1.0],
-                    color: [0.35, 0.85, 1.0, 0.55 * t0],
-                });
-                verts.push(LineVertexGpu {
-                    pos: [b[0], b[1], b[2], 1.0],
-                    color: [0.35, 0.85, 1.0, 0.55 * t1],
-                });
+            self.last_trail_step = Some(step);
+            #[cfg(test)]
+            {
+                self.trail_update_dispatch_count += 1;
             }
         }
     }
@@ -782,6 +1074,7 @@ impl SceneRenderer {
         queue.write_buffer(&self.background_buf, 0, bytemuck::bytes_of(&bg_u));
 
         sim.encode_color_and_bonds(encoder, visual, camera.distance);
+        self.prepare_gpu_trails(device, queue, encoder, sim, visual);
         self.rebuild_overlay_lines(device, queue, sim, camera, visual);
 
         let bg = visual.background_color;
@@ -839,6 +1132,14 @@ impl SceneRenderer {
             rpass.set_bind_group(0, &self.bg_lines, &[]);
             rpass.set_vertex_buffer(0, self.line_vbuf.slice(..));
             rpass.draw(0..self.line_vertex_count, 0..1);
+        }
+
+        if visual.show_trails && self.trail_vertex_count > 0 && self.trail_active_instances > 0 {
+            if let Some(trail_gpu) = &self.trail_gpu {
+                rpass.set_pipeline(&self.trail_render_pipeline);
+                rpass.set_bind_group(0, &trail_gpu.bg_render, &[]);
+                rpass.draw(0..self.trail_vertex_count, 0..self.trail_active_instances);
+            }
         }
     }
 
@@ -977,6 +1278,19 @@ fn storage_ro_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindG
         visibility,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn storage_rw_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -1280,5 +1594,240 @@ mod backdrop_tests {
         assert!(validate_png_dimensions(0, 0).is_err());
         assert!(validate_png_dimensions(1, 1).is_ok());
         assert!(validate_png_dimensions(1920, 1080).is_ok());
+    }
+
+    fn make_trail_test_config(count: u32, init_temp: Option<f32>) -> hive_core::ValidatedConfig {
+        let temp_line = match init_temp {
+            Some(t) => format!("  initTemperature: {t}\n"),
+            None => String::new(),
+        };
+        let yaml = format!(
+            r#"
+simulation:
+  count: {count}
+  minGridSize: 10.0
+  dT: 0.1
+{temp_line}  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: {{ width: 40, height: 40, depth: 40 }}
+particles:
+  A: {{ color: "ff3333", radius: 0.25, distribution: 1 }}
+"#
+        );
+        hive_core::ValidatedConfig::try_from(
+            hive_core::parse_yaml_config(&yaml).expect("valid trail test yaml"),
+        )
+        .expect("validated trail test config")
+    }
+
+    #[test]
+    fn gpu_trails_draw_suppress_periodic_wrap_and_clear_on_reset() {
+        // 1. Stepping a moving particle with show_trails = true draws non-background trail pixels.
+        let empty_cfg = make_trail_test_config(0, None);
+        let Ok(mut sim) = GpuSimulation::new_headless(&empty_cfg, 42) else {
+            eprintln!("Skipping GPU trail test: no wgpu adapter available");
+            return;
+        };
+        let device = sim.device().clone();
+        let mut renderer = SceneRenderer::new(&device, OFFSCREEN_COLOR_FORMAT);
+        let mut ref_renderer = SceneRenderer::new(&device, OFFSCREEN_COLOR_FORMAT);
+        let camera = Camera3D::for_box([40.0, 40.0, 0.0], false);
+
+        let visual_trails = VisualOptions {
+            show_trails: true,
+            trail_length: 32,
+            show_box: false,
+            show_grid: false,
+            background: SceneBackground::Solid,
+            background_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        let visual_no_trails = VisualOptions {
+            show_trails: false,
+            ..visual_trails
+        };
+
+        sim.spawn_particle(0, [5.0, 20.0, 0.0], [20.0, 0.0, 0.0]);
+        let _ = renderer
+            .render_to_rgba(&mut sim, &camera, &visual_trails, 256, 256)
+            .expect("initial trail frame");
+        let mut with_trails = Vec::new();
+        for _ in 0..10 {
+            sim.step(1);
+            with_trails = renderer
+                .render_to_rgba(&mut sim, &camera, &visual_trails, 256, 256)
+                .expect("stepped trail frame");
+        }
+        let without_trails = ref_renderer
+            .render_to_rgba(&mut sim, &camera, &visual_no_trails, 256, 256)
+            .expect("reference no-trail frame");
+
+        let trail_diff_pixels = with_trails
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(without_trails.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            trail_diff_pixels > 20,
+            "expected > 20 non-background trail pixels, got {trail_diff_pixels}"
+        );
+
+        // 2. Resetting the simulation clears old trails immediately.
+        let one_cfg = make_trail_test_config(1, None);
+        sim.reload_config(&one_cfg, 7).expect("reload_config");
+        let after_reset = renderer
+            .render_to_rgba(&mut sim, &camera, &visual_trails, 256, 256)
+            .expect("post-reset trail frame");
+        let ref_after_reset = ref_renderer
+            .render_to_rgba(&mut sim, &camera, &visual_no_trails, 256, 256)
+            .expect("post-reset reference frame");
+        assert_eq!(
+            after_reset, ref_after_reset,
+            "old trails must clear immediately on simulation reset"
+        );
+
+        // 3. Periodic boundary wrap jumps are suppressed (no line across the middle of the box).
+        let mut wrap_sim = GpuSimulation::new_headless(&empty_cfg, 99).expect("GPU headless init");
+        let wrap_device = wrap_sim.device().clone();
+        let mut wrap_renderer = SceneRenderer::new(&wrap_device, OFFSCREEN_COLOR_FORMAT);
+        wrap_sim.spawn_particle(0, [39.0, 20.0, 0.0], [20.0, 0.0, 0.0]);
+        let _ = wrap_renderer
+            .render_to_rgba(&mut wrap_sim, &camera, &visual_trails, 256, 256)
+            .expect("pre-wrap frame");
+        wrap_sim.step(1); // wraps from x=39.0 to x=1.0 (dx=-38.0, jump > 0.4 * 40 = 16.0)
+        let wrapped_frame = wrap_renderer
+            .render_to_rgba(&mut wrap_sim, &camera, &visual_trails, 256, 256)
+            .expect("post-wrap frame");
+
+        // Inspect central band x in [96..160]: a wrap-across line would cut straight through it.
+        let mut center_non_bg = 0usize;
+        for y in 0..256usize {
+            for x in 96..160usize {
+                let off = (y * 256 + x) * 4;
+                if wrapped_frame[off] != 0
+                    || wrapped_frame[off + 1] != 0
+                    || wrapped_frame[off + 2] != 0
+                {
+                    center_non_bg += 1;
+                }
+            }
+        }
+        assert_eq!(
+            center_non_bg, 0,
+            "periodic wrap segment must be suppressed, found {center_non_bg} non-background pixels in center band"
+        );
+    }
+
+    #[test]
+    fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
+        let cfg = make_trail_test_config(32, Some(4.0));
+        let Ok(mut sim) = GpuSimulation::new_headless(&cfg, 42) else {
+            eprintln!("Skipping GPU trail regression test: no wgpu adapter available");
+            return;
+        };
+        let device = sim.device().clone();
+        let queue = sim.queue().clone();
+        let mut renderer = SceneRenderer::new(&device, OFFSCREEN_COLOR_FORMAT);
+        let camera = Camera3D::for_box([40.0, 40.0, 0.0], false);
+
+        let visual_trails_only = VisualOptions {
+            show_trails: true,
+            trail_length: 32,
+            show_box: false,
+            show_grid: false,
+            ..Default::default()
+        };
+
+        // Step 3 times: each stepped frame dispatches trail_update once and uploads 0 bytes to line_vbuf.
+        for expected_dispatches in 1..=3u64 {
+            sim.step(1);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            renderer.render_to_offscreen(OffscreenRenderContext {
+                device: &device,
+                queue: &queue,
+                encoder: &mut encoder,
+                sim: &mut sim,
+                camera: &camera,
+                visual: &visual_trails_only,
+                width: 128,
+                height: 128,
+            });
+            queue.submit(Some(encoder.finish()));
+            assert_eq!(renderer.trail_update_dispatch_count, expected_dispatches);
+            assert_eq!(renderer.last_line_vbuf_upload_bytes, 0);
+        }
+
+        // Render 5 paused frames: zero additional compute dispatches and zero line_vbuf uploads.
+        for _ in 0..5 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            renderer.render_to_offscreen(OffscreenRenderContext {
+                device: &device,
+                queue: &queue,
+                encoder: &mut encoder,
+                sim: &mut sim,
+                camera: &camera,
+                visual: &visual_trails_only,
+                width: 128,
+                height: 128,
+            });
+            queue.submit(Some(encoder.finish()));
+            assert_eq!(
+                renderer.trail_update_dispatch_count, 3,
+                "paused frames must skip the trail update compute dispatch"
+            );
+            assert_eq!(
+                renderer.last_line_vbuf_upload_bytes, 0,
+                "paused frames with trails enabled must upload zero trail bytes to line_vbuf"
+            );
+        }
+
+        // With show_box enabled, line_vbuf upload size must be identical with and without trails.
+        let visual_box_trails = VisualOptions {
+            show_box: true,
+            ..visual_trails_only
+        };
+        let visual_box_no_trails = VisualOptions {
+            show_trails: false,
+            ..visual_box_trails
+        };
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.render_to_offscreen(OffscreenRenderContext {
+            device: &device,
+            queue: &queue,
+            encoder: &mut encoder,
+            sim: &mut sim,
+            camera: &camera,
+            visual: &visual_box_trails,
+            width: 128,
+            height: 128,
+        });
+        queue.submit(Some(encoder.finish()));
+        let bytes_with_trails = renderer.last_line_vbuf_upload_bytes;
+        assert_eq!(renderer.trail_update_dispatch_count, 3);
+        assert!(renderer.trail_gpu.is_some());
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.render_to_offscreen(OffscreenRenderContext {
+            device: &device,
+            queue: &queue,
+            encoder: &mut encoder,
+            sim: &mut sim,
+            camera: &camera,
+            visual: &visual_box_no_trails,
+            width: 128,
+            height: 128,
+        });
+        queue.submit(Some(encoder.finish()));
+        let bytes_without_trails = renderer.last_line_vbuf_upload_bytes;
+        assert_eq!(bytes_with_trails, bytes_without_trails);
+        assert!(
+            renderer.trail_gpu.is_none(),
+            "disabling show_trails must release GPU trail ring buffers"
+        );
     }
 }
