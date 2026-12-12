@@ -71,6 +71,7 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
     "msd.latest",
     "order_parameters",
     "order_history.latest",
+    "order_history.stats",
     "density_profile",
     "curves.rdf",
     "curves.structure_factor",

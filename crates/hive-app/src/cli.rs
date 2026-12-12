@@ -306,6 +306,10 @@ pub struct AnalysisWindowArgs {
     #[arg(long, value_name = "K")]
     pub thermo_every: Option<u64>,
 
+    /// Sample order-parameter history every K steps (default: decimated ~64 samples)
+    #[arg(long, value_name = "K")]
+    pub order_every: Option<u64>,
+
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
     #[arg(
         long,
@@ -330,6 +334,7 @@ impl Default for AnalysisWindowArgs {
     fn default() -> Self {
         Self {
             thermo_every: None,
+            order_every: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         }
@@ -1273,6 +1278,46 @@ mod tests {
                 assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
                 assert_eq!(s.materials.materials_slabs, Some(16));
                 assert!(s.out_materials);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_and_sweep_order_every_flag() {
+        let cli_run = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--thermo-every",
+            "5",
+            "--order-every",
+            "10",
+        ])
+        .expect("parse run with --order-every");
+        match cli_run.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.analysis.thermo_every, Some(5));
+                assert_eq!(r.analysis.order_every, Some(10));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "01_morse_liquids",
+            "--order-every",
+            "20",
+            "--out-dir",
+            "results/sweep",
+        ])
+        .expect("parse sweep with --order-every");
+        match cli_sweep.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.analysis.order_every, Some(20));
             }
             other => panic!("unexpected command: {other:?}"),
         }

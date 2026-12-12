@@ -23,9 +23,9 @@ use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
 use crate::stats::{
-    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
-    thermo_summary, DensityProfile, DiffusionFit, Ensemble, RdfShells, SeriesStats,
-    StructureFactor, ThermoSummary,
+    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, series_stats,
+    structure_factor, thermo_summary, DensityProfile, DiffusionFit, Ensemble, RdfShells,
+    SeriesStats, StructureFactor, ThermoSummary,
 };
 use crate::thermo::{compute_thermo, ThermoHistory, ThermoPoint};
 use crate::velocity::{compute_velocity_histogram, VelocityHistogram};
@@ -697,6 +697,7 @@ struct SummaryOrderHistory {
     metric: &'static str,
     samples_recorded: usize,
     latest: Option<SummaryOrderHistoryPoint>,
+    stats: Option<SeriesStats>,
 }
 
 #[derive(Serialize)]
@@ -969,6 +970,9 @@ impl SummaryReport<'_> {
             check_f64(latest.time, "order_history.latest.time")?;
             check_f64(latest.value, "order_history.latest.value")?;
         }
+        if let Some(ref stats) = self.order_history.stats {
+            check_series_stats(stats, "order_history.stats")?;
+        }
         if let Some(ref dp) = self.density_profile {
             check_f64(dp.segregation, "density_profile.segregation")?;
         }
@@ -1225,6 +1229,14 @@ impl AnalyticsExportPipeline {
             }
         }
 
+        let order_stats = if order_history.len() >= 4 {
+            let times: Vec<f64> = order_history.iter().map(|p| p[0]).collect();
+            let values: Vec<f64> = order_history.iter().map(|p| p[1]).collect();
+            series_stats(&times, &values, params.stats_discard)
+        } else {
+            None
+        };
+
         let cluster_opts = ClusterOptions {
             species_filter: params.dbscan_species_filter.clone(),
             radius: params.dbscan_radius,
@@ -1346,6 +1358,7 @@ impl AnalyticsExportPipeline {
                     time: p[0],
                     value: p[1],
                 }),
+                stats: order_stats,
             },
             density_profile: density_prof.as_ref().map(|d| SummaryDensityProfile {
                 axis: d.axis,
