@@ -398,7 +398,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
             steps: ctx.steps,
             thermo_every: ctx.analysis.thermo_every,
             need_thermo: true,
-            record_order_history: true,
+            record_order_history: export_cfg.include_curves,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: None,
             xyz_stride: None,
@@ -1785,9 +1785,24 @@ mod tests {
         assert_eq!(run_val["order_parameters"], sweep_val["order_parameters"]);
         assert_eq!(sweep_val["order_parameters"].as_object().unwrap().len(), 11);
 
-        // Aside from wall_seconds timing, the entire v2.0.0 summary JSON matches identically.
+        assert_eq!(run_val["order_history"]["samples_recorded"], 21);
+        assert_eq!(sweep_val["order_history"]["samples_recorded"], 1);
+        assert_eq!(
+            run_val["order_history"]["latest"],
+            sweep_val["order_history"]["latest"]
+        );
+        assert_eq!(
+            run_val["order_history"]["metric"],
+            sweep_val["order_history"]["metric"]
+        );
+
+        // Aside from wall_seconds timing and order_history.samples_recorded (run --out-dir
+        // exports order_history.csv while summary-only sweep records only the final sample),
+        // the entire v2.0.0 summary JSON matches identically.
         run_val["wall_seconds"] = Value::Null;
         sweep_val["wall_seconds"] = Value::Null;
+        run_val["order_history"]["samples_recorded"] = Value::Null;
+        sweep_val["order_history"]["samples_recorded"] = Value::Null;
         assert_eq!(run_val, sweep_val);
 
         fs::write(run_dir.join("metadata.json"), "{}").unwrap();
@@ -2505,5 +2520,102 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn execute_sweep_job_records_single_final_order_sample_without_curves() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_order_gate_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let analysis = AnalysisWindowArgs {
+            thermo_every: Some(1),
+            ..AnalysisWindowArgs::default()
+        };
+
+        for (label, is_3d, order_key) in [("2d", false, "psi6_global"), ("3d", true, "q6_global")] {
+            let size_yaml = if is_3d {
+                "{ width: 20, height: 20, depth: 20 }"
+            } else {
+                "{ width: 20, height: 20 }"
+            };
+            let yaml = format!(
+                r#"
+simulation:
+  count: 32
+  minGridSize: 5.0
+  dT: 0.005
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: {is_3d}
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: {size_yaml}
+particles:
+  A: {{ color: "38bdf8", radius: 0.5, distribution: 1 }}
+"#
+            );
+            let cfg = parse_yaml_config(&yaml).expect("valid test config");
+            let out_path = tmp_root.join(format!("run_{label}.json"));
+            let job = SweepJob {
+                condition_index: 0,
+                seed: 7,
+                applied_overrides: BTreeMap::new(),
+                out_path: out_path.clone(),
+                materials_csv_path: None,
+            };
+
+            let outcome = execute_sweep_job(
+                &SweepExecContext {
+                    base_cfg: &cfg,
+                    preset_id: None,
+                    config_path: None,
+                    backend: BackendChoice::Cpu,
+                    steps: 20,
+                    materials_opts: None,
+                    analysis: &analysis,
+                },
+                &job,
+            )
+            .expect("execute_sweep_job should succeed");
+
+            let summary: Value =
+                serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid JSON");
+            assert_eq!(
+                summary["order_history"]["samples_recorded"], 1,
+                "{label}: sweep job with include_curves=false must record only 1 final order sample"
+            );
+            assert!(
+                summary["curves"].is_null(),
+                "{label}: sweep job should not embed curves"
+            );
+
+            let latest_val = summary["order_history"]["latest"]["value"]
+                .as_f64()
+                .expect("order_history.latest.value");
+            let order_param_val = summary["order_parameters"][order_key]
+                .as_f64()
+                .expect("order_parameters primary scalar");
+            assert!(latest_val.is_finite());
+            assert!(
+                (latest_val - order_param_val).abs() <= 1e-6,
+                "{label}: order_history.latest.value ({latest_val}) should match order_parameters.{order_key} ({order_param_val})"
+            );
+            let obs_latest = outcome
+                .observables
+                .get("order_history.latest.value")
+                .copied()
+                .expect("extract_numeric_observables must include order_history.latest.value");
+            assert!((obs_latest - latest_val).abs() <= 1e-12);
+        }
+
+        fs::remove_dir_all(&tmp_root).unwrap();
     }
 }

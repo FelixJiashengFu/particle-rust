@@ -146,18 +146,13 @@ fn next_scheduled_step(
     target
 }
 
-/// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
-fn record_order_sample(
-    history: &mut Vec<[f64; 2]>,
-    snap: &ParticleSnapshot,
-    cfg: &SimulationConfig,
-    max_heavy: usize,
-) {
+/// Appends the primary order parameter at the snapshot's time using the fast
+/// nearest-neighbor cutoff estimator, skipping oversized systems.
+fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max_heavy: usize) {
     if snap.len() > max_heavy {
         return;
     }
-    let cutoff = rdf_first_shell_cutoff(snap, cfg, None);
-    let primary = compute_primary_global_order(snap, cutoff) as f64;
+    let primary = compute_primary_global_order(snap, None) as f64;
     if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
         history.push([snap.sim_time, primary]);
     }
@@ -184,7 +179,7 @@ pub(crate) fn drive_headless_simulation(
             history.push(compute_thermo(&snap0, cfg, sim.virial()?));
             msd.sample(&snap0);
             if opts.record_order_history {
-                record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
+                record_order_sample(&mut order_history, &snap0, opts.max_heavy_particles);
             }
         }
         if xyz_stride.is_some() {
@@ -212,7 +207,7 @@ pub(crate) fn drive_headless_simulation(
                 history.push(compute_thermo(&snap, cfg, sim.virial()?));
                 msd.sample(&snap);
                 if opts.record_order_history {
-                    record_order_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
+                    record_order_sample(&mut order_history, &snap, opts.max_heavy_particles);
                 }
             }
             if take_xyz {
@@ -1608,5 +1603,109 @@ annealing:
         let bundle_speeds = std::fs::read_to_string(bundle_dir.join("velocity_histogram.csv"))
             .expect("read bundle speeds");
         assert_eq!(standalone_speeds, bundle_speeds);
+    }
+
+    #[test]
+    fn record_order_sample_uses_cutoff_estimator_and_produces_monotonic_curves() {
+        let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse test config");
+        let mut sim =
+            SimBackend::try_new(&cfg, BackendChoice::Cpu, 13, &RuntimeOverrides::default())
+                .expect("create cpu sim");
+
+        let mut direct_history = Vec::new();
+        for step in 0..=4 {
+            if step > 0 {
+                sim.step(5);
+            }
+            let snap = sim.snapshot().expect("snapshot");
+            let expected = compute_primary_global_order(&snap, None) as f64;
+            record_order_sample(&mut direct_history, &snap, 20_000);
+            let recorded = direct_history.last().expect("recorded sample");
+            assert!((recorded[0] - snap.sim_time).abs() <= 1e-12);
+            assert!(recorded[1].is_finite());
+            assert_eq!(
+                recorded[1], expected,
+                "record_order_sample must use compute_primary_global_order(snap, None) without compute_rdf"
+            );
+        }
+        assert_eq!(direct_history.len(), 5);
+        for win in direct_history.windows(2) {
+            assert!(
+                win[1][0] > win[0][0],
+                "timestamps must be strictly increasing: {} <= {}",
+                win[1][0],
+                win[0][0]
+            );
+        }
+
+        // Respects max_heavy_particles guard.
+        let snap = sim.snapshot().expect("snapshot");
+        let mut guarded_history = Vec::new();
+        record_order_sample(&mut guarded_history, &snap, snap.len().saturating_sub(1));
+        assert!(guarded_history.is_empty());
+
+        // End-to-end --include-curves and --out-dir produce finite, monotonically timestamped curves.
+        let dir = TempTestDir::new("order_history_estimator_curves");
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        let curves_path = dir.path("curves.json");
+        let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
+        curves_args.include_curves = true;
+        cmd_run(curves_args).expect("include-curves cmd_run should succeed");
+
+        let curves_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&curves_path).expect("read curves.json"))
+                .expect("parse curves.json");
+        let rows = curves_json["curves"]["order_history"]
+            .as_array()
+            .expect("curves.order_history array");
+        assert_eq!(rows.len(), 21);
+        let mut prev_t = f64::NEG_INFINITY;
+        for row in rows {
+            let t = row[0].as_f64().expect("curve time");
+            let val = row[1].as_f64().expect("curve value");
+            assert!(t.is_finite() && val.is_finite());
+            assert!(
+                t > prev_t,
+                "expected strictly increasing times: {t} <= {prev_t}"
+            );
+            prev_t = t;
+        }
+        let latest = curves_json["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("latest value");
+        let psi6 = curves_json["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("psi6_global");
+        assert!((latest - psi6).abs() <= 1e-6);
+
+        let bundle_dir = dir.path("bundle");
+        let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
+        dir_args.out_json = None;
+        dir_args.out_dir = Some(bundle_dir.clone());
+        cmd_run(dir_args).expect("out-dir cmd_run should succeed");
+
+        let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
+            .expect("read order_history.csv");
+        let mut csv_prev_t = f64::NEG_INFINITY;
+        let mut csv_count = 0usize;
+        for line in order_csv
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("time,") && !l.is_empty())
+        {
+            let mut parts = line.split(',');
+            let t: f64 = parts.next().expect("csv time").parse().expect("parse time");
+            let v: f64 = parts
+                .next()
+                .expect("csv value")
+                .parse()
+                .expect("parse value");
+            assert!(t.is_finite() && v.is_finite());
+            assert!(t > csv_prev_t, "CSV timestamps must be strictly increasing");
+            csv_prev_t = t;
+            csv_count += 1;
+        }
+        assert_eq!(csv_count, 21);
     }
 }
