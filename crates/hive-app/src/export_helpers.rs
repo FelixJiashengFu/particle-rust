@@ -23,6 +23,52 @@ pub const EXPORT_DISCARD: f64 = 0.2;
 /// Share of the MSD time span skipped before fitting the diffusive slope.
 pub const EXPORT_MSD_FIT_SKIP: f64 = 0.3;
 
+fn parse_species_index(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
+    let trimmed = raw.trim();
+    if let Some(idx) = cfg.particles.iter().position(|sp| sp.name == trimmed) {
+        return Ok(idx);
+    }
+    if let Some(idx) = cfg
+        .particles
+        .iter()
+        .position(|sp| sp.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Ok(idx);
+    }
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        if idx < cfg.particles.len() {
+            return Ok(idx);
+        }
+        bail!(
+            "{flag} index {idx} is out of range (simulation has {} species)",
+            cfg.particles.len()
+        );
+    }
+    let known: Vec<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
+    bail!(
+        "Unknown {flag} `{trimmed}` (available species: {})",
+        known.join(", ")
+    );
+}
+
+fn parse_axis(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
+    let axis = match raw.trim().to_ascii_lowercase().as_str() {
+        "x" | "0" => 0,
+        "y" | "1" => 1,
+        "z" | "2" => 2,
+        other => bail!("Invalid {flag} `{other}` (expected x, y, z, 0, 1, or 2)"),
+    };
+    let dim = if cfg.simulation.three_dimensions {
+        3
+    } else {
+        2
+    };
+    if axis >= dim {
+        bail!("Invalid {flag} `{raw}` for {dim}D simulation");
+    }
+    Ok(axis)
+}
+
 /// Resolves CLI material morphology overrides against `cfg`, returning `None` only when the
 /// configuration defines no particle species.
 pub fn resolve_materials_options(
@@ -41,39 +87,11 @@ pub fn resolve_materials_options(
         return Ok(None);
     };
 
-    let parse_species = |raw: &str, flag: &str| -> Result<usize> {
-        let trimmed = raw.trim();
-        if let Some(idx) = cfg.particles.iter().position(|sp| sp.name == trimmed) {
-            return Ok(idx);
-        }
-        if let Some(idx) = cfg
-            .particles
-            .iter()
-            .position(|sp| sp.name.eq_ignore_ascii_case(trimmed))
-        {
-            return Ok(idx);
-        }
-        if let Ok(idx) = trimmed.parse::<usize>() {
-            if idx < cfg.particles.len() {
-                return Ok(idx);
-            }
-            bail!(
-                "{flag} index {idx} is out of range (simulation has {} species)",
-                cfg.particles.len()
-            );
-        }
-        let known: Vec<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
-        bail!(
-            "Unknown {flag} `{trimmed}` (available species: {})",
-            known.join(", ")
-        );
-    };
-
     if let Some(ref a) = cli.materials_species_a {
-        opts.species_a = parse_species(a, "--materials-species-a")?;
+        opts.species_a = parse_species_index(cfg, a, "--materials-species-a")?;
     }
     if let Some(ref b) = cli.materials_species_b {
-        opts.species_b = parse_species(b, "--materials-species-b")?;
+        opts.species_b = parse_species_index(cfg, b, "--materials-species-b")?;
     }
     if let Some(cutoff) = cli.materials_cutoff {
         if !cutoff.is_finite() || cutoff <= 0.0 {
@@ -82,24 +100,7 @@ pub fn resolve_materials_options(
         opts.cutoff = cutoff;
     }
     if let Some(ref axis_str) = cli.materials_axis {
-        let axis = match axis_str.trim().to_ascii_lowercase().as_str() {
-            "x" | "0" => 0,
-            "y" | "1" => 1,
-            "z" | "2" => 2,
-            other => bail!("Invalid --materials-axis `{other}` (expected x, y, z, 0, 1, or 2)"),
-        };
-        let dim = if cfg.simulation.three_dimensions {
-            3
-        } else {
-            2
-        };
-        if axis >= dim {
-            bail!(
-                "Invalid --materials-axis `{axis_str}` for {}D simulation",
-                dim
-            );
-        }
-        opts.axis = axis;
+        opts.axis = parse_axis(cfg, axis_str, "--materials-axis")?;
     }
     if let Some(slabs) = cli.materials_slabs {
         if !(2..=400).contains(&slabs) {
@@ -108,6 +109,88 @@ pub fn resolve_materials_options(
         opts.bins = slabs;
     }
     Ok(Some(opts))
+}
+
+/// Validated CLI overrides for density profile and DBSCAN clustering parameters.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StructuralOverrides {
+    pub density_axis: Option<usize>,
+    pub density_bins: Option<usize>,
+    pub dbscan_radius: Option<f32>,
+    pub dbscan_min_points: Option<usize>,
+    pub dbscan_species_filter: Option<Vec<u32>>,
+}
+
+impl StructuralOverrides {
+    /// Applies any explicitly provided CLI overrides onto `params`.
+    pub fn apply_to(&self, params: &mut AnalyticsParams) {
+        if let Some(axis) = self.density_axis {
+            params.density_axis = axis;
+        }
+        if let Some(bins) = self.density_bins {
+            params.density_bins = bins;
+        }
+        if let Some(radius) = self.dbscan_radius {
+            params.dbscan_radius = radius;
+        }
+        if let Some(min_points) = self.dbscan_min_points {
+            params.dbscan_min_points = min_points;
+        }
+        if let Some(ref species) = self.dbscan_species_filter {
+            params.dbscan_species_filter = Some(species.clone());
+        }
+    }
+}
+
+/// Resolves and validates CLI density-profile and DBSCAN clustering overrides against `cfg`.
+pub fn resolve_structural_options(
+    cfg: &SimulationConfig,
+    cli: &crate::cli::StructuralCliArgs,
+) -> Result<StructuralOverrides> {
+    let mut out = StructuralOverrides::default();
+
+    if let Some(ref axis_str) = cli.density_axis {
+        out.density_axis = Some(parse_axis(cfg, axis_str, "--density-axis")?);
+    }
+    if let Some(bins) = cli.density_bins {
+        if !(4..=400).contains(&bins) {
+            bail!("--density-bins must be in 4..=400 (got {bins})");
+        }
+        out.density_bins = Some(bins);
+    }
+    if let Some(radius) = cli.dbscan_radius {
+        if !radius.is_finite() || radius <= 0.0 {
+            bail!("--dbscan-radius must be positive and finite (got {radius})");
+        }
+        out.dbscan_radius = Some(radius);
+    }
+    if let Some(min_points) = cli.dbscan_min_points {
+        if min_points < 1 {
+            bail!("--dbscan-min-points must be >= 1 (got {min_points})");
+        }
+        out.dbscan_min_points = Some(min_points);
+    }
+    if let Some(ref raw_species) = cli.dbscan_species {
+        if cfg.particles.is_empty() {
+            bail!("Cannot filter --dbscan-species: simulation has no species.");
+        }
+        if raw_species.is_empty() {
+            bail!("--dbscan-species requires at least one species name or index");
+        }
+        let mut resolved = Vec::with_capacity(raw_species.len());
+        for token in raw_species {
+            if token.trim().is_empty() {
+                bail!("--dbscan-species contains an empty species entry");
+            }
+            let idx = parse_species_index(cfg, token, "--dbscan-species")? as u32;
+            if !resolved.contains(&idx) {
+                resolved.push(idx);
+            }
+        }
+        out.dbscan_species_filter = Some(resolved);
+    }
+
+    Ok(out)
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
 pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> AnalyticsExportConfig {
@@ -700,5 +783,96 @@ mod tests {
             .iter()
             .any(|f| f.dataset == "materials" && f.path == "materials.csv"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_structural_options_validates_and_resolves_overrides() {
+        use crate::cli::StructuralCliArgs;
+
+        let cfg_2d = parse_yaml_config(builtin_presets()[0].yaml).expect("parse 2d preset");
+        assert!(!cfg_2d.simulation.three_dimensions);
+        let cfg_3d = parse_yaml_config(
+            hive_core::find_preset("19_oled_bilayer_interface")
+                .expect("oled bilayer preset")
+                .yaml,
+        )
+        .expect("parse 3d preset");
+        assert!(cfg_3d.simulation.three_dimensions);
+
+        // Valid 3D overrides with case-insensitive species name + numeric index deduplication
+        let resolved = resolve_structural_options(
+            &cfg_3d,
+            &StructuralCliArgs {
+                density_axis: Some("Z".to_string()),
+                density_bins: Some(64),
+                dbscan_radius: Some(2.75),
+                dbscan_min_points: Some(5),
+                dbscan_species: Some(vec!["htl".to_string(), "0".to_string(), "ETL".to_string()]),
+            },
+        )
+        .expect("valid structural overrides");
+        assert_eq!(resolved.density_axis, Some(2));
+        assert_eq!(resolved.density_bins, Some(64));
+        assert_eq!(resolved.dbscan_radius, Some(2.75));
+        assert_eq!(resolved.dbscan_min_points, Some(5));
+        assert_eq!(resolved.dbscan_species_filter, Some(vec![0, 1]));
+
+        // Reject z / 2 axis on 2D config
+        for bad_axis in ["z", "2", "w"] {
+            let err = resolve_structural_options(
+                &cfg_2d,
+                &StructuralCliArgs {
+                    density_axis: Some(bad_axis.to_string()),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --density-axis {bad_axis}");
+        }
+
+        // Reject out-of-range density_bins
+        for bad_bins in [0, 3, 401] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &StructuralCliArgs {
+                    density_bins: Some(bad_bins),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --density-bins {bad_bins}");
+        }
+
+        // Reject non-positive or non-finite dbscan_radius
+        for bad_r in [0.0, -1.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &StructuralCliArgs {
+                    dbscan_radius: Some(bad_r),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --dbscan-radius {bad_r}");
+        }
+
+        // Reject dbscan_min_points < 1
+        assert!(resolve_structural_options(
+            &cfg_3d,
+            &StructuralCliArgs {
+                dbscan_min_points: Some(0),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+        // Reject unknown species name, out-of-range index, empty entry
+        for bad_species in [vec!["NoSuch"], vec!["99"], vec![""]] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &StructuralCliArgs {
+                    dbscan_species: Some(bad_species.into_iter().map(str::to_string).collect()),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err());
+        }
     }
 }

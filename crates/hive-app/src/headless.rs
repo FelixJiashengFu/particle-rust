@@ -6,8 +6,8 @@ use hive_analytics::{
     compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
     compute_velocity_histogram, dbscan_clusters, density_profile, materials_morphology,
     number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
-    StructureFactor, ThermoHistory,
+    AnalyticsExportPipeline, CachedObservables, ClusterOptions, DensityProfile, MsdTracker,
+    RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
     ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
@@ -22,9 +22,9 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
-    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
-    save_xyz, APP_VERSION,
+    resolve_materials_options, resolve_structural_options, save_clusters_csv,
+    save_density_profile_csv, save_materials_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -254,6 +254,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     ensure_valid_config(&cfg)?;
 
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
+    let structural_opts = resolve_structural_options(&cfg, &args.structural)?;
 
     let mut sim = SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?;
 
@@ -276,6 +277,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     export_cfg.params.stats_discard = args.analysis.equilibration_discard;
     export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
     export_cfg.params.materials = materials_opts;
+    structural_opts.apply_to(&mut export_cfg.params);
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
@@ -325,10 +327,14 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         compute_order_metrics(&final_snap, cutoff)
     });
 
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let need_clusters =
         args.out_clusters.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
-    let computed_clusters =
-        need_clusters.then(|| dbscan_clusters(&final_snap, &default_cluster_options(&cfg)));
+    let computed_clusters = need_clusters.then(|| dbscan_clusters(&final_snap, &cluster_opts));
 
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
@@ -448,7 +454,11 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             wall_secs: Some(wall_secs),
             export_config: export_cfg.clone(),
             provenance,
-            cached: CachedObservables::default(),
+            cached: CachedObservables {
+                step: Some(final_snap.step),
+                clusters: computed_clusters.as_ref(),
+                ..CachedObservables::default()
+            },
             force_recompute: false,
         });
         if let Some(json_path) = &args.out_json {
@@ -797,6 +807,7 @@ interactions:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         }
     }
 
@@ -891,6 +902,7 @@ interactions:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run with --xyz-every 500");
 
@@ -958,6 +970,7 @@ interactions:
                 ..Default::default()
             },
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run with 4500 steps and --thermo-every 1");
 
@@ -1010,6 +1023,7 @@ interactions:
                 ..Default::default()
             },
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run with --thermo-every 0 should not stall");
 
@@ -1046,6 +1060,7 @@ interactions:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run with 0 steps should succeed");
 
@@ -1167,6 +1182,7 @@ interactions:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         });
         assert!(res.is_err());
     }
@@ -1213,6 +1229,7 @@ interactions:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run cpu should succeed");
 
@@ -1325,6 +1342,7 @@ interactions:
             set: vec!["simulation.count=64".to_string()],
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run oled bundle should succeed");
 
@@ -1515,6 +1533,7 @@ annealing:
 
         cmd_run(RunArgs {
             materials: Default::default(),
+            structural: Default::default(),
             config: Some(cfg_path),
             preset: None,
             steps: 40,
@@ -1608,5 +1627,178 @@ annealing:
         let bundle_speeds = std::fs::read_to_string(bundle_dir.join("velocity_histogram.csv"))
             .expect("read bundle speeds");
         assert_eq!(standalone_speeds, bundle_speeds);
+    }
+
+    #[test]
+    fn cmd_run_rejects_invalid_structural_cli_flags_before_simulation() {
+        let dir = TempTestDir::new("cmd_run_invalid_structural");
+        let json_path = dir.path("should_not_exist.json");
+
+        // 2D preset rejects --density-axis z
+        let mut bad_axis = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
+        bad_axis.config = None;
+        bad_axis.preset = Some("01_morse_liquids".to_string());
+        bad_axis.structural.density_axis = Some("z".to_string());
+        assert!(cmd_run(bad_axis).is_err());
+        assert!(!json_path.exists());
+
+        // Non-positive or non-finite --dbscan-radius fails before simulation instead of falling back to 3.6
+        for bad_r in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let mut bad_radius = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
+            bad_radius.config = None;
+            bad_radius.preset = Some("19_oled_bilayer_interface".to_string());
+            bad_radius.structural.dbscan_radius = Some(bad_r);
+            assert!(cmd_run(bad_radius).is_err());
+            assert!(!json_path.exists());
+        }
+
+        // Unknown --dbscan-species fails before simulation
+        let mut bad_species = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
+        bad_species.config = None;
+        bad_species.preset = Some("19_oled_bilayer_interface".to_string());
+        bad_species.structural.dbscan_species = Some(vec!["UnknownSpecies".to_string()]);
+        assert!(cmd_run(bad_species).is_err());
+        assert!(!json_path.exists());
+    }
+
+    #[test]
+    fn cmd_run_oled_bilayer_defaults_to_y_density_axis_and_matches_cluster_exports() {
+        let dir = TempTestDir::new("cmd_run_oled_structural");
+        let json_path = dir.path("summary.json");
+        let clusters_path = dir.path("clusters.csv");
+        let density_path = dir.path("density.csv");
+        let bundle_dir = dir.path("bundle");
+
+        // 1. Default structural params on preset 19 (OLED bilayer)
+        let mut args = cpu_run_args(dir.path("unused.yml"), 15, json_path.clone());
+        args.config = None;
+        args.preset = Some("19_oled_bilayer_interface".to_string());
+        args.set = vec!["simulation.count=64".to_string()];
+        args.out_clusters = Some(clusters_path.clone());
+        args.out_density = Some(density_path.clone());
+        args.out_dir = Some(bundle_dir.clone());
+        cmd_run(args).expect("oled bilayer cmd_run should succeed");
+
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary"))
+                .expect("parse summary");
+        assert_eq!(summary["provenance"]["analytics_params"]["density_axis"], 1);
+        assert_eq!(summary["density_profile"]["axis"], 1);
+
+        let standalone_density =
+            std::fs::read_to_string(&density_path).expect("read standalone density");
+        let bundle_density = std::fs::read_to_string(bundle_dir.join("density_profile.csv"))
+            .expect("read bundle density");
+        assert_eq!(standalone_density, bundle_density);
+
+        let standalone_clusters =
+            std::fs::read_to_string(&clusters_path).expect("read standalone clusters");
+        let bundle_clusters =
+            std::fs::read_to_string(bundle_dir.join("clusters.csv")).expect("read bundle clusters");
+        assert_eq!(standalone_clusters, bundle_clusters);
+
+        let mut unique_clusters = std::collections::BTreeSet::new();
+        let mut noise_count = 0usize;
+        for line in standalone_clusters.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cid: i32 = line
+                .split(',')
+                .nth(1)
+                .expect("cluster_id column")
+                .parse()
+                .expect("parse cluster_id");
+            if cid < 0 {
+                noise_count += 1;
+            } else {
+                unique_clusters.insert(cid);
+            }
+        }
+        assert_eq!(
+            summary["clusters"]["num_clusters"].as_u64(),
+            Some(unique_clusters.len() as u64)
+        );
+        assert_eq!(
+            summary["clusters"]["noise_count"].as_u64(),
+            Some(noise_count as u64)
+        );
+
+        // 2. Explicit structural CLI overrides on preset 19
+        let json_ovr = dir.path("summary_override.json");
+        let clusters_ovr = dir.path("clusters_override.csv");
+        let density_ovr = dir.path("density_override.csv");
+        let mut ovr_args = cpu_run_args(dir.path("unused.yml"), 15, json_ovr.clone());
+        ovr_args.config = None;
+        ovr_args.preset = Some("19_oled_bilayer_interface".to_string());
+        ovr_args.set = vec!["simulation.count=64".to_string()];
+        ovr_args.out_clusters = Some(clusters_ovr.clone());
+        ovr_args.out_density = Some(density_ovr.clone());
+        ovr_args.structural = crate::cli::StructuralCliArgs {
+            density_axis: Some("z".to_string()),
+            density_bins: Some(12),
+            dbscan_radius: Some(2.2),
+            dbscan_min_points: Some(2),
+            dbscan_species: Some(vec!["HTL".to_string()]),
+        };
+        cmd_run(ovr_args).expect("oled bilayer override cmd_run should succeed");
+
+        let ovr_summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_ovr).expect("read override json"))
+                .expect("parse override json");
+        assert_eq!(
+            ovr_summary["provenance"]["analytics_params"]["density_axis"],
+            2
+        );
+        assert_eq!(
+            ovr_summary["provenance"]["analytics_params"]["density_bins"],
+            12
+        );
+        assert!(
+            (ovr_summary["provenance"]["analytics_params"]["dbscan_radius"]
+                .as_f64()
+                .unwrap()
+                - 2.2)
+                .abs()
+                < 1e-5
+        );
+        assert_eq!(
+            ovr_summary["provenance"]["analytics_params"]["dbscan_min_points"],
+            2
+        );
+        assert_eq!(
+            ovr_summary["provenance"]["analytics_params"]["dbscan_species_filter"],
+            serde_json::json!([0])
+        );
+        assert_eq!(ovr_summary["density_profile"]["axis"], 2);
+        let density_rows = std::fs::read_to_string(&density_ovr)
+            .expect("read override density")
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(density_rows, 12);
+
+        let ovr_clusters_csv =
+            std::fs::read_to_string(&clusters_ovr).expect("read override clusters");
+        let mut ovr_unique = std::collections::BTreeSet::new();
+        for line in ovr_clusters_csv.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cid: i32 = line
+                .split(',')
+                .nth(1)
+                .expect("cluster_id column")
+                .parse()
+                .expect("parse cluster_id");
+            if cid >= 0 {
+                ovr_unique.insert(cid);
+            }
+        }
+        assert_eq!(
+            ovr_summary["clusters"]["num_clusters"].as_u64(),
+            Some(ovr_unique.len() as u64)
+        );
     }
 }

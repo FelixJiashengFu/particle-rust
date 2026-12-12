@@ -39,13 +39,7 @@ pub fn step_chunked(total_steps: u64, mut step_fn: impl FnMut(u32)) {
     );
 }
 
-/// Default DBSCAN clustering cutoff radius derived from bond rules or grid spacing.
-pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
-    if let Some(br) = cfg.bond_rules.first() {
-        return br.cutoff.max(1.0);
-    }
-    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
-}
+pub use hive_analytics::default_cluster_radius;
 
 /// Default DBSCAN clustering options for a simulation configuration.
 pub fn default_cluster_options(cfg: &SimulationConfig) -> ClusterOptions {

@@ -3451,3 +3451,71 @@ fn bench_dbscan_12k_and_20k_3d_periodic() {
         );
     }
 }
+
+#[test]
+fn test_default_cluster_radius_and_gravity_density_axis_inference() {
+    use hive_analytics::{default_cluster_radius, AnalyticsParams};
+    use hive_core::{find_preset, parse_yaml_config, ForceKind, IndividualForceRule};
+    use std::collections::BTreeMap;
+
+    // 1. Without bond rules, radius is (min_grid_size * 0.4).clamp(2.0, 8.0)
+    let mut cfg = default_test_config(false, BoundaryMode::Periodic, [40.0, 40.0, 40.0]);
+    cfg.simulation.min_grid_size = 3.0;
+    assert_eq!(default_cluster_radius(&cfg), 2.0);
+    assert_eq!(AnalyticsParams::for_config(&cfg).dbscan_radius, 2.0);
+
+    cfg.simulation.min_grid_size = 10.0;
+    assert_eq!(default_cluster_radius(&cfg), 4.0);
+    assert_eq!(AnalyticsParams::for_config(&cfg).dbscan_radius, 4.0);
+
+    cfg.simulation.min_grid_size = 30.0;
+    assert_eq!(default_cluster_radius(&cfg), 8.0);
+    assert_eq!(AnalyticsParams::for_config(&cfg).dbscan_radius, 8.0);
+
+    // 2. With bond rules, radius is bond_rules[0].cutoff.max(1.0)
+    cfg.bond_rules.push(BondRule {
+        pair: "Alpha-Alpha".into(),
+        cutoff: 2.75,
+        style: BondStyle::Solid,
+        color: None,
+        radius: None,
+    });
+    assert_eq!(default_cluster_radius(&cfg), 2.75);
+    assert_eq!(AnalyticsParams::for_config(&cfg).dbscan_radius, 2.75);
+
+    cfg.bond_rules[0].cutoff = 0.4;
+    assert_eq!(default_cluster_radius(&cfg), 1.0);
+    assert_eq!(AnalyticsParams::for_config(&cfg).dbscan_radius, 1.0);
+
+    // 3. Density axis defaults to 0 (x) when there is no gravity
+    assert_eq!(AnalyticsParams::for_config(&cfg).density_axis, 0);
+
+    // 4. Explicit zero gravity keeps density_axis == 0
+    cfg.individual.push(IndividualForceRule {
+        target: None,
+        kind: ForceKind::Gravity,
+        params: BTreeMap::from([("force".to_string(), 0.0)]),
+    });
+    assert_eq!(AnalyticsParams::for_config(&cfg).density_axis, 0);
+
+    // 5. Non-zero gravity infers density_axis == 1 (y)
+    cfg.individual[0].params.insert("force".to_string(), -1.25);
+    assert_eq!(AnalyticsParams::for_config(&cfg).density_axis, 1);
+
+    // 6. Gravity with empty params uses default -0.05 -> density_axis == 1
+    cfg.individual[0].params.clear();
+    assert_eq!(AnalyticsParams::for_config(&cfg).density_axis, 1);
+
+    // 7. Preset 19 (OLED bilayer) and Preset 08 (Gravity sedimentation) infer density_axis == 1
+    let oled = parse_yaml_config(find_preset("19_oled_bilayer_interface").unwrap().yaml)
+        .expect("parse preset 19");
+    let oled_params = AnalyticsParams::for_config(&oled);
+    assert_eq!(oled_params.density_axis, 1);
+    assert_eq!(oled_params.dbscan_radius, default_cluster_radius(&oled));
+
+    let grav = parse_yaml_config(find_preset("08_gravity_sedimentation").unwrap().yaml)
+        .expect("parse preset 08");
+    let grav_params = AnalyticsParams::for_config(&grav);
+    assert_eq!(grav_params.density_axis, 1);
+    assert_eq!(grav_params.dbscan_radius, default_cluster_radius(&grav));
+}

@@ -35,10 +35,11 @@ pub use order::{
     OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
 };
 pub use pipeline::{
-    ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
-    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
-    ManifestFileEntry, RunProvenance, ANALYTICS_SCHEMA_VERSION, DEFAULT_MAX_HEAVY_PARTICLES,
+    default_cluster_radius, ensemble_of, format_thermo_markdown_table, is_drift_significant,
+    non_canonical_reason, AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance,
+    ExportCaveats, ManifestFileEntry, RunProvenance, ANALYTICS_SCHEMA_VERSION,
+    DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{

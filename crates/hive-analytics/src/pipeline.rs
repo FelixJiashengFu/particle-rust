@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
-    IntegratorMode, ParticleSnapshot, RuntimeOverrides, SimulationConfig, ThermostatMode,
+    ForceKind, IntegratorMode, ParticleSnapshot, RuntimeOverrides, SimulationConfig, ThermostatMode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,6 +35,40 @@ pub const ANALYTICS_SCHEMA_VERSION: &str = "2.0.0";
 
 /// Default particle-count threshold above which heavy O(N*k) analytics are omitted during export.
 pub const DEFAULT_MAX_HEAVY_PARTICLES: usize = 20_000;
+
+/// Default DBSCAN clustering cutoff radius derived from bond rules or grid spacing.
+pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
+    if let Some(br) = cfg.bond_rules.first() {
+        return br.cutoff.max(1.0);
+    }
+    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
+}
+
+fn has_nonzero_gravity(cfg: &SimulationConfig) -> bool {
+    cfg.individual.iter().any(|rule| {
+        if rule.kind != ForceKind::Gravity {
+            return false;
+        }
+        let has_xyz = rule
+            .params
+            .keys()
+            .any(|k| matches!(k.as_str(), "fx" | "fy" | "fz" | "gx" | "gy" | "gz"));
+        if has_xyz {
+            ["fx", "gx", "fy", "gy", "fz", "gz", "force"]
+                .iter()
+                .filter_map(|k| rule.params.get(*k).copied())
+                .any(|v| v.is_finite() && v != 0.0)
+        } else {
+            let g = rule
+                .params
+                .get("force")
+                .or_else(|| rule.params.get("g"))
+                .copied()
+                .unwrap_or(-0.05);
+            g.is_finite() && g != 0.0
+        }
+    })
+}
 
 /// Exact analysis parameters applied when computing observables and statistics for export.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,10 +108,10 @@ impl AnalyticsParams {
             rdf_r_max: (box_min * 0.45).clamp(8.0, 28.0),
             rdf_bins: 80,
             sq_q_points: 140,
-            density_axis: 0,
+            density_axis: usize::from(has_nonzero_gravity(cfg)),
             density_bins: 40,
             velocity_bins: 32,
-            dbscan_radius: 3.6,
+            dbscan_radius: default_cluster_radius(cfg),
             dbscan_min_points: 3,
             dbscan_species_filter: None,
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,

@@ -299,6 +299,30 @@ pub struct MaterialsCliArgs {
     pub materials_slabs: Option<usize>,
 }
 
+/// Optional density-profile and DBSCAN clustering parameters for `run` and `sweep`.
+#[derive(Debug, Clone, Args, Default, PartialEq)]
+pub struct StructuralCliArgs {
+    /// Slab density profile axis (`x`, `y`, `z`, or `0`, `1`, `2`)
+    #[arg(long, value_name = "AXIS")]
+    pub density_axis: Option<String>,
+
+    /// Number of slab density profile bins (4..=400)
+    #[arg(long, value_name = "N")]
+    pub density_bins: Option<usize>,
+
+    /// DBSCAN clustering cutoff radius in reduced length units
+    #[arg(long, value_name = "R")]
+    pub dbscan_radius: Option<f32>,
+
+    /// Minimum neighbors (including self) required for a DBSCAN core point (>= 1)
+    #[arg(long, value_name = "N")]
+    pub dbscan_min_points: Option<usize>,
+
+    /// Restrict DBSCAN clustering to specific species (comma-separated names or 0-based indices)
+    #[arg(long, value_delimiter = ',', value_name = "SPECIES")]
+    pub dbscan_species: Option<Vec<String>>,
+}
+
 /// Shared sampling stride and analysis window options for headless `run` and `sweep`.
 #[derive(Debug, Clone, Args)]
 pub struct AnalysisWindowArgs {
@@ -431,6 +455,9 @@ pub struct RunArgs {
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
+
+    #[command(flatten)]
+    pub structural: StructuralCliArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -485,6 +512,9 @@ pub struct SweepArgs {
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
+
+    #[command(flatten)]
+    pub structural: StructuralCliArgs,
 
     #[command(flatten)]
     pub analysis: AnalysisWindowArgs,
@@ -1273,6 +1303,70 @@ mod tests {
                 assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
                 assert_eq!(s.materials.materials_slabs, Some(16));
                 assert!(s.out_materials);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_and_sweep_structural_flags() {
+        let cli_run = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "19_oled_bilayer_interface",
+            "--density-axis",
+            "y",
+            "--density-bins",
+            "24",
+            "--dbscan-radius",
+            "2.5",
+            "--dbscan-min-points",
+            "4",
+            "--dbscan-species",
+            "HTL,ETL",
+        ])
+        .expect("parse run with structural flags");
+        match cli_run.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.structural.density_axis.as_deref(), Some("y"));
+                assert_eq!(r.structural.density_bins, Some(24));
+                assert_eq!(r.structural.dbscan_radius, Some(2.5));
+                assert_eq!(r.structural.dbscan_min_points, Some(4));
+                assert_eq!(
+                    r.structural.dbscan_species,
+                    Some(vec!["HTL".to_string(), "ETL".to_string()])
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "19_oled_bilayer_interface",
+            "--density-axis",
+            "2",
+            "--density-bins",
+            "16",
+            "--dbscan-radius",
+            "1.75",
+            "--dbscan-min-points",
+            "2",
+            "--dbscan-species",
+            "1",
+            "--out-dir",
+            "results/oled_structural_sweep",
+        ])
+        .expect("parse sweep with structural flags");
+        match cli_sweep.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.structural.density_axis.as_deref(), Some("2"));
+                assert_eq!(s.structural.density_bins, Some(16));
+                assert_eq!(s.structural.dbscan_radius, Some(1.75));
+                assert_eq!(s.structural.dbscan_min_points, Some(2));
+                assert_eq!(s.structural.dbscan_species, Some(vec!["1".to_string()]));
             }
             other => panic!("unexpected command: {other:?}"),
         }

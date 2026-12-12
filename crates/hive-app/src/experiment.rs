@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
+    resolve_materials_options, resolve_structural_options, save_materials_csv, save_summary_json,
+    StructuralOverrides, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
@@ -365,6 +366,7 @@ struct SweepExecContext<'a> {
     backend: BackendChoice,
     steps: u64,
     materials_opts: Option<MaterialsOptions>,
+    structural_opts: &'a StructuralOverrides,
     analysis: &'a AnalysisWindowArgs,
 }
 
@@ -386,6 +388,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
     export_cfg.params.stats_discard = ctx.analysis.equilibration_discard;
     export_cfg.params.msd_fit_skip = ctx.analysis.msd_fit_skip;
     export_cfg.params.materials = ctx.materials_opts;
+    ctx.structural_opts.apply_to(&mut export_cfg.params);
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = false;
 
@@ -546,6 +549,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
     let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
+    let structural_opts = resolve_structural_options(&base_cfg, &args.structural)?;
 
     let condition_count = checked_grid_len(&axes)?;
     let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
@@ -612,6 +616,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         backend: args.backend,
         steps: args.steps,
         materials_opts,
+        structural_opts: &structural_opts,
         analysis: &args.analysis,
     };
     let t_all = Instant::now();
@@ -1383,6 +1388,7 @@ mod tests {
             out_dir: sweep_dir.clone(),
             out_materials: false,
             materials: Default::default(),
+            structural: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
         .expect("cmd_sweep");
@@ -1652,6 +1658,7 @@ mod tests {
             out_dir: sweep_dir.clone(),
             out_materials: true,
             materials: Default::default(),
+            structural: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
         .expect("oled sweep");
@@ -1732,6 +1739,7 @@ mod tests {
             set: vec!["simulation.count=48".to_string()],
             analysis: analysis.clone(),
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_run");
 
@@ -1749,6 +1757,7 @@ mod tests {
             out_dir: sweep_dir.clone(),
             out_materials: false,
             materials: Default::default(),
+            structural: Default::default(),
             analysis,
         })
         .expect("cmd_sweep");
@@ -1884,6 +1893,7 @@ mod tests {
         let count_dir = tmp_root.join("invalid_count");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            structural: Default::default(),
             out_materials: false,
 
             config: None,
@@ -1914,6 +1924,7 @@ mod tests {
         let dt_dir = tmp_root.join("invalid_dt");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            structural: Default::default(),
             out_materials: false,
 
             config: None,
@@ -1944,6 +1955,7 @@ mod tests {
         let param_dir = tmp_root.join("invalid_param_dt");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            structural: Default::default(),
             out_materials: false,
 
             config: None,
@@ -1990,6 +2002,7 @@ mod tests {
                 backend: BackendChoice::Cpu,
                 steps: 1,
                 materials_opts: None,
+                structural_opts: &StructuralOverrides::default(),
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
@@ -2099,6 +2112,7 @@ mod tests {
         // 1_000 conditions x 101 seeds = 101_000 > MAX_SWEEP_JOBS (100_000)
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            structural: Default::default(),
             out_materials: false,
 
             config: None,
@@ -2173,6 +2187,7 @@ annealing:
             out_dir: sweep_dir.clone(),
             out_materials: false,
             materials: Default::default(),
+            structural: Default::default(),
         })
         .expect("cmd_sweep with annealing overrides");
 
@@ -2239,6 +2254,7 @@ particles:
                 backend: BackendChoice::Cpu,
                 steps: 0,
                 materials_opts: None,
+                structural_opts: &StructuralOverrides::default(),
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
@@ -2504,6 +2520,73 @@ particles:
             )
             .is_err());
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cmd_sweep_applies_structural_overrides() {
+        let root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_structural_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let out_dir = root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("19_oled_bilayer_interface".to_string()),
+            params: Vec::new(),
+            linspace: Vec::new(),
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![7]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 10,
+            backend: BackendChoice::Cpu,
+            out_dir: out_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            structural: crate::cli::StructuralCliArgs {
+                density_axis: Some("z".to_string()),
+                density_bins: Some(16),
+                dbscan_radius: Some(2.4),
+                dbscan_min_points: Some(2),
+                dbscan_species: Some(vec!["ETL".to_string()]),
+            },
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("cmd_sweep with structural overrides should succeed");
+
+        let run_json: Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join("run_c000_s7.json")).expect("read sweep run json"),
+        )
+        .expect("parse sweep run json");
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["density_axis"],
+            2
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["density_bins"],
+            16
+        );
+        assert!(
+            (run_json["provenance"]["analytics_params"]["dbscan_radius"]
+                .as_f64()
+                .unwrap()
+                - 2.4)
+                .abs()
+                < 1e-5
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["dbscan_min_points"],
+            2
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["dbscan_species_filter"],
+            json!([1])
+        );
+        assert_eq!(run_json["density_profile"]["axis"], 2);
+
         fs::remove_dir_all(root).unwrap();
     }
 }
