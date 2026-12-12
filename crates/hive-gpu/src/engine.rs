@@ -78,10 +78,23 @@ impl GpuSimulation {
         config: &SimulationConfig,
         seed: u64,
     ) -> anyhow::Result<Self> {
+        Self::new_with_device_and_capacity(device, queue, config, seed, 0)
+    }
+
+    /// Creates a `GpuSimulation` sharing an existing `wgpu::Device` and `wgpu::Queue`,
+    /// pre-sizing particle buffers to at least `min_particle_cap` particles.
+    pub fn new_with_device_and_capacity(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        config: &SimulationConfig,
+        seed: u64,
+        min_particle_cap: usize,
+    ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device)?;
         let effective_config = config.clone();
         let init = try_init_particles(&effective_config, seed)?;
         let particle_count = init.particles.len() as u32;
+        let initial_cap = init.particles.len().max(min_particle_cap);
         let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
             .saturating_mul(grid_cells[1])
@@ -95,7 +108,7 @@ impl GpuSimulation {
             &device,
             &queue,
             &mut pipelines,
-            init.particles.len(),
+            initial_cap,
             species_data.len(),
             rxn_data.len(),
             total_cells,
@@ -232,8 +245,19 @@ impl GpuSimulation {
     /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
     /// falling back to a software adapter when no hardware GPU is available.
     pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+        Self::new_headless_with_capacity(config, seed, 0)
+    }
+
+    /// Creates a standalone headless `GpuSimulation` with particle buffers pre-sized
+    /// to at least `min_particle_cap` particles.
+    pub fn new_headless_with_capacity(
+        config: &SimulationConfig,
+        seed: u64,
+        min_particle_cap: usize,
+    ) -> anyhow::Result<Self> {
         let (device, queue, adapter_name) = Self::create_headless_device()?;
-        let mut sim = Self::new_with_device(device, queue, config, seed)?;
+        let mut sim =
+            Self::new_with_device_and_capacity(device, queue, config, seed, min_particle_cap)?;
         sim.adapter_name = adapter_name;
         Ok(sim)
     }
@@ -347,6 +371,11 @@ impl GpuSimulation {
 
     pub fn particle_count(&self) -> u32 {
         self.particle_count
+    }
+
+    /// Returns the currently allocated GPU particle buffer capacity.
+    pub fn particle_capacity(&self) -> usize {
+        self.buffers.particle_cap
     }
 
     /// Returns whether the lazily allocated Stillinger-Weber 3-body neighbor buffers are currently allocated.
@@ -904,17 +933,40 @@ impl GpuSimulation {
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
-        let effective_config =
-            match ValidatedConfig::try_new(config.apply_overrides(&self.overrides)) {
-                Ok(eff) => eff.into_inner(),
-                Err(err) => {
-                    log::warn!(
+        let candidate = config.apply_overrides(&self.overrides);
+        let (effective_config, overrides) = match ValidatedConfig::try_new(candidate) {
+            Ok(eff) => (eff.into_inner(), self.overrides.clone()),
+            Err(err) => {
+                log::warn!(
                     "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config: {err}"
                 );
-                    self.overrides.clear();
-                    config.clone()
-                }
-            };
+                (config.clone(), RuntimeOverrides::default())
+            }
+        };
+        self.reload_effective(config, effective_config, overrides, seed, false)
+    }
+
+    /// Atomically replaces the base configuration, runtime overrides, and RNG seed in place,
+    /// reusing the existing GPU device, compute pipelines, and (when capacities suffice) buffers.
+    pub fn reload_config_with_overrides(
+        &mut self,
+        base_config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        seed: u64,
+    ) -> anyhow::Result<()> {
+        let effective_config =
+            ValidatedConfig::try_new(base_config.apply_overrides(overrides))?.into_inner();
+        self.reload_effective(base_config, effective_config, overrides.clone(), seed, true)
+    }
+
+    fn reload_effective(
+        &mut self,
+        base_config: &SimulationConfig,
+        effective_config: SimulationConfig,
+        overrides: RuntimeOverrides,
+        seed: u64,
+        reset_brush: bool,
+    ) -> anyhow::Result<()> {
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -958,8 +1010,12 @@ impl GpuSimulation {
         self.snapshot_ring.clear();
         self.inspect_ring.clear();
 
-        self.base_config = config.clone();
+        self.base_config = base_config.clone();
         self.effective_config = effective_config;
+        self.overrides = overrides;
+        if reset_brush {
+            self.brush = BrushState::default();
+        }
         self.particle_count = init.particles.len() as u32;
         self.next_orig_id = self.particle_count;
         self.has_convert_to = self
@@ -970,6 +1026,8 @@ impl GpuSimulation {
         self.step_count = 0;
         self.sim_time = 0.0;
         self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
 
         self.upload_initial_buffers(
             &init.particles,
