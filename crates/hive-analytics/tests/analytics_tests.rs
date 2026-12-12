@@ -65,9 +65,9 @@ fn make_empty_snapshot(
         box_size,
         is_3d,
         boundary,
-        species_names: vec!["A".to_string()],
-        species_masses: vec![1.0],
-        species_radii: vec![0.5],
+        species_names: vec!["A".to_string()].into(),
+        species_masses: vec![1.0].into(),
+        species_radii: vec![0.5].into(),
     }
 }
 
@@ -555,9 +555,9 @@ fn test_rdf_uniform_random_gas_2d_and_3d_and_sampled() {
         .collect();
     let mut snap_2d =
         make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, [100.0, 100.0, 0.0]);
-    snap_2d.species_names = vec!["GasA".to_string(), "GasB".to_string()];
-    snap_2d.species_masses = vec![1.0, 1.0];
-    snap_2d.species_radii = vec![0.5, 0.5];
+    snap_2d.species_names = vec!["GasA".to_string(), "GasB".to_string()].into();
+    snap_2d.species_masses = vec![1.0, 1.0].into();
+    snap_2d.species_radii = vec![0.5, 0.5].into();
     snap_2d.types = (0..n_2d).map(|i| (i % 2) as u32).collect();
     let cfg_2d = default_test_config(false, BoundaryMode::Periodic, [100.0, 100.0, 0.0]);
     let rdf_2d = compute_rdf(&snap_2d, &cfg_2d, 12.0, 24);
@@ -848,7 +848,7 @@ fn test_rdf_matches_brute_force_reference() {
         })
         .collect();
     let mut snap_2d = make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, box_2d);
-    snap_2d.species_names = vec!["A".into(), "B".into(), "C".into()];
+    snap_2d.species_names = vec!["A".into(), "B".into(), "C".into()].into();
     snap_2d.types = (0..n_2d).map(|i| (i % 3) as u32).collect();
     let cfg_2d = default_test_config(false, BoundaryMode::Periodic, box_2d);
     let r_max_2d = 0.45 * box_2d[0].min(box_2d[1]);
@@ -871,7 +871,7 @@ fn test_rdf_matches_brute_force_reference() {
         })
         .collect();
     let mut snap_3d = make_snapshot_from_positions(pos_3d, true, BoundaryMode::Periodic, box_3d);
-    snap_3d.species_names = vec!["O".into(), "H".into()];
+    snap_3d.species_names = vec!["O".into(), "H".into()].into();
     snap_3d.types = (0..n_3d).map(|i| (i % 2) as u32).collect();
     let cfg_3d = default_test_config(true, BoundaryMode::Periodic, box_3d);
     let r_max_3d = 0.45 * box_3d[0].min(box_3d[1]).min(box_3d[2]);
@@ -887,7 +887,7 @@ fn test_rdf_matches_brute_force_reference() {
         .collect();
     let mut snap_sw2 =
         make_snapshot_from_positions(pos_sw2, false, BoundaryMode::SoftWall, [30.0, 30.0, 0.0]);
-    snap_sw2.species_names = vec!["X".into(), "Y".into()];
+    snap_sw2.species_names = vec!["X".into(), "Y".into()].into();
     snap_sw2.types = (0..600).map(|i| (i % 2) as u32).collect();
     let cfg_sw2 = default_test_config(false, BoundaryMode::SoftWall, [30.0, 30.0, 0.0]);
     assert_rdf_eq(
@@ -908,7 +908,7 @@ fn test_rdf_matches_brute_force_reference() {
         .collect();
     let mut snap_sw3 =
         make_snapshot_from_positions(pos_sw3, true, BoundaryMode::SoftWall, [20.0, 20.0, 20.0]);
-    snap_sw3.species_names = vec!["P".into(), "Q".into()];
+    snap_sw3.species_names = vec!["P".into(), "Q".into()].into();
     snap_sw3.types = (0..650).map(|i| (i % 2) as u32).collect();
     let cfg_sw3 = default_test_config(true, BoundaryMode::SoftWall, [20.0, 20.0, 20.0]);
     assert_rdf_eq(
@@ -932,7 +932,7 @@ fn test_rdf_matches_brute_force_reference() {
     pos_nf[99] = [1.0, 2.0, f32::NEG_INFINITY];
     let mut snap_nf =
         make_snapshot_from_positions(pos_nf, true, BoundaryMode::Periodic, [15.0, 15.0, 15.0]);
-    snap_nf.species_names = vec!["A".into(), "B".into()];
+    snap_nf.species_names = vec!["A".into(), "B".into()].into();
     snap_nf.types = (0..120).map(|i| (i % 2) as u32).collect();
     let cfg_nf = default_test_config(true, BoundaryMode::Periodic, [15.0, 15.0, 15.0]);
     assert_rdf_eq(
@@ -954,7 +954,7 @@ fn test_rdf_matches_brute_force_reference() {
         .collect();
     let mut snap_large =
         make_snapshot_from_positions(pos_large, true, BoundaryMode::Periodic, [40.0, 40.0, 40.0]);
-    snap_large.species_names = vec!["A".into(), "B".into()];
+    snap_large.species_names = vec!["A".into(), "B".into()].into();
     snap_large.types = (0..n_large).map(|i| (i % 2) as u32).collect();
     let cfg_large = default_test_config(true, BoundaryMode::Periodic, [40.0, 40.0, 40.0]);
     assert_rdf_eq(
@@ -1045,7 +1045,8 @@ fn test_dbscan_clustering_universal_and_pbc() {
         "Silica".to_string(),
         "Oxygen".to_string(),
         "Water".to_string(),
-    ];
+    ]
+    .into();
     snap.types = vec![0, 1, 0, 2, 1, 1, 2, 0, 2];
     snap.orig_ids = vec![8, 3, 5, 1, 7, 2, 6, 4, 0];
 
@@ -1095,8 +1096,8 @@ fn test_thermo_velocity_and_msd() {
         BoundaryMode::Periodic,
         [100.0, 100.0, 0.0],
     );
-    snap2.species_names = vec!["A".to_string(), "B".to_string()];
-    snap2.species_masses = vec![1.0, 2.0];
+    snap2.species_names = vec!["A".to_string(), "B".to_string()].into();
+    snap2.species_masses = vec![1.0, 2.0].into();
     snap2.types = vec![0, 1];
     snap2.velocities = vec![[2.0, 0.0, 99.0], [0.0, 1.0, 99.0]]; // z must be ignored in 2D
     snap2.potential_energies = vec![-1.5, -2.5];
@@ -1328,7 +1329,7 @@ fn test_exports_xyz_csv_json_roundtrip_and_cleanup() {
         BoundaryMode::Periodic,
         [20.0, 20.0, 20.0],
     );
-    snap.species_names = vec!["O".into(), "H".into()];
+    snap.species_names = vec!["O".into(), "H".into()].into();
     snap.types = vec![0, 1];
     snap.velocities = vec![[0.1, 0.2, 0.3], [-0.1, -0.2, -0.3]];
     snap.forces = vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
@@ -1375,7 +1376,7 @@ fn test_exports_xyz_csv_json_roundtrip_and_cleanup() {
     let summary = serde_json::json!({
         "particles": snap.len(),
         "step": snap.step,
-        "species": snap.species_names,
+        "species": &*snap.species_names,
     });
     write_summary_json(&json_path, &summary).unwrap();
     let parsed: serde_json::Value =
@@ -2022,8 +2023,8 @@ fn test_thermo_csv_species_name_sanitization_and_fallback() {
         [10.0, 10.0, 0.0],
     );
     snap.types = vec![0, 1, 2];
-    snap.species_names = vec!["Alpha, \"1\"".into(), "   ".into(), "Gamma".into()];
-    snap.species_masses = vec![1.0, 1.0, 1.0];
+    snap.species_names = vec!["Alpha, \"1\"".into(), "   ".into(), "Gamma".into()].into();
+    snap.species_masses = vec![1.0, 1.0, 1.0].into();
     let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
     let mut hist = ThermoHistory::new(8);
     hist.push(compute_thermo(&snap, &cfg, 0.0));
@@ -2056,7 +2057,7 @@ fn test_extended_xyz_2d_and_3d_with_and_without_optional_properties() {
         BoundaryMode::Periodic,
         [20.0, 20.0, 0.0],
     );
-    snap2d.species_names = vec!["Atom \"A\", 1".into()];
+    snap2d.species_names = vec!["Atom \"A\", 1".into()].into();
     snap2d.potential_energies = vec![-1.5, -1.2, -1.3];
     snap2d.unwrapped_positions = vec![[21.0, 2.0, 0.0], [22.0, 2.0, 0.0], [21.5, 2.866, 0.0]];
     snap2d.local_counts = vec![2.0, 2.0, 2.0];
@@ -2612,7 +2613,7 @@ fn materials_counts_cross_contacts_once_and_normalizes_the_axis_profiles() {
         [10.; 3],
     );
     snapshot.types = vec![0, 0, 1, 1, 1];
-    snapshot.species_names = vec!["A".into(), "B".into()];
+    snapshot.species_names = vec!["A".into(), "B".into()].into();
     let options = MaterialsOptions {
         axis: 0,
         bins: 2,
@@ -2665,7 +2666,7 @@ fn materials_same_species_components_include_isolates_and_exclude_cutoff_equalit
         BoundaryMode::Reflect,
         [10.; 3],
     );
-    s.species_names = vec!["A".into(), "B".into()];
+    s.species_names = vec!["A".into(), "B".into()].into();
     let options = MaterialsOptions {
         species_b: 0,
         cutoff: 1.,
@@ -2723,7 +2724,7 @@ fn materials_csv_identifies_original_snapshot_and_has_a_rectangular_slab_table()
     );
     s.step = 125;
     s.types = vec![0, 1];
-    s.species_names = vec!["HTL".into(), "ETL".into()];
+    s.species_names = vec!["HTL".into(), "ETL".into()].into();
     let m = materials_morphology(
         &s,
         MaterialsOptions {
@@ -3277,7 +3278,7 @@ fn test_dbscan_parallel_equivalence_reference() {
             BoundaryMode::SoftWall,
             [45.0, 45.0, 0.0],
         );
-        snap.species_names = vec!["A".into(), "B".into(), "C".into()];
+        snap.species_names = vec!["A".into(), "B".into(), "C".into()].into();
         snap.types = (0..n).map(|i| (i % 3) as u32).collect();
         // Fisher-Yates shuffle orig_ids
         for i in (1..n).rev() {

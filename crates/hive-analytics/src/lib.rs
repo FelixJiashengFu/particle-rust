@@ -27,6 +27,7 @@ pub use export::{
     write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
     write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
     write_velocity_histogram_csv_with_header, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
+    MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};

@@ -2,14 +2,23 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use flate2::read::MultiGzDecoder;
-use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig, MAX_PARTICLE_COUNT};
+use hive_core::{
+    BoundaryMode, ParticleSnapshot, SimulationConfig, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
+};
 use serde::Serialize;
 
 /// Largest trajectory payload (in uncompressed bytes) `read_extended_xyz` will read.
 pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum number of frames `read_extended_xyz_frames_from_reader` will load from a trajectory.
+pub const MAX_TRAJECTORY_FRAMES: usize = 50_000;
+
+/// Maximum cumulative particle count across all frames in a single loaded trajectory.
+pub const MAX_TRAJECTORY_TOTAL_PARTICLES: usize = 4_000_000;
 
 /// A single Extended XYZ trajectory frame with optional per-particle order metrics parsed from
 /// embedded `psi4`/`psi6`/`q4`/`q6` columns.
@@ -661,21 +670,33 @@ fn parse_pbc_token(tok: &str) -> Option<bool> {
 
 fn parse_species_metadata(
     raw: &str,
+    field: &str,
+    line_no: usize,
     by_name: &mut HashMap<String, f32>,
     positional: &mut Vec<f32>,
-) {
+) -> Result<()> {
     let mut parsed_positional = Vec::new();
     for tok in raw.split_whitespace() {
         if let Some((name, val_str)) = tok.rsplit_once(':') {
             if !name.is_empty() {
                 if let Ok(v) = val_str.parse::<f32>() {
                     if v.is_finite() && v > 0.0 {
+                        if !by_name.contains_key(name) && by_name.len() >= MAX_SPECIES_COUNT {
+                            bail!(
+                                "line {line_no}: {field} species count exceeds the maximum allowed ({MAX_SPECIES_COUNT})"
+                            );
+                        }
                         by_name.insert(name.to_string(), v);
                     }
                 }
             }
         } else if let Ok(v) = tok.parse::<f32>() {
             if v.is_finite() && v > 0.0 {
+                if parsed_positional.len() >= MAX_SPECIES_COUNT {
+                    bail!(
+                        "line {line_no}: {field} positional species count exceeds the maximum allowed ({MAX_SPECIES_COUNT})"
+                    );
+                }
                 parsed_positional.push(v);
             }
         }
@@ -683,14 +704,28 @@ fn parse_species_metadata(
     if positional.is_empty() && !parsed_positional.is_empty() {
         *positional = parsed_positional;
     }
+    Ok(())
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
 /// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present.
 pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
+    reader: R,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    read_extended_xyz_frames_from_reader_with_limits(
+        reader,
+        MAX_TRAJECTORY_FRAMES,
+        MAX_TRAJECTORY_TOTAL_PARTICLES,
+    )
+}
+
+fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
     mut reader: R,
+    max_frames: usize,
+    max_total_particles: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
     let mut frames = Vec::new();
+    let mut total_particles = 0usize;
     let mut species_map: HashMap<String, u32> = HashMap::new();
     let mut species_names: Vec<String> = Vec::new();
     let mut species_masses_by_name: HashMap<String, f32> = HashMap::new();
@@ -719,6 +754,12 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
             break;
         };
 
+        if frames.len() >= max_frames {
+            bail!(
+                "line {line_no}: trajectory frame count exceeds the maximum allowed ({max_frames})"
+            );
+        }
+
         let n_particles: usize = count_str.parse().with_context(|| {
             format!("line {line_no}: expected particle count integer, got `{count_str}`")
         })?;
@@ -728,6 +769,17 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 "line {line_no}: particle count {n_particles} exceeds the maximum allowed ({MAX_PARTICLE_COUNT})"
             );
         }
+        let next_total_particles = total_particles.checked_add(n_particles).ok_or_else(|| {
+            anyhow::anyhow!(
+                "line {line_no}: cumulative particle count overflows maximum allowed ({max_total_particles})"
+            )
+        })?;
+        if next_total_particles > max_total_particles {
+            bail!(
+                "line {line_no}: cumulative particle count {next_total_particles} exceeds the maximum allowed ({max_total_particles})"
+            );
+        }
+        total_particles = next_total_particles;
 
         // 2. Read comment / header line.
         line_buf.clear();
@@ -795,10 +847,22 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                     props = Some(parse_properties_spec(v)?);
                 }
                 "speciesmasses" => {
-                    parse_species_metadata(v, &mut species_masses_by_name, &mut positional_masses);
+                    parse_species_metadata(
+                        v,
+                        "SpeciesMasses",
+                        line_no,
+                        &mut species_masses_by_name,
+                        &mut positional_masses,
+                    )?;
                 }
                 "speciesradii" => {
-                    parse_species_metadata(v, &mut species_radii_by_name, &mut positional_radii);
+                    parse_species_metadata(
+                        v,
+                        "SpeciesRadii",
+                        line_no,
+                        &mut species_radii_by_name,
+                        &mut positional_radii,
+                    )?;
                 }
                 _ => {}
             }
@@ -913,6 +977,11 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                         sp_id = if let Some(&existing) = species_map.get(sp_name) {
                             existing
                         } else {
+                            if species_names.len() >= MAX_SPECIES_COUNT {
+                                bail!(
+                                    "line {line_no}: distinct species count exceeds the maximum allowed ({MAX_SPECIES_COUNT})"
+                                );
+                            }
                             let new_id = species_names.len() as u32;
                             species_names.push(sp_name.to_string());
                             species_map.insert(sp_name.to_string(), new_id);
@@ -999,11 +1068,25 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
 
             if let Some(m) = row_mass {
                 let key = sp_name_for_row.unwrap_or("A");
-                species_masses_by_name.entry(key.to_string()).or_insert(m);
+                if !species_masses_by_name.contains_key(key) {
+                    if species_masses_by_name.len() >= MAX_SPECIES_COUNT {
+                        bail!(
+                            "line {line_no}: species mass metadata exceeds the maximum allowed ({MAX_SPECIES_COUNT})"
+                        );
+                    }
+                    species_masses_by_name.insert(key.to_string(), m);
+                }
             }
             if let Some(r) = row_radius {
                 let key = sp_name_for_row.unwrap_or("A");
-                species_radii_by_name.entry(key.to_string()).or_insert(r);
+                if !species_radii_by_name.contains_key(key) {
+                    if species_radii_by_name.len() >= MAX_SPECIES_COUNT {
+                        bail!(
+                            "line {line_no}: species radius metadata exceeds the maximum allowed ({MAX_SPECIES_COUNT})"
+                        );
+                    }
+                    species_radii_by_name.insert(key.to_string(), r);
+                }
             }
 
             positions.push(pos);
@@ -1101,9 +1184,9 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 box_size,
                 is_3d,
                 boundary,
-                species_names: Vec::new(),
-                species_masses: Vec::new(),
-                species_radii: Vec::new(),
+                species_names: Arc::from([]),
+                species_masses: Arc::from([]),
+                species_radii: Arc::from([]),
             },
             order,
             order_complete: false,
@@ -1204,10 +1287,13 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 .unwrap_or(1.5)
         })
         .collect();
+    let species_names: Arc<[String]> = Arc::from(species_names);
+    let masses: Arc<[f32]> = Arc::from(masses);
+    let radii: Arc<[f32]> = Arc::from(radii);
     for frame in &mut frames {
-        frame.snapshot.species_names = species_names.clone();
-        frame.snapshot.species_masses = masses.clone();
-        frame.snapshot.species_radii = radii.clone();
+        frame.snapshot.species_names = Arc::clone(&species_names);
+        frame.snapshot.species_masses = Arc::clone(&masses);
+        frame.snapshot.species_radii = Arc::clone(&radii);
     }
 
     Ok(frames)
@@ -1703,9 +1789,9 @@ mod tests {
             box_size: [20.0, 25.0, if is_3d { 30.0 } else { 0.0 }],
             is_3d,
             boundary,
-            species_names: vec!["Ar".to_string(), "Ne".to_string()],
-            species_masses: vec![1.0, 1.0],
-            species_radii: vec![1.5, 1.5],
+            species_names: vec!["Ar".to_string(), "Ne".to_string()].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            species_radii: vec![1.5, 1.5].into(),
         }
     }
 
@@ -1746,7 +1832,7 @@ mod tests {
         assert!(parsed[0].is_3d);
         assert_eq!(parsed[0].boundary, BoundaryMode::Periodic);
         assert_eq!(parsed[0].box_size, [20.0, 25.0, 30.0]);
-        assert_eq!(parsed[0].species_names, vec!["Ar", "Ne"]);
+        assert_eq!(parsed[0].species_names.as_ref(), &["Ar", "Ne"]);
         assert_eq!(parsed[0].types, vec![0, 1]);
         assert_eq!(parsed[0].orig_ids, vec![10, 20]);
         for i in 0..2 {
@@ -1790,7 +1876,7 @@ H 4.0 5.0 6.0
         assert_eq!(f.velocities, vec![[0.0; 3], [0.0; 3]]);
         assert_eq!(f.forces, vec![[0.0; 3], [0.0; 3]]);
         assert_eq!(f.orig_ids, vec![0, 1]);
-        assert_eq!(f.species_names, vec!["O", "H"]);
+        assert_eq!(f.species_names.as_ref(), &["O", "H"]);
     }
 
     #[test]
@@ -1864,9 +1950,9 @@ A 1.0 NaN 3.0
             box_size: [10.0, 10.0, 10.0],
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["Host".to_string(), "Guest".to_string()],
-            species_masses: vec![1.0, 1.2],
-            species_radii: vec![0.53, 0.60],
+            species_names: vec!["Host".to_string(), "Guest".to_string()].into(),
+            species_masses: vec![1.0, 1.2].into(),
+            species_radii: vec![0.53, 0.60].into(),
         };
 
         let frames = vec![make_frame(0, 0.0, 0.0), make_frame(50, 0.2, 1.5)];
@@ -1969,7 +2055,7 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
             read_extended_xyz_frames_from_reader(Cursor::new(data)).expect("parse order/mass xyz");
         assert_eq!(frames.len(), 1);
         let f = &frames[0];
-        assert_eq!(f.snapshot.species_names, vec!["A", "B"]);
+        assert_eq!(f.snapshot.species_names.as_ref(), &["A", "B"]);
         assert!((f.snapshot.species_masses[0] - 2.5).abs() < 1e-5);
         assert!((f.snapshot.species_masses[1] - 3.5).abs() < 1e-5);
         assert!((f.snapshot.species_radii[0] - 0.75).abs() < 1e-5);
@@ -2023,6 +2109,167 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         let _ = fs::remove_file(&bomb_path);
         assert!(
             format!("{err:#}").contains("exceeds maximum allowed size"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn enforces_max_species_count_boundary_and_shares_metadata_via_arc() {
+        // Exactly MAX_SPECIES_COUNT (256) distinct species across 2 frames must succeed and share Arc.
+        let mut ok_data = String::new();
+        for frame_idx in 0..2 {
+            ok_data.push_str(&format!("{MAX_SPECIES_COUNT}\n"));
+            ok_data.push_str(&format!(
+                "Properties=species:S:1:pos:R:3 Step={frame_idx} Time={frame_idx}.0\n"
+            ));
+            for s in 0..MAX_SPECIES_COUNT {
+                ok_data.push_str(&format!("S{s} 0.0 0.0 0.0\n"));
+            }
+        }
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(&ok_data))
+            .expect("256 distinct species must succeed");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].snapshot.species_names.len(), MAX_SPECIES_COUNT);
+        assert!(Arc::ptr_eq(
+            &frames[0].snapshot.species_names,
+            &frames[1].snapshot.species_names
+        ));
+        assert!(Arc::ptr_eq(
+            &frames[0].snapshot.species_masses,
+            &frames[1].snapshot.species_masses
+        ));
+        assert!(Arc::ptr_eq(
+            &frames[0].snapshot.species_radii,
+            &frames[1].snapshot.species_radii
+        ));
+
+        // 257th distinct species must fail cleanly with line context.
+        let mut too_many = String::new();
+        let count = MAX_SPECIES_COUNT + 1;
+        too_many.push_str(&format!("{count}\nProperties=species:S:1:pos:R:3\n"));
+        for s in 0..count {
+            too_many.push_str(&format!("S{s} 0.0 0.0 0.0\n"));
+        }
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(&too_many))
+            .expect_err("257 distinct species must fail");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("line {}", 2 + count)),
+            "expected line context in error: {msg}"
+        );
+        assert!(
+            msg.contains("exceeds the maximum allowed"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn enforces_max_species_count_on_header_metadata() {
+        // 256 named entries repeated across two frames must succeed.
+        let named_ok: String = (0..MAX_SPECIES_COUNT)
+            .map(|i| format!("S{i}:1.5"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let frame_ok = format!(
+            "1\nProperties=species:S:1:pos:R:3 SpeciesMasses=\"{named_ok}\" SpeciesRadii=\"{named_ok}\"\nS0 0.0 0.0 0.0\n"
+        );
+        let two_frames = format!("{frame_ok}{frame_ok}");
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(&two_frames))
+            .expect("256 named metadata entries must succeed");
+        assert_eq!(frames.len(), 2);
+
+        // 257th named entry in SpeciesMasses must fail cleanly with line context.
+        let named_over = format!("{named_ok} S{MAX_SPECIES_COUNT}:1.5");
+        let bad_named = format!(
+            "1\nProperties=species:S:1:pos:R:3 SpeciesMasses=\"{named_over}\"\nS0 0.0 0.0 0.0\n"
+        );
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(&bad_named))
+            .expect_err("257 named SpeciesMasses entries must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("line 2"), "expected line 2 context: {msg}");
+        assert!(msg.contains("SpeciesMasses"), "expected field name: {msg}");
+
+        // 256 positional entries succeed, 257th fails.
+        let pos_ok = vec!["1.25"; MAX_SPECIES_COUNT].join(" ");
+        let ok_positional = format!(
+            "1\nProperties=species:S:1:pos:R:3 SpeciesRadii=\"{pos_ok}\"\nS0 0.0 0.0 0.0\n"
+        );
+        read_extended_xyz_frames_from_reader(Cursor::new(&ok_positional))
+            .expect("256 positional metadata entries must succeed");
+
+        let pos_over = vec!["1.25"; MAX_SPECIES_COUNT + 1].join(" ");
+        let bad_positional = format!(
+            "1\nProperties=species:S:1:pos:R:3 SpeciesRadii=\"{pos_over}\"\nS0 0.0 0.0 0.0\n"
+        );
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(&bad_positional))
+            .expect_err("257 positional SpeciesRadii entries must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("line 2"), "expected line 2 context: {msg}");
+        assert!(msg.contains("SpeciesRadii"), "expected field name: {msg}");
+    }
+
+    #[test]
+    fn enforces_frame_and_cumulative_particle_limits() {
+        // Exact frame limit with trailing blank lines succeeds; one more frame fails.
+        let ok_frames = "0\nProperties=species:S:1:pos:R:3\n".repeat(3) + "\n\n";
+        let parsed =
+            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&ok_frames), 3, 10)
+                .expect("exact frame limit must succeed");
+        assert_eq!(parsed.len(), 3);
+
+        let too_many_frames = "0\nProperties=species:S:1:pos:R:3\n".repeat(4);
+        let err =
+            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&too_many_frames), 3, 10)
+                .expect_err("exceeding max_frames must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("line 7"), "expected line 7 context: {msg}");
+        assert!(
+            msg.contains("trajectory frame count exceeds the maximum allowed"),
+            "unexpected error: {msg}"
+        );
+
+        // Exceeding MAX_TRAJECTORY_FRAMES via the public reader fails cleanly.
+        let over_public_frames = "0\n\n".repeat(MAX_TRAJECTORY_FRAMES + 1);
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(&over_public_frames))
+            .expect_err("exceeding MAX_TRAJECTORY_FRAMES must fail");
+        assert!(
+            format!("{err:#}").contains("trajectory frame count exceeds the maximum allowed"),
+            "unexpected error: {err:#}"
+        );
+
+        // Cumulative particle budget: 2 + 2 = 4 succeeds; adding another frame with 1 particle fails
+        // before reading or allocating particle vectors.
+        let frame_two = "2\nProperties=species:S:1:pos:R:3\nA 0 0 0\nA 1 0 0\n";
+        let ok_particles = format!("{frame_two}{frame_two}");
+        let parsed =
+            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&ok_particles), 10, 4)
+                .expect("exact cumulative particle budget must succeed");
+        assert_eq!(parsed.len(), 2);
+
+        let over_particles = format!("{frame_two}{frame_two}1\n");
+        let err =
+            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&over_particles), 10, 4)
+                .expect_err("exceeding cumulative particle budget must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("line 9"), "expected line 9 context: {msg}");
+        assert!(
+            msg.contains("cumulative particle count 5 exceeds the maximum allowed (4)"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn rejects_quadratic_distinct_species_payload_without_oom() {
+        let mut payload = String::new();
+        for i in 0..20_000 {
+            payload.push_str(&format!(
+                "1\nProperties=species:S:1:pos:R:3\nS{i} 0.0 0.0 0.0\n"
+            ));
+        }
+        let err = read_extended_xyz_from_reader(Cursor::new(&payload))
+            .expect_err("20000 distinct species payload must return Err");
+        assert!(
+            format!("{err:#}").contains("distinct species count exceeds the maximum allowed"),
             "unexpected error: {err:#}"
         );
     }

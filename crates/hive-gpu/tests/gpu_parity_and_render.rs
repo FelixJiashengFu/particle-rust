@@ -3658,8 +3658,8 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     // must also preserve the other field and the untouched species.
     sim.update_overrides(&hive_core::RuntimeOverrides::default());
     let mut imported = sim.readback_snapshot().unwrap();
-    imported.species_masses = vec![8.0, 10.0];
-    imported.species_radii = vec![1.75, 2.25];
+    imported.species_masses = vec![8.0, 10.0].into();
+    imported.species_radii = vec![1.75, 2.25].into();
     sim.upload_snapshot(&imported).unwrap();
     let mut edit = hive_core::RuntimeOverrides::default();
     edit.params.insert("simulation.maxForce".into(), 4200.0);

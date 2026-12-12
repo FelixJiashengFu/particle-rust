@@ -962,9 +962,9 @@ mod tests {
             box_size: [10.0, 4.0, 1.0],
             is_3d: false,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["A".into(), "B".into()],
-            species_masses: vec![1.0, 1.0],
-            species_radii: vec![0.5, 0.5],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            species_radii: vec![0.5, 0.5].into(),
         };
         // A on the left half, B on the right: fully separated.
         for i in 0..200 {

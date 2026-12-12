@@ -343,7 +343,7 @@ pub fn local_map(
         lengths: now.box_size,
         is_3d: now.is_3d,
         periodic: now.boundary == BoundaryMode::Periodic,
-        species: now.species_names.clone(),
+        species: now.species_names.to_vec(),
         probe,
         sites,
         stats,

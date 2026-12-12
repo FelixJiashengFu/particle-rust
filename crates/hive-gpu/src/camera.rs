@@ -572,9 +572,9 @@ mod tests {
             local_counts: vec![0.0; 2],
             types: vec![0, 1],
             orig_ids: vec![10, 20],
-            species_names: vec!["Na".into(), "Cl".into()],
-            species_radii: vec![2.0, 2.0],
-            species_masses: vec![1.0, 1.0],
+            species_names: vec!["Na".into(), "Cl".into()].into(),
+            species_radii: vec![2.0, 2.0].into(),
+            species_masses: vec![1.0, 1.0].into(),
             cluster_ids: Some(vec![u32::MAX, 0]),
         }
     }

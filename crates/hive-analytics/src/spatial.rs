@@ -820,9 +820,9 @@ mod tests {
             box_size,
             is_3d,
             boundary,
-            species_names: vec!["A".into()],
-            species_masses: vec![1.0],
-            species_radii: vec![0.5],
+            species_names: vec!["A".into()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![0.5].into(),
         }
     }
 
@@ -847,9 +847,9 @@ mod tests {
             box_size,
             is_3d,
             boundary,
-            species_names: Vec::new(),
-            species_masses: Vec::new(),
-            species_radii: Vec::new(),
+            species_names: Vec::new().into(),
+            species_masses: Vec::new().into(),
+            species_radii: Vec::new().into(),
         }
     }
 
@@ -869,9 +869,9 @@ mod tests {
             box_size,
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["A".to_string()],
-            species_masses: vec![1.0],
-            species_radii: vec![1.0],
+            species_names: vec!["A".to_string()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![1.0].into(),
         }
     }
 

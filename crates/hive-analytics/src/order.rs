@@ -964,9 +964,9 @@ mod tests {
             box_size,
             is_3d,
             boundary,
-            species_names: vec!["A".to_string()],
-            species_masses: vec![1.0],
-            species_radii: vec![0.5],
+            species_names: vec!["A".to_string()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![0.5].into(),
         }
     }
 

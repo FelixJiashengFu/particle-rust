@@ -264,7 +264,7 @@ pub fn config_from_trajectory_frame(frame: &ParticleSnapshot, name: String) -> S
     let species_names: Vec<String> = if frame.species_names.is_empty() {
         vec!["A".to_string()]
     } else {
-        frame.species_names.clone()
+        frame.species_names.to_vec()
     };
 
     let particles: Vec<SpeciesSpec> = species_names
@@ -336,9 +336,9 @@ mod tests {
             box_size: [50.0, 50.0, 50.0],
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["A".into()],
-            species_masses: vec![1.0],
-            species_radii: vec![1.5],
+            species_names: vec!["A".into()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![1.5].into(),
         }
     }
 
