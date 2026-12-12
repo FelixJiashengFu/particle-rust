@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hive_analytics::{compute_thermo, read_extended_xyz_frames};
+use hive_analytics::{compute_thermo, read_extended_xyz_frames_with_budget};
 use hive_core::{ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
@@ -255,10 +255,11 @@ pub fn load_trajectory_from_path(
         Ok(_) => {}
         Err(e) => return failed(state, format!("{}: {e}", path.display())),
     }
-    let parsed_frames = match read_extended_xyz_frames(path) {
-        Ok(frames) => frames,
-        Err(e) => return failed(state, format!("{e:#}")),
-    };
+    let parsed_frames =
+        match read_extended_xyz_frames_with_budget(path, analytics.history.max_bytes()) {
+            Ok(frames) => frames,
+            Err(e) => return failed(state, format!("{e:#}")),
+        };
     let frame_count = parsed_frames.len();
     let name = path
         .file_name()
@@ -938,6 +939,49 @@ mod tests {
             analytics.cache.materials.as_ref().map(|m| m.step),
             Some(10),
             "scrubbing to historical frame 10 should refresh materials morphology to step 10"
+        );
+    }
+
+    #[test]
+    fn trajectory_exceeding_history_budget_is_rejected_without_mutating_run() {
+        let (mut state, sim, mut analytics) = setup();
+        let cfg = state.sim.effective_config.clone();
+        analytics.history.set_max_bytes(4096);
+        let before_len = analytics.history.len();
+
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_budget_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        for i in 0..4u64 {
+            let snap = MockSimBackend::snapshot_for_config(&cfg, 100, i * 10);
+            hive_analytics::write_extended_xyz(&path, &snap, &cfg, None, None, i > 0).unwrap();
+        }
+
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!ok);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(analytics.history.len(), before_len);
+        assert_eq!(sim.log_snapshot().1, 0, "no reload on budget failure");
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+        assert!(
+            state
+                .chrome
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Error && t.text.contains("exceeds budget")),
+            "expected budget error toast, got: {:?}",
+            state
+                .chrome
+                .toasts
+                .iter()
+                .map(|t| (&t.kind, &t.text))
+                .collect::<Vec<_>>()
         );
     }
 }

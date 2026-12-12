@@ -11,6 +11,12 @@ use serde::Serialize;
 /// Largest trajectory payload (in uncompressed bytes) `read_extended_xyz` will read.
 pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Maximum number of frames accepted when parsing an Extended XYZ trajectory.
+pub const MAX_TRAJECTORY_FRAMES: usize = 100_000;
+
+/// Strict upper bound on the total number of columns declared in an Extended XYZ `Properties` header.
+const MAX_EXTXYZ_PROPERTY_COLS: usize = 1024;
+
 /// A single Extended XYZ trajectory frame with optional per-particle order metrics parsed from
 /// embedded `psi4`/`psi6`/`q4`/`q6` columns.
 #[derive(Debug, Clone)]
@@ -590,6 +596,7 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
         bail!("invalid Extended XYZ Properties descriptor `{raw}`");
     }
     let mut specs = Vec::with_capacity(chunks.len());
+    let mut total_cols: usize = 0;
     for chunk in chunks {
         let name = chunk[0].to_ascii_lowercase();
         let cols: usize = chunk[2]
@@ -598,47 +605,157 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
         if cols == 0 {
             bail!("zero column count for property `{}`", chunk[0]);
         }
+        let require_cols = |expected: usize| -> Result<()> {
+            if cols != expected {
+                bail!(
+                    "expected {expected} column{} for `{}` property, got {cols}",
+                    if expected == 1 { "" } else { "s" },
+                    chunk[0]
+                );
+            }
+            Ok(())
+        };
         let kind = match name.as_str() {
-            "species" | "element" | "type" => PropKind::Species,
+            "species" | "element" | "type" => {
+                require_cols(1)?;
+                PropKind::Species
+            }
             "pos" | "position" | "positions" => {
-                if cols != 3 {
-                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
-                }
+                require_cols(3)?;
                 PropKind::Pos
             }
             "velo" | "vel" | "velocity" | "velocities" => {
-                if cols != 3 {
-                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
-                }
+                require_cols(3)?;
                 PropKind::Velo
             }
             "force" | "forces" => {
-                if cols != 3 {
-                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
-                }
+                require_cols(3)?;
                 PropKind::Force
             }
-            "id" | "orig_id" => PropKind::Id,
-            "pe" | "potential_energy" | "energy" => PropKind::PotentialEnergy,
+            "id" | "orig_id" => {
+                require_cols(1)?;
+                PropKind::Id
+            }
+            "pe" | "potential_energy" | "energy" => {
+                require_cols(1)?;
+                PropKind::PotentialEnergy
+            }
             "unwrapped_pos" | "unwrapped_position" | "unwrapped_positions" => {
-                if cols != 3 {
-                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
-                }
+                require_cols(3)?;
                 PropKind::UnwrappedPos
             }
-            "local_count" => PropKind::LocalCount,
-            "cluster_id" => PropKind::ClusterId,
-            "mass" => PropKind::Mass,
-            "radius" => PropKind::Radius,
-            "psi4" => PropKind::Psi4,
-            "psi6" => PropKind::Psi6,
-            "q4" => PropKind::Q4,
-            "q6" => PropKind::Q6,
+            "local_count" => {
+                require_cols(1)?;
+                PropKind::LocalCount
+            }
+            "cluster_id" => {
+                require_cols(1)?;
+                PropKind::ClusterId
+            }
+            "mass" => {
+                require_cols(1)?;
+                PropKind::Mass
+            }
+            "radius" => {
+                require_cols(1)?;
+                PropKind::Radius
+            }
+            "psi4" => {
+                require_cols(1)?;
+                PropKind::Psi4
+            }
+            "psi6" => {
+                require_cols(1)?;
+                PropKind::Psi6
+            }
+            "q4" => {
+                require_cols(1)?;
+                PropKind::Q4
+            }
+            "q6" => {
+                require_cols(1)?;
+                PropKind::Q6
+            }
             _ => PropKind::Other,
         };
+        total_cols = total_cols.checked_add(cols).ok_or_else(|| {
+            anyhow::anyhow!("Extended XYZ Properties total column count overflows")
+        })?;
+        if total_cols > MAX_EXTXYZ_PROPERTY_COLS {
+            bail!(
+                "Extended XYZ Properties total column count {total_cols} exceeds maximum allowed ({MAX_EXTXYZ_PROPERTY_COLS})"
+            );
+        }
         specs.push(PropSpec { kind, cols });
     }
     Ok(specs)
+}
+
+fn estimate_species_metadata_bytes(species_names: &[String]) -> usize {
+    let count = species_names.len().max(1);
+    let name_bytes: usize = if species_names.is_empty() {
+        1 // default fallback species "A"
+    } else {
+        species_names.iter().map(|s| s.len()).sum()
+    };
+    count
+        .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<f32>() * 2)
+        .saturating_add(name_bytes)
+}
+
+fn estimate_frame_payload_bytes(
+    n_particles: usize,
+    has_cluster_id: bool,
+    has_psi4: bool,
+    has_psi6: bool,
+    has_q4: bool,
+    has_q6: bool,
+) -> Result<usize> {
+    let per_particle_base = std::mem::size_of::<[f32; 3]>() * 4 // positions, velocities, forces, unwrapped
+        + std::mem::size_of::<f32>() * 2 // potential_energies, local_counts
+        + std::mem::size_of::<u32>() * 2; // types, orig_ids
+    let cluster_per_particle = if has_cluster_id {
+        std::mem::size_of::<u32>()
+    } else {
+        0
+    };
+    let order_cols =
+        usize::from(has_psi4) + usize::from(has_psi6) + usize::from(has_q4) + usize::from(has_q6);
+    let order_per_particle = order_cols * std::mem::size_of::<f32>();
+    let per_particle = per_particle_base + cluster_per_particle + order_per_particle;
+    let particle_bytes = n_particles
+        .checked_mul(per_particle)
+        .ok_or_else(|| anyhow::anyhow!("estimated frame particle byte size overflows"))?;
+    std::mem::size_of::<ExtendedXyzFrame>()
+        .checked_add(particle_bytes)
+        .ok_or_else(|| anyhow::anyhow!("estimated frame byte size overflows"))
+}
+
+/// Estimates the in-memory footprint (in bytes) of a parsed [`ExtendedXyzFrame`],
+/// including the struct, particle arrays, optional [`OrderMetrics`], and per-frame species metadata.
+pub fn estimate_extended_xyz_frame_bytes(frame: &ExtendedXyzFrame) -> usize {
+    let snap = &frame.snapshot;
+    let n = snap.positions.len();
+    let per_particle = std::mem::size_of::<[f32; 3]>() * 4
+        + std::mem::size_of::<f32>() * 2
+        + std::mem::size_of::<u32>() * 2;
+    let cluster_bytes = snap
+        .cluster_ids
+        .as_ref()
+        .map_or(0, |c| c.len().saturating_mul(std::mem::size_of::<u32>()));
+    let order_bytes = frame.order.as_ref().map_or(0, |ord| {
+        (ord.per_particle_psi4.len()
+            + ord.per_particle_psi6.len()
+            + ord.per_particle_q4.len()
+            + ord.per_particle_q6.len())
+        .saturating_mul(std::mem::size_of::<f32>())
+    });
+    let species_bytes = estimate_species_metadata_bytes(&snap.species_names);
+    std::mem::size_of::<ExtendedXyzFrame>()
+        .saturating_add(n.saturating_mul(per_particle))
+        .saturating_add(cluster_bytes)
+        .saturating_add(order_bytes)
+        .saturating_add(species_bytes)
 }
 
 fn parse_f32_finite(tok: &str, field: &str, line_no: usize) -> Result<f32> {
@@ -686,11 +803,24 @@ fn parse_species_metadata(
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
-/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present.
+/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present,
+/// with a default parsed memory budget of [`MAX_TRAJECTORY_BYTES`].
 pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
+    reader: R,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_from_reader_with_budget(reader, default_budget)
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
+/// `Vec<ExtendedXyzFrame>`, aborting before allocating if the estimated parsed memory
+/// would exceed `max_bytes` or the frame count would exceed [`MAX_TRAJECTORY_FRAMES`].
+pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
     mut reader: R,
+    max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
     let mut frames = Vec::new();
+    let mut parsed_frame_bytes = 0usize;
     let mut species_map: HashMap<String, u32> = HashMap::new();
     let mut species_names: Vec<String> = Vec::new();
     let mut species_masses_by_name: HashMap<String, f32> = HashMap::new();
@@ -718,6 +848,10 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
         let Some(count_str) = count_line else {
             break;
         };
+
+        if frames.len() >= MAX_TRAJECTORY_FRAMES {
+            bail!("trajectory exceeds maximum allowed frame count ({MAX_TRAJECTORY_FRAMES})");
+        }
 
         let n_particles: usize = count_str.parse().with_context(|| {
             format!("line {line_no}: expected particle count integer, got `{count_str}`")
@@ -816,7 +950,17 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 },
             ]
         });
-        let required_cols: usize = prop_specs.iter().map(|s| s.cols).sum();
+        let mut required_cols: usize = 0;
+        for spec in &prop_specs {
+            required_cols = required_cols.checked_add(spec.cols).ok_or_else(|| {
+                anyhow::anyhow!("line {line_no}: Properties column count overflow")
+            })?;
+        }
+        if required_cols > MAX_EXTXYZ_PROPERTY_COLS {
+            bail!(
+                "line {line_no}: Properties column count {required_cols} exceeds maximum allowed ({MAX_EXTXYZ_PROPERTY_COLS})"
+            );
+        }
 
         let has_unwrapped_col = prop_specs.iter().any(|s| s.kind == PropKind::UnwrappedPos);
         let has_local_count_col = prop_specs.iter().any(|s| s.kind == PropKind::LocalCount);
@@ -825,6 +969,26 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
         let has_psi6_col = prop_specs.iter().any(|s| s.kind == PropKind::Psi6);
         let has_q4_col = prop_specs.iter().any(|s| s.kind == PropKind::Q4);
         let has_q6_col = prop_specs.iter().any(|s| s.kind == PropKind::Q6);
+
+        let frame_payload_bytes = estimate_frame_payload_bytes(
+            n_particles,
+            has_cluster_id_col,
+            has_psi4_col,
+            has_psi6_col,
+            has_q4_col,
+            has_q6_col,
+        )?;
+        let projected_frame_count = frames.len() + 1;
+        let projected_species_bytes =
+            projected_frame_count.saturating_mul(estimate_species_metadata_bytes(&species_names));
+        let projected_total_bytes = parsed_frame_bytes
+            .saturating_add(frame_payload_bytes)
+            .saturating_add(projected_species_bytes);
+        if projected_total_bytes > max_bytes {
+            bail!(
+                "frame {projected_frame_count}: estimated parsed trajectory memory ({projected_total_bytes} bytes) exceeds budget of {max_bytes} bytes"
+            );
+        }
 
         let mut positions = Vec::with_capacity(n_particles);
         let mut velocities = Vec::with_capacity(n_particles);
@@ -905,10 +1069,19 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
             let mut q4 = 0.0f32;
             let mut q6 = 0.0f32;
 
+            let token_at = |idx: usize| -> Result<&str> {
+                tokens.get(idx).copied().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "line {line_no}: expected column {idx}, but row only has {} columns",
+                        tokens.len()
+                    )
+                })
+            };
+
             for spec in &prop_specs {
                 match spec.kind {
                     PropKind::Species => {
-                        let sp_name = tokens[col];
+                        let sp_name = token_at(col)?;
                         sp_name_for_row = Some(sp_name);
                         sp_id = if let Some(&existing) = species_map.get(sp_name) {
                             existing
@@ -916,51 +1089,64 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                             let new_id = species_names.len() as u32;
                             species_names.push(sp_name.to_string());
                             species_map.insert(sp_name.to_string(), new_id);
+                            let updated_species_bytes = projected_frame_count
+                                .saturating_mul(estimate_species_metadata_bytes(&species_names));
+                            let updated_total = parsed_frame_bytes
+                                .saturating_add(frame_payload_bytes)
+                                .saturating_add(updated_species_bytes);
+                            if updated_total > max_bytes {
+                                bail!(
+                                    "frame {projected_frame_count}: estimated parsed trajectory memory ({updated_total} bytes) exceeds budget of {max_bytes} bytes"
+                                );
+                            }
                             new_id
                         };
                     }
                     PropKind::Pos => {
-                        pos[0] = parse_f32_finite(tokens[col], "pos.x", line_no)?;
-                        pos[1] = parse_f32_finite(tokens[col + 1], "pos.y", line_no)?;
-                        pos[2] = parse_f32_finite(tokens[col + 2], "pos.z", line_no)?;
+                        pos[0] = parse_f32_finite(token_at(col)?, "pos.x", line_no)?;
+                        pos[1] = parse_f32_finite(token_at(col + 1)?, "pos.y", line_no)?;
+                        pos[2] = parse_f32_finite(token_at(col + 2)?, "pos.z", line_no)?;
                         if pos[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Velo => {
-                        vel[0] = parse_f32_finite(tokens[col], "velo.x", line_no)?;
-                        vel[1] = parse_f32_finite(tokens[col + 1], "velo.y", line_no)?;
-                        vel[2] = parse_f32_finite(tokens[col + 2], "velo.z", line_no)?;
+                        vel[0] = parse_f32_finite(token_at(col)?, "velo.x", line_no)?;
+                        vel[1] = parse_f32_finite(token_at(col + 1)?, "velo.y", line_no)?;
+                        vel[2] = parse_f32_finite(token_at(col + 2)?, "velo.z", line_no)?;
                         if vel[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Force => {
-                        frc[0] = parse_f32_finite(tokens[col], "force.x", line_no)?;
-                        frc[1] = parse_f32_finite(tokens[col + 1], "force.y", line_no)?;
-                        frc[2] = parse_f32_finite(tokens[col + 2], "force.z", line_no)?;
+                        frc[0] = parse_f32_finite(token_at(col)?, "force.x", line_no)?;
+                        frc[1] = parse_f32_finite(token_at(col + 1)?, "force.y", line_no)?;
+                        frc[2] = parse_f32_finite(token_at(col + 2)?, "force.z", line_no)?;
                     }
                     PropKind::Id => {
-                        oid = tokens[col].parse::<u32>().with_context(|| {
-                            format!("line {line_no}: invalid particle id `{}`", tokens[col])
+                        let tok = token_at(col)?;
+                        oid = tok.parse::<u32>().with_context(|| {
+                            format!("line {line_no}: invalid particle id `{tok}`")
                         })?;
                     }
                     PropKind::PotentialEnergy => {
-                        pe = parse_f32_finite(tokens[col], "pe", line_no)?;
+                        pe = parse_f32_finite(token_at(col)?, "pe", line_no)?;
                     }
                     PropKind::UnwrappedPos => {
-                        unwrapped[0] = parse_f32_finite(tokens[col], "unwrapped_pos.x", line_no)?;
+                        unwrapped[0] =
+                            parse_f32_finite(token_at(col)?, "unwrapped_pos.x", line_no)?;
                         unwrapped[1] =
-                            parse_f32_finite(tokens[col + 1], "unwrapped_pos.y", line_no)?;
+                            parse_f32_finite(token_at(col + 1)?, "unwrapped_pos.y", line_no)?;
                         unwrapped[2] =
-                            parse_f32_finite(tokens[col + 2], "unwrapped_pos.z", line_no)?;
+                            parse_f32_finite(token_at(col + 2)?, "unwrapped_pos.z", line_no)?;
                     }
                     PropKind::LocalCount => {
-                        local_count = parse_f32_finite(tokens[col], "local_count", line_no)?;
+                        local_count = parse_f32_finite(token_at(col)?, "local_count", line_no)?;
                     }
                     PropKind::ClusterId => {
-                        let raw_cid = tokens[col].parse::<i32>().with_context(|| {
-                            format!("line {line_no}: invalid cluster_id `{}`", tokens[col])
+                        let tok = token_at(col)?;
+                        let raw_cid = tok.parse::<i32>().with_context(|| {
+                            format!("line {line_no}: invalid cluster_id `{tok}`")
                         })?;
                         cluster_id = if raw_cid < 0 {
                             u32::MAX
@@ -969,32 +1155,34 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                         };
                     }
                     PropKind::Mass => {
-                        let m = parse_f32_finite(tokens[col], "mass", line_no)?;
+                        let m = parse_f32_finite(token_at(col)?, "mass", line_no)?;
                         if m > 0.0 {
                             row_mass = Some(m);
                         }
                     }
                     PropKind::Radius => {
-                        let r = parse_f32_finite(tokens[col], "radius", line_no)?;
+                        let r = parse_f32_finite(token_at(col)?, "radius", line_no)?;
                         if r > 0.0 {
                             row_radius = Some(r);
                         }
                     }
                     PropKind::Psi4 => {
-                        psi4 = parse_f32_finite(tokens[col], "psi4", line_no)?;
+                        psi4 = parse_f32_finite(token_at(col)?, "psi4", line_no)?;
                     }
                     PropKind::Psi6 => {
-                        psi6 = parse_f32_finite(tokens[col], "psi6", line_no)?;
+                        psi6 = parse_f32_finite(token_at(col)?, "psi6", line_no)?;
                     }
                     PropKind::Q4 => {
-                        q4 = parse_f32_finite(tokens[col], "q4", line_no)?;
+                        q4 = parse_f32_finite(token_at(col)?, "q4", line_no)?;
                     }
                     PropKind::Q6 => {
-                        q6 = parse_f32_finite(tokens[col], "q6", line_no)?;
+                        q6 = parse_f32_finite(token_at(col)?, "q6", line_no)?;
                     }
                     PropKind::Other => {}
                 }
-                col += spec.cols;
+                col = col.checked_add(spec.cols).ok_or_else(|| {
+                    anyhow::anyhow!("line {line_no}: Properties column offset overflow")
+                })?;
             }
 
             if let Some(m) = row_mass {
@@ -1172,6 +1360,7 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
             ord.qualified_fraction = scalars[9].unwrap_or(fallback.qualified_fraction);
             ord.mean_neighbors = scalars[10].unwrap_or(fallback.mean_neighbors);
         }
+        parsed_frame_bytes = parsed_frame_bytes.saturating_add(frame_payload_bytes);
         frames.push(frame);
     }
 
@@ -1181,6 +1370,15 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
 
     if species_names.is_empty() {
         species_names.push("A".to_string());
+    }
+    let final_species_bytes = frames
+        .len()
+        .saturating_mul(estimate_species_metadata_bytes(&species_names));
+    let final_total_bytes = parsed_frame_bytes.saturating_add(final_species_bytes);
+    if final_total_bytes > max_bytes {
+        bail!(
+            "estimated parsed trajectory memory ({final_total_bytes} bytes) exceeds budget of {max_bytes} bytes"
+        );
     }
     let masses: Vec<f32> = species_names
         .iter()
@@ -1254,17 +1452,20 @@ impl<R: Read> Read for CappedReader<R> {
     }
 }
 
-fn read_extended_xyz_frames_with_limit(
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
+/// aborting if the uncompressed stream exceeds [`MAX_TRAJECTORY_BYTES`], the frame count exceeds
+/// [`MAX_TRAJECTORY_FRAMES`], or the estimated parsed memory exceeds `max_bytes`.
+pub fn read_extended_xyz_frames_with_budget(
     path: &Path,
-    max_bytes: u64,
+    max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
-    let (reader, compressed) = trajectory_reader(path, max_bytes)?;
+    let (reader, compressed) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
     let kind = if compressed {
         "gzipped Extended XYZ"
     } else {
         "Extended XYZ"
     };
-    read_extended_xyz_frames_from_reader(reader)
+    read_extended_xyz_frames_from_reader_with_budget(reader, max_bytes)
         .with_context(|| format!("failed to parse {kind} file {}", path.display()))
 }
 
@@ -1293,7 +1494,8 @@ pub(crate) fn trajectory_reader(path: &Path, max_bytes: u64) -> Result<(Box<dyn 
 /// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
 /// returning both `ParticleSnapshot`s and any parsed per-frame `OrderMetrics`.
 pub fn read_extended_xyz_frames(path: &Path) -> Result<Vec<ExtendedXyzFrame>> {
-    read_extended_xyz_frames_with_limit(path, MAX_TRAJECTORY_BYTES)
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_with_budget(path, default_budget)
 }
 
 /// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`.
@@ -2023,6 +2225,105 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         let _ = fs::remove_file(&bomb_path);
         assert!(
             format!("{err:#}").contains("exceeds maximum allowed size"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_overflowing_and_invalid_properties_column_counts_without_panic() {
+        // ~50-byte payload whose Properties column counts wrap usize::MAX + 1 in release builds.
+        let crafted = format!("1\nProperties=a:I:{}:b:I:1:pos:R:3\nA 0 0 0\n", usize::MAX);
+        assert!(crafted.len() <= 64);
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(&crafted))
+            .expect_err("overflowing Properties column counts must return Err");
+        assert!(
+            format!("{err:#}").contains("overflow") || format!("{err:#}").contains("exceeds"),
+            "unexpected error: {err:#}"
+        );
+
+        // Scalar property with cols != 1 must be rejected.
+        let bad_scalar = "1\nProperties=species:S:2:pos:R:3\nA B 0 0 0\n";
+        assert!(read_extended_xyz_frames_from_reader(Cursor::new(bad_scalar)).is_err());
+
+        // Another scalar property (mass) with cols != 1 must be rejected.
+        let bad_mass = "1\nProperties=species:S:1:pos:R:3:mass:R:2\nA 0 0 0 1 2\n";
+        assert!(read_extended_xyz_frames_from_reader(Cursor::new(bad_mass)).is_err());
+
+        // Total columns exceeding MAX_EXTXYZ_PROPERTY_COLS via Other property must be rejected.
+        let too_many_cols = format!(
+            "1\nProperties=species:S:1:pos:R:3:extra:R:{}\nA 0 0 0\n",
+            MAX_EXTXYZ_PROPERTY_COLS
+        );
+        let err = read_extended_xyz_frames_from_reader(Cursor::new(too_many_cols))
+            .expect_err("excessive Properties columns must return Err");
+        assert!(
+            format!("{err:#}").contains("exceeds maximum allowed"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn aborts_repeated_zero_particle_frames_at_budget_and_frame_cap() {
+        // Byte budget check on repeated zero-particle frames.
+        let small_budget = 4096usize;
+        let zero_frames = "0\n\n".repeat(100);
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&zero_frames),
+            small_budget,
+        )
+        .expect_err("zero-particle frames exceeding byte budget must be rejected");
+        assert!(
+            format!("{err:#}").contains("exceeds budget"),
+            "unexpected error: {err:#}"
+        );
+
+        // Frame cap check on repeated zero-particle frames with a large byte budget.
+        let many_zero_frames = "0\n\n".repeat(MAX_TRAJECTORY_FRAMES + 1);
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&many_zero_frames),
+            usize::MAX,
+        )
+        .expect_err("zero-particle frames exceeding frame cap must be rejected");
+        assert!(
+            format!("{err:#}").contains("exceeds maximum allowed frame count"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn enforces_parsed_byte_budget_for_dense_particle_frames() {
+        let mut frame = String::from("100\nProperties=species:S:1:pos:R:3\n");
+        for i in 0..100 {
+            frame.push_str(&format!("A {i}.0 0.0 0.0\n"));
+        }
+        let single_parsed = read_extended_xyz_frames_from_reader(Cursor::new(&frame))
+            .expect("single dense frame should parse");
+        let single_bytes = estimate_extended_xyz_frame_bytes(&single_parsed[0]);
+        assert!(single_bytes > 6000);
+
+        // Two frames fit comfortably within 2 * single_bytes + 128.
+        let two_frames = format!("{frame}{frame}");
+        let budget_for_two = single_bytes * 2 + 128;
+        let ok_frames = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&two_frames),
+            budget_for_two,
+        )
+        .expect("two dense frames within budget should parse");
+        let total_estimated: usize = ok_frames
+            .iter()
+            .map(estimate_extended_xyz_frame_bytes)
+            .sum();
+        assert!(total_estimated <= budget_for_two);
+
+        // Three frames exceed the budget for two and must be rejected.
+        let three_frames = format!("{frame}{frame}{frame}");
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&three_frames),
+            budget_for_two,
+        )
+        .expect_err("dense frames exceeding byte budget must be rejected");
+        assert!(
+            format!("{err:#}").contains("exceeds budget"),
             "unexpected error: {err:#}"
         );
     }
