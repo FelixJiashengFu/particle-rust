@@ -338,6 +338,11 @@ pub struct AnalyticsUiState {
     pub active_brush: Option<ActivePlotBrush>,
     /// Transient `(plot_id, start_x)` anchor while dragging a horizontal brush range.
     pub brush_drag_anchor: Option<(u8, f64)>,
+    /// Per-plot draft `(min, max)` bounds for the inline numeric brush controls.
+    pub velocity_brush_draft: (f64, f64),
+    pub cluster_brush_draft: (f64, f64),
+    pub density_brush_draft: (f64, f64),
+    pub materials_brush_draft: (f64, f64),
 }
 
 impl Default for AnalyticsUiState {
@@ -367,6 +372,10 @@ impl Default for AnalyticsUiState {
             jump_to: None,
             active_brush: None,
             brush_drag_anchor: None,
+            velocity_brush_draft: (0.0, 1.0),
+            cluster_brush_draft: (1.0, 2.0),
+            density_brush_draft: (0.0, 10.0),
+            materials_brush_draft: (0.0, 10.0),
         }
     }
 }

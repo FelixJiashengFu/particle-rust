@@ -1,5 +1,7 @@
 mod brush;
-pub(super) use brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+pub(super) use brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 mod cache;
 mod clusters;
 mod distributions;
@@ -10,7 +12,7 @@ mod structure_density;
 mod tests;
 mod thermo;
 
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
@@ -241,15 +243,6 @@ pub(super) fn apply_distribution_slider_response(
         };
     }
 }
-
-pub(super) const PAIR_PALETTE: [Color32; 6] = [
-    Color32::from_rgb(56, 189, 248),
-    Color32::from_rgb(245, 158, 11),
-    Color32::from_rgb(16, 185, 129),
-    Color32::from_rgb(244, 63, 94),
-    Color32::from_rgb(168, 85, 247),
-    Color32::from_rgb(251, 146, 60),
-];
 
 /// The sections of the tab, for the quick-jump chips.
 const SECTIONS: [Msg; 9] = [

@@ -56,6 +56,12 @@ pub struct Palette {
     pub border: Color32,
     /// Calibrated hovered/open interactive control border (>= 3.0:1 against `panel_tint`).
     pub border_strong: Color32,
+    /// Foreground/stroke color for active plot brushes (>= 4.5:1 against `panel_tint` and `brush_fill`).
+    pub brush_fg: Color32,
+    /// Translucent fill color for active plot brush bands and status badges.
+    pub brush_fill: Color32,
+    /// Six calibrated plot series line colors (>= 3.0:1 against `panel_tint`).
+    pub plot_series: [Color32; 6],
     /// sRGB tint of panel glass, harmonised with the backdrop.
     pub panel_tint: [f32; 3],
     /// Popups and menus.
@@ -84,6 +90,16 @@ impl Palette {
                 rose_dim: Color32::from_rgba_unmultiplied(255, 112, 132, 40),
                 border: Color32::from_rgba_premultiplied(104, 104, 104, 104),
                 border_strong: Color32::from_rgba_premultiplied(140, 140, 140, 140),
+                brush_fg: Color32::from_rgb(80, 232, 255),
+                brush_fill: Color32::from_rgba_unmultiplied(64, 224, 255, 38),
+                plot_series: [
+                    Color32::from_rgb(56, 189, 248),
+                    Color32::from_rgb(245, 158, 11),
+                    Color32::from_rgb(52, 211, 153),
+                    Color32::from_rgb(251, 113, 133),
+                    Color32::from_rgb(192, 132, 252),
+                    Color32::from_rgb(251, 146, 60),
+                ],
                 panel_tint: tint,
                 window_fill: Color32::from_rgba_unmultiplied(
                     ((tint[0] * 255.0) as u8).saturating_add(6),
@@ -110,6 +126,16 @@ impl Palette {
                 rose_dim: Color32::from_rgba_unmultiplied(196, 42, 56, 34),
                 border: Color32::from_rgba_premultiplied(0, 0, 0, 118),
                 border_strong: Color32::from_rgba_premultiplied(0, 0, 0, 148),
+                brush_fg: Color32::from_rgb(0, 96, 128),
+                brush_fill: Color32::from_rgba_unmultiplied(0, 128, 168, 34),
+                plot_series: [
+                    Color32::from_rgb(2, 108, 162),
+                    Color32::from_rgb(176, 84, 0),
+                    Color32::from_rgb(5, 122, 82),
+                    Color32::from_rgb(186, 28, 62),
+                    Color32::from_rgb(118, 46, 186),
+                    Color32::from_rgb(162, 68, 12),
+                ],
                 panel_tint: tint,
                 window_fill: Color32::from_rgba_unmultiplied(
                     (tint[0] * 255.0).min(250.0) as u8,

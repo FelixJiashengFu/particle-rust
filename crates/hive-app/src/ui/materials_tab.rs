@@ -1,17 +1,19 @@
-use egui::{Color32, DragValue, RichText, Ui};
+use egui::{DragValue, RichText, Ui};
 use egui_plot::{Legend, Line, Plot};
 use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
 
 use super::analytics_tab::{
     apply_distribution_slider_response, brush_status_row, draw_brush_band, read_horizontal_brush,
-    section_header_with_csv, AnalyticsAction, AnalyticsCache, DistributionTarget,
+    section_header_with_csv, AnalyticsAction, AnalyticsCache, BrushBarSpec, BrushKind,
+    DistributionTarget,
 };
 use super::glass;
 use super::i18n::UiLang;
 use super::math::{formula, formula_styled};
 use super::theme::{
-    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, rose, text_muted,
+    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, plot_series, rose,
+    text_muted,
 };
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::Msg;
@@ -263,7 +265,12 @@ fn composition_profile(
     brush_status_row(
         ui,
         lang,
-        active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        BrushBarSpec {
+            id_salt: "materials_brush",
+            kind: BrushKind::Density { axis: cur_axis },
+            active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        },
+        &mut state.analytics.materials_brush_draft,
         &mut state.analytics.active_brush,
     );
     let bin_half_w = if !result.bins_a.is_empty() {
@@ -284,13 +291,13 @@ fn composition_profile(
                     &result.species_a_name,
                     &result.bins_a,
                     result.count_a,
-                    Color32::from_rgb(55, 161, 207),
+                    plot_series(0),
                 ),
                 (
                     &result.species_b_name,
                     &result.bins_b,
                     result.count_b,
-                    Color32::from_rgb(222, 138, 69),
+                    plot_series(1),
                 ),
             ];
             let series_count = if result.options.species_a == result.options.species_b {
@@ -328,6 +335,7 @@ fn composition_profile(
         &mut state.analytics.brush_drag_anchor,
         bin_half_w,
     ) {
+        state.analytics.materials_brush_draft = (lo, hi);
         state.analytics.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,

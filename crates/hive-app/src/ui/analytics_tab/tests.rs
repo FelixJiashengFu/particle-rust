@@ -501,3 +501,175 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
         }
     }
 }
+
+#[test]
+fn brush_range_normalization_handles_swapped_and_cluster_integer_bounds() {
+    use super::brush::{
+        apply_brush_draft, cluster_brush_from_bounds, normalize_brush_range,
+        normalize_cluster_brush_range,
+    };
+
+    assert_eq!(normalize_brush_range(3.0, 1.5), (1.5, 3.0));
+    assert_eq!(normalize_brush_range(-4.0, -9.5), (-9.5, -4.0));
+    assert_eq!(normalize_brush_range(f64::NAN, 2.0), (0.0, 2.0));
+
+    assert_eq!(normalize_cluster_brush_range(5.0, 2.0), (2.0, 5.0));
+    assert_eq!(normalize_cluster_brush_range(-3.0, 0.2), (1.0, 1.0));
+    assert_eq!(normalize_cluster_brush_range(2.4, 4.6), (2.0, 5.0));
+
+    assert_eq!(
+        cluster_brush_from_bounds(3.0, 3.0),
+        ActivePlotBrush::ClusterSize {
+            min_size: 2.55,
+            max_size: 3.45,
+        }
+    );
+    assert_eq!(
+        cluster_brush_from_bounds(6.0, 2.0),
+        ActivePlotBrush::ClusterSize {
+            min_size: 2.0,
+            max_size: 6.0,
+        }
+    );
+
+    let mut vel_draft = (3.0, 1.5);
+    let mut active = None;
+    apply_brush_draft(BrushKind::Velocity, &mut vel_draft, &mut active);
+    assert_eq!(vel_draft, (1.5, 3.0));
+    assert_eq!(
+        active,
+        Some(ActivePlotBrush::Velocity { min: 1.5, max: 3.0 })
+    );
+
+    let mut cl_draft = (0.2, 4.4);
+    apply_brush_draft(BrushKind::ClusterSize, &mut cl_draft, &mut active);
+    assert_eq!(cl_draft, (1.0, 4.0));
+    assert_eq!(
+        active,
+        Some(ActivePlotBrush::ClusterSize {
+            min_size: 1.0,
+            max_size: 4.0,
+        })
+    );
+
+    let mut dens_draft = (12.0, 4.0);
+    apply_brush_draft(BrushKind::Density { axis: 2 }, &mut dens_draft, &mut active);
+    assert_eq!(dens_draft, (4.0, 12.0));
+    assert_eq!(
+        active,
+        Some(ActivePlotBrush::Density {
+            axis: 2,
+            min: 4.0,
+            max: 12.0,
+        })
+    );
+}
+
+#[test]
+fn headless_brush_status_row_applies_and_clears_without_dragging() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut draft = (3.0, 1.5);
+    let mut active_brush: Option<ActivePlotBrush> = None;
+
+    let run_frame = |events: Vec<egui::Event>,
+                     draft: &mut (f64, f64),
+                     active_brush: &mut Option<ActivePlotBrush>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 200.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let active_label = match *active_brush {
+                    Some(ActivePlotBrush::Velocity { min, max }) => {
+                        Some(format!("Speed {min:.2}–{max:.2}"))
+                    }
+                    _ => None,
+                };
+                brush_status_row(
+                    ui,
+                    UiLang::En,
+                    BrushBarSpec {
+                        id_salt: "test_velocity_brush",
+                        kind: BrushKind::Velocity,
+                        active_label,
+                    },
+                    draft,
+                    active_brush,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    let find_button = |out: &egui::FullOutput, label: &str| -> Option<(egui::Pos2, f32, f32)> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        let ppp = out.pixels_per_point;
+        for (_, node) in &update.nodes {
+            if node.role() == egui::Role::Button && node.label() == Some(label) {
+                if let Some(b) = node.bounds() {
+                    let w = (b.x1 - b.x0) as f32 / ppp;
+                    let h = (b.y1 - b.y0) as f32 / ppp;
+                    let center = egui::pos2(
+                        ((b.x0 + b.x1) * 0.5) as f32 / ppp,
+                        ((b.y0 + b.y1) * 0.5) as f32 / ppp,
+                    );
+                    return Some((center, w, h));
+                }
+            }
+        }
+        None
+    };
+
+    let click_at = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // Warmup frames so AccessKit layout bounds settle.
+    let _ = run_frame(vec![], &mut draft, &mut active_brush);
+    let out = run_frame(vec![], &mut draft, &mut active_brush);
+    let (apply_pos, apply_w, apply_h) = find_button(&out, "Apply").expect("Apply button");
+    assert!(
+        apply_w >= 24.0 && apply_h >= 24.0,
+        "Apply button below 24x24 target: {apply_w}x{apply_h}"
+    );
+
+    // Activate Apply -> swapped draft (3.0, 1.5) normalizes to (1.5, 3.0) and sets active brush.
+    let _ = run_frame(click_at(apply_pos), &mut draft, &mut active_brush);
+    assert_eq!(draft, (1.5, 3.0));
+    assert_eq!(
+        active_brush,
+        Some(ActivePlotBrush::Velocity { min: 1.5, max: 3.0 })
+    );
+
+    // Next frame exposes Clear brush button (>= 24x24); clicking it clears active_brush.
+    let out_active = run_frame(vec![], &mut draft, &mut active_brush);
+    let (clear_pos, clear_w, clear_h) =
+        find_button(&out_active, "Clear brush").expect("Clear brush button");
+    assert!(
+        clear_w >= 24.0 && clear_h >= 24.0,
+        "Clear brush button below 24x24 target: {clear_w}x{clear_h}"
+    );
+    let _ = run_frame(click_at(clear_pos), &mut draft, &mut active_brush);
+    assert_eq!(active_brush, None);
+}
