@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -28,6 +28,9 @@ pub const MAX_SWEEP_SEEDS: usize = 10_000;
 
 /// Maximum total number of sweep jobs (Cartesian grid conditions × seeds) allowed in one sweep.
 pub const MAX_SWEEP_JOBS: usize = 100_000;
+
+/// Maximum byte size allowed for a single JSON summary or sweep manifest file in `compare`.
+pub const MAX_SUMMARY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
@@ -735,9 +738,43 @@ struct ManifestCondition {
     run_files: Vec<PathBuf>,
 }
 
+#[derive(Debug)]
 struct CompareInputFile {
     path: PathBuf,
     required: bool,
+}
+
+/// Reads a JSON summary or sweep manifest file from disk while enforcing `MAX_SUMMARY_JSON_BYTES`,
+/// rejecting non-regular files and oversized inputs without exhausting memory.
+fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
+    let meta = fs::metadata(path)
+        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?;
+    if !meta.is_file() {
+        bail!("{label} JSON `{}` is not a regular file.", path.display());
+    }
+    let file = File::open(path)
+        .with_context(|| format!("failed to open {label} JSON `{}`", path.display()))?;
+    if !file
+        .metadata()
+        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?
+        .is_file()
+    {
+        bail!("{label} JSON `{}` is not a regular file.", path.display());
+    }
+    let mut buf = Vec::new();
+    let limit = (MAX_SUMMARY_JSON_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
+    if buf.len() > MAX_SUMMARY_JSON_BYTES {
+        bail!(
+            "{label} JSON `{}` exceeds maximum allowed size of {} bytes.",
+            path.display(),
+            MAX_SUMMARY_JSON_BYTES
+        );
+    }
+    String::from_utf8(buf)
+        .with_context(|| format!("{label} JSON `{}` is not valid UTF-8", path.display()))
 }
 
 fn resolve_directory_summary_files(
@@ -768,13 +805,13 @@ fn resolve_directory_summary_files(
         return Ok(files);
     }
 
-    let manifest: SweepManifest = serde_json::from_reader(File::open(&manifest_path)?)
-        .with_context(|| {
-            format!(
-                "Invalid {label} sweep manifest `{}`",
-                manifest_path.display()
-            )
-        })?;
+    let manifest_text = read_json_file_bounded(&manifest_path, &format!("{label} sweep manifest"))?;
+    let manifest: SweepManifest = serde_json::from_str(&manifest_text).with_context(|| {
+        format!(
+            "Invalid {label} sweep manifest `{}`",
+            manifest_path.display()
+        )
+    })?;
     let mut ids = BTreeSet::new();
     for cond in &manifest.conditions {
         if !ids.insert(cond.condition_index) {
@@ -878,11 +915,13 @@ fn resolve_summary_json_files(
 ) -> Result<Vec<CompareInputFile>> {
     let mut files = Vec::new();
     for path in inputs {
-        if path.is_dir() {
+        let meta = fs::metadata(path)
+            .with_context(|| format!("failed to inspect {label} input `{}`", path.display()))?;
+        if meta.is_dir() {
             files.extend(resolve_directory_summary_files(
                 path, label, condition, pool,
             )?);
-        } else {
+        } else if meta.is_file() {
             if let Some(idx) = condition {
                 bail!("{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, but `{}` is a file.", path.display());
             }
@@ -890,6 +929,11 @@ fn resolve_summary_json_files(
                 path: path.clone(),
                 required: true,
             });
+        } else {
+            bail!(
+                "{label} input `{}` is not a regular file or directory.",
+                path.display()
+            );
         }
     }
     Ok(files)
@@ -938,8 +982,7 @@ fn load_ensemble_observables(files: Vec<CompareInputFile>, label: &str) -> Resul
     let mut valid_files = Vec::new();
     let mut seen = BTreeSet::new();
     for CompareInputFile { path, required } in files {
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
+        let text = read_json_file_bounded(&path, label)?;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if !val.get("thermodynamics").is_some_and(Value::is_object) {
@@ -2506,5 +2549,138 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn compare_enforces_bounded_json_reads_and_regular_files() {
+        let root =
+            std::env::temp_dir().join(format!("hive_compare_bounded_json_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let valid_path = root.join("valid.json");
+        fs::write(&valid_path, r#"{"thermodynamics":{"temperature":1.5}}"#).unwrap();
+
+        // 1. Valid summary JSON file succeeds.
+        let text = read_json_file_bounded(&valid_path, "baseline").expect("valid summary JSON");
+        assert!(text.contains("temperature"));
+        let resolved =
+            resolve_summary_json_files(std::slice::from_ref(&valid_path), "baseline", None, false)
+                .expect("resolve valid file");
+        let loaded = load_ensemble_observables(resolved, "baseline").expect("load valid file");
+        assert_eq!(loaded.files, vec![valid_path.clone()]);
+
+        // 2. Oversized summary JSON file (> MAX_SUMMARY_JSON_BYTES) is rejected cleanly.
+        let oversized_path = root.join("oversized.json");
+        let oversized_bytes = vec![b' '; MAX_SUMMARY_JSON_BYTES + 1];
+        fs::write(&oversized_path, &oversized_bytes).unwrap();
+
+        let read_err = read_json_file_bounded(&oversized_path, "baseline")
+            .expect_err("oversized JSON should be rejected");
+        assert!(
+            read_err
+                .to_string()
+                .contains("exceeds maximum allowed size"),
+            "unexpected oversized read error: {read_err:#}"
+        );
+
+        let compare_err = cmd_compare(CompareArgs {
+            baseline: vec![oversized_path.clone()],
+            against: vec![valid_path.clone()],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+        })
+        .expect_err("cmd_compare should reject oversized summary JSON");
+        assert!(
+            compare_err
+                .to_string()
+                .contains("exceeds maximum allowed size"),
+            "unexpected oversized compare error: {compare_err:#}"
+        );
+
+        // 3. Oversized sweep_summary.json manifest is also rejected cleanly.
+        let sweep_dir = root.join("oversized_sweep");
+        fs::create_dir_all(&sweep_dir).unwrap();
+        fs::write(sweep_dir.join("sweep_summary.json"), &oversized_bytes).unwrap();
+        let manifest_err =
+            resolve_summary_json_files(std::slice::from_ref(&sweep_dir), "baseline", None, false)
+                .expect_err("oversized sweep manifest should be rejected");
+        assert!(
+            manifest_err
+                .to_string()
+                .contains("exceeds maximum allowed size"),
+            "unexpected oversized manifest error: {manifest_err:#}"
+        );
+
+        // 4. Non-regular path (e.g., directory passed to read_json_file_bounded) is rejected cleanly.
+        let dir_err = read_json_file_bounded(&sweep_dir, "baseline")
+            .expect_err("directory should be rejected by read_json_file_bounded");
+        assert!(
+            dir_err.to_string().contains("not a regular file"),
+            "unexpected directory error: {dir_err:#}"
+        );
+
+        #[cfg(unix)]
+        {
+            // Symlink pointing to a valid regular JSON file remains supported.
+            let valid_link = root.join("valid_link.json");
+            std::os::unix::fs::symlink(&valid_path, &valid_link).unwrap();
+            let link_resolved = resolve_summary_json_files(
+                std::slice::from_ref(&valid_link),
+                "baseline",
+                None,
+                false,
+            )
+            .expect("symlink to valid regular file should resolve");
+            assert_eq!(
+                load_ensemble_observables(link_resolved, "baseline")
+                    .expect("symlink to valid regular file should load")
+                    .files,
+                vec![valid_link]
+            );
+
+            // Non-regular device file (/dev/zero) is rejected cleanly without reading unbounded data.
+            let dev_zero = PathBuf::from("/dev/zero");
+            if dev_zero.exists() {
+                let resolve_err = resolve_summary_json_files(
+                    std::slice::from_ref(&dev_zero),
+                    "baseline",
+                    None,
+                    false,
+                )
+                .expect_err("/dev/zero must be rejected by resolve_summary_json_files");
+                assert!(
+                    resolve_err.to_string().contains("not a regular file"),
+                    "unexpected /dev/zero resolve error: {resolve_err:#}"
+                );
+
+                let direct_err = read_json_file_bounded(&dev_zero, "baseline")
+                    .expect_err("/dev/zero must be rejected by read_json_file_bounded");
+                assert!(
+                    direct_err.to_string().contains("not a regular file"),
+                    "unexpected /dev/zero read error: {direct_err:#}"
+                );
+
+                let cmd_err = cmd_compare(CompareArgs {
+                    baseline: vec![dev_zero],
+                    against: vec![valid_path.clone()],
+                    baseline_condition: None,
+                    against_condition: None,
+                    pool_conditions: false,
+                    out_json: None,
+                    out_csv: None,
+                })
+                .expect_err("cmd_compare must reject /dev/zero");
+                assert!(
+                    cmd_err.to_string().contains("not a regular file"),
+                    "unexpected /dev/zero cmd_compare error: {cmd_err:#}"
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

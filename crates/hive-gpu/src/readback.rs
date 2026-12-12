@@ -153,32 +153,215 @@ pub fn build_particle_snapshot(
     }
 }
 
-enum SnapshotSlotState {
+enum RingSlotState<const N: usize, M> {
     Idle,
     Mapping {
         generation: u64,
         step: u64,
         sim_time: f64,
-        count: usize,
-        p_state: Arc<AtomicU8>,
-        a_state: Arc<AtomicU8>,
-        s_state: Arc<AtomicU8>,
+        meta: M,
+        states: [Arc<AtomicU8>; N],
     },
 }
 
-struct SnapshotRingSlot {
-    particles_buf: wgpu::Buffer,
-    aux_buf: wgpu::Buffer,
-    stats_buf: wgpu::Buffer,
-    state: SnapshotSlotState,
+struct RingSlot<const N: usize, M> {
+    buffers: [wgpu::Buffer; N],
+    state: RingSlotState<N, M>,
+}
+
+/// Shared non-blocking double-buffered `MAP_READ` staging ring state machine.
+struct AsyncReadbackRing<const N: usize, M> {
+    generation: u64,
+    next_slot: usize,
+    slots: Vec<RingSlot<N, M>>,
+}
+
+impl<const N: usize, M> AsyncReadbackRing<N, M> {
+    fn new() -> Self {
+        Self {
+            generation: 0,
+            next_slot: 0,
+            slots: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.generation = 0;
+        self.next_slot = 0;
+    }
+
+    fn has_inflight(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| matches!(s.state, RingSlotState::Mapping { .. }))
+    }
+
+    fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Ensures `READBACK_RING_SLOTS` staging slots are allocated for `generation`.
+    /// Returns `true` if the ring was reallocated.
+    fn ensure_allocated(
+        &mut self,
+        generation: u64,
+        force_reallocate: bool,
+        mut create_buffers: impl FnMut(usize) -> [wgpu::Buffer; N],
+    ) -> bool {
+        if !force_reallocate
+            && self.slots.len() == READBACK_RING_SLOTS
+            && self.generation == generation
+        {
+            return false;
+        }
+        self.clear();
+        for idx in 0..READBACK_RING_SLOTS {
+            self.slots.push(RingSlot {
+                buffers: create_buffers(idx),
+                state: RingSlotState::Idle,
+            });
+        }
+        self.generation = generation;
+        self.next_slot = 0;
+        true
+    }
+
+    /// Selects an idle slot round-robin, runs `encode_and_submit` against its staging buffers,
+    /// and initiates `map_async` for each buffer with `map_sizes`. Returns `false` if all slots
+    /// are busy.
+    fn submit_into_idle_slot(
+        &mut self,
+        generation: u64,
+        step: u64,
+        sim_time: f64,
+        meta: M,
+        map_sizes: [u64; N],
+        encode_and_submit: impl FnOnce(&[wgpu::Buffer; N]),
+    ) -> bool {
+        let slot_idx = (0..self.slots.len())
+            .map(|offset| (self.next_slot + offset) % self.slots.len())
+            .find(|&idx| matches!(self.slots[idx].state, RingSlotState::Idle));
+
+        let Some(slot_idx) = slot_idx else {
+            return false;
+        };
+        self.next_slot = (slot_idx + 1) % self.slots.len();
+
+        let slot = &mut self.slots[slot_idx];
+        encode_and_submit(&slot.buffers);
+
+        let states = std::array::from_fn(|i| {
+            let state = Arc::new(AtomicU8::new(MAP_PENDING));
+            let flag = Arc::clone(&state);
+            slot.buffers[i]
+                .slice(0..map_sizes[i])
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    flag.store(
+                        if res.is_ok() { MAP_READY } else { MAP_FAILED },
+                        Ordering::Release,
+                    );
+                });
+            state
+        });
+
+        slot.state = RingSlotState::Mapping {
+            generation,
+            step,
+            sim_time,
+            meta,
+            states,
+        };
+        true
+    }
+
+    /// Advances pending mappings non-blockingly (`PollType::Poll`) and returns the newest
+    /// completed item matching `current_generation`, if any.
+    fn poll<T>(
+        &mut self,
+        device: &wgpu::Device,
+        current_generation: u64,
+        label: &str,
+        mut decode: impl FnMut(u64, u64, f64, &M, &[wgpu::Buffer; N]) -> Option<T>,
+    ) -> Option<T> {
+        if !self.has_inflight() {
+            return None;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+
+        let mut latest: Option<(u64, T)> = None;
+
+        for slot in &mut self.slots {
+            let statuses = match &slot.state {
+                RingSlotState::Idle => continue,
+                RingSlotState::Mapping { states, .. } => {
+                    let statuses: [u8; N] =
+                        std::array::from_fn(|i| states[i].load(Ordering::Acquire));
+                    if statuses.contains(&MAP_PENDING) {
+                        continue;
+                    }
+                    statuses
+                }
+            };
+
+            let RingSlotState::Mapping {
+                generation,
+                step,
+                sim_time,
+                meta,
+                ..
+            } = std::mem::replace(&mut slot.state, RingSlotState::Idle)
+            else {
+                unreachable!("checked Mapping state above");
+            };
+
+            if statuses.iter().all(|&st| st == MAP_READY) {
+                if generation == current_generation {
+                    if let Some(item) = decode(generation, step, sim_time, &meta, &slot.buffers) {
+                        let replace = latest
+                            .as_ref()
+                            .is_none_or(|(prev_step, _)| step >= *prev_step);
+                        if replace {
+                            latest = Some((step, item));
+                        }
+                    }
+                }
+                for buf in &slot.buffers {
+                    buf.unmap();
+                }
+            } else {
+                log::warn!(
+                    "Async {label} readback mapping failed (statuses={statuses:?}); recycling slot"
+                );
+                for (buf, &st) in slot.buffers.iter().zip(&statuses) {
+                    if st == MAP_READY {
+                        buf.unmap();
+                    }
+                }
+            }
+        }
+
+        latest.map(|(_, item)| item)
+    }
+}
+
+/// Parameters for queuing an asynchronous full-snapshot readback.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotReadbackRequest<'a> {
+    pub particles_src: &'a wgpu::Buffer,
+    pub aux_src: &'a wgpu::Buffer,
+    pub stats_src: &'a wgpu::Buffer,
+    pub particle_cap: usize,
+    pub particle_count: u32,
+    pub generation: u64,
+    pub step: u64,
+    pub sim_time: f64,
 }
 
 /// Double-buffered reusable `MAP_READ | COPY_DST` staging ring for full snapshot readbacks.
 pub(crate) struct SnapshotReadbackRing {
     particle_cap: usize,
-    generation: u64,
-    next_slot: usize,
-    slots: Vec<SnapshotRingSlot>,
+    ring: AsyncReadbackRing<3, usize>,
     pending_empty: Option<RawSnapshotReadback>,
 }
 
@@ -186,29 +369,21 @@ impl SnapshotReadbackRing {
     pub fn new() -> Self {
         Self {
             particle_cap: 0,
-            generation: 0,
-            next_slot: 0,
-            slots: Vec::new(),
+            ring: AsyncReadbackRing::new(),
             pending_empty: None,
         }
     }
 
     /// Safely drops all staging buffers and discards any pending empty snapshot.
     pub fn clear(&mut self) {
-        self.slots.clear();
+        self.ring.clear();
         self.particle_cap = 0;
-        self.generation = 0;
-        self.next_slot = 0;
         self.pending_empty = None;
     }
 
     /// Returns true if any slot currently has an in-flight `map_async` or pending empty result.
     pub fn has_inflight(&self) -> bool {
-        self.pending_empty.is_some()
-            || self
-                .slots
-                .iter()
-                .any(|s| matches!(s.state, SnapshotSlotState::Mapping { .. }))
+        self.pending_empty.is_some() || self.ring.has_inflight()
     }
 
     /// Returns the currently allocated staging capacity (for testing).
@@ -218,75 +393,59 @@ impl SnapshotReadbackRing {
 
     /// Returns the number of allocated staging slots (for testing).
     pub fn slot_count(&self) -> usize {
-        self.slots.len()
+        self.ring.slot_count()
     }
 
     fn ensure_allocated(&mut self, device: &wgpu::Device, particle_cap: usize, generation: u64) {
         let cap = particle_cap.max(64);
-        if self.slots.len() == READBACK_RING_SLOTS
-            && self.particle_cap == cap
-            && self.generation == generation
-        {
-            return;
-        }
-        self.clear();
         let p_bytes = (cap * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
         let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
         let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
-        for idx in 0..READBACK_RING_SLOTS {
-            let particles_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("snapshot_ring_particles_{idx}")),
-                size: p_bytes,
-                usage,
-                mapped_at_creation: false,
+        let reallocated = self
+            .ring
+            .ensure_allocated(generation, self.particle_cap != cap, |idx| {
+                let particles_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("snapshot_ring_particles_{idx}")),
+                    size: p_bytes,
+                    usage,
+                    mapped_at_creation: false,
+                });
+                let aux_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("snapshot_ring_aux_{idx}")),
+                    size: a_bytes,
+                    usage,
+                    mapped_at_creation: false,
+                });
+                let stats_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("snapshot_ring_stats_{idx}")),
+                    size: s_bytes,
+                    usage,
+                    mapped_at_creation: false,
+                });
+                [particles_buf, aux_buf, stats_buf]
             });
-            let aux_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("snapshot_ring_aux_{idx}")),
-                size: a_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            let stats_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("snapshot_ring_stats_{idx}")),
-                size: s_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            self.slots.push(SnapshotRingSlot {
-                particles_buf,
-                aux_buf,
-                stats_buf,
-                state: SnapshotSlotState::Idle,
-            });
+
+        if reallocated {
+            self.particle_cap = cap;
+            self.pending_empty = None;
         }
-        self.particle_cap = cap;
-        self.generation = generation;
-        self.next_slot = 0;
     }
 
     /// Queues a non-blocking copy + `map_async` into an idle ring slot.
     /// Returns `false` if all slots are busy.
-    #[allow(clippy::too_many_arguments)]
     pub fn request(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        particles_src: &wgpu::Buffer,
-        aux_src: &wgpu::Buffer,
-        stats_src: &wgpu::Buffer,
-        particle_cap: usize,
-        particle_count: u32,
-        generation: u64,
-        step: u64,
-        sim_time: f64,
+        req: SnapshotReadbackRequest<'_>,
     ) -> bool {
-        if particle_count == 0 {
+        if req.particle_count == 0 {
             self.pending_empty = Some(RawSnapshotReadback {
-                buffer_generation: generation,
-                step,
-                sim_time,
+                buffer_generation: req.generation,
+                step: req.step,
+                sim_time: req.sim_time,
                 stats: GpuStatsOut::default(),
                 particles: Vec::new(),
                 aux: Vec::new(),
@@ -294,75 +453,29 @@ impl SnapshotReadbackRing {
             return true;
         }
 
-        self.ensure_allocated(device, particle_cap, generation);
+        self.ensure_allocated(device, req.particle_cap, req.generation);
 
-        let slot_idx = (0..self.slots.len())
-            .map(|offset| (self.next_slot + offset) % self.slots.len())
-            .find(|&idx| matches!(self.slots[idx].state, SnapshotSlotState::Idle));
-
-        let Some(slot_idx) = slot_idx else {
-            return false;
-        };
-        self.next_slot = (slot_idx + 1) % self.slots.len();
-
-        let count = particle_count as usize;
+        let count = req.particle_count as usize;
         let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
         let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
 
-        let slot = &mut self.slots[slot_idx];
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("async_snapshot_copy"),
-        });
-        encoder.copy_buffer_to_buffer(particles_src, 0, &slot.particles_buf, 0, p_bytes);
-        encoder.copy_buffer_to_buffer(aux_src, 0, &slot.aux_buf, 0, a_bytes);
-        encoder.copy_buffer_to_buffer(stats_src, 0, &slot.stats_buf, 0, s_bytes);
-        queue.submit(Some(encoder.finish()));
-
-        let p_state = Arc::new(AtomicU8::new(MAP_PENDING));
-        let a_state = Arc::new(AtomicU8::new(MAP_PENDING));
-        let s_state = Arc::new(AtomicU8::new(MAP_PENDING));
-
-        let p_flag = Arc::clone(&p_state);
-        slot.particles_buf
-            .slice(0..p_bytes)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                p_flag.store(
-                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                    Ordering::Release,
-                );
-            });
-
-        let a_flag = Arc::clone(&a_state);
-        slot.aux_buf
-            .slice(0..a_bytes)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                a_flag.store(
-                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                    Ordering::Release,
-                );
-            });
-
-        let s_flag = Arc::clone(&s_state);
-        slot.stats_buf
-            .slice(0..s_bytes)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                s_flag.store(
-                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                    Ordering::Release,
-                );
-            });
-
-        slot.state = SnapshotSlotState::Mapping {
-            generation,
-            step,
-            sim_time,
+        self.ring.submit_into_idle_slot(
+            req.generation,
+            req.step,
+            req.sim_time,
             count,
-            p_state,
-            a_state,
-            s_state,
-        };
-        true
+            [p_bytes, a_bytes, s_bytes],
+            |buffers| {
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("async_snapshot_copy"),
+                });
+                encoder.copy_buffer_to_buffer(req.particles_src, 0, &buffers[0], 0, p_bytes);
+                encoder.copy_buffer_to_buffer(req.aux_src, 0, &buffers[1], 0, a_bytes);
+                encoder.copy_buffer_to_buffer(req.stats_src, 0, &buffers[2], 0, s_bytes);
+                queue.submit(Some(encoder.finish()));
+            },
+        )
     }
 
     /// Advances pending mappings non-blockingly (`PollType::Poll`) and returns the latest
@@ -377,93 +490,31 @@ impl SnapshotReadbackRing {
                 return Some(empty);
             }
         }
-        if !self.has_inflight() {
-            return None;
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
 
-        let mut latest: Option<RawSnapshotReadback> = None;
         let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
-
-        for slot in &mut self.slots {
-            let ready_meta = match &slot.state {
-                SnapshotSlotState::Idle => None,
-                SnapshotSlotState::Mapping {
-                    generation,
+        self.ring.poll(
+            device,
+            current_generation,
+            "snapshot",
+            |generation, step, sim_time, &count, buffers| {
+                let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
+                let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
+                let p_view = buffers[0].slice(0..p_bytes).get_mapped_range().ok()?;
+                let a_view = buffers[1].slice(0..a_bytes).get_mapped_range().ok()?;
+                let s_view = buffers[2].slice(0..s_bytes).get_mapped_range().ok()?;
+                let particles = bytemuck::cast_slice::<u8, ParticleGpu>(&p_view).to_vec();
+                let aux = bytemuck::cast_slice::<u8, AuxParticleGpu>(&a_view).to_vec();
+                let stats = *bytemuck::from_bytes::<GpuStatsOut>(&s_view);
+                Some(RawSnapshotReadback {
+                    buffer_generation: generation,
                     step,
                     sim_time,
-                    count,
-                    p_state,
-                    a_state,
-                    s_state,
-                } => {
-                    let ps = p_state.load(Ordering::Acquire);
-                    let as_ = a_state.load(Ordering::Acquire);
-                    let ss = s_state.load(Ordering::Acquire);
-                    if ps != MAP_PENDING && as_ != MAP_PENDING && ss != MAP_PENDING {
-                        Some((*generation, *step, *sim_time, *count, ps, as_, ss))
-                    } else {
-                        None
-                    }
-                }
-            };
-
-            let Some((generation, step, sim_time, count, ps, as_, ss)) = ready_meta else {
-                continue;
-            };
-
-            if ps == MAP_READY && as_ == MAP_READY && ss == MAP_READY {
-                if generation == current_generation {
-                    let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
-                    let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
-                    let read_ok = (|| -> Option<RawSnapshotReadback> {
-                        let p_view = slot
-                            .particles_buf
-                            .slice(0..p_bytes)
-                            .get_mapped_range()
-                            .ok()?;
-                        let a_view = slot.aux_buf.slice(0..a_bytes).get_mapped_range().ok()?;
-                        let s_view = slot.stats_buf.slice(0..s_bytes).get_mapped_range().ok()?;
-                        let particles = bytemuck::cast_slice::<u8, ParticleGpu>(&p_view).to_vec();
-                        let aux = bytemuck::cast_slice::<u8, AuxParticleGpu>(&a_view).to_vec();
-                        let stats = *bytemuck::from_bytes::<GpuStatsOut>(&s_view);
-                        Some(RawSnapshotReadback {
-                            buffer_generation: generation,
-                            step,
-                            sim_time,
-                            stats,
-                            particles,
-                            aux,
-                        })
-                    })();
-                    if let Some(snap) = read_ok {
-                        let replace = latest.as_ref().is_none_or(|prev| snap.step >= prev.step);
-                        if replace {
-                            latest = Some(snap);
-                        }
-                    }
-                }
-                slot.particles_buf.unmap();
-                slot.aux_buf.unmap();
-                slot.stats_buf.unmap();
-            } else {
-                log::warn!(
-                    "Async snapshot readback mapping failed (p={ps}, a={as_}, s={ss}); recycling slot"
-                );
-                if ps == MAP_READY {
-                    slot.particles_buf.unmap();
-                }
-                if as_ == MAP_READY {
-                    slot.aux_buf.unmap();
-                }
-                if ss == MAP_READY {
-                    slot.stats_buf.unmap();
-                }
-            }
-            slot.state = SnapshotSlotState::Idle;
-        }
-
-        latest
+                    stats,
+                    particles,
+                    aux,
+                })
+            },
+        )
     }
 }
 
@@ -686,150 +737,103 @@ impl SyncSnapshotStaging {
     }
 }
 
-enum InspectSlotState {
-    Idle,
-    Mapping {
-        generation: u64,
-        step: u64,
-        sim_time: f64,
-        ready: Arc<AtomicU8>,
-    },
-}
-
-struct InspectRingSlot {
-    buf: wgpu::Buffer,
-    state: InspectSlotState,
+/// Parameters for queuing an asynchronous targeted single-particle readback.
+#[derive(Clone, Copy)]
+pub(crate) struct InspectReadbackRequest<'a> {
+    pub reset_pipeline: &'a wgpu::ComputePipeline,
+    pub find_pipeline: &'a wgpu::ComputePipeline,
+    pub bg_pick: &'a wgpu::BindGroup,
+    pub pick_params_buf: &'a wgpu::Buffer,
+    pub picked_out_buf: &'a wgpu::Buffer,
+    pub orig_id: u32,
+    pub particle_count: u32,
+    pub generation: u64,
+    pub step: u64,
+    pub sim_time: f64,
 }
 
 /// Double-buffered 96-byte staging ring for targeted single-particle readbacks.
 pub(crate) struct InspectReadbackRing {
-    generation: u64,
-    next_slot: usize,
-    slots: Vec<InspectRingSlot>,
+    ring: AsyncReadbackRing<1, ()>,
 }
 
 impl InspectReadbackRing {
     pub fn new() -> Self {
         Self {
-            generation: 0,
-            next_slot: 0,
-            slots: Vec::new(),
+            ring: AsyncReadbackRing::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.slots.clear();
-        self.generation = 0;
-        self.next_slot = 0;
+        self.ring.clear();
     }
 
     pub fn has_inflight(&self) -> bool {
-        self.slots
-            .iter()
-            .any(|s| matches!(s.state, InspectSlotState::Mapping { .. }))
+        self.ring.has_inflight()
     }
 
     fn ensure_allocated(&mut self, device: &wgpu::Device, generation: u64) {
-        if self.slots.len() == READBACK_RING_SLOTS && self.generation == generation {
-            return;
-        }
-        self.clear();
         let bytes = std::mem::size_of::<PickedParticleGpu>() as u64;
         let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
-        for idx in 0..READBACK_RING_SLOTS {
+        self.ring.ensure_allocated(generation, false, |idx| {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("inspect_ring_slot_{idx}")),
                 size: bytes,
                 usage,
                 mapped_at_creation: false,
             });
-            self.slots.push(InspectRingSlot {
-                buf,
-                state: InspectSlotState::Idle,
-            });
-        }
-        self.generation = generation;
-        self.next_slot = 0;
+            [buf]
+        });
     }
 
     /// Dispatches `reset_picked` + `find_particle` and copies the 96-byte result into an idle slot.
-    #[allow(clippy::too_many_arguments)]
     pub fn request(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        reset_pipeline: &wgpu::ComputePipeline,
-        find_pipeline: &wgpu::ComputePipeline,
-        bg_pick: &wgpu::BindGroup,
-        pick_params_buf: &wgpu::Buffer,
-        picked_out_buf: &wgpu::Buffer,
-        orig_id: u32,
-        particle_count: u32,
-        generation: u64,
-        step: u64,
-        sim_time: f64,
+        req: InspectReadbackRequest<'_>,
     ) -> bool {
-        if particle_count == 0 {
+        if req.particle_count == 0 {
             return false;
         }
-        self.ensure_allocated(device, generation);
-
-        let slot_idx = (0..self.slots.len())
-            .map(|offset| (self.next_slot + offset) % self.slots.len())
-            .find(|&idx| matches!(self.slots[idx].state, InspectSlotState::Idle));
-
-        let Some(slot_idx) = slot_idx else {
-            return false;
-        };
-        self.next_slot = (slot_idx + 1) % self.slots.len();
-
-        let params = PickParamsGpu {
-            target_orig_id: orig_id,
-            particle_count,
-            _pad0: 0,
-            _pad1: 0,
-        };
-        queue.write_buffer(pick_params_buf, 0, bytemuck::bytes_of(&params));
+        self.ensure_allocated(device, req.generation);
 
         let bytes = std::mem::size_of::<PickedParticleGpu>() as u64;
-        let part_wg = particle_count.div_ceil(64).max(1);
-        let slot = &mut self.slots[slot_idx];
+        let part_wg = req.particle_count.div_ceil(64).max(1);
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("async_inspect_particle"),
-        });
-        {
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pick_particle_pass"),
-                timestamp_writes: None,
-            });
-            cpass.set_bind_group(0, bg_pick, &[]);
-            cpass.set_pipeline(reset_pipeline);
-            cpass.dispatch_workgroups(1, 1, 1);
-            cpass.set_pipeline(find_pipeline);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(picked_out_buf, 0, &slot.buf, 0, bytes);
-        queue.submit(Some(encoder.finish()));
+        self.ring.submit_into_idle_slot(
+            req.generation,
+            req.step,
+            req.sim_time,
+            (),
+            [bytes],
+            |buffers| {
+                let params = PickParamsGpu {
+                    target_orig_id: req.orig_id,
+                    particle_count: req.particle_count,
+                    _pad0: 0,
+                    _pad1: 0,
+                };
+                queue.write_buffer(req.pick_params_buf, 0, bytemuck::bytes_of(&params));
 
-        let ready = Arc::new(AtomicU8::new(MAP_PENDING));
-        let flag = Arc::clone(&ready);
-        slot.buf
-            .slice(0..bytes)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                flag.store(
-                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                    Ordering::Release,
-                );
-            });
-
-        slot.state = InspectSlotState::Mapping {
-            generation,
-            step,
-            sim_time,
-            ready,
-        };
-        true
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("async_inspect_particle"),
+                });
+                {
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("pick_particle_pass"),
+                        timestamp_writes: None,
+                    });
+                    cpass.set_bind_group(0, req.bg_pick, &[]);
+                    cpass.set_pipeline(req.reset_pipeline);
+                    cpass.dispatch_workgroups(1, 1, 1);
+                    cpass.set_pipeline(req.find_pipeline);
+                    cpass.dispatch_workgroups(part_wg, 1, 1);
+                }
+                encoder.copy_buffer_to_buffer(req.picked_out_buf, 0, &buffers[0], 0, bytes);
+                queue.submit(Some(encoder.finish()));
+            },
+        )
     }
 
     /// Polls pending single-particle mappings non-blockingly (`PollType::Poll`).
@@ -838,71 +842,36 @@ impl InspectReadbackRing {
         device: &wgpu::Device,
         current_generation: u64,
     ) -> Option<InspectedParticle> {
-        if !self.has_inflight() {
-            return None;
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
-
-        let mut latest: Option<InspectedParticle> = None;
         let bytes = std::mem::size_of::<PickedParticleGpu>() as u64;
-
-        for slot in &mut self.slots {
-            let ready_meta = match &slot.state {
-                InspectSlotState::Idle => None,
-                InspectSlotState::Mapping {
-                    generation,
+        self.ring.poll(
+            device,
+            current_generation,
+            "single-particle",
+            |generation, step, sim_time, (), buffers| {
+                let view = buffers[0].slice(0..bytes).get_mapped_range().ok()?;
+                let rec = *bytemuck::from_bytes::<PickedParticleGpu>(&view);
+                (rec.meta[0] != 0).then_some(InspectedParticle {
+                    buffer_generation: generation,
                     step,
                     sim_time,
-                    ready,
-                } => {
-                    let st = ready.load(Ordering::Acquire);
-                    if st != MAP_PENDING {
-                        Some((*generation, *step, *sim_time, st))
-                    } else {
-                        None
-                    }
-                }
-            };
-
-            let Some((generation, step, sim_time, st)) = ready_meta else {
-                continue;
-            };
-
-            if st == MAP_READY {
-                if generation == current_generation {
-                    if let Ok(view) = slot.buf.slice(0..bytes).get_mapped_range() {
-                        let rec = *bytemuck::from_bytes::<PickedParticleGpu>(&view);
-                        if rec.meta[0] != 0 {
-                            let item = InspectedParticle {
-                                buffer_generation: generation,
-                                step,
-                                sim_time,
-                                orig_id: rec.meta[1],
-                                particle: rec.particle,
-                                aux: rec.aux,
-                            };
-                            let replace = latest.as_ref().is_none_or(|prev| item.step >= prev.step);
-                            if replace {
-                                latest = Some(item);
-                            }
-                        }
-                    }
-                }
-                slot.buf.unmap();
-            } else {
-                log::warn!("Async single-particle readback mapping failed; recycling slot");
-            }
-            slot.state = InspectSlotState::Idle;
-        }
-
-        latest
+                    orig_id: rec.meta[1],
+                    particle: rec.particle,
+                    aux: rec.aux,
+                })
+            },
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::map_buffer_read_sync;
+    use super::{
+        map_buffer_read_sync, AsyncReadbackRing, SnapshotReadbackRequest, SnapshotReadbackRing,
+        READBACK_RING_SLOTS,
+    };
+    use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu};
     use pollster::block_on;
+    use std::time::{Duration, Instant};
 
     fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -916,6 +885,45 @@ mod tests {
             trace: Default::default(),
         }))
         .ok()
+    }
+
+    fn create_snapshot_sources(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        particle_count: usize,
+    ) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer) {
+        let p_bytes = (particle_count.max(1) * std::mem::size_of::<ParticleGpu>()) as u64;
+        let a_bytes = (particle_count.max(1) * std::mem::size_of::<AuxParticleGpu>()) as u64;
+        let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
+        let usage = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+
+        let particles_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test_particles_src"),
+            size: p_bytes,
+            usage,
+            mapped_at_creation: false,
+        });
+        let aux_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test_aux_src"),
+            size: a_bytes,
+            usage,
+            mapped_at_creation: false,
+        });
+        let stats_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test_stats_src"),
+            size: s_bytes,
+            usage,
+            mapped_at_creation: false,
+        });
+
+        let particles = vec![ParticleGpu::default(); particle_count.max(1)];
+        let aux = vec![AuxParticleGpu::default(); particle_count.max(1)];
+        let stats = GpuStatsOut::default();
+        queue.write_buffer(&particles_buf, 0, bytemuck::cast_slice(&particles));
+        queue.write_buffer(&aux_buf, 0, bytemuck::cast_slice(&aux));
+        queue.write_buffer(&stats_buf, 0, bytemuck::bytes_of(&stats));
+
+        (particles_buf, aux_buf, stats_buf)
     }
 
     #[test]
@@ -961,5 +969,177 @@ mod tests {
             map_err.to_string().contains("bad_map"),
             "error should include label context: {map_err:#}"
         );
+    }
+
+    #[test]
+    fn snapshot_ring_empty_request_skips_allocation_and_discards_stale_generation() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("Skipping readback GPU test: no suitable GPU adapter available");
+            return;
+        };
+
+        let (particles_src, aux_src, stats_src) = create_snapshot_sources(&device, &queue, 1);
+        let mut ring = SnapshotReadbackRing::new();
+
+        let req = SnapshotReadbackRequest {
+            particles_src: &particles_src,
+            aux_src: &aux_src,
+            stats_src: &stats_src,
+            particle_cap: 64,
+            particle_count: 0,
+            generation: 7,
+            step: 42,
+            sim_time: 1.25,
+        };
+        assert!(ring.request(&device, &queue, req));
+        assert!(ring.has_inflight());
+        assert_eq!(ring.slot_count(), 0);
+        assert_eq!(ring.allocated_cap(), 0);
+
+        // Matching generation returns the empty snapshot and clears inflight state.
+        let snap = ring
+            .poll(&device, 7)
+            .expect("matching generation should yield empty snapshot");
+        assert_eq!(snap.buffer_generation, 7);
+        assert_eq!(snap.step, 42);
+        assert_eq!(snap.sim_time, 1.25);
+        assert!(snap.particles.is_empty());
+        assert!(snap.aux.is_empty());
+        assert!(!ring.has_inflight());
+
+        // Stale generation discards pending_empty cleanly.
+        assert!(ring.request(&device, &queue, req));
+        assert!(ring.has_inflight());
+        assert!(ring.poll(&device, 8).is_none());
+        assert!(!ring.has_inflight());
+    }
+
+    #[test]
+    fn snapshot_ring_saturation_reuse_and_stale_generation_discard() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("Skipping readback GPU test: no suitable GPU adapter available");
+            return;
+        };
+
+        let (particles_src, aux_src, stats_src) = create_snapshot_sources(&device, &queue, 4);
+        let mut ring = SnapshotReadbackRing::new();
+        let make_req = |generation: u64, step: u64| SnapshotReadbackRequest {
+            particles_src: &particles_src,
+            aux_src: &aux_src,
+            stats_src: &stats_src,
+            particle_cap: 64,
+            particle_count: 4,
+            generation,
+            step,
+            sim_time: step as f64 * 0.1,
+        };
+
+        // Fill all ring slots; an extra request while saturated must return false.
+        for i in 0..READBACK_RING_SLOTS {
+            assert!(ring.request(&device, &queue, make_req(1, (i + 1) as u64)));
+        }
+        assert!(ring.has_inflight());
+        assert_eq!(ring.slot_count(), READBACK_RING_SLOTS);
+        assert!(
+            !ring.request(&device, &queue, make_req(1, 99)),
+            "ring should refuse requests once all slots are busy"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut latest = None;
+        while ring.has_inflight() {
+            if let Some(snap) = ring.poll(&device, 1) {
+                latest = Some(snap);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out draining snapshot ring"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let latest = latest.expect("polling saturated ring should yield a snapshot");
+        assert_eq!(latest.step, READBACK_RING_SLOTS as u64);
+        assert_eq!(latest.particles.len(), 4);
+        assert_eq!(latest.aux.len(), 4);
+
+        // Stale generation readback must be discarded while still unmapping and recycling the slot.
+        assert!(ring.request(&device, &queue, make_req(1, 50)));
+        assert!(ring.has_inflight());
+        while ring.has_inflight() {
+            assert!(
+                ring.poll(&device, 2).is_none(),
+                "stale generation readback must be discarded"
+            );
+            assert!(Instant::now() < deadline, "timed out draining stale slot");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // Slot was unmapped and recycled, so a fresh request succeeds.
+        assert!(ring.request(&device, &queue, make_req(1, 51)));
+        let mut recovered = None;
+        while ring.has_inflight() {
+            if let Some(snap) = ring.poll(&device, 1) {
+                recovered = Some(snap);
+            }
+            assert!(Instant::now() < deadline, "timed out polling recycled slot");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(recovered.expect("recycled slot should complete").step, 51);
+    }
+
+    #[test]
+    fn async_ring_partial_map_failed_unmaps_only_ready_buffers_and_recycles_slot() {
+        let Some((device, _queue)) = headless_device() else {
+            eprintln!("Skipping readback GPU test: no suitable GPU adapter available");
+            return;
+        };
+
+        let mut ring: AsyncReadbackRing<3, usize> = AsyncReadbackRing::new();
+        ring.ensure_allocated(1, false, |idx| {
+            let readable = |name: &str| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("{name}_{idx}")),
+                    size: 16,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            let non_mappable = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("bad_buf_{idx}")),
+                size: 16,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            [readable("ok_a"), non_mappable, readable("ok_c")]
+        });
+
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let submitted = ring.submit_into_idle_slot(1, 10, 0.5, 1, [16, 16, 16], |_| {});
+        assert!(submitted);
+        assert!(ring.has_inflight());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ring.has_inflight() {
+            let decoded: Option<()> = ring.poll(&device, 1, "test", |_, _, _, _, _| {
+                panic!("decode must not be called when any buffer fails to map");
+            });
+            assert!(decoded.is_none());
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for partial MAP_FAILED slot to recycle"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = block_on(scope.pop());
+
+        // Buffers 0 and 2 reached MAP_READY and must have been unmapped cleanly so they can be
+        // mapped again, whereas buffer 1 (MAP_FAILED) was never unmapped.
+        let slot0 = &ring.slots[0];
+        let len0 = map_buffer_read_sync(&device, &slot0.buffers[0], "retry_0", |b| Ok(b.len()))
+            .expect("ready buffer 0 should have been unmapped after partial MAP_FAILED");
+        let len2 = map_buffer_read_sync(&device, &slot0.buffers[2], "retry_2", |b| Ok(b.len()))
+            .expect("ready buffer 2 should have been unmapped after partial MAP_FAILED");
+        assert_eq!(len0, 16);
+        assert_eq!(len2, 16);
     }
 }

@@ -1541,6 +1541,54 @@ interactions:
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(1));
     }
+
+    // Double-buffered inspect ring allows READBACK_RING_SLOTS concurrent requests, then rejects
+    // an additional request without blocking until a slot drains.
+    for slot in 0..hive_gpu::READBACK_RING_SLOTS {
+        assert!(gpu.request_particle_readback(slot as u32));
+    }
+    assert!(
+        !gpu.request_particle_readback(42),
+        "inspect ring should refuse 3rd concurrent request when both slots are in-flight"
+    );
+    let mut drained_any = false;
+    while gpu.has_inflight_particle_readback() {
+        if let Some(p) = gpu.poll_particle_readback() {
+            assert_eq!(p.buffer_generation, gpu.buffer_generation());
+            drained_any = true;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        drained_any,
+        "draining saturated inspect ring should return a completed particle"
+    );
+
+    // Generation invalidation on reload_config drops in-flight inspect readbacks cleanly.
+    let gen_before = gpu.buffer_generation();
+    assert!(gpu.request_particle_readback(0));
+    assert!(gpu.has_inflight_particle_readback());
+    gpu.reload_config(&cfg, 199)
+        .expect("reload_config should succeed");
+    assert_ne!(gpu.buffer_generation(), gen_before);
+    assert!(
+        !gpu.has_inflight_particle_readback(),
+        "reload_config must clear in-flight inspect ring slots"
+    );
+    assert!(gpu.poll_particle_readback().is_none());
+
+    // Subsequent inspect readback after reload succeeds with the new buffer generation.
+    assert!(gpu.request_particle_readback(0));
+    let post_reload = loop {
+        if let Some(p) = gpu.poll_particle_readback() {
+            break p;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(post_reload.orig_id, 0);
+    assert_eq!(post_reload.buffer_generation, gpu.buffer_generation());
 }
 
 #[test]
