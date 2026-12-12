@@ -16,16 +16,17 @@ use crate::thermo::ThermoPoint;
 pub struct EnsembleStats {
     pub n: usize,
     pub mean: f64,
-    /// Sample standard deviation (`0.0` when `n == 1`).
-    pub std: f64,
-    /// Standard error of the mean `std / sqrt(n)` (`0.0` when `n == 1`).
-    pub sem: f64,
+    /// Sample standard deviation (`None` when `n < 2`).
+    pub std: Option<f64>,
+    /// Standard error of the mean `std / sqrt(n)` (`None` when `n < 2`).
+    pub sem: Option<f64>,
     pub min: f64,
     pub max: f64,
 }
 
 /// Computes mean, sample standard deviation, standard error of the mean, min, and max
 /// over finite values from independent ensemble runs. Returns `None` if no finite values exist.
+/// Returns `std: None` and `sem: None` when `n < 2`.
 pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
     let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let n = finite.len();
@@ -36,9 +37,9 @@ pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
     let (std, sem) = if n >= 2 {
         let var = finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
         let s = var.sqrt();
-        (s, s / (n as f64).sqrt())
+        (Some(s), Some(s / (n as f64).sqrt()))
     } else {
-        (0.0, 0.0)
+        (None, None)
     };
     let (min, max) = finite
         .iter()
@@ -53,6 +54,167 @@ pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
         min,
         max,
     })
+}
+
+/// Welch–Satterthwaite effective degrees of freedom for a two-sample unequal-variance t-test.
+/// Returns `None` when either sample has fewer than 2 observations, standard deviations are
+/// invalid/negative, or both variances are zero.
+pub fn welch_satterthwaite_df(std_a: f64, n_a: usize, std_b: f64, n_b: usize) -> Option<f64> {
+    if n_a < 2 || n_b < 2 || !std_a.is_finite() || !std_b.is_finite() || std_a < 0.0 || std_b < 0.0
+    {
+        return None;
+    }
+    let va = (std_a * std_a) / (n_a as f64);
+    let vb = (std_b * std_b) / (n_b as f64);
+    let num = (va + vb).powi(2);
+    let den = (va * va) / ((n_a - 1) as f64) + (vb * vb) / ((n_b - 1) as f64);
+    if !num.is_finite() || !den.is_finite() || den <= 0.0 {
+        return None;
+    }
+    let df = num / den;
+    (df.is_finite() && df > 0.0).then_some(df)
+}
+
+/// Lanczos approximation of `ln(Gamma(z))` for `z > 0` (g = 7, 9 coefficients; ~1e-15 accuracy).
+fn ln_gamma(z: f64) -> f64 {
+    const COEFFS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if z < 0.5 {
+        PI.ln() - (PI * z).sin().ln() - ln_gamma(1.0 - z)
+    } else {
+        let z = z - 1.0;
+        let mut x = COEFFS[0];
+        for (i, &c) in COEFFS.iter().enumerate().skip(1) {
+            x += c / (z + i as f64);
+        }
+        let t = z + 7.5;
+        0.5 * (2.0 * PI).ln() + (z + 0.5) * t.ln() - t + x.ln()
+    }
+}
+
+/// Continued fraction evaluation for the regularized incomplete beta function (modified Lentz).
+fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_ITER: usize = 200;
+    const EPS: f64 = 3.0e-15;
+    const FPMIN: f64 = 1.0e-300;
+
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_ITER {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        // Even step
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        // Odd step
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` for `0 <= x <= 1`, `a > 0`, `b > 0`.
+pub fn regularized_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
+    if !x.is_finite() || !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 {
+        return f64::NAN;
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let ln_bt = ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln();
+    let bt = ln_bt.exp();
+    let val = if x < (a + 1.0) / (a + b + 2.0) {
+        bt * beta_cf(a, b, x) / a
+    } else {
+        1.0 - bt * beta_cf(b, a, 1.0 - x) / b
+    };
+    val.clamp(0.0, 1.0)
+}
+
+/// Two-sided Student-t p-value `P(|T_df| >= |t_stat|)` computed via the regularized incomplete
+/// beta function `I_{df / (df + t^2)}(df / 2, 1 / 2)`.
+pub fn student_t_two_sided_p_value(t_stat: f64, df: f64) -> Option<f64> {
+    if !t_stat.is_finite() || !df.is_finite() || df <= 0.0 {
+        return None;
+    }
+    let t2 = t_stat * t_stat;
+    if !t2.is_finite() {
+        return Some(0.0);
+    }
+    let x = df / (df + t2);
+    let p = regularized_incomplete_beta(x, 0.5 * df, 0.5);
+    p.is_finite().then_some(p.clamp(0.0, 1.0))
+}
+
+/// Benjamini–Hochberg FDR-adjusted q-values for an arbitrary slice of optional p-values.
+/// `None` (or non-finite / out-of-range) entries are excluded from the family size `m` and
+/// remain `None` in the returned vector.
+pub fn benjamini_hochberg_fdr(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
+    let mut out = vec![None; p_values.len()];
+    let mut valid: Vec<(usize, f64)> = p_values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let v = (*p)?;
+            (v.is_finite() && (0.0..=1.0).contains(&v)).then_some((i, v))
+        })
+        .collect();
+    let m = valid.len();
+    if m == 0 {
+        return out;
+    }
+    valid.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let mf = m as f64;
+    let mut running_min = 1.0_f64;
+    for (pos, &(idx, p)) in valid.iter().enumerate().rev() {
+        let rank = (pos + 1) as f64;
+        let q = (p * mf / rank).min(1.0);
+        running_min = running_min.min(q);
+        out[idx] = Some(running_min);
+    }
+    out
 }
 
 /// Summary of one time series.
@@ -998,17 +1160,71 @@ mod tests {
         let s1 = ensemble_stats(&[4.2]).unwrap();
         assert_eq!(s1.n, 1);
         assert!((s1.mean - 4.2).abs() < 1e-12);
-        assert_eq!(s1.std, 0.0);
-        assert_eq!(s1.sem, 0.0);
+        assert_eq!(s1.std, None);
+        assert_eq!(s1.sem, None);
 
         let s4 = ensemble_stats(&[2.0, 4.0, 4.0, 6.0, f64::NAN]).unwrap();
         assert_eq!(s4.n, 4);
         assert!((s4.mean - 4.0).abs() < 1e-12);
         let expected_std = (8.0f64 / 3.0).sqrt();
-        assert!((s4.std - expected_std).abs() < 1e-12);
-        assert!((s4.sem - expected_std / 2.0).abs() < 1e-12);
+        assert!((s4.std.unwrap() - expected_std).abs() < 1e-12);
+        assert!((s4.sem.unwrap() - expected_std / 2.0).abs() < 1e-12);
         assert!((s4.min - 2.0).abs() < 1e-12);
         assert!((s4.max - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn welch_df_student_t_p_value_and_bh_fdr_match_reference_values() {
+        // Equal variance, equal n=3 -> df = 4.0
+        let df_eq = welch_satterthwaite_df(2.0, 3, 2.0, 3).unwrap();
+        assert!((df_eq - 4.0).abs() < 1e-12, "df_eq={df_eq}");
+        // Unequal variance: std_a=1, n_a=2 (va=0.5); std_b=2, n_b=4 (vb=1.0)
+        // num = 1.5^2 = 2.25; den = 0.25/1 + 1.0/3 = 7/12; df = 2.25 / (7/12) = 27/7
+        let df_uneq = welch_satterthwaite_df(1.0, 2, 2.0, 4).unwrap();
+        assert!((df_uneq - 27.0 / 7.0).abs() < 1e-12, "df_uneq={df_uneq}");
+        // Single-sided zero variance -> df = n_nonzero - 1
+        let df_one_zero = welch_satterthwaite_df(0.0, 3, 1.5, 5).unwrap();
+        assert!((df_one_zero - 4.0).abs() < 1e-12);
+        // Invalid inputs
+        assert!(welch_satterthwaite_df(1.0, 1, 1.0, 3).is_none());
+        assert!(welch_satterthwaite_df(0.0, 3, 0.0, 3).is_none());
+
+        // Reference two-sided Student-t p-values (standard statistical tables / SciPy)
+        let cases = [
+            (0.0, 1.0, 1.0),
+            (1.0, 1.0, 0.5),
+            (12.706_204_736_432_095, 1.0, 0.05),
+            (4.302_652_729_911_275, 2.0, 0.05),
+            (2.570_581_836_614_739_5, 5.0, 0.05),
+            (2.228_138_851_964_938_5, 10.0, 0.05),
+            (3.169_272_667_175_838, 10.0, 0.01),
+            (2.042_272_456_301_237_3, 30.0, 0.05),
+            (1.962_339_080_826_407_4, 1000.0, 0.05),
+            (-2.228_138_851_964_938_5, 10.0, 0.05),
+        ];
+        for (t, df, expected_p) in cases {
+            let p = student_t_two_sided_p_value(t, df).unwrap();
+            assert!(
+                (p - expected_p).abs() < 1e-10,
+                "t={t}, df={df}: got p={p}, expected {expected_p}"
+            );
+        }
+        // Extreme t-statistic: accurate tiny tail at 1e9 (~6e-36 for df=4) and clean 0.0 on overflow
+        let p_huge = student_t_two_sided_p_value(1e9, 4.0).unwrap();
+        assert!(p_huge > 0.0 && p_huge < 1e-35, "p_huge={p_huge}");
+        assert_eq!(student_t_two_sided_p_value(1e200, 4.0), Some(0.0));
+        assert!(student_t_two_sided_p_value(f64::NAN, 4.0).is_none());
+        assert!(student_t_two_sided_p_value(1.0, 0.0).is_none());
+
+        // Benjamini-Hochberg FDR adjustment (with None preserved and excluded from m)
+        let qs = benjamini_hochberg_fdr(&[Some(0.04), None, Some(0.01), Some(0.03), Some(0.20)]);
+        // m = 4; sorted p: 0.01 (rank 1), 0.03 (rank 2), 0.04 (rank 3), 0.20 (rank 4)
+        // raw q: 0.04, 0.06, 0.053333..., 0.20 -> step-up min: 0.04, 0.053333..., 0.053333..., 0.20
+        assert!(qs[1].is_none());
+        assert!((qs[2].unwrap() - 0.04).abs() < 1e-12);
+        assert!((qs[3].unwrap() - 0.16 / 3.0).abs() < 1e-12);
+        assert!((qs[0].unwrap() - 0.16 / 3.0).abs() < 1e-12);
+        assert!((qs[4].unwrap() - 0.20).abs() < 1e-12);
     }
 
     #[test]
