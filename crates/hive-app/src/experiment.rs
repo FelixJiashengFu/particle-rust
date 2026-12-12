@@ -402,6 +402,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: None,
             xyz_stride: None,
+            xyz_include_analytics: false,
         },
     )?;
 
@@ -1729,6 +1730,7 @@ mod tests {
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: vec!["simulation.count=48".to_string()],
             analysis: analysis.clone(),
             materials: Default::default(),

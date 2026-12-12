@@ -17,6 +17,52 @@ fn parse_window_fraction(s: &str) -> Result<f64, String> {
     Ok(if v == 0.0 { 0.0 } else { v })
 }
 
+/// Target frame selector for trajectory-based CLI subcommands (`<INDEX|last>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameSelector {
+    Index(usize),
+    #[default]
+    Last,
+}
+
+impl std::fmt::Display for FrameSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(idx) => write!(f, "{idx}"),
+            Self::Last => f.write_str("last"),
+        }
+    }
+}
+
+impl FrameSelector {
+    /// Resolves this selector against `frame_count`, returning an error that prints the valid
+    /// frame count when an index is out of range.
+    pub fn resolve(self, frame_count: usize) -> anyhow::Result<usize> {
+        if frame_count == 0 {
+            anyhow::bail!("Trajectory contains 0 frames.");
+        }
+        match self {
+            Self::Last => Ok(frame_count - 1),
+            Self::Index(idx) if idx < frame_count => Ok(idx),
+            Self::Index(idx) => anyhow::bail!(
+                "Frame index {idx} is out of range: trajectory has {frame_count} frame(s) (valid indices: 0..={})",
+                frame_count - 1
+            ),
+        }
+    }
+}
+
+fn parse_frame_selector(s: &str) -> Result<FrameSelector, String> {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("last") {
+        return Ok(FrameSelector::Last);
+    }
+    trimmed
+        .parse::<usize>()
+        .map(FrameSelector::Index)
+        .map_err(|_| format!("invalid frame `{s}` (expected a 0-based frame index or `last`)"))
+}
+
 /// Largest `--width` / `--height` accepted for rendered images (the GPU may cap it lower).
 pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
 
@@ -168,6 +214,8 @@ pub enum Command {
     Gui(GuiArgs),
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
     Run(Box<RunArgs>),
+    /// Analyze a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`) and export observables
+    Analyze(Box<AnalyzeArgs>),
     /// Run a deterministic multi-seed parameter sweep and export aggregated statistics
     Sweep(SweepArgs),
     /// Compare two sweep conditions by matched seed, with a two-sided sign test
@@ -422,9 +470,87 @@ pub struct RunArgs {
     #[arg(long, value_name = "K")]
     pub xyz_every: Option<u64>,
 
+    /// Compute and include per-particle order and cluster columns on periodic `--xyz-every` frames
+    #[arg(long, default_value_t = false)]
+    pub xyz_include_analytics: bool,
+
     /// Override a simulation, species, or interaction parameter (repeatable: `PATH=VALUE`)
     #[arg(long = "set", value_name = "PATH=VALUE")]
     pub set: Vec<String>,
+
+    #[command(flatten)]
+    pub analysis: AnalysisWindowArgs,
+
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AnalyzeArgs {
+    /// Path to Extended XYZ trajectory file (plain `.xyz` or gzipped `.xyz.gz`)
+    #[arg(value_name = "TRAJECTORY_XYZ")]
+    pub trajectory: PathBuf,
+
+    /// Optional YAML simulation configuration file for species colors, masses, and bond rules
+    #[arg(long, value_name = "CONFIG_YML", conflicts_with = "preset")]
+    pub config: Option<PathBuf>,
+
+    /// Optional built-in preset ID for species colors, masses, and bond rules
+    #[arg(long, conflicts_with = "config")]
+    pub preset: Option<String>,
+
+    /// Target frame index (0-based) or `last` for static observables
+    #[arg(
+        long,
+        value_name = "INDEX|last",
+        default_value_t = FrameSelector::Last,
+        value_parser = parse_frame_selector
+    )]
+    pub frame: FrameSelector,
+
+    /// Export thermodynamics time-series CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
+
+    /// Export run summary JSON path
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
+
+    /// Export material morphology slab table CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
 
     #[command(flatten)]
     pub analysis: AnalysisWindowArgs,
@@ -559,9 +685,30 @@ pub struct RenderArgs {
     #[arg(value_name = "CONFIG_YML")]
     pub config: Option<PathBuf>,
 
+    /// Optional YAML simulation configuration file (alternative to positional CONFIG_YML)
+    #[arg(
+        long = "config",
+        value_name = "CONFIG_YML",
+        conflicts_with_all = ["config", "preset"]
+    )]
+    pub config_file: Option<PathBuf>,
+
     /// Built-in preset ID (alternative to positional CONFIG_YML)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "config")]
     pub preset: Option<String>,
+
+    /// Render a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`) without stepping a simulation
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["steps", "set", "seed"])]
+    pub from_xyz: Option<PathBuf>,
+
+    /// Target frame index (0-based) or `last` when `--from-xyz` is set (default: `last`)
+    #[arg(
+        long,
+        value_name = "INDEX|last",
+        requires = "from_xyz",
+        value_parser = parse_frame_selector
+    )]
+    pub frame: Option<FrameSelector>,
 
     /// Number of simulation steps to run before rendering
     #[arg(long, default_value_t = 500)]
@@ -1273,6 +1420,233 @@ mod tests {
                 assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
                 assert_eq!(s.materials.materials_slabs, Some(16));
                 assert!(s.out_materials);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_analyze_subcommand_and_frame_selector() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "analyze",
+            "run.xyz.gz",
+            "--out-dir",
+            "./analysis",
+            "--equilibration-discard",
+            "0.3",
+            "--msd-fit-skip",
+            "0.2",
+            "--include-curves",
+        ])
+        .expect("parse analyze defaults");
+        match cli.command {
+            Some(Command::Analyze(a)) => {
+                assert_eq!(a.trajectory, PathBuf::from("run.xyz.gz"));
+                assert!(a.config.is_none());
+                assert!(a.preset.is_none());
+                assert_eq!(a.frame, FrameSelector::Last);
+                assert_eq!(a.out_dir, Some(PathBuf::from("./analysis")));
+                assert_eq!(a.analysis.equilibration_discard, 0.3);
+                assert_eq!(a.analysis.msd_fit_skip, 0.2);
+                assert!(a.include_curves);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_frame = Cli::try_parse_from([
+            "particle-hive-rs",
+            "analyze",
+            "run.xyz",
+            "--preset",
+            "18_oled_host_guest",
+            "--frame",
+            "12",
+            "--out-json",
+            "summary.json",
+            "--out-rdf",
+            "rdf.csv",
+            "--materials-species-a",
+            "Host",
+            "--materials-species-b",
+            "Guest",
+        ])
+        .expect("parse analyze with frame and preset");
+        match cli_frame.command {
+            Some(Command::Analyze(a)) => {
+                assert_eq!(a.trajectory, PathBuf::from("run.xyz"));
+                assert_eq!(a.preset.as_deref(), Some("18_oled_host_guest"));
+                assert_eq!(a.frame, FrameSelector::Index(12));
+                assert_eq!(a.out_json, Some(PathBuf::from("summary.json")));
+                assert_eq!(a.out_rdf, Some(PathBuf::from("rdf.csv")));
+                assert_eq!(a.materials.materials_species_a.as_deref(), Some("Host"));
+                assert_eq!(a.materials.materials_species_b.as_deref(), Some("Guest"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // --config and --preset conflict on analyze
+        assert!(Cli::try_parse_from([
+            "particle-hive-rs",
+            "analyze",
+            "run.xyz",
+            "--config",
+            "cfg.yml",
+            "--preset",
+            "01_morse_liquids",
+        ])
+        .is_err());
+
+        // Invalid --frame value is rejected
+        assert!(
+            Cli::try_parse_from(["particle-hive-rs", "analyze", "run.xyz", "--frame", "abc"])
+                .is_err()
+        );
+
+        // FrameSelector::resolve checks bounds and prints frame count
+        assert_eq!(FrameSelector::Last.resolve(5).unwrap(), 4);
+        assert_eq!(FrameSelector::Index(2).resolve(5).unwrap(), 2);
+        let err = FrameSelector::Index(5).resolve(5).unwrap_err().to_string();
+        assert!(err.contains("5"), "expected frame count in error: {err}");
+    }
+
+    #[test]
+    fn parse_render_from_xyz_and_conflicts() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "render",
+            "--from-xyz",
+            "run.xyz.gz",
+            "--frame",
+            "25",
+            "--color-mode",
+            "cluster",
+            "--theme",
+            "nebula",
+            "--bonds",
+            "--out",
+            "frame25.png",
+        ])
+        .expect("parse render --from-xyz");
+        match cli.command {
+            Some(Command::Render(r)) => {
+                assert_eq!(r.from_xyz, Some(PathBuf::from("run.xyz.gz")));
+                assert_eq!(r.frame, Some(FrameSelector::Index(25)));
+                assert_eq!(r.color_mode, ColorModeChoice::Cluster);
+                assert_eq!(r.theme.as_deref(), Some("nebula"));
+                assert!(r.bonds);
+                assert_eq!(r.out, PathBuf::from("frame25.png"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_cfg = Cli::try_parse_from([
+            "particle-hive-rs",
+            "render",
+            "--from-xyz",
+            "run.xyz",
+            "--config",
+            "custom.yml",
+            "--out",
+            "out.png",
+        ])
+        .expect("parse render --from-xyz --config");
+        match cli_cfg.command {
+            Some(Command::Render(r)) => {
+                assert_eq!(r.config_file, Some(PathBuf::from("custom.yml")));
+                assert!(r.frame.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Conflicting flag combinations must fail at parse time
+        for bad_args in [
+            vec![
+                "particle-hive-rs",
+                "render",
+                "--from-xyz",
+                "run.xyz",
+                "--steps",
+                "100",
+                "--out",
+                "out.png",
+            ],
+            vec![
+                "particle-hive-rs",
+                "render",
+                "--from-xyz",
+                "run.xyz",
+                "--set",
+                "simulation.count=32",
+                "--out",
+                "out.png",
+            ],
+            vec![
+                "particle-hive-rs",
+                "render",
+                "--from-xyz",
+                "run.xyz",
+                "--seed",
+                "99",
+                "--out",
+                "out.png",
+            ],
+            vec![
+                "particle-hive-rs",
+                "render",
+                "--preset",
+                "01_morse_liquids",
+                "--frame",
+                "0",
+                "--out",
+                "out.png",
+            ],
+            vec![
+                "particle-hive-rs",
+                "render",
+                "--from-xyz",
+                "run.xyz",
+                "--config",
+                "a.yml",
+                "--preset",
+                "01_morse_liquids",
+                "--out",
+                "out.png",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&bad_args).is_err(),
+                "expected conflicting render flags to fail: {bad_args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_run_xyz_include_analytics_flag() {
+        let cli_default =
+            Cli::try_parse_from(["particle-hive-rs", "run", "--preset", "01_morse_liquids"])
+                .expect("parse run default");
+        match cli_default.command {
+            Some(Command::Run(r)) => assert!(!r.xyz_include_analytics),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_opt = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--out-xyz",
+            "traj.xyz",
+            "--xyz-every",
+            "10",
+            "--xyz-include-analytics",
+        ])
+        .expect("parse run --xyz-include-analytics");
+        match cli_opt.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.xyz_every, Some(10));
+                assert!(r.xyz_include_analytics);
             }
             other => panic!("unexpected command: {other:?}"),
         }
