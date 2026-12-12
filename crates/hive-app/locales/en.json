@@ -285,6 +285,7 @@
   "lab_measured": "Steps sampled after discard. Uncertainty is across seeds.",
   "lab_mismatch": "Off target %",
   "lab_mode": "Color by",
+  "lab_model_override": "Local model edits will override this scan condition on save or Studio load.",
   "lab_name": "Materials lab",
   "lab_neighbor": "Neighbors",
   "lab_no_pbc": "Reciprocal sections require periodic boundaries.",
