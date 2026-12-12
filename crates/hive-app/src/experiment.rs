@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -13,7 +14,7 @@ use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, 
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
-use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
+use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, CompareSortBy, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
     resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
@@ -336,6 +337,7 @@ struct SweepJob {
     seed: u64,
     applied_overrides: BTreeMap<String, f32>,
     out_path: PathBuf,
+    bundle_dir: Option<PathBuf>,
     materials_csv_path: Option<PathBuf>,
 }
 
@@ -343,6 +345,7 @@ struct SweepRunOutcome {
     condition_index: usize,
     seed: u64,
     file_name: String,
+    bundle_dir: Option<String>,
     wall_secs: f64,
     observables: BTreeMap<String, f64>,
 }
@@ -364,6 +367,7 @@ struct SweepExecContext<'a> {
     config_path: Option<&'a str>,
     backend: BackendChoice,
     steps: u64,
+    include_curves: bool,
     materials_opts: Option<MaterialsOptions>,
     analysis: &'a AnalysisWindowArgs,
 }
@@ -387,7 +391,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
     export_cfg.params.msd_fit_skip = ctx.analysis.msd_fit_skip;
     export_cfg.params.materials = ctx.materials_opts;
     export_cfg.params = export_cfg.params.sanitized();
-    export_cfg.include_curves = false;
+    export_cfg.include_curves = ctx.include_curves;
 
     let mut sim = SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?;
     let backend_label = sim.backend_label();
@@ -431,23 +435,34 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
         force_recompute: false,
     });
 
-    // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
+    // Stream per-run JSON and optional bundle directory directly to disk so full snapshots and
+    // curve arrays are never retained in RAM after execute_sweep_job returns.
     bundle.write_summary_json(&job.out_path)?;
+    if let Some(ref bundle_dir) = job.bundle_dir {
+        bundle.write_bundle_dir(bundle_dir)?;
+    }
     if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
         save_materials_csv(mat_path, mat)?;
     }
     let observables = extract_numeric_observables(&bundle.summary_json);
+    drop(bundle);
     let file_name = job
         .out_path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("run.json")
         .to_string();
+    let bundle_dir = job.bundle_dir.as_ref().and_then(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map(ToString::to_string)
+    });
 
     Ok(SweepRunOutcome {
         condition_index: job.condition_index,
         seed: job.seed,
         file_name,
+        bundle_dir,
         wall_secs: run.wall_secs,
         observables,
     })
@@ -579,6 +594,9 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let bundle_dir = args
+                .out_bundles
+                .then(|| args.out_dir.join(format!("run_c{cond_idx:03}_s{seed}")));
             let materials_csv_path = args.out_materials.then(|| {
                 args.out_dir
                     .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
@@ -588,6 +606,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 seed,
                 applied_overrides: applied.clone(),
                 out_path,
+                bundle_dir,
                 materials_csv_path,
             });
         }
@@ -611,6 +630,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         config_path,
         backend: args.backend,
         steps: args.steps,
+        include_curves: args.include_curves,
         materials_opts,
         analysis: &args.analysis,
     };
@@ -670,12 +690,15 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let runs_json: Vec<Value> = outcomes
         .iter()
         .map(|o| {
-            json!({
-                "condition_index": o.condition_index,
-                "seed": o.seed,
-                "file": o.file_name,
-                "wall_seconds": o.wall_secs,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert("condition_index".to_string(), json!(o.condition_index));
+            obj.insert("seed".to_string(), json!(o.seed));
+            obj.insert("file".to_string(), json!(o.file_name));
+            if let Some(ref bundle_dir) = o.bundle_dir {
+                obj.insert("bundle_dir".to_string(), json!(bundle_dir));
+            }
+            obj.insert("wall_seconds".to_string(), json!(o.wall_secs));
+            Value::Object(obj)
         })
         .collect();
 
@@ -1101,35 +1124,142 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
     Ok(())
 }
 
-/// Executes the `compare` subcommand.
-pub fn cmd_compare(args: CompareArgs) -> Result<()> {
-    let base_files = resolve_summary_json_files(
-        &args.baseline,
-        "baseline",
-        args.baseline_condition,
-        args.pool_conditions,
-    )?;
-    let cand_files = resolve_summary_json_files(
-        &args.against,
-        "candidate",
-        args.against_condition,
-        args.pool_conditions,
-    )?;
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
 
-    let EnsembleInput {
-        files: base_files,
-        observables: base_obs,
-        blocked_sems: base_blocked_sems,
-    } = load_ensemble_observables(base_files, "baseline")?;
-    let EnsembleInput {
-        files: cand_files,
-        observables: cand_obs,
-        blocked_sems: cand_blocked_sems,
-    } = load_ensemble_observables(cand_files, "candidate")?;
+fn format_condition_params(params: &BTreeMap<String, Value>) -> String {
+    params
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
+fn glob_match_chars(text: &[char], pat: &[char]) -> bool {
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == text[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn matches_filter_pattern(observable: &str, pattern: &str) -> bool {
+    let obs_lower = observable.to_ascii_lowercase();
+    let pat_lower = pattern.to_ascii_lowercase();
+    if pat_lower.contains('*') || pat_lower.contains('?') {
+        let text_chars: Vec<char> = obs_lower.chars().collect();
+        let pat_chars: Vec<char> = pat_lower.chars().collect();
+        glob_match_chars(&text_chars, &pat_chars)
+    } else {
+        obs_lower.contains(&pat_lower)
+    }
+}
+
+fn sort_key_for_row(row: &ObservableComparison, sort_by: CompareSortBy) -> Option<f64> {
+    match sort_by {
+        CompareSortBy::Name => None,
+        CompareSortBy::AbsZ => row.z_score.map(f64::abs),
+        CompareSortBy::AbsDelta => Some(row.delta.abs()),
+        CompareSortBy::AbsRelDelta => row.rel_delta.map(f64::abs),
+    }
+}
+
+fn filter_sort_truncate_rows(
+    mut rows: Vec<ObservableComparison>,
+    filters: &[String],
+    sort_by: CompareSortBy,
+    top: Option<usize>,
+) -> Result<(Vec<ObservableComparison>, usize, usize)> {
+    let total_shared = rows.len();
+    let available_sections: BTreeSet<String> = rows
+        .iter()
+        .map(|r| {
+            r.observable
+                .split('.')
+                .next()
+                .unwrap_or(&r.observable)
+                .to_string()
+        })
+        .collect();
+
+    if !filters.is_empty() {
+        rows.retain(|r| {
+            filters
+                .iter()
+                .any(|pat| matches_filter_pattern(&r.observable, pat))
+        });
+        if rows.is_empty() {
+            let patterns_desc = filters.join(", ");
+            let sections_desc = available_sections
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "No shared observables matched `--filter` [{patterns_desc}]. \
+                 Available top-level observable sections: [{sections_desc}]."
+            );
+        }
+    }
+
+    let matched_count = rows.len();
+
+    match sort_by {
+        CompareSortBy::Name => rows.sort_by(|a, b| a.observable.cmp(&b.observable)),
+        CompareSortBy::AbsZ | CompareSortBy::AbsDelta | CompareSortBy::AbsRelDelta => {
+            rows.sort_by(|a, b| {
+                match (sort_key_for_row(a, sort_by), sort_key_for_row(b, sort_by)) {
+                    (Some(va), Some(vb)) => vb
+                        .total_cmp(&va)
+                        .then_with(|| a.observable.cmp(&b.observable)),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => a.observable.cmp(&b.observable),
+                }
+            });
+        }
+    }
+
+    if let Some(limit) = top {
+        if limit == 0 {
+            bail!("`--top` must be >= 1.");
+        }
+        rows.truncate(limit);
+    }
+
+    Ok((rows, matched_count, total_shared))
+}
+
+fn compute_pairwise_comparison(
+    base: &EnsembleInput,
+    cand: &EnsembleInput,
+) -> Result<Vec<ObservableComparison>> {
     let mut rows = Vec::new();
-    for (key, b_vals) in &base_obs {
-        let Some(c_vals) = cand_obs.get(key) else {
+    for (key, b_vals) in &base.observables {
+        let Some(c_vals) = cand.observables.get(key) else {
             continue;
         };
         let (Some(b_st), Some(c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals)) else {
@@ -1142,9 +1272,9 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             bail!("Comparison statistics overflow for observable `{key}`.");
         }
         let (b_st, baseline_sem_source) =
-            ComparisonStats::from_runs(b_st, base_blocked_sems.get(key).map(Vec::as_slice));
+            ComparisonStats::from_runs(b_st, base.blocked_sems.get(key).map(Vec::as_slice));
         let (c_st, candidate_sem_source) =
-            ComparisonStats::from_runs(c_st, cand_blocked_sems.get(key).map(Vec::as_slice));
+            ComparisonStats::from_runs(c_st, cand.blocked_sems.get(key).map(Vec::as_slice));
         let delta = c_st.mean - b_st.mean;
         let rel_delta = if b_st.mean.abs() > 1e-12 {
             Some(delta / b_st.mean.abs())
@@ -1173,17 +1303,37 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             candidate_sem_source,
         });
     }
-
     if rows.is_empty() {
         bail!("No shared numeric observables found between baseline and candidate summaries.");
     }
+    Ok(rows)
+}
 
-    println!(
-        "Comparing baseline (n={}) vs candidate (n={}) across {} shared observables:",
-        base_files.len(),
-        cand_files.len(),
-        rows.len()
-    );
+fn comparison_rows_to_json(rows: &[ObservableComparison]) -> Vec<Value> {
+    rows.iter()
+        .map(|r| {
+            json!({
+                "observable": r.observable,
+                "baseline": r.baseline,
+                "candidate": r.candidate,
+                "delta": r.delta,
+                "rel_delta": r.rel_delta,
+                "combined_sem": r.combined_sem,
+                "z_score": r.z_score,
+                "sem_source": r.sem_source(),
+                "baseline_sem_source": r.baseline_sem_source,
+                "candidate_sem_source": r.candidate_sem_source,
+            })
+        })
+        .collect()
+}
+
+fn print_compare_table(
+    rows: &[ObservableComparison],
+    matched_count: usize,
+    total_shared: usize,
+    show_footer: bool,
+) {
     println!(
         "{:<42} {:>22} {:>22} {:>13} {:>10} {:>12} {:>10} {:<18}",
         "OBSERVABLE",
@@ -1196,7 +1346,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         "SEM SRC (base/cand)"
     );
     println!("{}", "-".repeat(156));
-    for r in &rows {
+    for r in rows {
         let base_str = format!(
             "{:.4} ± {}",
             r.baseline.mean,
@@ -1239,30 +1389,486 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             )
         );
     }
+    if show_footer {
+        if matched_count < total_shared {
+            println!(
+                "Showing {} of {} matched observables ({} total shared).",
+                rows.len(),
+                matched_count,
+                total_shared
+            );
+        } else {
+            println!(
+                "Showing {} of {} matched observables.",
+                rows.len(),
+                matched_count
+            );
+        }
+    }
+}
+
+fn format_compare_markdown_table(rows: &[ObservableComparison]) -> String {
+    let mut md = String::from(
+        "| observable | baseline (mean ± SEM) | candidate (mean ± SEM) | delta | rel % | comb SEM | z-score | SEM source |\n\
+         |:---|---:|---:|---:|---:|---:|---:|:---|\n",
+    );
+    for r in rows {
+        let base_str = format!(
+            "{:.4} ± {}",
+            r.baseline.mean,
+            r.baseline
+                .sem
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "—".into())
+        );
+        let cand_str = format!(
+            "{:.4} ± {}",
+            r.candidate.mean,
+            r.candidate
+                .sem
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "—".into())
+        );
+        let rel_str = match r.rel_delta {
+            Some(v) => format!("{:+.2}%", v * 100.0),
+            None => "—".to_string(),
+        };
+        let comb_str = r
+            .combined_sem
+            .map(|v| format!("{v:.4}"))
+            .unwrap_or_else(|| "—".into());
+        let z_str = match r.z_score {
+            Some(v) => format!("{v:+.2}"),
+            None => "—".to_string(),
+        };
+        md.push_str(&format!(
+            "| `{}` | {} | {} | {:+.4} | {} | {} | {} | {}/{} |\n",
+            r.observable,
+            base_str,
+            cand_str,
+            r.delta,
+            rel_str,
+            comb_str,
+            z_str,
+            r.baseline_sem_source.as_str(),
+            r.candidate_sem_source.as_str()
+        ));
+    }
+    md
+}
+
+struct CompareViewOpts<'a> {
+    filters: &'a [String],
+    sort_by: CompareSortBy,
+    top: Option<usize>,
+}
+
+fn format_compare_metadata_lines(view: &CompareViewOpts<'_>) -> String {
+    let filter_desc = if view.filters.is_empty() {
+        "none".to_string()
+    } else {
+        view.filters.join(", ")
+    };
+    let top_desc = view
+        .top
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "all".to_string());
+    format!(
+        "- **Filter**: `{filter_desc}`\n- **Sort**: `{}`\n- **Top**: `{top_desc}`\n",
+        view.sort_by.as_str()
+    )
+}
+
+fn write_compare_markdown(
+    path: &Path,
+    baseline_count: usize,
+    candidate_count: usize,
+    rows: &[ObservableComparison],
+    matched_count: usize,
+    total_shared: usize,
+    view: &CompareViewOpts<'_>,
+) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let mut md = String::new();
+    md.push_str("# Observable Comparison\n\n");
+    md.push_str(&format!(
+        "- **Runs**: baseline `n={baseline_count}` vs candidate `n={candidate_count}`\n"
+    ));
+    md.push_str(&format_compare_metadata_lines(view));
+    md.push('\n');
+    md.push_str(&format_compare_markdown_table(rows));
+    md.push_str(&format!(
+        "\nShowing {} of {} matched observables ({} shared).\n",
+        rows.len(),
+        matched_count,
+        total_shared
+    ));
+    fs::write(path, md).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+struct ConditionComparison {
+    condition_index: usize,
+    params: BTreeMap<String, Value>,
+    candidate_files: Vec<PathBuf>,
+    rows: Vec<ObservableComparison>,
+    matched_count: usize,
+    total_shared: usize,
+}
+
+fn write_multi_condition_compare_csv(
+    path: &Path,
+    comparisons: &[ConditionComparison],
+) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let file =
+        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
+    let mut w = BufWriter::new(file);
+    writeln!(
+        w,
+        "condition_index,condition_params,observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source"
+    )?;
+    for comp in comparisons {
+        let params_cell = csv_escape(&format_condition_params(&comp.params));
+        for r in &comp.rows {
+            let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
+            let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
+            writeln!(
+                w,
+                "{},{},{},{},{:.8},{:.8},{},{},{:.8},{:.8},{},{:.8},{},{},{},{},{},{}",
+                comp.condition_index,
+                params_cell,
+                r.observable,
+                r.baseline.n,
+                r.baseline.mean,
+                r.baseline.std,
+                format_optional(r.baseline.sem, 8),
+                r.candidate.n,
+                r.candidate.mean,
+                r.candidate.std,
+                format_optional(r.candidate.sem, 8),
+                r.delta,
+                rel,
+                format_optional(r.combined_sem, 8),
+                z,
+                r.sem_source(),
+                r.baseline_sem_source.as_str(),
+                r.candidate_sem_source.as_str()
+            )?;
+        }
+    }
+    w.flush()?;
+    Ok(())
+}
+
+fn write_multi_condition_compare_markdown(
+    path: &Path,
+    sweep_dir: &Path,
+    baseline_condition: usize,
+    baseline_params: &BTreeMap<String, Value>,
+    baseline_count: usize,
+    comparisons: &[ConditionComparison],
+    view: &CompareViewOpts<'_>,
+) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let mut md = String::new();
+    let base_params_str = format_condition_params(baseline_params);
+    md.push_str("# Multi-Condition Sweep Comparison\n\n");
+    md.push_str(&format!(
+        "- **Sweep directory**: `{}`\n",
+        sweep_dir.display()
+    ));
+    if base_params_str.is_empty() {
+        md.push_str(&format!(
+            "- **Baseline condition**: `{baseline_condition}` (`n={baseline_count}`)\n"
+        ));
+    } else {
+        md.push_str(&format!(
+            "- **Baseline condition**: `{baseline_condition}` ({base_params_str}, `n={baseline_count}`)\n"
+        ));
+    }
+    md.push_str(&format!(
+        "- **Compared conditions**: `{}`\n",
+        comparisons.len()
+    ));
+    md.push_str(&format_compare_metadata_lines(view));
+
+    for comp in comparisons {
+        let params_str = format_condition_params(&comp.params);
+        if params_str.is_empty() {
+            md.push_str(&format!(
+                "\n## Condition {} (n={} vs baseline n={})\n\n",
+                comp.condition_index,
+                comp.candidate_files.len(),
+                baseline_count
+            ));
+        } else {
+            md.push_str(&format!(
+                "\n## Condition {} ({params_str}; n={} vs baseline n={})\n\n",
+                comp.condition_index,
+                comp.candidate_files.len(),
+                baseline_count
+            ));
+        }
+        md.push_str(&format_compare_markdown_table(&comp.rows));
+        md.push_str(&format!(
+            "\nShowing {} of {} matched observables ({} shared).\n",
+            comp.rows.len(),
+            comp.matched_count,
+            comp.total_shared
+        ));
+    }
+    fs::write(path, md).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
+    if !args.against.is_empty() {
+        bail!("`--all-conditions` compares conditions within a single sweep directory; do not pass `--against`.");
+    }
+    if args.against_condition.is_some() {
+        bail!("`--against-condition` cannot be combined with `--all-conditions`.");
+    }
+    if args.pool_conditions {
+        bail!("`--pool-conditions` cannot be combined with `--all-conditions`.");
+    }
+    if args.baseline.len() != 1 {
+        bail!(
+            "`--all-conditions` expects a single sweep directory path, got {}.",
+            args.baseline.len()
+        );
+    }
+    let sweep_dir = &args.baseline[0];
+    if !sweep_dir.is_dir() {
+        bail!(
+            "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` is not a directory.",
+            sweep_dir.display()
+        );
+    }
+    let manifest_path = sweep_dir.join("sweep_summary.json");
+    if !manifest_path.try_exists()? {
+        bail!(
+            "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.",
+            sweep_dir.display()
+        );
+    }
+    let manifest: SweepManifest = serde_json::from_reader(File::open(&manifest_path)?)
+        .with_context(|| format!("Invalid sweep manifest `{}`", manifest_path.display()))?;
+    let mut ids = BTreeSet::new();
+    for cond in &manifest.conditions {
+        if !ids.insert(cond.condition_index) {
+            bail!(
+                "Duplicate condition {} in `{}`.",
+                cond.condition_index,
+                manifest_path.display()
+            );
+        }
+    }
+    if ids.len() < 2 {
+        bail!(
+            "`--all-conditions` requires at least 2 conditions in `{}`, found {}.",
+            manifest_path.display(),
+            ids.len()
+        );
+    }
+
+    let baseline_cond_idx = args.baseline_condition.unwrap_or(0);
+    let Some(base_manifest_cond) = manifest
+        .conditions
+        .iter()
+        .find(|c| c.condition_index == baseline_cond_idx)
+    else {
+        let available = manifest
+            .conditions
+            .iter()
+            .map(|c| c.condition_index.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "baseline condition {baseline_cond_idx} not found in `{}`. Available conditions: [{available}].",
+            manifest_path.display()
+        );
+    };
+
+    let base_files =
+        resolve_directory_summary_files(sweep_dir, "baseline", Some(baseline_cond_idx), false)?;
+    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
+
+    let mut other_conditions: Vec<&ManifestCondition> = manifest
+        .conditions
+        .iter()
+        .filter(|c| c.condition_index != baseline_cond_idx)
+        .collect();
+    other_conditions.sort_by_key(|c| c.condition_index);
+
+    let mut comparisons = Vec::with_capacity(other_conditions.len());
+    for cond in other_conditions {
+        let cand_files = resolve_directory_summary_files(
+            sweep_dir,
+            "candidate",
+            Some(cond.condition_index),
+            false,
+        )?;
+        let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
+        let raw_rows = compute_pairwise_comparison(&base_ensemble, &cand_ensemble)?;
+        let (rows, matched_count, total_shared) =
+            filter_sort_truncate_rows(raw_rows, &args.filter, args.sort_by, args.top)?;
+        comparisons.push(ConditionComparison {
+            condition_index: cond.condition_index,
+            params: cond.params.clone(),
+            candidate_files: cand_ensemble.files,
+            rows,
+            matched_count,
+            total_shared,
+        });
+    }
+
+    let base_params_str = format_condition_params(&base_manifest_cond.params);
+    let show_footer = args.top.is_some();
+    for (idx, comp) in comparisons.iter().enumerate() {
+        if idx > 0 {
+            println!();
+        }
+        let cand_params_str = format_condition_params(&comp.params);
+        let base_label = if base_params_str.is_empty() {
+            format!("condition {baseline_cond_idx}")
+        } else {
+            format!("condition {baseline_cond_idx} ({base_params_str})")
+        };
+        let cand_label = if cand_params_str.is_empty() {
+            format!("condition {}", comp.condition_index)
+        } else {
+            format!("condition {} ({cand_params_str})", comp.condition_index)
+        };
+        println!(
+            "Comparing baseline {base_label} (n={}) vs {cand_label} (n={}) across {} matched observables (sort={}):",
+            base_ensemble.files.len(),
+            comp.candidate_files.len(),
+            comp.matched_count,
+            args.sort_by.as_str()
+        );
+        print_compare_table(
+            &comp.rows,
+            comp.matched_count,
+            comp.total_shared,
+            show_footer,
+        );
+    }
 
     if let Some(json_path) = &args.out_json {
-        let obs_json: Vec<Value> = rows
+        let comparisons_json: Vec<Value> = comparisons
             .iter()
-            .map(|r| {
+            .map(|c| {
                 json!({
-                    "observable": r.observable,
-                    "baseline": r.baseline,
-                    "candidate": r.candidate,
-                    "delta": r.delta,
-                    "rel_delta": r.rel_delta,
-                    "combined_sem": r.combined_sem,
-                    "z_score": r.z_score,
-                    "sem_source": r.sem_source(),
-                    "baseline_sem_source": r.baseline_sem_source,
-                    "candidate_sem_source": r.candidate_sem_source,
+                    "condition_index": c.condition_index,
+                    "params": c.params,
+                    "candidate_files": c.candidate_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                    "candidate_count": c.candidate_files.len(),
+                    "total_shared": c.total_shared,
+                    "matched_count": c.matched_count,
+                    "observables": comparison_rows_to_json(&c.rows),
                 })
             })
             .collect();
+        let mut report = serde_json::Map::new();
+        report.insert(
+            "sweep_dir".to_string(),
+            json!(sweep_dir.display().to_string()),
+        );
+        report.insert("baseline_condition".to_string(), json!(baseline_cond_idx));
+        report.insert(
+            "baseline_params".to_string(),
+            json!(base_manifest_cond.params),
+        );
+        report.insert(
+            "baseline_files".to_string(),
+            json!(base_ensemble
+                .files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()),
+        );
+        report.insert(
+            "baseline_count".to_string(),
+            json!(base_ensemble.files.len()),
+        );
+        report.insert("filter".to_string(), json!(args.filter));
+        report.insert("sort_by".to_string(), json!(args.sort_by.as_str()));
+        if let Some(top) = args.top {
+            report.insert("top".to_string(), json!(top));
+        }
+        report.insert("comparisons".to_string(), Value::Array(comparisons_json));
+        save_summary_json(json_path, &Value::Object(report))?;
+        println!("Wrote Comparison JSON: {}", json_path.display());
+    }
+
+    if let Some(csv_path) = &args.out_csv {
+        write_multi_condition_compare_csv(csv_path, &comparisons)?;
+        println!("Wrote Comparison CSV: {}", csv_path.display());
+    }
+
+    if let Some(md_path) = &args.out_md {
+        let view = CompareViewOpts {
+            filters: &args.filter,
+            sort_by: args.sort_by,
+            top: args.top,
+        };
+        write_multi_condition_compare_markdown(
+            md_path,
+            sweep_dir,
+            baseline_cond_idx,
+            &base_manifest_cond.params,
+            base_ensemble.files.len(),
+            &comparisons,
+            &view,
+        )?;
+        println!("Wrote Comparison Markdown: {}", md_path.display());
+    }
+
+    Ok(())
+}
+
+/// Executes the `compare` subcommand.
+pub fn cmd_compare(args: CompareArgs) -> Result<()> {
+    if args.all_conditions {
+        return cmd_compare_all_conditions(args);
+    }
+
+    let base_files = resolve_summary_json_files(
+        &args.baseline,
+        "baseline",
+        args.baseline_condition,
+        args.pool_conditions,
+    )?;
+    let cand_files = resolve_summary_json_files(
+        &args.against,
+        "candidate",
+        args.against_condition,
+        args.pool_conditions,
+    )?;
+
+    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
+    let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
+
+    let raw_rows = compute_pairwise_comparison(&base_ensemble, &cand_ensemble)?;
+    let (rows, matched_count, total_shared) =
+        filter_sort_truncate_rows(raw_rows, &args.filter, args.sort_by, args.top)?;
+
+    println!(
+        "Comparing baseline (n={}) vs candidate (n={}) across {} shared observables:",
+        base_ensemble.files.len(),
+        cand_ensemble.files.len(),
+        matched_count
+    );
+    print_compare_table(&rows, matched_count, total_shared, args.top.is_some());
+
+    if let Some(json_path) = &args.out_json {
+        let obs_json = comparison_rows_to_json(&rows);
         let report = json!({
-            "baseline_files": base_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "candidate_files": cand_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "baseline_count": base_files.len(),
-            "candidate_count": cand_files.len(),
+            "baseline_files": base_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "candidate_files": cand_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "baseline_count": base_ensemble.files.len(),
+            "candidate_count": cand_ensemble.files.len(),
             "observables": obs_json,
         });
         save_summary_json(json_path, &report)?;
@@ -1272,6 +1878,24 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     if let Some(csv_path) = &args.out_csv {
         write_compare_csv(csv_path, &rows)?;
         println!("Wrote Comparison CSV: {}", csv_path.display());
+    }
+
+    if let Some(md_path) = &args.out_md {
+        let view = CompareViewOpts {
+            filters: &args.filter,
+            sort_by: args.sort_by,
+            top: args.top,
+        };
+        write_compare_markdown(
+            md_path,
+            base_ensemble.files.len(),
+            cand_ensemble.files.len(),
+            &rows,
+            matched_count,
+            total_shared,
+            &view,
+        )?;
+        println!("Wrote Comparison Markdown: {}", md_path.display());
     }
 
     Ok(())
@@ -1382,6 +2006,8 @@ mod tests {
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
             materials: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
@@ -1472,8 +2098,13 @@ mod tests {
             baseline_condition: None,
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(diff_json.clone()),
             out_csv: Some(diff_csv.clone()),
+            out_md: None,
         })
         .expect("cmd_compare");
 
@@ -1542,8 +2173,13 @@ mod tests {
             baseline_condition: None,
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: None,
             out_csv: None,
+            out_md: None,
         })
         .unwrap_err();
         let unpooled_msg = unpooled_err.to_string();
@@ -1565,8 +2201,13 @@ mod tests {
             baseline_condition: Some(0),
             against_condition: Some(1),
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(cond_diff_json.clone()),
             out_csv: Some(cond_diff_csv.clone()),
+            out_md: None,
         })
         .expect("cmd_compare with --baseline-condition 0 --against-condition 1");
         let cond_cmp_val: Value =
@@ -1599,8 +2240,13 @@ mod tests {
             baseline_condition: Some(9),
             against_condition: Some(1),
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: None,
             out_csv: None,
+            out_md: None,
         })
         .unwrap_err();
         let bad_cond_msg = bad_cond_err.to_string();
@@ -1617,8 +2263,13 @@ mod tests {
             baseline_condition: None,
             against_condition: None,
             pool_conditions: true,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(pooled_json.clone()),
             out_csv: None,
+            out_md: None,
         })
         .expect("cmd_compare with --pool-conditions");
         let pooled_val: Value =
@@ -1651,6 +2302,8 @@ mod tests {
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
             out_materials: true,
+            include_curves: false,
+            out_bundles: false,
             materials: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
@@ -1748,6 +2401,8 @@ mod tests {
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
             materials: Default::default(),
             analysis,
         })
@@ -1799,8 +2454,13 @@ mod tests {
             baseline_condition: None,
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(cmp_json.clone()),
             out_csv: None,
+            out_md: None,
         })
         .expect("cmd_compare bundle vs sweep");
         let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
@@ -1852,8 +2512,13 @@ mod tests {
             baseline_condition: None,
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(out_json.clone()),
             out_csv: None,
+            out_md: None,
         })
         .expect("compare legacy vs v2");
 
@@ -1885,6 +2550,8 @@ mod tests {
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
 
             config: None,
             preset: Some("01_morse_liquids".to_string()),
@@ -1915,6 +2582,8 @@ mod tests {
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
 
             config: None,
             preset: Some("01_morse_liquids".to_string()),
@@ -1945,6 +2614,8 @@ mod tests {
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
 
             config: None,
             preset: Some("01_morse_liquids".to_string()),
@@ -1976,6 +2647,7 @@ mod tests {
         bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
         let job = SweepJob {
             materials_csv_path: None,
+            bundle_dir: None,
 
             condition_index: 0,
             seed: 1,
@@ -1989,6 +2661,7 @@ mod tests {
                 config_path: None,
                 backend: BackendChoice::Cpu,
                 steps: 1,
+                include_curves: false,
                 materials_opts: None,
                 analysis: &AnalysisWindowArgs::default(),
             },
@@ -2100,6 +2773,8 @@ mod tests {
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
 
             config: None,
             preset: Some("01_morse_liquids".to_string()),
@@ -2172,6 +2847,8 @@ annealing:
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
             out_materials: false,
+            include_curves: false,
+            out_bundles: false,
             materials: Default::default(),
         })
         .expect("cmd_sweep with annealing overrides");
@@ -2228,6 +2905,7 @@ particles:
             seed: 1,
             applied_overrides: BTreeMap::new(),
             out_path: out_path.clone(),
+            bundle_dir: None,
             materials_csv_path: None,
         };
 
@@ -2238,6 +2916,7 @@ particles:
                 config_path: None,
                 backend: BackendChoice::Cpu,
                 steps: 0,
+                include_curves: false,
                 materials_opts: None,
                 analysis: &AnalysisWindowArgs::default(),
             },
@@ -2325,8 +3004,13 @@ particles:
             baseline_condition: None,
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: Some(out_json.clone()),
             out_csv: Some(out_csv.clone()),
+            out_md: None,
         })
         .expect("compare two single v2.0.0 runs");
 
@@ -2389,8 +3073,13 @@ particles:
                 baseline_condition: None,
                 against_condition: None,
                 pool_conditions: false,
+                all_conditions: false,
+                filter: vec![],
+                sort_by: CompareSortBy::Name,
+                top: None,
                 out_json: Some(out_json.clone()),
                 out_csv: None,
+                out_md: None,
             })
             .unwrap();
             let report: Value = serde_json::from_slice(&fs::read(&out_json).unwrap()).unwrap();
@@ -2437,8 +3126,13 @@ particles:
             baseline_condition: Some(0),
             against_condition: None,
             pool_conditions: false,
+            all_conditions: false,
+            filter: vec![],
+            sort_by: CompareSortBy::Name,
+            top: None,
             out_json: None,
             out_csv: None,
+            out_md: None,
         })
         .unwrap_err();
         assert!(file_cond_err
@@ -2505,5 +3199,298 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sweep_include_curves_and_out_bundles_work_and_compare_reads_sweep_dir() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_curves_bundles_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        // 3 conditions x 2 seeds with both --include-curves and --out-bundles
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.targetVelocity=0.5,2.0,4.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            include_curves: true,
+            out_bundles: true,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("cmd_sweep with --include-curves and --out-bundles");
+
+        // Verify per-run JSON embeds "curves" and passes finite validation
+        let run0_val: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s1.json")).unwrap())
+                .unwrap();
+        assert!(
+            run0_val.get("curves").is_some_and(Value::is_object),
+            "run_c000_s1.json should contain embedded `curves` object"
+        );
+        assert!(run0_val["curves"].get("rdf").is_some());
+        assert!(run0_val["curves"].get("structure_factor").is_some());
+        assert!(run0_val["curves"].get("msd").is_some());
+        assert!(run0_val["curves"].get("velocity_histogram").is_some());
+        assert!(run0_val["curves"].get("density_profile").is_some());
+
+        // Verify per-run bundle directory contains all expected files
+        let bundle_dir = sweep_dir.join("run_c000_s1");
+        assert!(bundle_dir.is_dir(), "expected bundle directory run_c000_s1");
+        for expected_file in [
+            "manifest.json",
+            "summary.json",
+            "rdf.csv",
+            "structure_factor.csv",
+            "msd.csv",
+            "velocity_histogram.csv",
+            "density_profile.csv",
+            "order_history.csv",
+            "thermodynamics.csv",
+        ] {
+            assert!(
+                bundle_dir.join(expected_file).is_file(),
+                "bundle dir missing `{expected_file}`"
+            );
+        }
+
+        // Verify sweep_summary.json records relative bundle_dir on every run
+        let sweep_summary: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        let runs = sweep_summary["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 6);
+        for run in runs {
+            let bdir = run["bundle_dir"].as_str().expect("bundle_dir string");
+            assert!(
+                !bdir.contains('/') && !bdir.contains('\\'),
+                "bundle_dir should be relative to sweep dir, got `{bdir}`"
+            );
+            assert!(sweep_dir.join(bdir).is_dir());
+        }
+
+        // Verify filtered, sorted, truncated pairwise compare + Markdown export
+        let pair_json = tmp_root.join("pair.json");
+        let pair_csv = tmp_root.join("pair.csv");
+        let pair_md = tmp_root.join("pair.md");
+        cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir.clone()],
+            baseline_condition: Some(0),
+            against_condition: Some(2),
+            pool_conditions: false,
+            all_conditions: false,
+            filter: vec!["order_parameters".to_string(), "*rdf*".to_string()],
+            sort_by: CompareSortBy::AbsZ,
+            top: Some(5),
+            out_json: Some(pair_json.clone()),
+            out_csv: Some(pair_csv.clone()),
+            out_md: Some(pair_md.clone()),
+        })
+        .expect("filtered sorted pairwise compare");
+
+        let pair_val: Value =
+            serde_json::from_str(&fs::read_to_string(&pair_json).unwrap()).unwrap();
+        let pair_obs = pair_val["observables"].as_array().unwrap();
+        assert!(!pair_obs.is_empty() && pair_obs.len() <= 5);
+        for row in pair_obs {
+            let name = row["observable"].as_str().unwrap().to_ascii_lowercase();
+            assert!(
+                name.contains("order_parameters") || name.contains("rdf"),
+                "unexpected filtered observable `{name}`"
+            );
+        }
+        // Check descending |z_score| ordering (with nulls last)
+        let mut prev_abs_z: Option<f64> = Some(f64::INFINITY);
+        for row in pair_obs {
+            match row["z_score"].as_f64() {
+                Some(z) => {
+                    let prev = prev_abs_z.expect("non-null z_score after null");
+                    assert!(z.abs() <= prev + 1e-12);
+                    prev_abs_z = Some(z.abs());
+                }
+                None => {
+                    prev_abs_z = None;
+                }
+            }
+        }
+
+        let pair_md_text = fs::read_to_string(&pair_md).unwrap();
+        assert!(pair_md_text.contains("| observable | baseline (mean ± SEM) |"));
+        assert!(pair_md_text.contains("**Sort**: `abs-z`"));
+        assert!(pair_md_text.contains("**Top**: `5`"));
+        assert!(pair_md_text.contains("Showing "));
+
+        // Verify empty filter returns actionable error listing top-level sections
+        let empty_filter_err = cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir.clone()],
+            baseline_condition: Some(0),
+            against_condition: Some(1),
+            pool_conditions: false,
+            all_conditions: false,
+            filter: vec!["nonexistent_observable_xyz".to_string()],
+            sort_by: CompareSortBy::Name,
+            top: None,
+            out_json: None,
+            out_csv: None,
+            out_md: None,
+        })
+        .unwrap_err();
+        let err_msg = empty_filter_err.to_string();
+        assert!(
+            err_msg.contains("Available top-level observable sections")
+                && err_msg.contains("thermodynamics")
+                && err_msg.contains("order_parameters"),
+            "unexpected empty-filter error: {err_msg}"
+        );
+
+        // Verify --all-conditions produces pairwise comparisons for every non-baseline condition
+        let all_json = tmp_root.join("all.json");
+        let all_csv = tmp_root.join("all.csv");
+        let all_md = tmp_root.join("all.md");
+        cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![],
+            baseline_condition: None, // defaults to 0
+            against_condition: None,
+            pool_conditions: false,
+            all_conditions: true,
+            filter: vec![],
+            sort_by: CompareSortBy::AbsDelta,
+            top: Some(8),
+            out_json: Some(all_json.clone()),
+            out_csv: Some(all_csv.clone()),
+            out_md: Some(all_md.clone()),
+        })
+        .expect("compare --all-conditions");
+
+        let all_val: Value = serde_json::from_str(&fs::read_to_string(&all_json).unwrap()).unwrap();
+        assert_eq!(all_val["baseline_condition"], 0);
+        assert_eq!(all_val["sort_by"], "abs-delta");
+        assert_eq!(all_val["top"], 8);
+        let comps = all_val["comparisons"].as_array().unwrap();
+        assert_eq!(comps.len(), 2);
+        assert_eq!(comps[0]["condition_index"], 1);
+        assert_eq!(comps[1]["condition_index"], 2);
+        for comp in comps {
+            let obs = comp["observables"].as_array().unwrap();
+            assert_eq!(obs.len(), 8);
+            let mut prev_abs_d = f64::INFINITY;
+            for row in obs {
+                let d = row["delta"].as_f64().unwrap().abs();
+                assert!(d <= prev_abs_d + 1e-12);
+                prev_abs_d = d;
+            }
+        }
+
+        let all_csv_text = fs::read_to_string(&all_csv).unwrap();
+        let all_csv_lines: Vec<&str> = all_csv_text.lines().collect();
+        assert!(all_csv_lines[0].starts_with("condition_index,condition_params,observable,"));
+        assert_eq!(all_csv_lines.len(), 1 + 2 * 8);
+
+        let all_md_text = fs::read_to_string(&all_md).unwrap();
+        assert!(all_md_text.contains("# Multi-Condition Sweep Comparison"));
+        assert!(all_md_text.contains("## Condition 1 "));
+        assert!(all_md_text.contains("## Condition 2 "));
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_filter_glob_and_sort_tie_breaking_and_single_seed_all_conditions() {
+        assert!(matches_filter_pattern(
+            "order_parameters.psi6_global",
+            "ORDER_PARAMETERS"
+        ));
+        assert!(matches_filter_pattern(
+            "statistics.rdf_shells.first_peak_r",
+            "*rdf_shells*"
+        ));
+        assert!(matches_filter_pattern(
+            "order_parameters.q4_global",
+            "order_parameters.q?_global"
+        ));
+        assert!(!matches_filter_pattern(
+            "order_parameters.q4_global",
+            "order_parameters.q6_*"
+        ));
+
+        // Verify single-seed --all-conditions JSON passes validate_json_value (null SEMs allowed)
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_all_cond_single_seed_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+        let out_json = tmp_root.join("all_single.json");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.targetVelocity=1.0,3.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 10,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            include_curves: false,
+            out_bundles: false,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("single-seed sweep");
+
+        // Default sweep without --include-curves or --out-bundles preserves original schema
+        let run0: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s1.json")).unwrap())
+                .unwrap();
+        assert!(run0.get("curves").is_none());
+        assert!(!sweep_dir.join("run_c000_s1").exists());
+        let sweep_sum: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(sweep_sum["runs"][0].get("bundle_dir").is_none());
+
+        cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir],
+            against: vec![],
+            baseline_condition: Some(1),
+            against_condition: None,
+            pool_conditions: false,
+            all_conditions: true,
+            filter: vec![],
+            sort_by: CompareSortBy::AbsRelDelta,
+            top: None,
+            out_json: Some(out_json.clone()),
+            out_csv: None,
+            out_md: None,
+        })
+        .expect("single-seed --all-conditions --baseline-condition 1");
+
+        let val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert_eq!(val["baseline_condition"], 1);
+        assert_eq!(val["comparisons"].as_array().unwrap().len(), 1);
+        assert_eq!(val["comparisons"][0]["condition_index"], 0);
+        assert!(val.get("top").is_none());
+
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 }
