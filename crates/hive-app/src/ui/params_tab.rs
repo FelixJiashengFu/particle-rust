@@ -1,15 +1,15 @@
 use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
-use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
+use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui, Vec2};
 use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    amber, amber_dim, compact_button, labeled_combo_box, pill_badge, section_header, text_muted,
-    text_primary, text_secondary,
+    amber, amber_dim, labeled_combo_box, labeled_compact_button, pill_badge, section_header,
+    text_muted, text_primary, text_secondary,
 };
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
@@ -45,9 +45,18 @@ fn force_symbol(key: &str) -> Option<&str> {
     })
 }
 
+fn param_reset_label(lang: UiLang, param_label: &str) -> String {
+    let reset = lang.tr(Msg::Reset);
+    match lang {
+        UiLang::Zh => format!("{reset}{param_label}"),
+        UiLang::En | UiLang::Uk => format!("{reset} {param_label}"),
+    }
+}
+
 fn override_badge_and_reset(
     ui: &mut Ui,
     lang: UiLang,
+    param_label: &str,
     overridden: bool,
     reset_fn: impl FnOnce(),
 ) -> bool {
@@ -55,7 +64,8 @@ fn override_badge_and_reset(
         return false;
     }
     pill_badge(ui, "(*)", amber(), amber_dim());
-    if compact_button(ui, lang.tr(Msg::Reset))
+    let a11y_name = param_reset_label(lang, param_label);
+    if labeled_compact_button(ui, lang.tr(Msg::Reset), &a11y_name, Vec2::splat(24.0))
         .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
         .clicked()
     {
@@ -149,7 +159,7 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                     .on_hover_text(&spec.path);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                changed |= override_badge_and_reset(ui, lang, is_ov, || {
+                changed |= override_badge_and_reset(ui, lang, &spec.label, is_ov, || {
                     state.clear_param_override(&spec.path);
                 });
                 let def_txt = match lang {
@@ -202,7 +212,7 @@ fn sim_field_row<T: Copy + PartialEq>(
             *slot = Some(val);
             changed = true;
         }
-        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+        changed |= override_badge_and_reset(ui, lang, label, is_ov, || *slot = None);
     });
     changed
 }
@@ -317,7 +327,7 @@ fn sim_combo_row<T: Copy + PartialEq>(
                 }
             }
         });
-        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+        changed |= override_badge_and_reset(ui, lang, label, is_ov, || *slot = None);
     });
     changed
 }
@@ -464,7 +474,8 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                             .on_hover_text(&item.path);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        changed |= override_badge_and_reset(ui, lang, is_ov, || {
+                        let reset_target = format!("{group}: {}", item.label);
+                        changed |= override_badge_and_reset(ui, lang, &reset_target, is_ov, || {
                             state.clear_param_override(&item.path);
                         });
                     });
@@ -608,7 +619,8 @@ particles:
 
         let _ = run_params_frame(&ctx, &mut state, vec![]);
         let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
-        let reset_pos = find_topmost_node_center(&out, "Reset").expect("per-param Reset button");
+        let reset_pos =
+            find_topmost_node_center(&out, "Reset lj.epsilon").expect("per-param Reset button");
 
         let (changed, _) = run_params_frame(&ctx, &mut state, click_events(reset_pos));
         assert!(changed);
@@ -655,6 +667,98 @@ particles:
                 combo_labels.iter().any(|l| l == expected),
                 "missing labelled_by `{expected}` in {combo_labels:?}"
             );
+        }
+    }
+
+    #[test]
+    fn overridden_param_reset_buttons_emit_unique_localized_accesskit_labels() {
+        let preset = &hive_core::builtin_presets()[0];
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let mut state =
+                StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
+            state
+                .sim
+                .base_config
+                .live_params
+                .push(hive_core::LiveParamSpec {
+                    path: "pairwise[0].lj.epsilon".into(),
+                    label: "lj.epsilon".into(),
+                    default: 1.0,
+                    min: 0.1,
+                    max: 5.0,
+                });
+            state
+                .sim
+                .overrides
+                .params
+                .insert("pairwise[0].lj.epsilon".into(), 2.5);
+            state.sim.overrides.sim.dt = Some(0.005);
+            state.sim.overrides.sim.boundary = Some(BoundaryMode::Reflect);
+            let editable =
+                crate::ui::param_metadata::list_editable_force_params(&state.sim.base_config);
+            let force_item = editable
+                .iter()
+                .find(|it| it.path != "pairwise[0].lj.epsilon")
+                .expect("at least one editable force param");
+            let force_target = format!("{}: {}", force_item.group, force_item.label);
+            state
+                .sim
+                .overrides
+                .params
+                .insert(force_item.path.clone(), force_item.value + 0.25);
+            state.recompute_effective();
+
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let _ = run_params_frame(&ctx, &mut state, vec![]);
+            let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let reset_word = lang.tr(Msg::Reset);
+            for (_, node) in &update.nodes {
+                if node.role() == egui::Role::Button {
+                    assert_ne!(
+                        node.label(),
+                        Some(reset_word),
+                        "{lang:?}: bare Reset button found"
+                    );
+                }
+            }
+
+            let expected = [
+                param_reset_label(lang, "lj.epsilon"),
+                param_reset_label(lang, lang.tr(Msg::TimeStep)),
+                param_reset_label(lang, lang.tr(Msg::Boundary)),
+                param_reset_label(lang, &force_target),
+            ];
+            for label in &expected {
+                assert!(
+                    label.contains(reset_word),
+                    "{lang:?}: Label in Name violated for {label:?}"
+                );
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| {
+                        n.role() == egui::Role::Button && n.label() == Some(label.as_str())
+                    })
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}: expected exactly one Reset button labeled {label:?}, found {}",
+                    matches.len()
+                );
+                let b = matches[0].1.bounds().expect("reset bounds");
+                assert!(
+                    b.x1 - b.x0 >= 24.0 && b.y1 - b.y0 >= 24.0,
+                    "{lang:?}: Reset button {label:?} too small: {b:?}"
+                );
+            }
         }
     }
 }

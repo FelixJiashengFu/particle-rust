@@ -1,4 +1,4 @@
-use egui::{RichText, Slider, Ui};
+use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
@@ -6,12 +6,12 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
-    pill_badge, section_header, text_primary,
+    labeled_compact_button_enabled, pill_badge, section_header, text_primary,
 };
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
 use super::cache::AnalyticsCache;
-use super::AnalyticsAction;
+use super::{csv_export_label, AnalyticsAction};
 
 pub(super) fn clusters_section(
     ui: &mut Ui,
@@ -72,12 +72,19 @@ pub(super) fn clusters_section(
             *action = AnalyticsAction::ComputeClusters;
         }
         ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr(Msg::Auto));
-        if ui
-            .add_enabled(
-                cache.clusters.is_some(),
-                egui::Button::new(lang.tr(Msg::SaveCsv)),
-            )
-            .clicked()
+        let clusters_csv_label = csv_export_label(
+            lang,
+            Msg::SaveCsv,
+            lang.tr(Msg::N5UniversalDbscanClustering),
+        );
+        if labeled_compact_button_enabled(
+            ui,
+            cache.clusters.is_some(),
+            lang.tr(Msg::SaveCsv),
+            &clusters_csv_label,
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = AnalyticsAction::SaveClustersCsv;
         }

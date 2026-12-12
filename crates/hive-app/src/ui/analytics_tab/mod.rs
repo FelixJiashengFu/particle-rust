@@ -10,12 +10,14 @@ mod structure_density;
 mod tests;
 mod thermo;
 
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{Color32, RichText, ScrollArea, Ui, Vec2};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
-use crate::ui::theme::{scientific_notation, text_muted, text_secondary, wash};
+use crate::ui::theme::{
+    labeled_compact_button_enabled, scientific_notation, text_muted, text_secondary, wash,
+};
 
 #[allow(unused_imports)]
 pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
@@ -184,6 +186,23 @@ pub enum AnalyticsAction {
     SaveDensityProfileCsv,
 }
 
+/// Formats a localized contextual AccessKit label for a CSV export button that begins with the
+/// visible button text (WCAG 2.2 SC 2.4.6 / SC 2.5.3 / SC 4.1.2).
+pub(super) fn csv_export_label(lang: UiLang, button_msg: Msg, section_title: &str) -> String {
+    format!("{}: {section_title}", lang.tr(button_msg))
+}
+
+/// Formats a localized contextual AccessKit label for a selectable axis control (`x`/`y`/`z`)
+/// that includes both the owning section and the visible axis letter (WCAG 2.2 SC 2.5.3 / 4.1.2).
+pub(super) fn axis_selectable_label(
+    lang: UiLang,
+    section_msg: Msg,
+    axis_msg: Msg,
+    axis: &str,
+) -> String {
+    format!("{}: {} {axis}", lang.tr(section_msg), lang.tr(axis_msg))
+}
+
 /// Section header with a right-aligned `Save CSV` button (disabled until data is available).
 pub(super) fn section_header_with_csv(
     ui: &mut Ui,
@@ -193,16 +212,19 @@ pub(super) fn section_header_with_csv(
     lang: UiLang,
 ) -> bool {
     let mut clicked = false;
+    let csv_label = csv_export_label(lang, Msg::SaveCsv, title);
     ui.add_space(8.0);
     // Reserve the action first; long translated titles wrap in the remaining width.
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            clicked = ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(RichText::new(lang.tr(Msg::SaveCsv)).size(11.0)).small(),
-                )
-                .clicked();
+            clicked = labeled_compact_button_enabled(
+                ui,
+                enabled,
+                RichText::new(lang.tr(Msg::SaveCsv)).size(11.0),
+                &csv_label,
+                Vec2::splat(24.0),
+            )
+            .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(

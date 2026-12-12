@@ -527,3 +527,99 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert!(fault_node.is_live_atomic());
     assert_eq!(fault_node.label(), Some("GPU fault · Reset to recover"));
 }
+
+#[test]
+fn layout_menu_dock_and_rail_selectables_emit_unique_labels_and_toggled_state() {
+    use crate::ui::panels::RailSide;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+    let dock_sides = [
+        (DockSide::Left, Msg::Left),
+        (DockSide::Right, Msg::Right),
+        (DockSide::Top, Msg::PositionTop),
+        (DockSide::Bottom, Msg::PositionBottom),
+        (DockSide::Float, Msg::Float),
+    ];
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+        let mut state = test_state(lang);
+        state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Left;
+        state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Bottom;
+        state.chrome.panels.rail = RailSide::Right;
+
+        let trigger = lang.tr(Msg::LayoutMenu);
+        let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+            egui::Area::new(Id::unique("test_layout_menu_selectables"))
+                .fixed_pos(Pos2::new(20.0, 20.0))
+                .show(ctx, |ui| {
+                    let mut action = StudioAction::None;
+                    layout_menu(ui, &mut state, &mut action);
+                });
+        });
+
+        let mut seen = HashSet::new();
+        for panel_id in PanelId::ALL {
+            let active_side = state.chrome.panels.get(panel_id).side;
+            for (side, msg) in dock_sides {
+                let short = lang.tr(msg);
+                let expected_label = format!("{}: {short}", panel_id.label(lang));
+                assert!(
+                    expected_label.contains(short),
+                    "{lang:?}: Label in Name violated for {expected_label:?}"
+                );
+                assert!(seen.insert(expected_label.clone()));
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some(expected_label.as_str()))
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}: expected 1 dock selectable labeled {expected_label:?}, found {}",
+                    matches.len()
+                );
+                assert_eq!(
+                    matches[0].1.toggled(),
+                    Some(if side == active_side {
+                        egui::accesskit::Toggled::True
+                    } else {
+                        egui::accesskit::Toggled::False
+                    })
+                );
+            }
+        }
+
+        for (rail_side, msg) in [(RailSide::Left, Msg::Left), (RailSide::Right, Msg::Right)] {
+            let short = lang.tr(msg);
+            let expected_label = format!("{}: {short}", lang.tr(Msg::ToolRail));
+            assert!(
+                expected_label.contains(short),
+                "{lang:?}: Label in Name violated for {expected_label:?}"
+            );
+            assert!(seen.insert(expected_label.clone()));
+            let matches: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some(expected_label.as_str()))
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{lang:?}: expected 1 rail selectable labeled {expected_label:?}, found {}",
+                matches.len()
+            );
+            assert_eq!(
+                matches[0].1.toggled(),
+                Some(if rail_side == RailSide::Right {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                })
+            );
+        }
+    }
+}

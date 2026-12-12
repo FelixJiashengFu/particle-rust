@@ -23,8 +23,9 @@ pub use edges::{drop_target, flick_edge, resize_rect, Edges};
 pub use layout::{clamp_onto, float_rect, DockLayout, PanelFrame};
 #[allow(unused_imports)]
 pub use state::{
-    DockSide, LayoutPreset, PanelId, PanelPlacement, PanelPrefs, RailSide, MAX_HEIGHT, MAX_WIDTH,
-    MIN_FLOAT, MIN_HEIGHT, MIN_WIDTH, SIZE_STEP, SPLIT_STEP,
+    panel_action_label, panel_reset_label, DockSide, LayoutPreset, PanelId, PanelPlacement,
+    PanelPrefs, RailSide, MAX_HEIGHT, MAX_WIDTH, MIN_FLOAT, MIN_HEIGHT, MIN_WIDTH, SIZE_STEP,
+    SPLIT_STEP,
 };
 #[allow(unused_imports)]
 pub use widgets::{divider, divider_hit_rect, paint_drop_preview, peek_tab};

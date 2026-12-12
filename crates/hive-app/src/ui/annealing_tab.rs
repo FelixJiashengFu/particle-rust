@@ -1,4 +1,4 @@
-use egui::{DragValue, ProgressBar, RichText, ScrollArea, Ui};
+use egui::{DragValue, ProgressBar, RichText, ScrollArea, Ui, Vec2};
 use hive_core::AnnealStage;
 
 use crate::app_state::StudioState;
@@ -6,8 +6,8 @@ use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge, rose,
-    section_header, text_muted, text_primary, text_secondary,
+    accent, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_compact_button, pill_badge,
+    rose, section_header, text_muted, text_primary, text_secondary,
 };
 
 /// Renders the multi-stage Annealing schedule editor and live progress indicator.
@@ -180,7 +180,15 @@ fn annealing_stage_card(
                 )
                 .changed();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_button(ui, RichText::new(lang.tr(Msg::Delete)).color(rose())).clicked() {
+                let delete_label = annealing_stage_delete_label(lang, idx, &stage.name);
+                if labeled_compact_button(
+                    ui,
+                    RichText::new(lang.tr(Msg::Delete)).color(rose()),
+                    &delete_label,
+                    Vec2::splat(24.0),
+                )
+                .clicked()
+                {
                     delete = true;
                 }
             });
@@ -268,6 +276,35 @@ fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> Strin
     }
 }
 
+fn annealing_stage_delete_label(lang: UiLang, idx: usize, name: &str) -> String {
+    let n = idx + 1;
+    let trimmed = name.trim();
+    let delete = lang.tr(Msg::Delete);
+    match lang {
+        UiLang::Zh => {
+            if trimmed.is_empty() {
+                format!("{delete}退火阶段 #{n}")
+            } else {
+                format!("{delete}退火阶段 #{n}: {trimmed}")
+            }
+        }
+        UiLang::En => {
+            if trimmed.is_empty() {
+                format!("{delete} annealing stage #{n}")
+            } else {
+                format!("{delete} annealing stage #{n}: {trimmed}")
+            }
+        }
+        UiLang::Uk => {
+            if trimmed.is_empty() {
+                format!("{delete} етап відпалу №{n}")
+            } else {
+                format!("{delete} етап відпалу №{n}: {trimmed}")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +381,85 @@ mod tests {
                 && n.label() == Some("启用退火阶段 #1: Cool down")
                 && n.toggled() == Some(egui::accesskit::Toggled::True)
         }));
+    }
+
+    #[test]
+    fn annealing_stage_delete_buttons_emit_localized_accesskit_labels() {
+        let preset = &builtin_presets()[0];
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let mut state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            state.sim.base_config.annealing = vec![
+                AnnealStage {
+                    name: "Cool down".into(),
+                    duration_steps: 500,
+                    start_target_v2: 4.0,
+                    end_target_v2: 1.0,
+                    strength: 2.0,
+                    enabled: true,
+                },
+                AnnealStage {
+                    name: String::new(),
+                    duration_steps: 200,
+                    start_target_v2: 1.0,
+                    end_target_v2: 0.5,
+                    strength: 1.0,
+                    enabled: false,
+                },
+            ];
+            state.recompute_effective();
+
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_annealing_tab(ui, &mut state, 0);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let delete_word = lang.tr(Msg::Delete);
+            for (_, n) in &update.nodes {
+                if n.role() == egui::Role::Button {
+                    assert_ne!(
+                        n.label(),
+                        Some(delete_word),
+                        "{lang:?}: bare Delete button found"
+                    );
+                }
+            }
+
+            let expected = [
+                annealing_stage_delete_label(lang, 0, "Cool down"),
+                annealing_stage_delete_label(lang, 1, ""),
+            ];
+            for label in &expected {
+                assert!(
+                    label.contains(delete_word),
+                    "{lang:?}: Label in Name violated for {label:?}"
+                );
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| {
+                        n.role() == egui::Role::Button && n.label() == Some(label.as_str())
+                    })
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}: expected exactly one Delete button labeled {label:?}, found {}",
+                    matches.len()
+                );
+                let b = matches[0].1.bounds().expect("delete button bounds");
+                assert!(
+                    b.x1 - b.x0 >= 24.0 && b.y1 - b.y0 >= 24.0,
+                    "{lang:?}: Delete button {label:?} too small: {b:?}"
+                );
+            }
+        }
     }
 }

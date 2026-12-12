@@ -555,3 +555,139 @@ fn chrome_outward_edge_strip_accepts_drag_without_stealing_free_viewport() {
         "panel chrome must not steal central viewport drag, got {ev_free:?}"
     );
 }
+
+#[test]
+fn chrome_context_menu_resize_and_split_buttons_emit_localized_accesskit_labels() {
+    use crate::ui::glass::{self, GlassKind, GlassPrefs};
+    use crate::ui::i18n::Msg;
+    use crate::ui::theme;
+
+    let cases = [
+        (PanelId::Workbench, DockSide::Left, true),
+        (PanelId::Inspector, DockSide::Top, false),
+        (PanelId::Workbench, DockSide::Float, false),
+    ];
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let forbidden = ["−", "+", lang.tr(Msg::Reset)];
+        for (panel_id, side, shares_edge) in cases {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let rect = Rect::from_min_size(Pos2::new(40.0, 80.0), Vec2::new(340.0, 500.0));
+            let grip_center = chrome_grip_rect(rect).center();
+
+            let run = |events: Vec<egui::Event>| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen()),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        glass::begin_frame(ui.ctx(), GlassPrefs::default());
+                        let _ = glass::card(
+                            ui.ctx(),
+                            egui::Id::unique(("test_chrome_ctx_card", panel_id.index())),
+                            egui::Order::Middle,
+                            rect,
+                            24.0,
+                            GlassKind::Panel,
+                            1.0,
+                            egui::Margin {
+                                left: 14,
+                                right: 14,
+                                top: 26,
+                                bottom: 12,
+                            },
+                            |ui| chrome(ui, panel_id, rect, side, shares_edge, lang),
+                        );
+                    },
+                );
+                let update = out.platform_output.accesskit_update.take();
+                out.textures_delta.clear();
+                update
+            };
+
+            // Warmup + hover + right-click on grip to open context menu + two settle frames.
+            let _ = run(vec![]);
+            let _ = run(vec![]);
+            let _ = run(vec![egui::Event::PointerMoved(grip_center)]);
+            for pressed in [true, false] {
+                let _ = run(vec![
+                    egui::Event::PointerMoved(grip_center),
+                    egui::Event::PointerButton {
+                        pos: grip_center,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            let _ = run(vec![]);
+            let update = run(vec![]).expect("context menu accesskit update");
+
+            for (_, n) in &update.nodes {
+                if n.role() == egui::Role::Button {
+                    if let Some(label) = n.label() {
+                        assert!(
+                            !forbidden.contains(&label),
+                            "{lang:?}/{panel_id:?}/{side:?}: bare button label {label:?}"
+                        );
+                    }
+                }
+            }
+
+            let mut expected: Vec<String> = match side {
+                DockSide::Left | DockSide::Right => vec![
+                    panel_action_label(panel_id, lang, Msg::NarrowerAltPlusLeft),
+                    panel_action_label(panel_id, lang, Msg::WiderAltPlusRight),
+                ],
+                DockSide::Top | DockSide::Bottom => vec![
+                    panel_action_label(panel_id, lang, Msg::ShorterAltPlusDown),
+                    panel_action_label(panel_id, lang, Msg::TallerAltPlusUp),
+                ],
+                DockSide::Float => vec![
+                    panel_action_label(panel_id, lang, Msg::NarrowerAltPlusLeft),
+                    panel_action_label(panel_id, lang, Msg::WiderAltPlusRight),
+                    panel_action_label(panel_id, lang, Msg::ShorterAltPlusDown),
+                    panel_action_label(panel_id, lang, Msg::TallerAltPlusUp),
+                ],
+            };
+            let reset_label = panel_reset_label(panel_id, lang, side);
+            assert!(
+                reset_label.contains(lang.tr(Msg::Reset)),
+                "{lang:?}: Label in Name violated for {reset_label:?}"
+            );
+            expected.push(reset_label);
+            if shares_edge {
+                expected.push(lang.tr(Msg::DecreaseWorkbenchShareAltPlus).to_owned());
+                expected.push(lang.tr(Msg::IncreaseWorkbenchShareAltPlus).to_owned());
+                let split_reset = lang.tr(Msg::ResetSplitRatioTo50).to_owned();
+                assert!(split_reset.contains(lang.tr(Msg::Reset)));
+                expected.push(split_reset);
+            }
+
+            for label in &expected {
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| {
+                        n.role() == egui::Role::Button && n.label() == Some(label.as_str())
+                    })
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}/{panel_id:?}/{side:?}: expected 1 button labeled {label:?}, found {}",
+                    matches.len()
+                );
+                let b = matches[0].1.bounds().expect("menu button bounds");
+                assert!(
+                    b.x1 - b.x0 >= 24.0 && b.y1 - b.y0 >= 24.0,
+                    "{lang:?}: menu button {label:?} too small: {b:?}"
+                );
+            }
+        }
+    }
+}

@@ -2,10 +2,10 @@ use egui::{CursorIcon, Id, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2};
 
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::theme::{accent, wash};
+use crate::ui::theme::{accent, labeled_compact_button, wash};
 
 use super::edges::Edges;
-use super::state::{DockSide, PanelId};
+use super::state::{panel_action_label, panel_reset_label, DockSide, PanelId};
 use super::{CHROME_EDGE_HALF, MIN_TARGET_SIZE};
 
 /// What happened on a panel's chrome this frame.
@@ -209,11 +209,12 @@ fn chrome_grip(
     if resp.double_clicked() {
         ev.double_clicked = true;
     }
-    resp.context_menu(|ui| chrome_context_menu(ui, side, shares_edge, lang, ev));
+    resp.context_menu(|ui| chrome_context_menu(ui, id, side, shares_edge, lang, ev));
 }
 
 fn chrome_context_menu(
     ui: &mut Ui,
+    id: PanelId,
     side: DockSide,
     shares_edge: bool,
     lang: UiLang,
@@ -235,7 +236,7 @@ fn chrome_context_menu(
         }
     }
     ui.separator();
-    chrome_menu_size_controls(ui, side, lang, ev);
+    chrome_menu_size_controls(ui, id, side, lang, ev);
     if shares_edge {
         chrome_menu_split_controls(ui, lang, ev);
     }
@@ -246,72 +247,77 @@ fn chrome_context_menu(
     }
 }
 
-fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut ChromeEvents) {
+fn chrome_menu_size_controls(
+    ui: &mut Ui,
+    id: PanelId,
+    side: DockSide,
+    lang: UiLang,
+    ev: &mut ChromeEvents,
+) {
     let width_step = |ui: &mut Ui, label: &str, ev: &mut ChromeEvents| {
         ui.label(label);
-        if ui
-            .button("−")
-            .on_hover_text(lang.tr(Msg::NarrowerAltPlusLeft))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "−",
+            &panel_action_label(id, lang, Msg::NarrowerAltPlusLeft),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.resize_step = Some((-1, 0));
         }
-        if ui
-            .button("+")
-            .on_hover_text(lang.tr(Msg::WiderAltPlusRight))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "+",
+            &panel_action_label(id, lang, Msg::WiderAltPlusRight),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.resize_step = Some((1, 0));
         }
     };
     let height_step = |ui: &mut Ui, label: &str, ev: &mut ChromeEvents| {
         ui.label(label);
-        if ui
-            .button("−")
-            .on_hover_text(lang.tr(Msg::ShorterAltPlusDown))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "−",
+            &panel_action_label(id, lang, Msg::ShorterAltPlusDown),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.resize_step = Some((0, -1));
         }
-        if ui
-            .button("+")
-            .on_hover_text(lang.tr(Msg::TallerAltPlusUp))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "+",
+            &panel_action_label(id, lang, Msg::TallerAltPlusUp),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.resize_step = Some((0, 1));
         }
     };
-    ui.horizontal(|ui| match side {
-        DockSide::Left | DockSide::Right => {
-            width_step(ui, lang.tr(Msg::Width), ev);
-            if ui
-                .button(lang.tr(Msg::Reset))
-                .on_hover_text(lang.tr(Msg::ResetPanelWidth))
-                .clicked()
-            {
-                ev.reset_size = true;
+    ui.horizontal(|ui| {
+        match side {
+            DockSide::Left | DockSide::Right => width_step(ui, lang.tr(Msg::Width), ev),
+            DockSide::Top | DockSide::Bottom => height_step(ui, lang.tr(Msg::Height), ev),
+            DockSide::Float => {
+                width_step(ui, lang.tr(Msg::W), ev);
+                height_step(ui, lang.tr(Msg::H), ev);
             }
         }
-        DockSide::Top | DockSide::Bottom => {
-            height_step(ui, lang.tr(Msg::Height), ev);
-            if ui
-                .button(lang.tr(Msg::Reset))
-                .on_hover_text(lang.tr(Msg::ResetPanelHeight))
-                .clicked()
-            {
-                ev.reset_size = true;
-            }
-        }
-        DockSide::Float => {
-            width_step(ui, lang.tr(Msg::W), ev);
-            height_step(ui, lang.tr(Msg::H), ev);
-            if ui
-                .button(lang.tr(Msg::Reset))
-                .on_hover_text(lang.tr(Msg::ResetFloatingSize))
-                .clicked()
-            {
-                ev.reset_size = true;
-            }
+        if labeled_compact_button(
+            ui,
+            lang.tr(Msg::Reset),
+            &panel_reset_label(id, lang, side),
+            Vec2::splat(24.0),
+        )
+        .clicked()
+        {
+            ev.reset_size = true;
         }
     });
 }
@@ -319,24 +325,33 @@ fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut
 fn chrome_menu_split_controls(ui: &mut Ui, lang: UiLang, ev: &mut ChromeEvents) {
     ui.horizontal(|ui| {
         ui.label(lang.tr(Msg::Split));
-        if ui
-            .button("−")
-            .on_hover_text(lang.tr(Msg::DecreaseWorkbenchShareAltPlus))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "−",
+            lang.tr(Msg::DecreaseWorkbenchShareAltPlus),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.split_step = Some(-1);
         }
-        if ui
-            .button("+")
-            .on_hover_text(lang.tr(Msg::IncreaseWorkbenchShareAltPlus))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "+",
+            lang.tr(Msg::IncreaseWorkbenchShareAltPlus),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.split_step = Some(1);
         }
-        if ui
-            .button(lang.tr(Msg::Reset))
-            .on_hover_text(lang.tr(Msg::ResetSplitRatioTo50))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            lang.tr(Msg::Reset),
+            lang.tr(Msg::ResetSplitRatioTo50),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             ev.reset_split = true;
         }

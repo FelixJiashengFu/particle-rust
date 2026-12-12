@@ -1,4 +1,4 @@
-use egui::{RichText, Slider, Ui};
+use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use hive_analytics::DiffusionFit;
 
@@ -6,12 +6,14 @@ use crate::app_state::StudioState;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, text_muted, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_compact_button_enabled, text_muted,
+    text_secondary,
 };
 
 use super::cache::AnalyticsCache;
 use super::{
-    heavy_analytics_paused, section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction,
+    csv_export_label, heavy_analytics_paused, section_header_with_csv, show_heavy_analytics_notice,
+    AnalyticsAction,
 };
 
 fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
@@ -133,12 +135,16 @@ pub(super) fn order_msd_section(
         if compact_button(ui, lang.tr(Msg::ResetMsdOrigin)).clicked() {
             *action = AnalyticsAction::ResetMsd;
         }
-        if ui
-            .add_enabled(
-                !cache.order_history.is_empty(),
-                egui::Button::new(RichText::new(lang.tr(Msg::OrderCsv)).size(11.0)).small(),
-            )
-            .clicked()
+        let order_csv_label =
+            csv_export_label(lang, Msg::OrderCsv, lang.tr(Msg::N4OrderParametersAndMsd));
+        if labeled_compact_button_enabled(
+            ui,
+            !cache.order_history.is_empty(),
+            RichText::new(lang.tr(Msg::OrderCsv)).size(11.0),
+            &order_csv_label,
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = AnalyticsAction::SaveOrderHistoryCsv;
         }

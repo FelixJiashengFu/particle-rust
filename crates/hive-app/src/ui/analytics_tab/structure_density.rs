@@ -6,14 +6,16 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, emerald, emerald_dim, pill_badge, strong, text_muted, text_secondary,
+    accent, amber, amber_dim, emerald, emerald_dim, labeled_selectable, pill_badge, strong,
+    text_muted, text_secondary,
 };
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
 use super::cache::AnalyticsCache;
 use super::{
-    apply_distribution_slider_response, heavy_analytics_paused, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
+    apply_distribution_slider_response, axis_selectable_label, heavy_analytics_paused,
+    section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction, DistributionTarget,
+    PAIR_PALETTE,
 };
 
 /// `S(q)` from `g(r)`, with its main peak.
@@ -136,8 +138,8 @@ fn density_controls(
         );
         let axes: &[&str] = if is_3d { &["x", "y", "z"] } else { &["x", "y"] };
         for (k, name) in axes.iter().enumerate() {
-            if ui
-                .selectable_label(state.analytics.density_axis == k, *name)
+            let axis_label = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, name);
+            if labeled_selectable(ui, state.analytics.density_axis == k, *name, &axis_label)
                 .clicked()
                 && state.analytics.density_axis != k
             {
