@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::cli::BackendChoice;
 
 use super::grid::SweepAxis;
+use super::read_json_file_bounded;
 use super::sweep::{ConditionAggregates, SweepExecContext, SweepRunOutcome};
 
 #[derive(serde::Deserialize)]
@@ -23,6 +24,7 @@ struct ManifestCondition {
     run_files: Vec<PathBuf>,
 }
 
+#[derive(Debug)]
 pub(super) struct CompareInputFile {
     pub(super) path: PathBuf,
     pub(super) required: bool,
@@ -50,13 +52,13 @@ fn load_and_validate_manifest(
     manifest_path: &Path,
     label: &str,
 ) -> Result<(SweepManifest, BTreeSet<usize>)> {
-    let manifest: SweepManifest = serde_json::from_reader(File::open(manifest_path)?)
-        .with_context(|| {
-            format!(
-                "Invalid {label} sweep manifest `{}`",
-                manifest_path.display()
-            )
-        })?;
+    let manifest_text = read_json_file_bounded(manifest_path, &format!("{label} sweep manifest"))?;
+    let manifest: SweepManifest = serde_json::from_str(&manifest_text).with_context(|| {
+        format!(
+            "Invalid {label} sweep manifest `{}`",
+            manifest_path.display()
+        )
+    })?;
     let mut ids = BTreeSet::new();
     for cond in &manifest.conditions {
         if !ids.insert(cond.condition_index) {
@@ -217,11 +219,13 @@ pub(super) fn resolve_summary_json_files(
 ) -> Result<Vec<CompareInputFile>> {
     let mut files = Vec::new();
     for path in inputs {
-        if path.is_dir() {
+        let meta = fs::metadata(path)
+            .with_context(|| format!("failed to inspect {label} input `{}`", path.display()))?;
+        if meta.is_dir() {
             files.extend(resolve_directory_summary_files(
                 path, label, condition, pool,
             )?);
-        } else {
+        } else if meta.is_file() {
             if let Some(idx) = condition {
                 bail!(
                     "{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, \
@@ -233,6 +237,11 @@ pub(super) fn resolve_summary_json_files(
                 path: path.clone(),
                 required: true,
             });
+        } else {
+            bail!(
+                "{label} input `{}` is not a regular file or directory.",
+                path.display()
+            );
         }
     }
     Ok(files)
