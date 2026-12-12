@@ -9,7 +9,6 @@ use hive_gpu::{
 };
 
 use crate::app_state::{InteractiveTool, StudioState};
-use crate::cli::ColorModeChoice;
 use crate::orchestration::{
     backdrop_from_appearance, build_visual_options as build_shared_visual_options,
 };
@@ -264,7 +263,18 @@ impl ViewportController {
         brush_preview: Option<BrushPreview>,
         clusters: Option<&hive_analytics::ClusterResult>,
     ) -> VisualOptions {
-        let (bg_color, bg) = backdrop_from_appearance(&state.appearance, self.pixels_per_point);
+        Self::build_visual_options_for_state(state, self.pixels_per_point, brush_preview, clusters)
+    }
+
+    /// Builds `VisualOptions` from `StudioState` with all active species, cluster, slab, and
+    /// independent scalar filters forwarded regardless of the active `ColorModeChoice`.
+    pub fn build_visual_options_for_state(
+        state: &StudioState,
+        pixels_per_point: f32,
+        brush_preview: Option<BrushPreview>,
+        clusters: Option<&hive_analytics::ClusterResult>,
+    ) -> VisualOptions {
+        let (bg_color, bg) = backdrop_from_appearance(&state.appearance, pixels_per_point);
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let base = build_shared_visual_options(
             &state.visuals,
@@ -275,25 +285,16 @@ impl ViewportController {
             brush_preview,
         );
         let v = &state.visuals;
-        let is_scalar = !matches!(
-            v.color_mode,
-            ColorModeChoice::Type | ColorModeChoice::Cluster
-        );
-        let scalar_filter_mode = if v.range_lock && is_scalar {
-            v.scalar_filter_mode
-        } else {
-            hive_gpu::ScalarFilterMode::Off
-        };
-        let is_cluster = v.color_mode == ColorModeChoice::Cluster;
         let (plot_brush_mode, plot_brush_min, plot_brush_max) =
             resolve_plot_brush(state.analytics.active_brush, clusters);
         VisualOptions {
             species_visibility_mask: v.species_visibility_mask,
-            scalar_filter_mode,
-            scalar_filter_min: v.range_min,
-            scalar_filter_max: v.range_max,
-            hide_cluster_noise: is_cluster && v.hide_cluster_noise,
-            isolate_cluster_id: is_cluster.then_some(v.isolate_cluster_id).flatten(),
+            scalar_filter_mode: v.scalar_filter_mode,
+            scalar_filter_metric: v.scalar_filter_metric.to_gpu(),
+            scalar_filter_min: v.scalar_filter_min,
+            scalar_filter_max: v.scalar_filter_max,
+            hide_cluster_noise: v.hide_cluster_noise,
+            isolate_cluster_id: v.isolate_cluster_id,
             slab_axis_mask: v.slab_axis_mask(is_3d),
             slab_min: v.slab_min,
             slab_max: v.slab_max,
@@ -520,7 +521,13 @@ impl ViewportController {
                 if let Some(snap) = analytics.cached_snapshot.clone() {
                     let vis_pick =
                         self.build_visual_options(state, None, analytics.cache.clusters.as_ref());
-                    let picked = camera.camera.pick_particle(uv, aspect, &snap, &vis_pick);
+                    let picked = camera.camera.pick_particle_with_order(
+                        uv,
+                        aspect,
+                        &snap,
+                        &vis_pick,
+                        analytics.cache.order_by_orig_id_slice(),
+                    );
                     if picked != state.tool.selected_orig_id {
                         state.chrome.follow_selected = false;
                         analytics.inspected_particle = None;
@@ -759,6 +766,52 @@ mod tests {
                 CameraDrag::from_button(primary, brush, false, drag),
                 Some(mode)
             );
+        }
+    }
+
+    #[test]
+    fn build_visual_options_preserves_cluster_and_scalar_filters_across_all_color_modes() {
+        use crate::cli::ColorModeChoice;
+        use crate::ui::i18n::UiLang;
+        use hive_gpu::{ColorMode, ScalarFilterMode};
+
+        let mut state = StudioState::from_yaml(
+            hive_core::builtin_presets()[0].yaml,
+            None,
+            None,
+            1,
+            UiLang::En,
+        )
+        .unwrap();
+        state.visuals.range_lock = false;
+        state.visuals.hide_cluster_noise = true;
+        state.visuals.isolate_cluster_id = Some(3);
+        state.visuals.scalar_filter_mode = ScalarFilterMode::Hide;
+        state.visuals.scalar_filter_metric = ColorModeChoice::Energy;
+        state.visuals.scalar_filter_min = -4.0;
+        state.visuals.scalar_filter_max = 1.25;
+        state.visuals.species_visibility_mask = 0b101;
+
+        let viewport = ViewportController::new(None, 1.0);
+        for mode in ColorModeChoice::ALL {
+            state.visuals.color_mode = mode;
+            let vis = viewport.build_visual_options(&state, None, None);
+            assert_eq!(vis.color_mode, mode.to_gpu());
+            assert_eq!(vis.species_visibility_mask, 0b101);
+            assert!(vis.hide_cluster_noise, "mode={mode:?}");
+            assert_eq!(vis.isolate_cluster_id, Some(3), "mode={mode:?}");
+            assert_eq!(
+                vis.scalar_filter_mode,
+                ScalarFilterMode::Hide,
+                "mode={mode:?}"
+            );
+            assert_eq!(
+                vis.scalar_filter_metric,
+                ColorMode::PotentialEnergy,
+                "mode={mode:?}"
+            );
+            assert_eq!(vis.scalar_filter_min, -4.0, "mode={mode:?}");
+            assert_eq!(vis.scalar_filter_max, 1.25, "mode={mode:?}");
         }
     }
 

@@ -4,6 +4,7 @@ use hive_core::{parse_yaml_config, serialize_yaml_config, PresetInfo};
 
 use crate::actions::StudioAction;
 use crate::app_state::{LeftTab, RightTab, StudioState};
+use crate::cli::ColorModeChoice;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction};
 use crate::ui::annealing_tab::show_annealing_tab;
@@ -42,6 +43,8 @@ pub struct PanelEvents {
     pub save_yaml_dialog: bool,
     pub analytics_action: AnalyticsAction,
     pub color_mode_changed: bool,
+    pub filter_needs_clusters: bool,
+    pub filter_needs_order: bool,
 }
 
 impl Default for PanelEvents {
@@ -54,6 +57,8 @@ impl Default for PanelEvents {
             save_yaml_dialog: false,
             analytics_action: AnalyticsAction::None,
             color_mode_changed: false,
+            filter_needs_clusters: false,
+            filter_needs_order: false,
         }
     }
 }
@@ -235,6 +240,9 @@ impl PanelController {
             InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
             InspectAction::PrevParticle => action = action.or(StudioAction::CycleParticle(-1)),
             InspectAction::NextParticle => action = action.or(StudioAction::CycleParticle(1)),
+            InspectAction::IsolateCluster(cid) => {
+                state.visuals.isolate_cluster_id = Some(cid);
+            }
         }
         show_toasts(
             ctx,
@@ -369,10 +377,7 @@ impl PanelController {
                 match id {
                     PanelId::Workbench => Self::workbench_contents(ui, state, cur_step, out),
                     PanelId::Inspector => {
-                        let (analytics_action, color_mode_changed) =
-                            Self::inspector_contents(ui, state, analytics, legend);
-                        out.analytics_action = analytics_action;
-                        out.color_mode_changed |= color_mode_changed;
+                        Self::inspector_contents(ui, state, analytics, legend, out);
                     }
                 }
                 panels::chrome(ui, id, rect, frame.side, shares_edge, lang)
@@ -608,7 +613,8 @@ impl PanelController {
         state: &mut StudioState,
         analytics: &mut AnalyticsController,
         legend: LegendRange,
-    ) -> (AnalyticsAction, bool) {
+        out: &mut PanelEvents,
+    ) {
         let lang = state.chrome.lang;
         let tabs = [
             (RightTab::Visuals, lang.tr(Msg::Visuals)),
@@ -624,20 +630,29 @@ impl PanelController {
             state.chrome.right_tab = tabs[selected].0;
         }
         ui.add_space(6.0);
-        let mut analytics_action = AnalyticsAction::None;
-        let mut color_mode_changed = false;
         match state.chrome.right_tab {
             RightTab::Visuals => {
                 let prev_mode = state.visuals.color_mode;
-                show_visuals_tab(ui, state, legend);
-                color_mode_changed = state.visuals.color_mode != prev_mode;
+                let prev_cluster_filter =
+                    state.visuals.hide_cluster_noise || state.visuals.isolate_cluster_id.is_some();
+                let prev_order_filter = state.visuals.scalar_filter_mode
+                    != hive_gpu::ScalarFilterMode::Off
+                    && state.visuals.scalar_filter_metric == ColorModeChoice::Order;
+                show_visuals_tab(ui, state, legend, analytics.cache.clusters.as_ref());
+                out.color_mode_changed |= state.visuals.color_mode != prev_mode;
+                let now_cluster_filter =
+                    state.visuals.hide_cluster_noise || state.visuals.isolate_cluster_id.is_some();
+                let now_order_filter = state.visuals.scalar_filter_mode
+                    != hive_gpu::ScalarFilterMode::Off
+                    && state.visuals.scalar_filter_metric == ColorModeChoice::Order;
+                out.filter_needs_clusters |= now_cluster_filter && !prev_cluster_filter;
+                out.filter_needs_order |= now_order_filter && !prev_order_filter;
             }
             RightTab::Analytics => {
-                analytics_action = show_analytics_tab(ui, state, &mut analytics.cache);
+                out.analytics_action = show_analytics_tab(ui, state, &mut analytics.cache);
             }
             RightTab::Appearance => show_appearance_tab(ui, state),
         }
-        (analytics_action, color_mode_changed)
     }
 }
 

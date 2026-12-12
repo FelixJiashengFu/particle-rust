@@ -69,6 +69,8 @@ pub struct AnalyticsCache {
     pub order: Option<OrderMetrics>,
     /// `orig_id`s of the snapshot `order` was computed on, in its index order.
     pub order_orig_ids: Vec<u32>,
+    /// Primary order parameter (`q6` in 3D, `psi6` in 2D) indexed by `orig_id`, matching GPU upload.
+    pub order_by_orig_id: Vec<f32>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<hive_analytics::MaterialMorphology>,
     pub materials_pending: Option<u64>,
@@ -118,6 +120,7 @@ impl AnalyticsCache {
             msd_tracker: MsdTracker::new(),
             order: None,
             order_orig_ids: Vec::new(),
+            order_by_orig_id: Vec::new(),
             clusters: None,
             materials: None,
             materials_pending: None,
@@ -336,9 +339,43 @@ impl AnalyticsCache {
                 }
             }
         }
+        let primary = if is_3d {
+            &order.per_particle_q6
+        } else {
+            &order.per_particle_psi6
+        };
+        let max_oid = orig_ids.iter().copied().max().map_or(0, |m| m as usize + 1);
+        let mut by_oid = vec![0.0f32; max_oid];
+        for (&oid, &val) in orig_ids.iter().zip(primary.iter()) {
+            by_oid[oid as usize] = val;
+        }
         self.order = Some(order);
         self.order_orig_ids = orig_ids;
+        self.order_by_orig_id = by_oid;
         self.order_gen = self.order_gen.wrapping_add(1);
+    }
+
+    /// Returns the dense per-`orig_id` primary order parameter slice if order metrics are cached.
+    pub fn order_by_orig_id_slice(&self) -> Option<&[f32]> {
+        self.order
+            .as_ref()
+            .map(|_| self.order_by_orig_id.as_slice())
+    }
+
+    /// Looks up the cached primary order parameter (`q6` in 3D, `psi6` in 2D) for `orig_id`.
+    pub fn order_value_for(&self, orig_id: u32, is_3d: bool) -> Option<f32> {
+        if let Some(&val) = self.order_by_orig_id.get(orig_id as usize) {
+            if self.order.is_some() {
+                return Some(val);
+            }
+        }
+        let order = self.order.as_ref()?;
+        let idx = self.order_orig_ids.iter().position(|&id| id == orig_id)?;
+        if is_3d {
+            order.per_particle_q6.get(idx).copied()
+        } else {
+            order.per_particle_psi6.get(idx).copied()
+        }
     }
 
     /// Drops order-history samples strictly after `max_time` (used when resuming live from a
@@ -418,6 +455,7 @@ impl AnalyticsCache {
         self.msd_tracker.clear();
         self.order = None;
         self.order_orig_ids.clear();
+        self.order_by_orig_id.clear();
         self.clusters = None;
         self.materials = None;
         self.materials_pending = None;

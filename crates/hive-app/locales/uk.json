@@ -839,5 +839,8 @@
   "zoom_camera": "Змінити масштаб",
   "zoom_in_plus": "Наблизити (+)",
   "zoom_out": "Віддалити (−)",
-  "zoom_plus": "Масштаб (+ / −)"
+  "zoom_plus": "Масштаб (+ / −)",
+  "filters": "Фільтри",
+  "isolate_cluster_short": "Ізолювати",
+  "scalar_filter_metric": "Метрика"
 }

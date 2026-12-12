@@ -246,14 +246,14 @@ impl AnalyticsController {
     /// generation and colour mode.
     pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
         let v = &state.visuals;
-        if v.range_lock {
-            return LegendRange::Locked(v.range_min, v.range_max);
-        }
         let mode = v.color_mode;
         match mode {
             ColorModeChoice::Type => return LegendRange::Species,
             ColorModeChoice::Cluster => return LegendRange::Discrete,
             _ => {}
+        }
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
         }
         let key = (self.snapshot_gen, self.cache.order_gen, mode);
         if let Some((cached_key, cached_range)) = self.cached_legend_range {
@@ -291,8 +291,11 @@ impl AnalyticsController {
     fn build_analytics_options(state: &StudioState) -> AnalyticsJobOptions {
         let analytics_visible =
             state.chrome.panels.inspector.open && state.chrome.right_tab == RightTab::Analytics;
+        let need_order_filter = state.visuals.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            && state.visuals.scalar_filter_metric == ColorModeChoice::Order;
         let need_order = (state.analytics.auto_order && analytics_visible)
             || state.visuals.color_mode == ColorModeChoice::Order
+            || need_order_filter
             || state.tool.selected_orig_id.is_some();
         AnalyticsJobOptions {
             analytics_visible,
@@ -564,6 +567,25 @@ impl AnalyticsController {
         }
     }
 
+    /// Dispatches background cluster and/or order computation when a user enables those filters.
+    pub fn on_filter_analytics_needed(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        need_clusters: bool,
+        need_order: bool,
+    ) {
+        let n_particles = self.cached_snapshot.as_ref().map_or(0, |s| s.len());
+        let targets = TargetedFlags {
+            clusters: need_clusters && !heavy_analytics_paused(n_particles),
+            order: need_order,
+            ..Default::default()
+        };
+        if !targets.is_empty() {
+            self.dispatch_targeted(state, sim, targets);
+        }
+    }
+
     /// Handles an analytics UI action. Returns the export dialog the user asked for, if any
     /// and if there is data to export.
     pub fn handle_analytics_action(
@@ -704,12 +726,15 @@ impl AnalyticsController {
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
+        let cluster_filter_active =
+            state.visuals.hide_cluster_noise || state.visuals.isolate_cluster_id.is_some();
         TargetedFlags {
             velocity: options.analytics_visible,
             rdf: options.analytics_visible && within_limit,
             density: options.analytics_visible,
             order: options.need_order && within_limit,
-            clusters: options.dbscan_auto && options.analytics_visible && within_limit,
+            clusters: ((options.dbscan_auto && options.analytics_visible) || cluster_filter_active)
+                && within_limit,
             materials: (options.analytics_visible && within_limit)
                 .then_some(state.analytics.materials),
         }
@@ -1117,6 +1142,35 @@ mod tests {
         assert_eq!(
             legend_range_from_iter(ColorModeChoice::Energy, [f32::NAN, f32::INFINITY]),
             LegendRange::Unknown
+        );
+    }
+
+    #[test]
+    fn legend_range_returns_species_and_discrete_even_when_range_lock_is_true() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, crate::ui::i18n::UiLang::En)
+                .expect("preset");
+        let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            8,
+            0,
+        );
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        state.visuals.range_lock = true;
+        state.visuals.range_min = 0.5;
+        state.visuals.range_max = 2.5;
+
+        state.visuals.color_mode = ColorModeChoice::Type;
+        assert_eq!(analytics.legend_range(&state), LegendRange::Species);
+
+        state.visuals.color_mode = ColorModeChoice::Cluster;
+        assert_eq!(analytics.legend_range(&state), LegendRange::Discrete);
+
+        state.visuals.color_mode = ColorModeChoice::Speed;
+        assert_eq!(
+            analytics.legend_range(&state),
+            LegendRange::Locked(0.5, 2.5)
         );
     }
 

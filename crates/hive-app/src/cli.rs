@@ -68,6 +68,14 @@ impl ColorModeChoice {
         Self::Order,
     ];
 
+    pub const SCALAR_MODES: [Self; 5] = [
+        Self::Speed,
+        Self::Force,
+        Self::Energy,
+        Self::Neighbors,
+        Self::Order,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Type => "Species Type",

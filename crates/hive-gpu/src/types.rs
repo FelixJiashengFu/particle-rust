@@ -354,6 +354,9 @@ pub struct VisualOptions {
     pub species_visibility_mask: u64,
     /// Filtering behavior for particles outside `[scalar_filter_min, scalar_filter_max]`.
     pub scalar_filter_mode: ScalarFilterMode,
+    /// Scalar metric evaluated by the independent scalar filter (`Speed`, `Force`,
+    /// `PotentialEnergy`, `Neighbors`, or `OrderParam`).
+    pub scalar_filter_metric: ColorMode,
     pub scalar_filter_min: f32,
     pub scalar_filter_max: f32,
     /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`).
@@ -399,6 +402,76 @@ impl VisualOptions {
         }
         true
     }
+
+    /// Unified CPU visibility predicate matching the GPU culling rules in `color_and_bonds.wgsl`,
+    /// `impostor_sphere.wgsl`, and `extract_bonds.wgsl`.
+    ///
+    /// Checks species mask, zero-radius hidden sites, slab slice bounds, cluster noise/isolation,
+    /// and `ScalarFilterMode::Hide` (including optional per-particle `order_param` lookup).
+    pub fn is_particle_visible(
+        &self,
+        snapshot: &hive_core::ParticleSnapshot,
+        idx: usize,
+        order_param: Option<f32>,
+    ) -> bool {
+        if idx >= snapshot.positions.len() {
+            return false;
+        }
+        let tid = snapshot.types.get(idx).copied().unwrap_or(0) as usize;
+        if !self.is_species_visible(tid) {
+            return false;
+        }
+        let raw_r = snapshot.species_radii.get(tid).copied().unwrap_or(1.0);
+        let r = if raw_r <= 0.0 {
+            if self.show_hidden_sites {
+                0.35 * self.sphere_scale
+            } else {
+                return false;
+            }
+        } else {
+            raw_r * self.sphere_scale
+        };
+        if r <= 1e-5 {
+            return false;
+        }
+        if !self.is_in_slab(snapshot.positions[idx]) {
+            return false;
+        }
+        if let Some(cids) = &snapshot.cluster_ids {
+            if let Some(&cid) = cids.get(idx) {
+                if self.hide_cluster_noise && cid == u32::MAX {
+                    return false;
+                }
+                if let Some(iso) = self.isolate_cluster_id {
+                    if cid != iso {
+                        return false;
+                    }
+                }
+            }
+        }
+        if self.scalar_filter_mode == ScalarFilterMode::Hide {
+            let val = match self.scalar_filter_metric {
+                ColorMode::Speed => {
+                    let v = snapshot.velocities.get(idx).copied().unwrap_or([0.0; 3]);
+                    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+                }
+                ColorMode::Force => {
+                    let f = snapshot.forces.get(idx).copied().unwrap_or([0.0; 3]);
+                    (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt()
+                }
+                ColorMode::PotentialEnergy => {
+                    snapshot.potential_energies.get(idx).copied().unwrap_or(0.0)
+                }
+                ColorMode::Neighbors => snapshot.local_counts.get(idx).copied().unwrap_or(0.0),
+                ColorMode::OrderParam => order_param.unwrap_or(0.0),
+                ColorMode::Type | ColorMode::Cluster => 0.0,
+            };
+            if val < self.scalar_filter_min || val > self.scalar_filter_max {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl Default for VisualOptions {
@@ -424,6 +497,7 @@ impl Default for VisualOptions {
             color_range_max: None,
             species_visibility_mask: u64::MAX,
             scalar_filter_mode: ScalarFilterMode::Off,
+            scalar_filter_metric: ColorMode::Speed,
             scalar_filter_min: 0.0,
             scalar_filter_max: 1.0,
             hide_cluster_noise: false,
@@ -460,6 +534,7 @@ pub struct VisualUniformsGpu {
     /// - bit `3`: `has_isolate_cluster`
     /// - bits `4..7`: `slab_axis_mask` (bit 4 = X, bit 5 = Y, bit 6 = Z)
     /// - bits `8..12`: `plot_brush_mode`
+    /// - bits `12..16`: `scalar_filter_metric` (`ColorMode` discriminant)
     pub filter_meta: [u32; 4],
     /// `[scalar_filter_min, scalar_filter_max, plot_brush_min, plot_brush_max]`
     pub filter_bounds: [f32; 4],
@@ -479,7 +554,8 @@ impl VisualUniformsGpu {
             | (u32::from(visual.hide_cluster_noise) << 2)
             | (u32::from(visual.isolate_cluster_id.is_some()) << 3)
             | ((visual.slab_axis_mask & 0x7) << 4)
-            | ((visual.plot_brush_mode.as_u32() & 0xF) << 8);
+            | ((visual.plot_brush_mode.as_u32() & 0xF) << 8)
+            | ((visual.scalar_filter_metric.as_u32() & 0xF) << 12);
         Self {
             modes: [
                 visual.color_mode.as_u32(),
@@ -624,6 +700,7 @@ mod tests {
         let vis = VisualOptions {
             species_visibility_mask: mask,
             scalar_filter_mode: ScalarFilterMode::Dim,
+            scalar_filter_metric: ColorMode::OrderParam,
             scalar_filter_min: -5.0,
             scalar_filter_max: 2.5,
             hide_cluster_noise: true,
@@ -646,6 +723,7 @@ mod tests {
 
         let u = VisualUniformsGpu::from_options(&vis, 120.0);
         assert_eq!(std::mem::size_of::<VisualUniformsGpu>(), 144);
+        assert_eq!(std::mem::align_of::<VisualUniformsGpu>(), 4);
         assert_eq!(u.filter_meta[0], 1u32);
         assert_eq!(u.filter_meta[1], 1u32 << 3);
         let flags = u.filter_meta[2];
@@ -654,9 +732,96 @@ mod tests {
         assert_eq!((flags >> 3) & 1, 1);
         assert_eq!((flags >> 4) & 0x7, 0b101);
         assert_eq!((flags >> 8) & 0xF, PlotBrushMode::Speed.as_u32());
+        assert_eq!((flags >> 12) & 0xF, ColorMode::OrderParam.as_u32());
         assert_eq!(u.filter_meta[3], 7);
         assert_eq!(u.filter_bounds, [-5.0, 2.5, 1.5, 4.5]);
         assert_eq!(u.slab_min, [1.0, 2.0, 3.0, 0.0]);
         assert_eq!(u.slab_max, [10.0, 20.0, 30.0, 0.0]);
+    }
+
+    #[test]
+    fn is_particle_visible_matches_shader_rules_for_all_filters() {
+        let snap = hive_core::ParticleSnapshot {
+            step: 0,
+            sim_time: 0.0,
+            box_size: [100.0, 100.0, 100.0],
+            is_3d: true,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[10.0, 20.0, 30.0], [80.0, 20.0, 30.0]],
+            unwrapped_positions: vec![[10.0, 20.0, 30.0], [80.0, 20.0, 30.0]],
+            velocities: vec![[3.0, 4.0, 0.0], [0.0, 0.0, 0.5]],
+            forces: vec![[0.0, 6.0, 8.0], [1.0, 0.0, 0.0]],
+            potential_energies: vec![-2.5, 1.5],
+            local_counts: vec![12.0, 2.0],
+            types: vec![0, 1],
+            orig_ids: vec![10, 20],
+            species_names: vec!["A".into(), "M".into()],
+            species_radii: vec![1.0, 0.0],
+            species_masses: vec![1.0, 0.0],
+            cluster_ids: Some(vec![2, u32::MAX]),
+        };
+
+        let mut vis = VisualOptions::default();
+        // Particle 0 is visible; particle 1 has radius 0.0 and is hidden unless show_hidden_sites.
+        assert!(vis.is_particle_visible(&snap, 0, None));
+        assert!(!vis.is_particle_visible(&snap, 1, None));
+        vis.show_hidden_sites = true;
+        assert!(vis.is_particle_visible(&snap, 1, None));
+
+        // Species mask.
+        vis.species_visibility_mask &= !(1u64 << 0);
+        assert!(!vis.is_particle_visible(&snap, 0, None));
+        assert!(vis.is_particle_visible(&snap, 1, None));
+        vis.species_visibility_mask = u64::MAX;
+
+        // Slab bounds.
+        vis.slab_axis_mask = 0b001;
+        vis.slab_min = [0.0, 0.0, 0.0];
+        vis.slab_max = [50.0, 100.0, 100.0];
+        assert!(vis.is_particle_visible(&snap, 0, None));
+        assert!(!vis.is_particle_visible(&snap, 1, None));
+        vis.slab_axis_mask = 0;
+
+        // Cluster noise and isolation.
+        vis.hide_cluster_noise = true;
+        assert!(vis.is_particle_visible(&snap, 0, None));
+        assert!(!vis.is_particle_visible(&snap, 1, None));
+        vis.hide_cluster_noise = false;
+        vis.isolate_cluster_id = Some(2);
+        assert!(vis.is_particle_visible(&snap, 0, None));
+        assert!(!vis.is_particle_visible(&snap, 1, None));
+        vis.isolate_cluster_id = None;
+
+        // ScalarFilterMode::Dim keeps particles visible.
+        vis.scalar_filter_mode = ScalarFilterMode::Dim;
+        vis.scalar_filter_metric = ColorMode::Speed;
+        vis.scalar_filter_min = 100.0;
+        vis.scalar_filter_max = 200.0;
+        assert!(vis.is_particle_visible(&snap, 0, None));
+
+        // ScalarFilterMode::Hide checks all 5 scalar metrics.
+        vis.scalar_filter_mode = ScalarFilterMode::Hide;
+        for (metric, lo, hi, order_val, expect_p0) in [
+            (ColorMode::Speed, 4.0, 6.0, None, true),
+            (ColorMode::Speed, 6.0, 8.0, None, false),
+            (ColorMode::Force, 9.0, 11.0, None, true),
+            (ColorMode::Force, 0.0, 5.0, None, false),
+            (ColorMode::PotentialEnergy, -3.0, -2.0, None, true),
+            (ColorMode::PotentialEnergy, 0.0, 2.0, None, false),
+            (ColorMode::Neighbors, 10.0, 15.0, None, true),
+            (ColorMode::Neighbors, 0.0, 5.0, None, false),
+            (ColorMode::OrderParam, 0.5, 0.9, Some(0.75), true),
+            (ColorMode::OrderParam, 0.5, 0.9, Some(0.2), false),
+            (ColorMode::OrderParam, 0.5, 0.9, None, false),
+        ] {
+            vis.scalar_filter_metric = metric;
+            vis.scalar_filter_min = lo;
+            vis.scalar_filter_max = hi;
+            assert_eq!(
+                vis.is_particle_visible(&snap, 0, order_val),
+                expect_p0,
+                "metric={metric:?} range=[{lo}, {hi}] order={order_val:?}"
+            );
+        }
     }
 }
