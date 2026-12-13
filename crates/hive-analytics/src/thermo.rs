@@ -18,6 +18,8 @@ pub struct ThermoPoint {
     pub msqv: f32,
     pub pressure: f32,
     pub per_species_msqv: Vec<f32>,
+    #[serde(default)]
+    pub per_species_counts: Vec<usize>,
 }
 
 /// Bounded buffer of thermodynamic time-series samples.
@@ -203,6 +205,7 @@ pub fn compute_thermo(
         msqv,
         pressure,
         per_species_msqv,
+        per_species_counts: sp_counts,
     }
 }
 

@@ -1,5 +1,6 @@
 //! Unified analytics export pipeline shared between GUI and headless CLI.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -10,10 +11,12 @@ use hive_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bonds::{summarize_bonds, BondAnalysis, BondPairSummary};
 use crate::clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 use crate::export::{
-    write_clusters_csv_with_header, write_density_profile_csv_with_header, write_json_pretty,
-    write_materials_csv_with_header, write_msd_csv_with_header,
+    write_bonds_csv_with_header, write_clusters_csv_with_header,
+    write_density_profile_csv_with_header, write_json_pretty,
+    write_materials_pairs_csv_with_header, write_msd_csv_with_header,
     write_order_history_csv_with_header, write_rdf_csv_with_header,
     write_structure_factor_csv_with_header, write_thermo_csv_with_header,
     write_velocity_histogram_csv_with_header,
@@ -22,10 +25,11 @@ use crate::materials::{materials_morphology, MaterialMorphology, MaterialsOption
 use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
+use crate::spatial::effective_box_volume;
 use crate::stats::{
-    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, series_stats,
-    structure_factor, thermo_summary, DensityProfile, DiffusionFit, Ensemble, RdfShells,
-    SeriesStats, StructureFactor, ThermoSummary,
+    density_profile, diffusion_fit_with_origin, number_density, per_species_diffusion_fits,
+    rdf_shells, series_stats, structure_factor, thermo_summary, DensityProfile, DiffusionFit,
+    Ensemble, RdfShells, SeriesStats, StructureFactor, ThermoSummary,
 };
 use crate::thermo::{compute_thermo, ThermoHistory, ThermoPoint};
 use crate::velocity::{compute_velocity_histogram, VelocityHistogram};
@@ -79,9 +83,34 @@ pub struct AnalyticsParams {
     pub max_heavy_particles: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<MaterialsOptions>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials_pairs: Vec<MaterialsOptions>,
 }
 
 impl AnalyticsParams {
+    /// Builds default unique species pairs `(a, b)` with `a < b` for multi-species configs
+    /// with 2..=4 species, inheriting `cutoff`, `axis`, and `bins` from `template`.
+    pub fn default_materials_pairs(
+        cfg: &SimulationConfig,
+        template: MaterialsOptions,
+    ) -> Vec<MaterialsOptions> {
+        if (2..=4).contains(&cfg.particles.len()) {
+            let mut pairs = Vec::new();
+            for a in 0..cfg.particles.len() {
+                for b in (a + 1)..cfg.particles.len() {
+                    pairs.push(MaterialsOptions {
+                        species_a: a,
+                        species_b: b,
+                        ..template
+                    });
+                }
+            }
+            pairs
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Computes the aligned default analysis parameters for a given simulation configuration.
     /// Both the GUI (`StudioState::from_yaml`) and headless CLI (`cmd_run`) use this constructor.
     pub fn for_config(cfg: &SimulationConfig) -> Self {
@@ -94,6 +123,7 @@ impl AnalyticsParams {
         } else {
             cfg.simulation.size.width.min(cfg.simulation.size.height)
         };
+        let materials_pairs = Self::default_materials_pairs(cfg, MaterialsOptions::default());
         Self {
             stats_discard: 0.2,
             msd_fit_skip: 0.3,
@@ -111,11 +141,20 @@ impl AnalyticsParams {
                 species_b: usize::from(cfg.particles.len() > 1),
                 ..Default::default()
             }),
+            materials_pairs,
         }
     }
 
     /// Returns a sanitized copy with bounds clamped to valid ranges.
     pub fn sanitized(&self) -> Self {
+        let sanitize_materials = |m: MaterialsOptions| MaterialsOptions {
+            cutoff: if m.cutoff.is_finite() {
+                m.cutoff
+            } else {
+                MaterialsOptions::default().cutoff
+            },
+            ..m
+        };
         Self {
             stats_discard: if self.stats_discard.is_finite() {
                 self.stats_discard.clamp(0.0, 0.9)
@@ -145,14 +184,13 @@ impl AnalyticsParams {
             dbscan_min_points: self.dbscan_min_points.max(1),
             dbscan_species_filter: self.dbscan_species_filter.clone(),
             max_heavy_particles: self.max_heavy_particles,
-            materials: self.materials.map(|m| MaterialsOptions {
-                cutoff: if m.cutoff.is_finite() {
-                    m.cutoff
-                } else {
-                    MaterialsOptions::default().cutoff
-                },
-                ..m
-            }),
+            materials: self.materials.map(sanitize_materials),
+            materials_pairs: self
+                .materials_pairs
+                .iter()
+                .copied()
+                .map(sanitize_materials)
+                .collect(),
         }
     }
 }
@@ -360,6 +398,7 @@ pub struct CachedObservables<'a> {
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
     pub materials: Option<&'a MaterialMorphology>,
+    pub bonds: Option<&'a BondAnalysis>,
 }
 
 /// Inputs to [`AnalyticsExportPipeline::build`].
@@ -404,14 +443,18 @@ pub struct AnalyticsExportBundle {
     pub velocity_hist: VelocityHistogram,
     pub rdf: Option<RdfResult>,
     pub rdf_shells: Option<RdfShells>,
+    pub pair_rdf_shells: BTreeMap<String, RdfShells>,
     pub structure_factor: Option<StructureFactor>,
     pub msd_history: Vec<MsdPoint>,
     pub diffusion: Option<DiffusionFit>,
+    pub per_species_diffusion: BTreeMap<String, DiffusionFit>,
     pub order: Option<OrderMetrics>,
     pub order_history: Vec<[f64; 2]>,
     pub density_profile: Option<DensityProfile>,
     pub clusters: Option<ClusterResult>,
+    pub bonds: Option<BondAnalysis>,
     pub materials: Option<MaterialMorphology>,
+    pub materials_pairs: Vec<MaterialMorphology>,
     pub thermo_stats: Option<ThermoSummary>,
     pub provenance: RunProvenance,
     pub caveats: ExportCaveats,
@@ -502,7 +545,12 @@ impl AnalyticsExportBundle {
         }
 
         let msd_path = dir.join("msd.csv");
-        write_msd_csv_with_header(&msd_path, &self.msd_history, comment_ref)?;
+        write_msd_csv_with_header(
+            &msd_path,
+            &self.msd_history,
+            &self.species_names,
+            comment_ref,
+        )?;
         files.push(ManifestFileEntry {
             dataset: "msd".to_string(),
             path: "msd.csv".to_string(),
@@ -546,14 +594,38 @@ impl AnalyticsExportBundle {
             });
         }
 
+        if let Some(ref bonds) = self.bonds {
+            let bonds_path = dir.join("bonds.csv");
+            write_bonds_csv_with_header(&bonds_path, bonds, comment_ref)?;
+            files.push(ManifestFileEntry {
+                dataset: "bonds".to_string(),
+                path: "bonds.csv".to_string(),
+                format: "csv".to_string(),
+                rows: Some(bonds.bonds.len()),
+            });
+        }
+
+        let mut all_materials: Vec<MaterialMorphology> = Vec::new();
         if let Some(ref materials) = self.materials {
+            all_materials.push(materials.clone());
+        }
+        for pair_mat in &self.materials_pairs {
+            if !all_materials.iter().any(|m| m.options == pair_mat.options) {
+                all_materials.push(pair_mat.clone());
+            }
+        }
+        if !all_materials.is_empty() {
             let materials_path = dir.join("materials.csv");
-            write_materials_csv_with_header(&materials_path, materials, comment_ref)?;
+            write_materials_pairs_csv_with_header(&materials_path, &all_materials, comment_ref)?;
+            let total_rows: usize = all_materials
+                .iter()
+                .map(|m| m.bins_a.len().min(m.bins_b.len()))
+                .sum();
             files.push(ManifestFileEntry {
                 dataset: "materials".to_string(),
                 path: "materials.csv".to_string(),
                 format: "csv".to_string(),
-                rows: Some(materials.bins_a.len().min(materials.bins_b.len())),
+                rows: Some(total_rows),
             });
         }
 
@@ -659,6 +731,10 @@ struct SummaryThermodynamics<'a> {
     msqv: f32,
     pressure: f32,
     per_species_msqv: &'a [f32],
+    per_species_counts: &'a [usize],
+    per_species_count_deltas: Vec<i64>,
+    species_counts: BTreeMap<String, usize>,
+    species_count_deltas: BTreeMap<String, i64>,
     samples_recorded: usize,
 }
 
@@ -675,6 +751,7 @@ struct SummaryRdf<'a> {
     bins: usize,
     pair_count: usize,
     shells: Option<&'a RdfShells>,
+    pair_shells: &'a BTreeMap<String, RdfShells>,
 }
 
 #[derive(Serialize)]
@@ -694,6 +771,7 @@ struct SummaryMsd<'a> {
     samples_recorded: usize,
     latest: Option<&'a MsdPoint>,
     diffusion: Option<&'a DiffusionFit>,
+    per_species_diffusion: &'a BTreeMap<String, DiffusionFit>,
 }
 
 #[derive(Serialize)]
@@ -743,8 +821,21 @@ struct SummaryStatistics<'a> {
     canonical_fluctuations: bool,
     thermo: Option<&'a ThermoSummary>,
     diffusion: Option<&'a DiffusionFit>,
+    per_species_diffusion: &'a BTreeMap<String, DiffusionFit>,
     rdf_shells: Option<&'a RdfShells>,
+    pair_rdf_shells: &'a BTreeMap<String, RdfShells>,
     structure_factor_peak: Option<SummaryPeak>,
+}
+
+#[derive(Serialize)]
+struct SummaryBonds<'a> {
+    total_bonds: usize,
+    periodic_wrapping_bonds: usize,
+    mean_length: Option<f64>,
+    min_length: Option<f64>,
+    max_length: Option<f64>,
+    std_length: Option<f64>,
+    per_pair: &'a [BondPairSummary],
 }
 
 #[derive(Serialize)]
@@ -786,6 +877,10 @@ struct SummaryClusterCurves<'a> {
     size_histogram: &'a [(usize, usize)],
 }
 
+fn slice_is_empty<T>(s: &&[T]) -> bool {
+    s.is_empty()
+}
+
 #[derive(Serialize)]
 struct SummaryCurves<'a> {
     thermodynamics: &'a [ThermoPoint],
@@ -798,6 +893,8 @@ struct SummaryCurves<'a> {
     clusters: Option<SummaryClusterCurves<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     materials: Option<&'a MaterialMorphology>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    materials_pairs: &'a [MaterialMorphology],
 }
 
 #[derive(Serialize)]
@@ -827,7 +924,11 @@ struct SummaryReport<'a> {
     statistics: SummaryStatistics<'a>,
     clusters: Option<SummaryClusters<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    bonds: Option<SummaryBonds<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     materials: Option<SummaryMaterials<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    materials_pairs: Vec<SummaryMaterials<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     curves: Option<SummaryCurves<'a>>,
 }
@@ -923,6 +1024,18 @@ impl SummaryReport<'_> {
         if let Some(mat) = self.provenance.analytics_params.materials {
             check_f32(mat.cutoff, "provenance.analytics_params.materials.cutoff")?;
         }
+        for (i, mat) in self
+            .provenance
+            .analytics_params
+            .materials_pairs
+            .iter()
+            .enumerate()
+        {
+            check_f32(
+                mat.cutoff,
+                &format!("provenance.analytics_params.materials_pairs[{i}].cutoff"),
+            )?;
+        }
 
         check_f32(
             self.thermodynamics.kinetic_energy,
@@ -960,6 +1073,9 @@ impl SummaryReport<'_> {
             if let Some(sh) = rdf.shells {
                 check_rdf_shells(sh, "rdf.shells")?;
             }
+            for (pair, sh) in rdf.pair_shells {
+                check_rdf_shells(sh, &format!("rdf.pair_shells.{pair}"))?;
+            }
         }
         if let Some(ref sq) = self.structure_factor {
             if let Some(ref peak) = sq.peak {
@@ -971,9 +1087,18 @@ impl SummaryReport<'_> {
             check_f64(latest.time, "msd.latest.time")?;
             check_f32(latest.msd, "msd.latest.msd")?;
             check_f32(latest.diffusion_coeff, "msd.latest.diffusion_coeff")?;
+            for (i, &v) in latest.per_species_msd.iter().enumerate() {
+                check_f32(v, &format!("msd.latest.per_species_msd[{i}]"))?;
+            }
+            for (i, &v) in latest.per_species_diffusion.iter().enumerate() {
+                check_f32(v, &format!("msd.latest.per_species_diffusion[{i}]"))?;
+            }
         }
         if let Some(df) = self.msd.diffusion {
             check_diffusion_fit(df, "msd.diffusion")?;
+        }
+        for (sp, df) in self.msd.per_species_diffusion {
+            check_diffusion_fit(df, &format!("msd.per_species_diffusion.{sp}"))?;
         }
         if let Some(ref ord) = self.order_parameters {
             check_f32(ord.psi4_local_mean, "order_parameters.psi4_local_mean")?;
@@ -1020,8 +1145,14 @@ impl SummaryReport<'_> {
         if let Some(df) = self.statistics.diffusion {
             check_diffusion_fit(df, "statistics.diffusion")?;
         }
+        for (sp, df) in self.statistics.per_species_diffusion {
+            check_diffusion_fit(df, &format!("statistics.per_species_diffusion.{sp}"))?;
+        }
         if let Some(sh) = self.statistics.rdf_shells {
             check_rdf_shells(sh, "statistics.rdf_shells")?;
+        }
+        for (pair, sh) in self.statistics.pair_rdf_shells {
+            check_rdf_shells(sh, &format!("statistics.pair_rdf_shells.{pair}"))?;
         }
         if let Some(ref peak) = self.statistics.structure_factor_peak {
             check_f64(peak.q, "statistics.structure_factor_peak.q")?;
@@ -1030,6 +1161,21 @@ impl SummaryReport<'_> {
         if let Some(ref cl) = self.clusters {
             check_f32(cl.mean_size, "clusters.mean_size")?;
         }
+        if let Some(ref bonds) = self.bonds {
+            check_opt_f64(bonds.mean_length, "bonds.mean_length")?;
+            check_opt_f64(bonds.min_length, "bonds.min_length")?;
+            check_opt_f64(bonds.max_length, "bonds.max_length")?;
+            check_opt_f64(bonds.std_length, "bonds.std_length")?;
+            for (i, pair) in bonds.per_pair.iter().enumerate() {
+                check_f64(
+                    pair.mean_length,
+                    &format!("bonds.per_pair[{i}].mean_length"),
+                )?;
+                check_f64(pair.min_length, &format!("bonds.per_pair[{i}].min_length"))?;
+                check_f64(pair.max_length, &format!("bonds.per_pair[{i}].max_length"))?;
+                check_f64(pair.std_length, &format!("bonds.per_pair[{i}].std_length"))?;
+            }
+        }
         if let Some(ref mat) = self.materials {
             check_f32(mat.cutoff, "materials.cutoff")?;
             check_opt_f64(mat.coordination_a, "materials.coordination_a")?;
@@ -1037,6 +1183,23 @@ impl SummaryReport<'_> {
             check_opt_f64(mat.overlap, "materials.overlap")?;
             check_f64(mat.axis_min, "materials.axis_min")?;
             check_f64(mat.axis_length, "materials.axis_length")?;
+        }
+        for (i, mat) in self.materials_pairs.iter().enumerate() {
+            check_f32(mat.cutoff, &format!("materials_pairs[{i}].cutoff"))?;
+            check_opt_f64(
+                mat.coordination_a,
+                &format!("materials_pairs[{i}].coordination_a"),
+            )?;
+            check_opt_f64(
+                mat.coordination_b,
+                &format!("materials_pairs[{i}].coordination_b"),
+            )?;
+            check_opt_f64(mat.overlap, &format!("materials_pairs[{i}].overlap"))?;
+            check_f64(mat.axis_min, &format!("materials_pairs[{i}].axis_min"))?;
+            check_f64(
+                mat.axis_length,
+                &format!("materials_pairs[{i}].axis_length"),
+            )?;
         }
 
         if let Some(ref curves) = self.curves {
@@ -1100,6 +1263,12 @@ impl SummaryReport<'_> {
                     pt.diffusion_coeff,
                     &format!("curves.msd[{i}].diffusion_coeff"),
                 )?;
+                for (s, &v) in pt.per_species_msd.iter().enumerate() {
+                    check_f32(v, &format!("curves.msd[{i}].per_species_msd[{s}]"))?;
+                }
+                for (s, &v) in pt.per_species_diffusion.iter().enumerate() {
+                    check_f32(v, &format!("curves.msd[{i}].per_species_diffusion[{s}]"))?;
+                }
             }
             for (i, &[t, val]) in curves.order_history.iter().enumerate() {
                 check_f64(t, &format!("curves.order_history[{i}][0]"))?;
@@ -1130,6 +1299,33 @@ impl SummaryReport<'_> {
                 check_opt_f64(mat.overlap, "curves.materials.overlap")?;
                 check_f64(mat.axis_min, "curves.materials.axis_min")?;
                 check_f64(mat.axis_length, "curves.materials.axis_length")?;
+            }
+            for (i, mat) in curves.materials_pairs.iter().enumerate() {
+                check_f64(
+                    mat.sim_time,
+                    &format!("curves.materials_pairs[{i}].sim_time"),
+                )?;
+                check_f32(
+                    mat.options.cutoff,
+                    &format!("curves.materials_pairs[{i}].options.cutoff"),
+                )?;
+                check_opt_f64(
+                    mat.coordination_a,
+                    &format!("curves.materials_pairs[{i}].coordination_a"),
+                )?;
+                check_opt_f64(
+                    mat.coordination_b,
+                    &format!("curves.materials_pairs[{i}].coordination_b"),
+                )?;
+                check_opt_f64(mat.overlap, &format!("curves.materials_pairs[{i}].overlap"))?;
+                check_f64(
+                    mat.axis_min,
+                    &format!("curves.materials_pairs[{i}].axis_min"),
+                )?;
+                check_f64(
+                    mat.axis_length,
+                    &format!("curves.materials_pairs[{i}].axis_length"),
+                )?;
             }
         }
 
@@ -1204,6 +1400,58 @@ impl AnalyticsExportPipeline {
         let shells = rdf
             .as_ref()
             .and_then(|r| rdf_shells(&r.r_bins, &r.total_gr, rho, is_3d));
+        let mut pair_rdf_shells = BTreeMap::new();
+        if let Some(ref r) = rdf {
+            let vol = effective_box_volume(snap, cfg.simulation.size.volume(is_3d)) as f64;
+            if vol > 0.0 {
+                let n_sp = snap.species_names.len().max(cfg.species_count());
+                let mut names_by_id: Vec<String> = (0..n_sp)
+                    .map(|i| {
+                        snap.species_names
+                            .get(i)
+                            .or_else(|| cfg.particles.get(i).map(|s| &s.name))
+                            .cloned()
+                            .unwrap_or_else(|| format!("S{i}"))
+                    })
+                    .collect();
+                let mut species_counts: BTreeMap<String, usize> = BTreeMap::new();
+                for &t in &snap.types {
+                    let idx = t as usize;
+                    if idx >= names_by_id.len() {
+                        names_by_id.resize(idx + 1, String::new());
+                    }
+                    if names_by_id[idx].is_empty() {
+                        names_by_id[idx] = format!("S{idx}");
+                    }
+                    *species_counts.entry(names_by_id[idx].clone()).or_insert(0) += 1;
+                }
+                for (pair_name, gr) in &r.pair_gr {
+                    let partner_count = names_by_id
+                        .iter()
+                        .enumerate()
+                        .find_map(|(a, name_a)| {
+                            let rest = pair_name.strip_prefix(name_a)?.strip_prefix('-')?;
+                            names_by_id
+                                .iter()
+                                .skip(a)
+                                .find(|name_b| name_b.as_str() == rest)
+                                .and_then(|name_b| species_counts.get(name_b).copied())
+                        })
+                        .or_else(|| {
+                            pair_name
+                                .rsplit_once('-')
+                                .and_then(|(_, b)| species_counts.get(b).copied())
+                        })
+                        .unwrap_or(0);
+                    if partner_count > 0 {
+                        let rho_b = partner_count as f64 / vol;
+                        if let Some(sh) = rdf_shells(&r.r_bins, gr, rho_b, is_3d) {
+                            pair_rdf_shells.insert(pair_name.clone(), sh);
+                        }
+                    }
+                }
+            }
+        }
 
         let sq = if let Some(ref r) = rdf {
             if cache_is_fresh {
@@ -1272,6 +1520,13 @@ impl AnalyticsExportPipeline {
             dbscan_clusters(snap, &cluster_opts)
         });
 
+        let has_bond_rules = !cfg.resolve_bond_rules().is_empty();
+        let bonds = if has_bond_rules {
+            guard.resolve("bonds", input.cached.bonds, || summarize_bonds(snap, cfg))
+        } else {
+            None
+        };
+
         let materials = params.materials.and_then(|opts| {
             let cached = input
                 .cached
@@ -1282,6 +1537,29 @@ impl AnalyticsExportPipeline {
             })
         });
 
+        let mut materials_pairs = Vec::new();
+        if !params.materials_pairs.is_empty() {
+            let mut pair_omitted_by_guard = false;
+            for &opts in &params.materials_pairs {
+                if let Some(ref primary) = materials {
+                    if primary.options == opts {
+                        materials_pairs.push(primary.clone());
+                        continue;
+                    }
+                }
+                if guard.heavy_allowed {
+                    match materials_morphology(snap, opts) {
+                        Ok(m) => materials_pairs.push(m),
+                        Err(err) => guard.record_error_omission("materials_pairs", &err),
+                    }
+                } else if !pair_omitted_by_guard {
+                    guard.record_guard_omission("materials_pairs");
+                    pair_omitted_by_guard = true;
+                }
+            }
+        }
+
+        let species_names = cfg.species_names();
         let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
         let diffusion = (!msd_history.is_empty())
             .then(|| {
@@ -1293,6 +1571,17 @@ impl AnalyticsExportPipeline {
                 )
             })
             .flatten();
+        let per_species_diffusion = if !msd_history.is_empty() {
+            per_species_diffusion_fits(
+                &msd_history,
+                &species_names,
+                is_3d,
+                params.msd_fit_skip,
+                input.msd_origin_time,
+            )
+        } else {
+            BTreeMap::new()
+        };
 
         let (ensemble, canonical) = ensemble_of(cfg, provenance.annealing);
         let nc_reason = non_canonical_reason(cfg, provenance.annealing);
@@ -1318,6 +1607,57 @@ impl AnalyticsExportPipeline {
         let sq_peak = sq.as_ref().and_then(|s| s.peak);
         let order_metric_name = if is_3d { "q6" } else { "psi6" };
 
+        let first_thermo = thermo_history.points().first().unwrap_or(&latest_thermo);
+        let count_len = latest_thermo
+            .per_species_counts
+            .len()
+            .max(first_thermo.per_species_counts.len());
+        let mut per_species_count_deltas = Vec::with_capacity(count_len);
+        let mut species_counts = BTreeMap::new();
+        let mut species_count_deltas = BTreeMap::new();
+        for s in 0..count_len {
+            let initial = first_thermo.per_species_counts.get(s).copied().unwrap_or(0);
+            let latest_c = latest_thermo
+                .per_species_counts
+                .get(s)
+                .copied()
+                .unwrap_or(0);
+            let delta = latest_c as i64 - initial as i64;
+            per_species_count_deltas.push(delta);
+            let name = species_names
+                .get(s)
+                .filter(|n| !n.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("species_{s}"));
+            species_counts.insert(name.clone(), latest_c);
+            species_count_deltas.insert(name, delta);
+        }
+
+        fn summary_materials(m: &MaterialMorphology) -> SummaryMaterials<'_> {
+            SummaryMaterials {
+                species_a_id: m.options.species_a,
+                species_b_id: m.options.species_b,
+                axis_name: ["x", "y", "z"][m.options.axis.min(2)],
+                species_a: m.options.species_a,
+                species_b: m.options.species_b,
+                species_a_name: &m.species_a_name,
+                species_b_name: &m.species_b_name,
+                cutoff: m.options.cutoff,
+                axis: m.options.axis,
+                bins: m.options.bins,
+                count_a: m.count_a,
+                count_b: m.count_b,
+                pair_count: m.pair_count,
+                coordination_a: m.coordination_a,
+                coordination_b: m.coordination_b,
+                aggregate_count: m.aggregate_count,
+                largest_aggregate: m.largest_aggregate,
+                overlap: m.overlap,
+                axis_min: m.axis_min,
+                axis_length: m.axis_length,
+            }
+        }
+
         let summary_report = SummaryReport {
             schema_version: ANALYTICS_SCHEMA_VERSION,
             name: &cfg.name,
@@ -1341,6 +1681,10 @@ impl AnalyticsExportPipeline {
                 msqv: latest_thermo.msqv,
                 pressure: latest_thermo.pressure,
                 per_species_msqv: &latest_thermo.per_species_msqv,
+                per_species_counts: &latest_thermo.per_species_counts,
+                per_species_count_deltas,
+                species_counts,
+                species_count_deltas,
                 samples_recorded: thermo_history.len(),
             },
             velocity_histogram: SummaryVelocityHistogram {
@@ -1353,6 +1697,7 @@ impl AnalyticsExportPipeline {
                 bins: r.r_bins.len(),
                 pair_count: r.pair_gr.len(),
                 shells: shells.as_ref(),
+                pair_shells: &pair_rdf_shells,
             }),
             structure_factor: sq.as_ref().map(|s| SummaryStructureFactor {
                 q_points: s.q.len(),
@@ -1362,6 +1707,7 @@ impl AnalyticsExportPipeline {
                 samples_recorded: msd_history.len(),
                 latest: msd_history.last(),
                 diffusion: diffusion.as_ref(),
+                per_species_diffusion: &per_species_diffusion,
             },
             order_parameters: order.as_ref().map(|o| SummaryOrderParameters {
                 psi4_local_mean: o.psi4_local_mean,
@@ -1400,7 +1746,9 @@ impl AnalyticsExportPipeline {
                 canonical_fluctuations: canonical,
                 thermo: thermo_stats.as_ref(),
                 diffusion: diffusion.as_ref(),
+                per_species_diffusion: &per_species_diffusion,
                 rdf_shells: shells.as_ref(),
+                pair_rdf_shells: &pair_rdf_shells,
                 structure_factor_peak: sq_peak.map(|(q, s)| SummaryPeak { q, s }),
             },
             clusters: clusters.as_ref().map(|c| SummaryClusters {
@@ -1410,28 +1758,17 @@ impl AnalyticsExportPipeline {
                 largest_cluster: c.largest_cluster,
                 size_histogram: &c.size_histogram,
             }),
-            materials: materials.as_ref().map(|m| SummaryMaterials {
-                species_a_id: m.options.species_a,
-                species_b_id: m.options.species_b,
-                axis_name: ["x", "y", "z"][m.options.axis.min(2)],
-                species_a: m.options.species_a,
-                species_b: m.options.species_b,
-                species_a_name: &m.species_a_name,
-                species_b_name: &m.species_b_name,
-                cutoff: m.options.cutoff,
-                axis: m.options.axis,
-                bins: m.options.bins,
-                count_a: m.count_a,
-                count_b: m.count_b,
-                pair_count: m.pair_count,
-                coordination_a: m.coordination_a,
-                coordination_b: m.coordination_b,
-                aggregate_count: m.aggregate_count,
-                largest_aggregate: m.largest_aggregate,
-                overlap: m.overlap,
-                axis_min: m.axis_min,
-                axis_length: m.axis_length,
+            bonds: bonds.as_ref().map(|b| SummaryBonds {
+                total_bonds: b.total_bonds,
+                periodic_wrapping_bonds: b.periodic_wrapping_bonds,
+                mean_length: b.mean_length,
+                min_length: b.min_length,
+                max_length: b.max_length,
+                std_length: b.std_length,
+                per_pair: &b.per_pair,
             }),
+            materials: materials.as_ref().map(summary_materials),
+            materials_pairs: materials_pairs.iter().map(summary_materials).collect(),
             curves: export_config.include_curves.then(|| SummaryCurves {
                 thermodynamics: thermo_history.points(),
                 velocity_histogram: &velocity_hist,
@@ -1445,6 +1782,7 @@ impl AnalyticsExportPipeline {
                     size_histogram: &c.size_histogram,
                 }),
                 materials: materials.as_ref(),
+                materials_pairs: &materials_pairs,
             }),
         };
 
@@ -1459,20 +1797,24 @@ impl AnalyticsExportPipeline {
             velocity_hist,
             rdf,
             rdf_shells: shells,
+            pair_rdf_shells,
             structure_factor: sq,
             msd_history,
             diffusion,
+            per_species_diffusion,
             order,
             order_history,
             density_profile: density_prof,
             clusters,
+            bonds,
             materials,
+            materials_pairs,
             thermo_stats,
             provenance,
             caveats,
             export_config,
             summary_json,
-            species_names: cfg.species_names(),
+            species_names,
             is_3d,
             summary_validation_error,
         }
@@ -1597,6 +1939,8 @@ mod tests {
         cached_clusters.num_clusters = 1234;
         let mut cached_materials = materials_morphology(&snap, mat_opts).expect("materials");
         cached_materials.pair_count = 98765;
+        let mut cached_bonds = summarize_bonds(&snap, &cfg);
+        cached_bonds.total_bonds = 54321;
 
         // Set particle guard smaller than snap.len() to prove cache hits bypass recomputation.
         export_cfg.params.max_heavy_particles = 4;
@@ -1622,6 +1966,7 @@ mod tests {
                 order: Some(&cached_order),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
+                bonds: Some(&cached_bonds),
             },
             force_recompute: false,
         });
@@ -1629,6 +1974,7 @@ mod tests {
         assert_eq!(bundle.rdf.as_ref().unwrap().total_gr[0], 999.25);
         assert_eq!(bundle.order.as_ref().unwrap().psi6_global, 0.777);
         assert_eq!(bundle.clusters.as_ref().unwrap().num_clusters, 1234);
+        assert_eq!(bundle.bonds.as_ref().unwrap().total_bonds, 54321);
         assert_eq!(bundle.materials.as_ref().unwrap().pair_count, 98765);
         assert!(bundle.caveats.omitted_observables.is_empty());
         assert!(bundle.caveats.omitted_reason.is_none());
@@ -1767,7 +2113,9 @@ mod tests {
         assert!(bundle.structure_factor.is_none());
         assert!(bundle.order.is_none());
         assert!(bundle.clusters.is_none());
+        assert!(bundle.bonds.is_none());
         assert!(bundle.materials.is_none());
+        assert!(bundle.materials_pairs.is_empty());
         assert!(bundle.density_profile.is_some());
         assert_eq!(
             bundle.caveats.omitted_observables,
@@ -1776,7 +2124,9 @@ mod tests {
                 "structure_factor",
                 "order_metrics",
                 "clusters",
-                "materials_morphology"
+                "bonds",
+                "materials_morphology",
+                "materials_pairs"
             ]
         );
         assert!(bundle

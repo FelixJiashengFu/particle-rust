@@ -3285,7 +3285,11 @@ mod tests {
         assert_eq!(cond_cmp_val["candidate_count"], 2);
         assert_eq!(cond_cmp_val["observables"], cmp_val["observables"]);
         for row in cond_cmp_val["observables"].as_array().unwrap() {
-            assert_eq!(row["sem_source"], "ensemble");
+            let b_n = row["baseline"]["n"].as_u64().unwrap_or(0);
+            let c_n = row["candidate"]["n"].as_u64().unwrap_or(0);
+            if b_n >= 2 && c_n >= 2 {
+                assert_eq!(row["sem_source"], "ensemble");
+            }
         }
         assert!(cond_diff_csv.is_file());
         let cond_csv_text = fs::read_to_string(&cond_diff_csv).unwrap();

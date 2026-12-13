@@ -1262,6 +1262,7 @@ fn test_thermo_history_deduplication_and_backward_reset() {
         msqv: temp,
         pressure: 0.0,
         per_species_msqv: vec![temp],
+        per_species_counts: vec![1],
     };
 
     let mut hist = ThermoHistory::new(8);
@@ -1946,14 +1947,18 @@ fn test_curve_csv_writers_headers_rows_and_sanitization() {
             time: 0.0,
             msd: 0.0,
             diffusion_coeff: 0.0,
+            per_species_msd: vec![],
+            per_species_diffusion: vec![],
         },
         MsdPoint {
             time: 1.25,
             msd: 4.5,
             diffusion_coeff: 0.9,
+            per_species_msd: vec![],
+            per_species_diffusion: vec![],
         },
     ];
-    write_msd_csv(&msd_path, &msd_pts).unwrap();
+    write_msd_csv(&msd_path, &msd_pts, &[]).unwrap();
     let msd_text = std::fs::read_to_string(&msd_path).unwrap();
     let lines: Vec<&str> = msd_text.lines().collect();
     assert_eq!(lines[0], "time,msd,diffusion_coeff");
@@ -2036,7 +2041,7 @@ fn test_thermo_csv_species_name_sanitization_and_fallback() {
     let header = text.lines().next().unwrap();
     assert_eq!(
         header,
-        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,Alpha_1_msqv,species_1_msqv,species_2_msqv"
+        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,Alpha_1_msqv,species_1_msqv,species_2_msqv,Alpha_1_count,species_1_count,species_2_count"
     );
 
     std::fs::remove_dir_all(&dir).unwrap();
@@ -2241,6 +2246,7 @@ fn test_exports_reject_non_finite_data() {
         msqv: 1.0,
         pressure: 1.0,
         per_species_msqv: vec![1.0],
+        per_species_counts: vec![1],
     });
     let bad_csv = dir.join("bad.csv");
     assert!(write_thermo_csv(&bad_csv, &hist, &[]).is_err());
@@ -2459,7 +2465,8 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let manifest_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
-    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 10); // summary.json + 9 CSVs
+    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 11); // summary.json + 10 CSVs (incl. bonds.csv)
+    assert!(dir.join("bonds.csv").exists());
     assert!(bundle.summary_json["materials"]["count_a"].is_number());
     assert!(bundle.summary_json["curves"]["materials"]["bins_a"].is_array());
 
@@ -2528,6 +2535,7 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
             msqv: 2.0,
             pressure: 1.0,
             per_species_msqv: vec![2.0],
+            per_species_counts: vec![100],
         });
     }
 
@@ -2966,7 +2974,13 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
         Some(header),
     )
     .unwrap();
-    write_msd_csv_with_header(&dir.join("msd.csv"), &bundle.msd_history, Some(header)).unwrap();
+    write_msd_csv_with_header(
+        &dir.join("msd.csv"),
+        &bundle.msd_history,
+        &bundle.species_names,
+        Some(header),
+    )
+    .unwrap();
     write_order_history_csv_with_header(
         &dir.join("order.csv"),
         &bundle.order_history,
@@ -3800,4 +3814,358 @@ fn test_default_cluster_radius_and_gravity_density_axis_inference() {
     let grav_params = AnalyticsParams::for_config(&grav);
     assert_eq!(grav_params.density_axis, 1);
     assert_eq!(grav_params.dbscan_radius, default_cluster_radius(&grav));
+}
+
+#[test]
+fn catalytic_reaction_exports_species_counts_and_conversion_deltas() {
+    use hive_analytics::{
+        AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+        RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = builtin_presets()
+        .iter()
+        .find(|p| p.id == "09_catalytic_reaction")
+        .expect("09_catalytic_reaction preset");
+    let cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    let mut sim = CpuSimulation::new(&cfg, 42);
+
+    let mut history = ThermoHistory::new(64);
+    let snap0 = sim.snapshot();
+    history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
+
+    for _ in 0..30 {
+        sim.step(10);
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
+    }
+
+    let final_snap = sim.snapshot();
+    let final_virial = sim.stats().sum_virial;
+    let latest = history.latest().expect("latest thermo");
+    assert_eq!(latest.per_species_counts.len(), 3);
+
+    // Verify counts match final snapshot directly.
+    let mut snap_counts = [0usize; 3];
+    for &t in &final_snap.types {
+        snap_counts[t as usize] += 1;
+    }
+    assert_eq!(latest.per_species_counts, snap_counts);
+    assert!(
+        latest.per_species_counts[1] > 0,
+        "expected non-zero B product count after 300 CPU steps with seed 42"
+    );
+
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    let provenance = RunProvenance::new(
+        "0.10.0",
+        42,
+        Some("09_catalytic_reaction".to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: None,
+        wall_secs: Some(0.1),
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    let thermo_json = &bundle.summary_json["thermodynamics"];
+    assert_eq!(
+        thermo_json["species_counts"]["B"].as_u64(),
+        Some(snap_counts[1] as u64)
+    );
+    assert_eq!(
+        thermo_json["species_count_deltas"]["B"].as_i64(),
+        Some(snap_counts[1] as i64 - history.points()[0].per_species_counts[1] as i64)
+    );
+    assert!(thermo_json["species_count_deltas"]["B"].as_i64().unwrap() > 0);
+    assert!(thermo_json["species_count_deltas"]["A"].as_i64().unwrap() < 0);
+
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_catalytic_counts_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    bundle.write_bundle_dir(&dir).expect("write bundle");
+    let csv = std::fs::read_to_string(dir.join("thermodynamics.csv")).expect("thermo csv");
+    let header = csv.lines().next().expect("header");
+    assert_eq!(
+        header,
+        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,A_msqv,B_msqv,C_msqv,A_count,B_count,C_count"
+    );
+    let last_row: Vec<&str> = csv.lines().last().expect("last row").split(',').collect();
+    assert_eq!(last_row[11], snap_counts[0].to_string());
+    assert_eq!(last_row[12], snap_counts[1].to_string());
+    assert_eq!(last_row[13], snap_counts[2].to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn electrolyte_exports_species_msd_pair_shells_bonds_and_multi_pair_materials() {
+    use hive_analytics::{
+        AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+        RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = builtin_presets()
+        .iter()
+        .find(|p| p.id == "15_electrolyte_dilute")
+        .expect("15_electrolyte_dilute preset");
+    let cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    let mut sim = CpuSimulation::new(&cfg, 42);
+
+    let mut history = ThermoHistory::new(64);
+    let mut msd = MsdTracker::new();
+    let snap0 = sim.snapshot();
+    history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
+    msd.sample(&snap0);
+
+    for _ in 0..12 {
+        sim.step(10);
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
+        msd.sample(&snap);
+    }
+
+    let final_snap = sim.snapshot();
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    assert_eq!(export_cfg.params.materials_pairs.len(), 3);
+
+    let provenance = RunProvenance::new(
+        "0.10.0",
+        42,
+        Some("15_electrolyte_dilute".to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: sim.stats().sum_virial,
+        msd_history: Some(msd.history()),
+        msd_origin_time: Some(msd.origin_time()),
+        order_history: None,
+        wall_secs: Some(0.1),
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    // 1. Per-species MSD and DiffusionFit for Cation, Anion, Solvent.
+    let latest_msd = bundle.msd_history.last().expect("latest msd");
+    assert_eq!(latest_msd.per_species_msd.len(), 3);
+    assert_eq!(latest_msd.per_species_diffusion.len(), 3);
+    for sp in ["Cation", "Anion", "Solvent"] {
+        assert!(
+            bundle.summary_json["msd"]["per_species_diffusion"][sp]["d"].is_number(),
+            "missing msd.per_species_diffusion.{sp}"
+        );
+        assert!(
+            bundle.summary_json["statistics"]["per_species_diffusion"][sp]["d"].is_number(),
+            "missing statistics.per_species_diffusion.{sp}"
+        );
+    }
+
+    // 2. Partial-RDF shells in rdf.pair_shells and statistics.pair_rdf_shells.
+    let pair_shells = bundle.summary_json["rdf"]["pair_shells"]
+        .as_object()
+        .expect("rdf.pair_shells object");
+    assert!(!pair_shells.is_empty());
+    assert!(pair_shells.contains_key("Solvent-Solvent"));
+    assert!(pair_shells["Solvent-Solvent"]["first_peak_r"].is_number());
+    assert_eq!(
+        bundle.summary_json["rdf"]["pair_shells"],
+        bundle.summary_json["statistics"]["pair_rdf_shells"]
+    );
+
+    // 3. Bonds present in summary.json and bonds.csv.
+    assert!(bundle.bonds.is_some());
+    assert!(bundle.summary_json["bonds"]["total_bonds"].is_number());
+
+    // 4. Multi-pair morphology covers Cation-Anion, Cation-Solvent, Anion-Solvent while preserving `materials`.
+    assert!(bundle.summary_json["materials"]["species_a_name"].is_string());
+    let mp = bundle.summary_json["materials_pairs"]
+        .as_array()
+        .expect("materials_pairs array");
+    assert_eq!(mp.len(), 3);
+    let pair_labels: Vec<String> = mp
+        .iter()
+        .map(|entry| {
+            format!(
+                "{}-{}",
+                entry["species_a_name"].as_str().unwrap(),
+                entry["species_b_name"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        pair_labels,
+        vec!["Cation-Anion", "Cation-Solvent", "Anion-Solvent"]
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_electrolyte_bundle_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let manifest = bundle.write_bundle_dir(&dir).expect("write bundle");
+    assert!(manifest
+        .files
+        .iter()
+        .any(|f| f.dataset == "bonds" && f.path == "bonds.csv"));
+
+    let msd_csv = std::fs::read_to_string(dir.join("msd.csv")).expect("msd.csv");
+    let msd_header = msd_csv.lines().next().expect("msd header");
+    assert_eq!(
+        msd_header,
+        "time,msd,diffusion_coeff,Cation_msd,Cation_diffusion_coeff,Anion_msd,Anion_diffusion_coeff,Solvent_msd,Solvent_diffusion_coeff"
+    );
+
+    let mat_csv = std::fs::read_to_string(dir.join("materials.csv")).expect("materials.csv");
+    assert!(mat_csv.contains("\"Cation\"") && mat_csv.contains("\"Anion\""));
+    assert!(mat_csv.contains("\"Solvent\""));
+    // 3 pairs * 24 default slabs + 1 header = 73 lines
+    assert_eq!(mat_csv.lines().count(), 3 * 24 + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mic_bond_summary_includes_periodic_wrapping_bonds_while_render_detect_bonds_filters_them() {
+    use hive_analytics::{detect_bonds_mic, summarize_bonds};
+    use hive_core::parse_yaml_config;
+
+    let yaml = r##"
+simulation:
+  count: 3
+  minGridSize: 4.0
+  dT: 0.002
+  maxVelocity: 10.0
+  maxForce: 1000.0
+  threeDimensions: false
+  boundary: periodic
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  silicon: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+bond_rules:
+  - { pair: "silicon-silicon", cutoff: 2.75, style: solid, color: "#7dd3fc", radius: 0.24 }
+"##;
+    let cfg = parse_yaml_config(yaml).expect("parse yaml");
+    // Particles 0 and 1 are bonded across the periodic x=0/20 boundary (MIC distance = 2.0).
+    // Particles 1 and 2 are bonded in the interior (distance = 2.0).
+    let mut snap = make_snapshot_from_positions(
+        vec![[0.5, 10.0, 0.0], [18.5, 10.0, 0.0], [16.5, 10.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap.species_names = vec!["silicon".to_string()].into();
+
+    let render_bonds = detect_bonds(&snap, &cfg);
+    assert_eq!(
+        render_bonds.len(),
+        1,
+        "render detect_bonds must skip periodic wrap"
+    );
+
+    let mic_bonds = detect_bonds_mic(&snap, &cfg);
+    assert_eq!(
+        mic_bonds.len(),
+        2,
+        "detect_bonds_mic must include periodic wrap"
+    );
+
+    let summary = summarize_bonds(&snap, &cfg);
+    assert_eq!(summary.total_bonds, 2);
+    assert_eq!(summary.periodic_wrapping_bonds, 1);
+    assert!((summary.mean_length.unwrap() - 2.0).abs() < 1e-5);
+    assert_eq!(summary.per_pair.len(), 1);
+    assert_eq!(summary.per_pair[0].pair, "silicon-silicon");
+    assert_eq!(summary.per_pair[0].count, 2);
+}
+
+#[test]
+fn non_finite_per_species_msd_rejected_by_summary_and_csv() {
+    use hive_analytics::{
+        AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+        RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = &builtin_presets()[0];
+    let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    cfg.simulation.count = 16;
+    let sim = CpuSimulation::new(&cfg, 7);
+    let snap = sim.snapshot();
+    let mut history = ThermoHistory::new(8);
+    history.push(compute_thermo(&snap, &cfg, 0.0));
+
+    let bad_msd = vec![MsdPoint {
+        time: 0.1,
+        msd: 1.0,
+        diffusion_coeff: 0.1,
+        per_species_msd: vec![1.0, f32::NAN],
+        per_species_diffusion: vec![0.1, 0.1],
+    }];
+
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_bad_species_msd_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(write_msd_csv(&dir.join("msd.csv"), &bad_msd, &cfg.species_names()).is_err());
+
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    let provenance = RunProvenance::new(
+        "0.10.0",
+        7,
+        None,
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &snap,
+        thermo_history: &history,
+        virial: 0.0,
+        msd_history: Some(&bad_msd),
+        msd_origin_time: Some(0.0),
+        order_history: None,
+        wall_secs: None,
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    let err = bundle
+        .write_summary_json(&dir.join("summary.json"))
+        .expect_err("NaN per_species_msd must fail summary validation");
+    assert!(err.to_string().contains("per_species_msd"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

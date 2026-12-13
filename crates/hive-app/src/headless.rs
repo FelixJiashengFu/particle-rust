@@ -474,7 +474,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if msd.history().is_empty() {
             msd.sample(&final_snap);
         }
-        save_msd_csv(msd_path, msd.history())?;
+        save_msd_csv(msd_path, msd.history(), &cfg.species_names())?;
         println!("Wrote MSD CSV: {}", msd_path.display());
     }
 
@@ -781,7 +781,7 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     }
 
     if let Some(msd_path) = &args.out_msd {
-        save_msd_csv(msd_path, msd.history())?;
+        save_msd_csv(msd_path, msd.history(), &cfg.species_names())?;
         println!("Wrote MSD CSV: {}", msd_path.display());
     }
 
