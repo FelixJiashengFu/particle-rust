@@ -10,7 +10,9 @@ use hive_core::{
 };
 use pollster::block_on;
 
-use crate::compute::{ComputePipelines, GpuBuffers, PreparedBufferTransition, BATCH_UNIFORM_SLOTS};
+use crate::compute::{
+    ComputePipelines, GpuBufferAllocDesc, GpuBuffers, PreparedBufferTransition, BATCH_UNIFORM_SLOTS,
+};
 use crate::limits::GpuLimitsValidator;
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectReadbackRing,
@@ -100,11 +102,13 @@ impl GpuSimulation {
             &device,
             &queue,
             &mut pipelines,
-            init.particles.len(),
-            species_data.len(),
-            rxn_data.len(),
-            total_cells,
-            effective_config.has_stillinger_weber(),
+            GpuBufferAllocDesc {
+                particle_count: init.particles.len(),
+                species_count: species_data.len(),
+                reaction_count: rxn_data.len(),
+                total_cells,
+                sw_enabled: effective_config.has_stillinger_weber(),
+            },
         )?;
 
         let has_convert_to = effective_config
@@ -175,11 +179,13 @@ impl GpuSimulation {
             &device,
             &queue,
             &mut pipelines,
-            particles.len(),
-            species_data.len(),
-            rxn_data.len(),
-            total_cells,
-            effective_config.has_stillinger_weber(),
+            GpuBufferAllocDesc {
+                particle_count: particles.len(),
+                species_count: species_data.len(),
+                reaction_count: rxn_data.len(),
+                total_cells,
+                sw_enabled: effective_config.has_stillinger_weber(),
+            },
         )?;
 
         let has_convert_to = effective_config
@@ -287,11 +293,13 @@ impl GpuSimulation {
             let buffers = GpuBuffers::allocate_uncommitted(
                 &self.device,
                 &self.pipelines,
-                particle_count,
-                species_count,
-                reaction_count,
-                total_cells,
-                sw_enabled,
+                GpuBufferAllocDesc {
+                    particle_count,
+                    species_count,
+                    reaction_count,
+                    total_cells,
+                    sw_enabled,
+                },
             )?;
             Ok(PreparedBufferTransition::Replace(Box::new(buffers)))
         } else {
@@ -1284,11 +1292,13 @@ impl GpuSimulation {
                 &self.device,
                 &self.queue,
                 &mut self.pipelines,
-                new_cap,
-                self.buffers.species_cap,
-                self.buffers.reaction_cap,
-                self.buffers.total_cells,
-                sw_enabled,
+                GpuBufferAllocDesc {
+                    particle_count: new_cap,
+                    species_count: self.buffers.species_cap,
+                    reaction_count: self.buffers.reaction_cap,
+                    total_cells: self.buffers.total_cells,
+                    sw_enabled,
+                },
             ) {
                 Ok(buffers) => buffers,
                 Err(err) => {
