@@ -241,14 +241,10 @@ pub(crate) fn drive_headless_simulation(
 
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
+    if args.source.is_empty() {
         bail!("`run` requires either <CONFIG_YML> or --preset <id>.");
     }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "01_morse_liquids",
-    )?;
+    let loaded = args.source.load("01_morse_liquids")?;
     let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
@@ -587,14 +583,10 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 
 /// Executes the `render` subcommand producing a high-resolution offscreen PNG.
 pub fn cmd_render(args: RenderArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
+    if args.source.is_empty() {
         bail!("`render` requires either <CONFIG_YML> or --preset <id>.");
     }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "18_oled_host_guest",
-    )?;
+    let loaded = args.source.load("18_oled_host_guest")?;
     let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
@@ -772,8 +764,10 @@ interactions:
 
     fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> RunArgs {
         RunArgs {
-            config: Some(config),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(config),
+                preset: None,
+            },
             steps,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -866,8 +860,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 1000,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -930,8 +926,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 4500,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -982,8 +980,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path.clone()),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path.clone()),
+                preset: None,
+            },
             steps: 100,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1021,8 +1021,10 @@ interactions:
         assert!(!json["statistics"]["thermo"].is_null());
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 0,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1142,8 +1144,10 @@ interactions:
     #[test]
     fn cmd_run_requires_config_or_preset() {
         let res = cmd_run(RunArgs {
-            config: None,
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: None,
+            },
             steps: 5,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1188,8 +1192,10 @@ interactions:
         let xyz_path = dir.path("traj.xyz");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 60,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1301,8 +1307,10 @@ interactions:
         let standalone_csv = dir.path("standalone_materials.csv");
 
         cmd_run(RunArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             steps: 20,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1515,8 +1523,10 @@ annealing:
 
         cmd_run(RunArgs {
             materials: Default::default(),
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 40,
             backend: BackendChoice::Cpu,
             seed: 42,

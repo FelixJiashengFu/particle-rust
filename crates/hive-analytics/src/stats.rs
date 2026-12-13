@@ -55,6 +55,39 @@ pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
     })
 }
 
+/// Strict summary statistics across an ensemble of independent runs.
+/// Unlike [`EnsembleStats`], any non-finite input causes `None` rather than being filtered out,
+/// and dispersion (`std`, `sem`) is `None` when fewer than 2 samples are provided.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StrictEnsembleStats {
+    pub n: usize,
+    pub mean: f64,
+    /// Sample standard deviation (`None` when `n < 2`).
+    pub std: Option<f64>,
+    /// Standard error of the mean `std / sqrt(n)` (`None` when `n < 2`).
+    pub sem: Option<f64>,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Computes strict ensemble statistics over independent runs.
+/// Returns `None` if `values` is empty or contains any non-finite value.
+/// Returns `std: None` and `sem: None` for a single sample (`n == 1`).
+pub fn strict_ensemble_stats(values: &[f64]) -> Option<StrictEnsembleStats> {
+    if values.is_empty() || values.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let stats = ensemble_stats(values)?;
+    Some(StrictEnsembleStats {
+        n: stats.n,
+        mean: stats.mean,
+        std: (stats.n >= 2).then_some(stats.std),
+        sem: (stats.n >= 2).then_some(stats.sem),
+        min: stats.min,
+        max: stats.max,
+    })
+}
+
 /// Summary of one time series.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SeriesStats {
@@ -1009,6 +1042,28 @@ mod tests {
         assert!((s4.sem - expected_std / 2.0).abs() < 1e-12);
         assert!((s4.min - 2.0).abs() < 1e-12);
         assert!((s4.max - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn strict_ensemble_stats_rejects_non_finite_and_omits_single_seed_sem() {
+        assert!(strict_ensemble_stats(&[]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::NAN]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::INFINITY]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::NEG_INFINITY]).is_none());
+
+        let s1 = strict_ensemble_stats(&[4.2]).unwrap();
+        assert_eq!(s1.n, 1);
+        assert!((s1.mean - 4.2).abs() < 1e-12);
+        assert!(s1.std.is_none());
+        assert!(s1.sem.is_none());
+        assert!((s1.min - 4.2).abs() < 1e-12);
+        assert!((s1.max - 4.2).abs() < 1e-12);
+
+        let s3 = strict_ensemble_stats(&[1.0, 3.0, 5.0]).unwrap();
+        assert_eq!(s3.n, 3);
+        assert!((s3.mean - 3.0).abs() < 1e-12);
+        assert!((s3.std.unwrap() - 2.0).abs() < 1e-12);
+        assert!((s3.sem.unwrap() - 2.0 / 3.0_f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]

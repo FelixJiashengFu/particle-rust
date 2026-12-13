@@ -98,16 +98,12 @@ pub struct Estimate {
 /// Uncertainty is across independent seeds, never across successive frames.
 pub fn estimate(values: impl Iterator<Item = Option<f64>>) -> Option<Estimate> {
     let data = values.collect::<Option<Vec<_>>>()?;
-    let seeds = data.len();
-    if seeds == 0 || data.iter().any(|x| !x.is_finite()) {
-        return None;
-    }
-    let mean = data.iter().sum::<f64>() / seeds as f64;
-    let sem = (seeds > 1).then(|| {
-        let squares = data.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
-        (squares / (seeds * (seeds - 1)) as f64).sqrt()
-    });
-    Some(Estimate { mean, sem, seeds })
+    let stats = hive_analytics::strict_ensemble_stats(&data)?;
+    Some(Estimate {
+        mean: stats.mean,
+        sem: stats.sem,
+        seeds: stats.n,
+    })
 }
 
 #[cfg(test)]

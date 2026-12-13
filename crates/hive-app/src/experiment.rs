@@ -14,7 +14,6 @@ use rayon::prelude::*;
 use serde_json::{json, Value};
 
 use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
-use crate::config_io::load_config_source;
 use crate::export_helpers::{
     resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
 };
@@ -39,6 +38,70 @@ pub struct SweepAxis {
     pub values: Vec<f32>,
 }
 
+/// Validates that `val` is finite.
+pub fn ensure_finite_f32(val: f32, context_desc: &str) -> Result<f32> {
+    if !val.is_finite() {
+        bail!("Non-finite numeric value `{val}` in `{context_desc}`.");
+    }
+    Ok(val)
+}
+
+/// Validates that all values in `values` are finite, and optionally distinct.
+pub fn validate_finite_values(
+    values: &[f32],
+    require_distinct: bool,
+    context_desc: &str,
+) -> Result<()> {
+    for (i, &val) in values.iter().enumerate() {
+        ensure_finite_f32(val, context_desc)?;
+        if require_distinct && values[..i].contains(&val) {
+            bail!("Duplicate value `{val}` in `{context_desc}`.");
+        }
+    }
+    Ok(())
+}
+
+/// Validates that `seeds` is non-empty, within `max_seeds`, and contains no duplicates.
+pub fn validate_unique_seeds(seeds: &[u64], max_seeds: usize, label: &str) -> Result<()> {
+    if seeds.is_empty() {
+        bail!("`{label}` must contain at least one seed.");
+    }
+    if seeds.len() > max_seeds {
+        bail!(
+            "`{label}` count ({}) exceeds maximum allowed seeds ({max_seeds}).",
+            seeds.len()
+        );
+    }
+    let unique: BTreeSet<_> = seeds.iter().copied().collect();
+    if unique.len() != seeds.len() {
+        bail!("`{label}` must not contain duplicate seeds.");
+    }
+    Ok(())
+}
+
+/// Applies a finite parameter mutation to `cfg`, verifying it succeeds and optionally
+/// round-trips exactly via `get_param_by_path`.
+pub fn apply_param_mutation(
+    cfg: &mut SimulationConfig,
+    path: &str,
+    value: f32,
+    require_exact: bool,
+    context_desc: &str,
+) -> Result<()> {
+    ensure_finite_f32(value, context_desc)?;
+    if !cfg.set_param_by_path(path, value) {
+        bail!(
+            "Unknown or unsupported parameter path `{path}` in `{context_desc}`. \
+             Expected `simulation.<field>`, `simulation.size.<x|y|z>`, \
+             `particles.<species>.<field>`, or `interactions.<force>.<scope>.<param>`."
+        );
+    }
+    if require_exact && cfg.get_param_by_path(path) != Some(value) {
+        bail!("Parameter cannot be applied exactly: {path}");
+    }
+    Ok(())
+}
+
 fn validate_and_canonicalize_path(
     raw_path: &str,
     sample_value: f32,
@@ -51,13 +114,7 @@ fn validate_and_canonicalize_path(
     }
     let canon = canonicalize_param_path(trimmed, base_cfg).unwrap_or_else(|| trimmed.to_string());
     let mut probe = base_cfg.clone();
-    if !probe.set_param_by_path(&canon, sample_value) {
-        bail!(
-            "Unknown or unsupported parameter path `{trimmed}` in `{flag_desc}`. \
-             Expected `simulation.<field>`, `simulation.size.<x|y|z>`, \
-             `particles.<species>.<field>`, or `interactions.<force>.<scope>.<param>`."
-        );
-    }
+    apply_param_mutation(&mut probe, &canon, sample_value, false, flag_desc)?;
     Ok(canon)
 }
 
@@ -66,10 +123,7 @@ fn parse_finite_f32(raw: &str, context_desc: &str) -> Result<f32> {
         .trim()
         .parse()
         .with_context(|| format!("Invalid numeric value `{raw}` in `{context_desc}`"))?;
-    if !val.is_finite() {
-        bail!("Non-finite numeric value `{raw}` in `{context_desc}`.");
-    }
-    Ok(val)
+    ensure_finite_f32(val, context_desc)
 }
 
 /// Parses and validates repeatable `--set PATH=VALUE` arguments against `base_cfg`.
@@ -163,21 +217,7 @@ pub fn resolve_seeds(
     seed_start: u64,
 ) -> Result<Vec<u64>> {
     if let Some(list) = seeds {
-        if list.is_empty() {
-            bail!("`--seeds` must contain at least one seed.");
-        }
-        if list.len() > MAX_SWEEP_SEEDS {
-            bail!(
-                "`--seeds` count ({}) exceeds maximum allowed seeds ({MAX_SWEEP_SEEDS}).",
-                list.len()
-            );
-        }
-        let unique: BTreeSet<_> = list.iter().copied().collect();
-        if unique.len() != list.len() {
-            bail!(
-                "`--seeds` must not contain duplicate seeds (each run needs a unique output file)."
-            );
-        }
+        validate_unique_seeds(list, MAX_SWEEP_SEEDS, "--seeds")?;
         return Ok(list.to_vec());
     }
     if let Some(n) = seed_count {
@@ -519,14 +559,10 @@ fn write_sweep_table_csv(
 
 /// Executes the `sweep` subcommand.
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
+    if args.source.is_empty() {
         bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");
     }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "01_morse_liquids",
-    )?;
+    let loaded = args.source.load("01_morse_liquids")?;
     let base_cfg = loaded.config;
 
     // Validate all --set, --param, --linspace, and seed arguments before launching any simulation.
@@ -1413,8 +1449,10 @@ mod tests {
 
         // 2 values x 2 seeds = 4 runs on CPU
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec!["simulation.targetVelocity=1.0,4.0".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=32".to_string()],
@@ -1682,8 +1720,10 @@ mod tests {
         let sweep_dir = tmp_root.join("sweep");
 
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=64".to_string()],
@@ -1751,8 +1791,10 @@ mod tests {
         };
 
         cmd_run(RunArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             steps: 40,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1779,8 +1821,10 @@ mod tests {
         .expect("cmd_run");
 
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=48".to_string()],
@@ -1929,8 +1973,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=1000001".to_string()],
@@ -1959,8 +2005,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.dT=-1".to_string()],
@@ -1989,8 +2037,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec!["simulation.dT=0.01,-1".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=32".to_string()],
@@ -2144,8 +2194,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec!["simulation.targetVelocity=1:2:1000".to_string()],
             set: vec![],
@@ -2202,8 +2254,10 @@ annealing:
         fs::write(&cfg_path, yaml).unwrap();
 
         cmd_sweep(SweepArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             params: vec!["simulation.target_velocity=0.2,6.0".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=24".to_string()],
