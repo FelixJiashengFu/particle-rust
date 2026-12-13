@@ -137,7 +137,7 @@ impl ObservableTier {
     }
 }
 
-fn classify_observable_tier(key: &str) -> ObservableTier {
+pub fn classify_observable_tier(key: &str) -> ObservableTier {
     if key.starts_with("statistics.thermo.") {
         if key.ends_with(".mean") || key == "statistics.thermo.cv_per_particle" {
             ObservableTier::EquilibratedMean

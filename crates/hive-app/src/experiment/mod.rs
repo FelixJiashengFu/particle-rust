@@ -43,7 +43,10 @@ use hive_analytics::{
     ObservableComparison,
 };
 #[cfg(test)]
-use hive_analytics::{comparison::classify_observable_tier, ComparisonStats, SemSource};
+use hive_analytics::{
+    comparison::{classify_observable_tier, ObservableTier},
+    ComparisonStats, SemSource,
+};
 mod caveats;
 mod compare;
 mod grid;
