@@ -3,7 +3,7 @@
 from pathlib import Path
 import numpy as np
 
-from molecular_qm import metadata, reference, run_cli, solve
+from molecular_qm import metadata, reference, run_cli, solve, staged_outputs
 from qm_ir import command as ir_command, normal_modes
 
 
@@ -52,42 +52,42 @@ def calculate(args):
         raise ValueError("use 1e-5 to 0.01 au fields and 100 to 100000 nm laser wavelength")
     if not 0 < args.temperature <= 10000 or not 0.1 <= args.fwhm <= 1000:
         raise ValueError("check positive temperature (K) and linewidth (cm^-1)")
-    if args.csv and args.csv.exists():
-        raise ValueError("choose a new spectrum CSV")
-    ids, symbols, xyz, mf, masses, maximum, modes = normal_modes(args)
-    lines, weights = [], []
-    for i, (nu, mode) in enumerate(zip(modes["freq_wavenumber"], modes["norm_mode"], strict=True), 1):
-        plus = polarizability(args, symbols, xyz + args.dq * mode)
-        minus = polarizability(args, symbols, xyz - args.dq * mode)
-        slope = (plus - minus) / (2 * args.dq)
-        activity, ratio = invariants(slope)
-        weights.append(stokes(float(nu), activity, args.laser_nm, args.temperature))
-        lines.append(dict(mode=i, wavenumber_cm_inverse=float(nu), activity_angstrom4_per_u=activity,
-                          polarized_depolarization_ratio=ratio,
-                          derivative_angstrom2_per_sqrt_u=slope.tolist(),
-                          displacement_per_sqrt_u=mode.tolist()))
-    scale = max(weights, default=0.)
-    for row, w in zip(lines, weights, strict=True):
-        row["relative_stokes"] = float(w / scale) if scale else 0.
-    report = metadata(args, ids, mf)
-    report.update(masses_u=masses.tolist(), dq_angstrom_sqrt_u=args.dq, field_au=args.field,
-                  max_force_eh_per_bohr=maximum, laser_nm=args.laser_nm, temperature_k=args.temperature,
-                  fwhm_cm_inverse=args.fwhm, lines=lines)
-    if args.csv:
-        stop = np.ceil(max(modes["freq_wavenumber"]) + 3 * args.fwhm)
-        step = min(1., args.fwhm / 8)
-        if not np.isfinite(stop) or stop / step > 2000000:
-            raise ValueError("spectrum grid too large, check masses and linewidth")
-        grid = np.arange(0, stop + step, step)
-        profile = np.zeros_like(grid)
-        for row in lines:
-            delta = (grid - row["wavenumber_cm_inverse"]) / args.fwhm
-            profile += row["relative_stokes"] * np.exp(-4 * np.log(2) * delta**2)
-        if profile.max() > 0:
-            profile /= profile.max()
-        with args.csv.open("x", encoding="utf-8") as out:
-            np.savetxt(out, np.column_stack([grid, profile]), delimiter=",", fmt="%.10g",
-                       header="shift_cm_inverse,relative_intensity", comments="")
+    with staged_outputs(csv=args.csv, message="choose a new spectrum CSV") as stage:
+        ids, symbols, xyz, mf, masses, maximum, modes = normal_modes(args)
+        lines, weights = [], []
+        for i, (nu, mode) in enumerate(zip(modes["freq_wavenumber"], modes["norm_mode"], strict=True), 1):
+            plus = polarizability(args, symbols, xyz + args.dq * mode)
+            minus = polarizability(args, symbols, xyz - args.dq * mode)
+            slope = (plus - minus) / (2 * args.dq)
+            activity, ratio = invariants(slope)
+            weights.append(stokes(float(nu), activity, args.laser_nm, args.temperature))
+            lines.append(dict(mode=i, wavenumber_cm_inverse=float(nu), activity_angstrom4_per_u=activity,
+                              polarized_depolarization_ratio=ratio,
+                              derivative_angstrom2_per_sqrt_u=slope.tolist(),
+                              displacement_per_sqrt_u=mode.tolist()))
+        scale = max(weights, default=0.)
+        for row, w in zip(lines, weights, strict=True):
+            row["relative_stokes"] = float(w / scale) if scale else 0.
+        report = metadata(args, ids, mf)
+        report.update(masses_u=masses.tolist(), dq_angstrom_sqrt_u=args.dq, field_au=args.field,
+                      max_force_eh_per_bohr=maximum, laser_nm=args.laser_nm, temperature_k=args.temperature,
+                      fwhm_cm_inverse=args.fwhm, lines=lines)
+        if args.csv:
+            stop = np.ceil(max(modes["freq_wavenumber"]) + 3 * args.fwhm)
+            step = min(1., args.fwhm / 8)
+            if not np.isfinite(stop) or stop / step > 2000000:
+                raise ValueError("spectrum grid too large, check masses and linewidth")
+            grid = np.arange(0, stop + step, step)
+            profile = np.zeros_like(grid)
+            for row in lines:
+                delta = (grid - row["wavenumber_cm_inverse"]) / args.fwhm
+                profile += row["relative_stokes"] * np.exp(-4 * np.log(2) * delta**2)
+            if profile.max() > 0:
+                profile /= profile.max()
+            with stage["csv"].open("x", encoding="utf-8") as out:
+                np.savetxt(out, np.column_stack([grid, profile]), delimiter=",", fmt="%.10g",
+                           header="shift_cm_inverse,relative_intensity", comments="")
+            stage.publish()
     return report
 
 
