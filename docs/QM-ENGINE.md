@@ -7,7 +7,7 @@ For example, with supported CUDA 12 hardware and drivers in a fresh environment:
     python -m pip install pyscf==2.15.1 'cupy-cuda12x[ctk]==14.2.0' gpu4pyscf-cuda12x==1.9.3 gpu4pyscf-libxc-cuda12x==0.8.1 cutensor-cu12==2.9.0
     python tools/qm_engine.py tests/fixtures/qm-water.xyz --method pbe --density-fit
     CUDA_VISIBLE_DEVICES=0 python tools/qm_engine.py tests/fixtures/qm-water.xyz --method pbe --density-fit --device cuda --check-cpu
-    HIVE_TEST_CUDA=1 python -m unittest discover -s tools -p test_qm_engine.py
+    HIVE_TEST_CUDA=1 python -m unittest discover -s tests/python -p test_qm_engine.py
 
 On WSL with an RTX 2080, the PBE test crashed in the CUDA 12 libxc 0.9.0
 kernel with GPU4PySCF 1.9.3. The engine checks for that combination before

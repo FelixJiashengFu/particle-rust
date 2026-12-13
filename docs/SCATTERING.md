@@ -33,13 +33,13 @@ $$
 
 ## 核验 · Checks
 
-[freud 的直接求和定义](https://freud.readthedocs.io/en/stable/modules/diffraction.html#freud.diffraction.StaticStructureFactorDirect)给出了三维参考。HIVE 按同一密度振幅公式独立实现二维和三维算法。[交叉测试](../tools/test_native_scattering.py)在三维硅轨迹上按 freud 实际选取的波矢和分箱对照，在二维矩形膜上用 NumPy 对所有正负波矢和粒子对独立求和。
+[freud 的直接求和定义](https://freud.readthedocs.io/en/stable/modules/diffraction.html#freud.diffraction.StaticStructureFactorDirect)给出了三维参考。HIVE 按同一密度振幅公式独立实现二维和三维算法。[交叉测试](../tests/python/test_native_scattering.py)在三维硅轨迹上按 freud 实际选取的波矢和分箱对照，在二维矩形膜上用 NumPy 对所有正负波矢和粒子对独立求和。
 
 The checks compare the same sampled wavevectors and bin edges in 3D with freud, and use a full NumPy pair sum on a 2D film. Run from the repository with NumPy, freud-analysis and `HIVE_BIN` pointing to the built binary.
 
 ```sh
 cargo test --locked -p hive-analytics --lib scattering
-python -m unittest discover -s tools -p test_native_scattering.py -v
+python -m unittest discover -s tests/python -p test_native_scattering.py -v
 ```
 
 ## v0.10.0 · Reusing reciprocal harmonics

@@ -3,16 +3,16 @@
 import argparse
 import csv
 import hashlib
-from importlib.metadata import version
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
@@ -30,8 +30,12 @@ def _json(path, value, *, overwrite=False):
 
 def _files(directory):
     for p in sorted(directory.iterdir()):
-        if (p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1
-                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", p.name)):
+        if (
+            p.is_symlink()
+            or not p.is_file()
+            or p.stat().st_nlink != 1
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", p.name)
+        ):
             raise ValueError("expected a flat bundle with regular files and no links")
         if p.name != "SHA256SUMS.txt":
             yield p
@@ -71,18 +75,24 @@ def _write_ro_crate(directory, *, name, description):
         },
     ]
     for path in payload:
-        graph.append({
-            "@id": path.name,
-            "@type": "File",
-            "contentSize": str(path.stat().st_size),
-        })
+        graph.append(
+            {
+                "@id": path.name,
+                "@type": "File",
+                "contentSize": str(path.stat().st_size),
+            }
+        )
     doc = {"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": graph}
     _json(directory / "ro-crate-metadata.json", doc, overwrite=True)
 
 
-def _seal(directory, *, name="Particle HIVE ensemble",
-          description="Reduced-unit trajectory, sampling diagnostics and structure analysis.",
-          overwrite=False):
+def _seal(
+    directory,
+    *,
+    name="Particle HIVE ensemble",
+    description="Reduced-unit trajectory, sampling diagnostics and structure analysis.",
+    overwrite=False,
+):
     _write_ro_crate(directory, name=name, description=description)
     mode = "w" if overwrite else "x"
     with (directory / "SHA256SUMS.txt").open(mode, encoding="ascii", newline="\n") as stream:
@@ -109,16 +119,22 @@ def verify(directory):
         raise ValueError("invalid manifest.json")
     schema = manifest.get("schema")
     if schema == "hive-research/1":
-        required = {"manifest.json", "config.yml", "index.html", "diagnostics.json",
-                    "ro-crate-metadata.json"}
+        required = {"manifest.json", "config.yml", "index.html", "diagnostics.json", "ro-crate-metadata.json"}
     elif schema == "hive-study/2":
         kind = manifest.get("study_kind")
         if kind == "sweep":
-            required = {"manifest.json", "ro-crate-metadata.json",
-                        "sweep_summary.json", "sweep_table.csv"}
+            required = {"manifest.json", "ro-crate-metadata.json", "sweep_summary.json", "sweep_table.csv"}
         elif kind == "lab":
-            required = {"manifest.json", "ro-crate-metadata.json", "study.json",
-                        "summary.csv", "samples.csv", "sites.csv", "modes.csv", "index.html"}
+            required = {
+                "manifest.json",
+                "ro-crate-metadata.json",
+                "study.json",
+                "summary.csv",
+                "samples.csv",
+                "sites.csv",
+                "modes.csv",
+                "index.html",
+            }
         elif kind == "research":
             required = {"manifest.json", "ro-crate-metadata.json", "config.yml", "index.html"}
         else:
@@ -151,7 +167,9 @@ def _lab_condition_series(samples_path, column):
     grouped = {}
     with samples_path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(reader.fieldnames):
+        if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(
+            reader.fieldnames
+        ):
             raise ValueError(f"samples.csv missing required columns for {column}")
         for row in reader:
             cond = int(row["condition"])
@@ -181,8 +199,11 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
     if not all(type(seed) is int and 0 <= seed < 2**64 for seed in seeds) or len(set(seeds)) != len(seeds):
         raise ValueError("expected distinct unsigned seed integers")
     indices = [c.get("condition_index") for c in conditions if isinstance(c, dict)]
-    if (len(indices) != len(conditions) or not all(type(idx) is int and idx >= 0 for idx in indices)
-            or len(set(indices)) != len(indices)):
+    if (
+        len(indices) != len(conditions)
+        or not all(type(idx) is int and idx >= 0 for idx in indices)
+        or len(set(indices)) != len(indices)
+    ):
         raise ValueError("expected distinct nonnegative condition indices")
     if not isinstance(manifest.get("artifacts", {}), dict):
         raise ValueError("invalid artifact mapping")
@@ -199,16 +220,19 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
             if len(thermo_files) != len(seeds):
                 raise ValueError(f"condition {idx}: thermo_files count does not match seeds")
             paths = [_safe_local_file(directory, name) for name in thermo_files]
-            diag = sampling.diagnose(paths, column=column, start_step=start_step,
-                                     stop_step=stop_step, detect=detect)
+            diag = sampling.diagnose(
+                paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
+            )
             pymbar_version = diag.get("pymbar_version")
             runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
-            condition_reports.append({
-                "condition_index": idx,
-                "params": cond.get("params", {}),
-                "runs": runs,
-                "replicas": diag["replicas"],
-            })
+            condition_reports.append(
+                {
+                    "condition_index": idx,
+                    "params": cond.get("params", {}),
+                    "runs": runs,
+                    "replicas": diag["replicas"],
+                }
+            )
     elif kind == "lab":
         samples_path = _safe_local_file(directory, "samples.csv")
         grouped = _lab_condition_series(samples_path, column)
@@ -227,29 +251,37 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
                         writer.writerow(["step", "time", column])
                         writer.writerows(rows)
                     paths.append(csv_path)
-                diag = sampling.diagnose(paths, column=column, start_step=start_step,
-                                         stop_step=stop_step, detect=detect)
+                diag = sampling.diagnose(
+                    paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
+                )
                 pymbar_version = diag.get("pymbar_version")
-                runs = [dict(seed=seed, **(row | {"file": "samples.csv"}))
-                        for seed, row in zip(seeds, diag["runs"], strict=True)]
-                condition_reports.append({
-                    "condition_index": idx,
-                    "params": cond.get("params", {}),
-                    "runs": runs,
-                    "replicas": diag["replicas"],
-                })
+                runs = [
+                    dict(seed=seed, **(row | {"file": "samples.csv"}))
+                    for seed, row in zip(seeds, diag["runs"], strict=True)
+                ]
+                condition_reports.append(
+                    {
+                        "condition_index": idx,
+                        "params": cond.get("params", {}),
+                        "runs": runs,
+                        "replicas": diag["replicas"],
+                    }
+                )
     elif kind == "research":
         paths = [_safe_local_file(directory, f"seed-{seed}.csv") for seed in seeds]
-        diag = sampling.diagnose(paths, column=column, start_step=start_step,
-                                 stop_step=stop_step, detect=detect)
+        diag = sampling.diagnose(
+            paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
+        )
         pymbar_version = diag.get("pymbar_version")
         runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
-        condition_reports.append({
-            "condition_index": 0,
-            "params": conditions[0].get("params", {}),
-            "runs": runs,
-            "replicas": diag["replicas"],
-        })
+        condition_reports.append(
+            {
+                "condition_index": 0,
+                "params": conditions[0].get("params", {}),
+                "runs": runs,
+                "replicas": diag["replicas"],
+            }
+        )
     else:
         raise ValueError(f"unsupported study_kind: {kind!r}")
 
@@ -282,8 +314,7 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
-    result = subprocess.run([binary, *args], cwd=directory, stdout=output,
-                            stderr=subprocess.PIPE, text=True)
+    result = subprocess.run([binary, *args], cwd=directory, stdout=output, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError(f"{args[0]} failed ({result.returncode}): {result.stderr.strip()}")
     if result.stderr:
@@ -312,27 +343,53 @@ def _select_sk_start_step(diagnostics, xyz_steps, start_step=None):
     return auto_start, "auto", []
 
 
-def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-              cutoff, check_lj, k_max, start_step=None):
+def _generate(
+    directory,
+    config,
+    binary,
+    seeds,
+    steps,
+    backend,
+    thermo_every,
+    xyz_every,
+    cutoff,
+    check_lj,
+    k_max,
+    start_step=None,
+):
     from local_order import iter_order
-    from sampling import diagnose_bundle
     from research_report import write_report
+    from sampling import diagnose_bundle
 
     shutil.copyfile(config, directory / "config.yml")
-    manifest = dict(schema="hive-research/1", seeds=seeds, steps=steps, backend=backend,
-                    thermo_every=thermo_every, xyz_every=xyz_every, cutoff=cutoff, k_max=k_max,
-                    check_lj=check_lj, units="reduced", commands=[],
-                    binary=_execute(directory, binary, ["--version"]).strip(),
-                    binary_sha256=sha256(binary), config_sha256=sha256(directory / "config.yml"),
-                    python=platform.python_version(), platform=platform.system() + "-" + platform.machine(),
-                    packages={name: version(name) for name in
-                              ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")})
+    manifest = dict(
+        schema="hive-research/1",
+        seeds=seeds,
+        steps=steps,
+        backend=backend,
+        thermo_every=thermo_every,
+        xyz_every=xyz_every,
+        cutoff=cutoff,
+        k_max=k_max,
+        check_lj=check_lj,
+        units="reduced",
+        commands=[],
+        binary=_execute(directory, binary, ["--version"]).strip(),
+        binary_sha256=sha256(binary),
+        config_sha256=sha256(directory / "config.yml"),
+        python=platform.python_version(),
+        platform=platform.system() + "-" + platform.machine(),
+        packages={
+            name: version(name) for name in ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")
+        },
+    )
     modules = ["research", "sampling", "local_order", "hive_xyz", "research_report"]
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
         modules.append("openmm_check")
-    manifest["scripts_sha256"] = {name + ".py": sha256(Path(__file__).with_name(name + ".py"))
-                                  for name in modules}
+    manifest["scripts_sha256"] = {
+        name + ".py": sha256(Path(__file__).with_name(name + ".py")) for name in modules
+    }
     _execute(directory, binary, ["validate", "config.yml"])
     thermo = []
     orders = []
@@ -346,9 +403,26 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
         thermo.append(directory / (prefix + ".csv"))
         order_path = directory / (prefix + "-order.csv")
         orders.append(order_path)
-        run = ["run", "config.yml", "--backend", backend, "--seed", str(seed), "--steps", str(steps),
-               "--thermo-every", str(thermo_every), "--xyz-every", str(xyz_every),
-               "--out-xyz", xyz, "--out-csv", thermo[-1].name, "--out-json", prefix + ".json"]
+        run = [
+            "run",
+            "config.yml",
+            "--backend",
+            backend,
+            "--seed",
+            str(seed),
+            "--steps",
+            str(steps),
+            "--thermo-every",
+            str(thermo_every),
+            "--xyz-every",
+            str(xyz_every),
+            "--out-xyz",
+            xyz,
+            "--out-csv",
+            thermo[-1].name,
+            "--out-json",
+            prefix + ".json",
+        ]
         manifest["commands"].append(run)
         _execute(directory, binary, run)
         summary = json.loads((directory / (prefix + ".json")).read_text(encoding="utf-8"))
@@ -371,6 +445,7 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
             raise ValueError("replicas need matching XYZ frame steps")
         if check_lj:
             from openmm_check import audit
+
             sigma, epsilon, rc = check_lj
             report = audit(directory / xyz, thermo[-1], sigma=sigma, epsilon=epsilon, rc=rc)
             _json(directory / (prefix + "-openmm.json"), report)
@@ -401,19 +476,38 @@ def _generate(directory, config, binary, seeds, steps, backend, thermo_every, xy
     return manifest
 
 
-def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every, cutoff,
-          check_lj=None, k_max=None, start_step=None):
+def study(
+    config,
+    out,
+    *,
+    binary,
+    seeds,
+    steps,
+    backend,
+    thermo_every,
+    xyz_every,
+    cutoff,
+    check_lj=None,
+    k_max=None,
+    start_step=None,
+):
     """Never replace an existing study or publish a partially written result."""
-    if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(
-            s < 0 or s >= 2**64 for s in seeds):
+    if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(s < 0 or s >= 2**64 for s in seeds):
         raise ValueError("use 1 to 64 distinct unsigned 64-bit seeds")
-    if (min(steps, thermo_every, xyz_every) <= 0 or steps % thermo_every or steps % xyz_every
-            or steps // thermo_every < 7 or (check_lj and xyz_every % thermo_every)):
+    if (
+        min(steps, thermo_every, xyz_every) <= 0
+        or steps % thermo_every
+        or steps % xyz_every
+        or steps // thermo_every < 7
+        or (check_lj and xyz_every % thermo_every)
+    ):
         raise ValueError("use aligned, positive strides, >=8 thermo samples and thermo at each audit frame")
     if start_step is not None and (type(start_step) is not int or not 0 <= start_step <= steps):
         raise ValueError("start_step must be an integer between 0 and steps")
-    if any(not math.isfinite(v) or v <= 0 for v in
-           [cutoff, *(check_lj or []), *([] if k_max is None else [k_max])]):
+    if any(
+        not math.isfinite(v) or v <= 0
+        for v in [cutoff, *(check_lj or []), *([] if k_max is None else [k_max])]
+    ):
         raise ValueError("radii, LJ parameters and k_max must be finite and positive")
     if not config.is_file() or config.stat().st_size > 1024 * 1024:
         raise ValueError("use a regular HIVE YAML file up to 1 MiB")
@@ -424,8 +518,20 @@ def study(config, out, *, binary, seeds, steps, backend, thermo_every, xyz_every
     with TemporaryDirectory(prefix=".hive-", dir=out.parent) as tmp:
         stage = Path(tmp) / "result"
         stage.mkdir()
-        manifest = _generate(stage, config, binary, seeds, steps, backend, thermo_every, xyz_every,
-                             cutoff, check_lj, k_max, start_step=start_step)
+        manifest = _generate(
+            stage,
+            config,
+            binary,
+            seeds,
+            steps,
+            backend,
+            thermo_every,
+            xyz_every,
+            cutoff,
+            check_lj,
+            k_max,
+            start_step=start_step,
+        )
         if out.exists() or out.is_symlink():
             raise ValueError(f"output already exists: {out}")
         stage.rename(out)
@@ -438,8 +544,13 @@ def main():
     run = subs.add_parser("run", help="create a new study for a periodic, fixed-composition YAML")
     run.add_argument("config", type=Path)
     run.add_argument("--out", type=Path, required=True)
-    run.add_argument("--binary", type=Path, default=os.environ.get("HIVE_BIN"),
-                     required=not os.environ.get("HIVE_BIN"), help="trusted v0.9+ executable or HIVE_BIN")
+    run.add_argument(
+        "--binary",
+        type=Path,
+        default=os.environ.get("HIVE_BIN"),
+        required=not os.environ.get("HIVE_BIN"),
+        help="trusted v0.9+ executable or HIVE_BIN",
+    )
     run.add_argument("--seeds", type=int, nargs="+", default=[17, 42, 73])
     run.add_argument("--backend", choices=["cpu", "gpu"], default="cpu")
     run.add_argument("--steps", type=int, default=400)
@@ -447,10 +558,19 @@ def main():
     run.add_argument("--xyz-every", type=int, default=40)
     run.add_argument("--cutoff", type=float, required=True, help="local-order neighbor radius")
     run.add_argument("--k-max", type=float, help="largest wavenumber, in rad / model length")
-    run.add_argument("--start-step", type=int, default=None,
-                     help="first step for S(k) window (default: automatic post-equilibration)")
-    run.add_argument("--check-lj", type=float, nargs=3, metavar=("SIGMA", "EPSILON", "RC"),
-                     help="compare forces and energies with single-species force-shifted LJ")
+    run.add_argument(
+        "--start-step",
+        type=int,
+        default=None,
+        help="first step for S(k) window (default: automatic post-equilibration)",
+    )
+    run.add_argument(
+        "--check-lj",
+        type=float,
+        nargs=3,
+        metavar=("SIGMA", "EPSILON", "RC"),
+        help="compare forces and energies with single-species force-shifted LJ",
+    )
     check = subs.add_parser("verify", help="check all local files against SHA256SUMS.txt")
     check.add_argument("directory", type=Path)
     diag = subs.add_parser(
@@ -458,12 +578,16 @@ def main():
         help="compute per-condition PyMBAR and split-chain R-hat diagnostics for a hive-study/2 bundle",
     )
     diag.add_argument("directory", type=Path)
-    diag.add_argument("--column", default=None,
-                      help="observable column (default: potential_energy for sweep/research, potential_per_site for lab)")
+    diag.add_argument(
+        "--column",
+        default=None,
+        help="observable column (default: potential_energy for sweep/research, potential_per_site for lab)",
+    )
     diag.add_argument("--start-step", type=int, default=0, help="first step to include")
     diag.add_argument("--stop-step", type=int, help="last step to include")
-    diag.add_argument("--no-detect", action="store_false", dest="detect",
-                      help="skip automatic PyMBAR burn-in detection")
+    diag.add_argument(
+        "--no-detect", action="store_false", dest="detect", help="skip automatic PyMBAR burn-in detection"
+    )
     options = vars(parser.parse_args())
     try:
         action = options.pop("action")
@@ -471,7 +595,9 @@ def main():
             print(f"Verified {verify(**options)} files")
         elif action == "diagnose":
             report = diagnose_bundle(**options)
-            print(f"Diagnosed {len(report['conditions'])} condition(s) -> {options['directory'] / 'diagnostics.json'}")
+            print(
+                f"Diagnosed {len(report['conditions'])} condition(s) -> {options['directory'] / 'diagnostics.json'}"
+            )
         else:
             manifest = study(**options)
             print(options["out"] / "index.html")

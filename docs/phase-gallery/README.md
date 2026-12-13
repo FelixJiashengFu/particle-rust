@@ -60,7 +60,7 @@ The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the s
 particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz
 particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz \
   --per-site > silicon-sites.csv
-python3 -m unittest discover -s tools -p 'test_silicon_order.py'
+python3 -m unittest discover -s tests/python -p 'test_silicon_order.py'
 ```
 
 The default summary reproduces the three mean q values and resolves sites below,

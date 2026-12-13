@@ -9,8 +9,7 @@ from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
 
 
 def reference_values(report, ids, method, basis):
-    if (report.get("gauge"), report.get("method"), report.get("basis")) != (
-            "GIAO", method, basis):
+    if (report.get("gauge"), report.get("method"), report.get("basis")) != ("GIAO", method, basis):
         raise ValueError("reference must use GIAO and the same method and basis")
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("select unique equivalent --reference-ids for each element")
@@ -37,9 +36,15 @@ def summarize(idx, symbol, tensor, refs):
     iso = float(np.trace(tensor) / 3)
     ref = refs.get(symbol)
     shift = (ref - iso) / (1 - ref * 1e-6) if ref is not None else None
-    return dict(id=idx, element=symbol, shielding_ppm=tensor.tolist(),
-                principal_ppm=principal.tolist(), isotropic_ppm=iso,
-                span_ppm=float(principal[-1] - principal[0]), shift_ppm=shift)
+    return dict(
+        id=idx,
+        element=symbol,
+        shielding_ppm=tensor.tolist(),
+        principal_ppm=principal.tolist(),
+        isotropic_ppm=iso,
+        span_ppm=float(principal[-1] - principal[0]),
+        shift_ppm=shift,
+    )
 
 
 def calculate(args):
@@ -66,10 +71,13 @@ def calculate(args):
             raise ValueError("install the pyscf-properties revision in docs/QM-NMR.md") from exc
         raise
     result = metadata(args, ids, mf)
-    result.update(gauge="GIAO", reference_ppm=refs, reference_ids=args.reference_ids,
-                  reference_file=args.reference_json.name if args.reference_json else None,
-                  sites=[summarize(i, s, t, refs)
-                         for i, s, t in zip(ids, symbols, tensors, strict=True)])
+    result.update(
+        gauge="GIAO",
+        reference_ppm=refs,
+        reference_ids=args.reference_ids,
+        reference_file=args.reference_json.name if args.reference_json else None,
+        sites=[summarize(i, s, t, refs) for i, s, t in zip(ids, symbols, tensors, strict=True)],
+    )
     return result
 
 

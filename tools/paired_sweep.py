@@ -1,8 +1,8 @@
 """Minimal Python parity helper for `particle-hive-rs paired-sweep`.
 
 Use `particle-hive-rs paired-sweep` from the native CLI for sweep comparisons.
-This module is retained only for cross-checking in `tools/test_native_cli.py`
-and `tools/test_paired_sweep.py`.
+This module is retained only for cross-checking in `tests/python/test_native_cli.py`
+and `tests/python/test_paired_sweep.py`.
 """
 
 import json
@@ -10,7 +10,6 @@ import math
 import os
 import stat
 import statistics
-
 
 MAX_JSON_BYTES = 1024 * 1024
 
@@ -38,9 +37,7 @@ def read_json(path):
         if fd is not None:
             os.close(fd)
     if len(raw) > MAX_JSON_BYTES:
-        raise ValueError(
-            f"JSON file exceeds maximum allowed size of {MAX_JSON_BYTES} bytes: {path}"
-        )
+        raise ValueError(f"JSON file exceeds maximum allowed size of {MAX_JSON_BYTES} bytes: {path}")
     return json.loads(raw.decode("utf-8"))
 
 
@@ -63,11 +60,18 @@ def summarize(pairs):
     negative = sum(d < 0 for d in deltas)
     deviation = statistics.stdev(deltas)
     p = sign_test(positive, negative)
-    return dict(n=len(pairs), mean_delta=statistics.mean(deltas),
-                median_delta=statistics.median(deltas), sd_delta=deviation,
-                sem_delta=deviation / math.sqrt(len(pairs)),
-                positive=positive, negative=negative, ties=len(pairs) - positive - negative,
-                sign_test_p=None if p == 0 else p, p_underflow=p == 0)
+    return dict(
+        n=len(pairs),
+        mean_delta=statistics.mean(deltas),
+        median_delta=statistics.median(deltas),
+        sd_delta=deviation,
+        sem_delta=deviation / math.sqrt(len(pairs)),
+        positive=positive,
+        negative=negative,
+        ties=len(pairs) - positive - negative,
+        sign_test_p=None if p == 0 else p,
+        p_underflow=p == 0,
+    )
 
 
 def read_condition(folder, manifest, index, metric):
@@ -89,8 +93,11 @@ def read_condition(folder, manifest, index, metric):
         path = folder / filename
         result = read_json(path)
         source = result["provenance"]
-        if (source["seed"] != seed or result["step"] != manifest["steps"]
-                or source["overrides"]["params"] != expected):
+        if (
+            source["seed"] != seed
+            or result["step"] != manifest["steps"]
+            or source["overrides"]["params"] != expected
+        ):
             raise ValueError(f"run metadata mismatch in {filename}")
         value = result
         for key in metric.split("."):
@@ -110,15 +117,20 @@ def compare(folder, baseline, candidate, metric):
         raise ValueError("select two different nonnegative condition indices")
     manifest = read_json(folder / "sweep_summary.json")
     seeds = manifest["seeds"]
-    if (any(type(s) is not int or s < 0 for s in seeds)
-            or len(seeds) < 2 or len(seeds) != len(set(seeds))):
+    if any(type(s) is not int or s < 0 for s in seeds) or len(seeds) < 2 or len(seeds) != len(set(seeds)):
         raise ValueError("need at least two distinct seeds and no duplicates")
     a_params, a = read_condition(folder, manifest, baseline, metric)
     b_params, b = read_condition(folder, manifest, candidate, metric)
-    pairs = [dict(seed=s, baseline=a[s], candidate=b[s], delta=b[s] - a[s])
-             for s in sorted(seeds)]
+    pairs = [dict(seed=s, baseline=a[s], candidate=b[s], delta=b[s] - a[s]) for s in sorted(seeds)]
     if not all(math.isfinite(row["delta"]) for row in pairs):
         raise ValueError("non-finite paired difference")
-    return dict(metric=metric, steps=manifest["steps"], baseline_condition=baseline,
-                candidate_condition=candidate, baseline_params=a_params,
-                candidate_params=b_params, summary=summarize(pairs), pairs=pairs)
+    return dict(
+        metric=metric,
+        steps=manifest["steps"],
+        baseline_condition=baseline,
+        candidate_condition=candidate,
+        baseline_params=a_params,
+        candidate_params=b_params,
+        summary=summarize(pairs),
+        pairs=pairs,
+    )

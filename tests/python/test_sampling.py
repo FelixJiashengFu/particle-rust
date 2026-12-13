@@ -1,17 +1,18 @@
 """Tests for correlation-aware diagnostics on native HIVE time grids."""
 
-from importlib.util import find_spec
 import json
 import math
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
+import _paths
 from sampling import diagnose, diagnose_bundle
 
 
@@ -28,13 +29,13 @@ class SamplingTests(unittest.TestCase):
         with path.open("w", encoding="utf-8") as f:
             print("# provenance\nstep,time,potential_energy,pressure", file=f)
             for i, value in enumerate(values):
-                print(f"{stride*i},{i*dt:.8f},{value},{i}", file=f)
+                print(f"{stride * i},{i * dt:.8f},{value},{i}", file=f)
         return path
 
     def test_autocorrelation_inflates_uncertainty(self):
         x = np.repeat(self.rng.normal(size=500), 4)
         result = diagnose([self.write(x)], detect=False)
-        run, = result["runs"]
+        (run,) = result["runs"]
         self.assertIsNone(result["replicas"])
         self.assertEqual((run["retained"], run["t0_step"]), (2000, 0))
         self.assertAlmostEqual(run["mean"], x.mean())
@@ -46,25 +47,25 @@ class SamplingTests(unittest.TestCase):
 
     def test_heuristic_finds_initial_transient(self):
         x = np.r_[np.full(100, 100.0), self.rng.normal(size=500)]
-        run, = diagnose([self.write(x)])["runs"]
+        (run,) = diagnose([self.write(x)])["runs"]
         self.assertGreaterEqual(run["t0_index"], 100)
         self.assertGreater(run["retained"], 400)
         self.assertEqual(run["t0_step"], run["t0_index"] * 5)
-        self.assertAlmostEqual(run["mean"], x[run["t0_index"]:].mean())
+        self.assertAlmostEqual(run["mean"], x[run["t0_index"] :].mean())
         self.assertLessEqual(run["n_eff"], run["retained"])
 
     def test_short_or_flat_series_dont_report_precise_estimates(self):
         for x, warning in [(np.arange(100), "short_tail"), (np.full(64, 0.1), "constant")]:
-            run, = diagnose([self.write(x)])["runs"]
+            (run,) = diagnose([self.write(x)])["runs"]
             self.assertIn(warning, run["warnings"])
             self.assertTrue(all(run[k] is None for k in ("sem", "g", "n_eff")))
             json.dumps(run, allow_nan=False)
 
     def test_large_initial_energy_and_flat_suffix(self):
         x = np.r_[1e6, self.rng.normal(size=100)]
-        run, = diagnose([self.write(x)], detect=False)["runs"]
+        (run,) = diagnose([self.write(x)], detect=False)["runs"]
         self.assertIn("extreme_excursion", run["warnings"])
-        run, = diagnose([self.write(np.r_[1.0, np.zeros(100)])])["runs"]
+        (run,) = diagnose([self.write(np.r_[1.0, np.zeros(100)])])["runs"]
         self.assertIn("flat_second_half", run["warnings"])
         self.assertIsNone(run["sem"])
 
@@ -74,7 +75,7 @@ class SamplingTests(unittest.TestCase):
             print("76,0.65866666,0,0", file=f)
         with self.assertRaisesRegex(ValueError, "uneven"):
             diagnose([file])
-        run, = diagnose([file], "pressure", start_step=25, stop_step=75, detect=False)["runs"]
+        (run,) = diagnose([file], "pressure", start_step=25, stop_step=75, detect=False)["runs"]
         self.assertEqual((run["n"], run["t0_step"], run["mean"]), (11, 25, 10))
         self.assertIn("low_effective_count", run["warnings"])
         with self.assertRaisesRegex(ValueError, "at least"):
@@ -141,12 +142,36 @@ class SamplingTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("HIVE_BIN"), "set HIVE_BIN for native CSV integration")
     def test_cli_round_trip(self):
         csv = self.folder / "thermo.csv"
-        subprocess.run([os.environ["HIVE_BIN"], "run", "presets/17_dynamic_ion_traps.yml",
-                        "--steps", "64", "--thermo-every", "4", "--seed", "17",
-                        "--backend", "cpu", "--out-csv", csv], check=True, capture_output=True)
-        data = subprocess.check_output([sys.executable, "tools/sampling.py", csv,
-                                        "--column", "temperature", "--no-detect"])
-        run, = json.loads(data)["runs"]
+        subprocess.run(
+            [
+                os.environ["HIVE_BIN"],
+                "run",
+                str(_paths.REPO_ROOT / "presets/17_dynamic_ion_traps.yml"),
+                "--steps",
+                "64",
+                "--thermo-every",
+                "4",
+                "--seed",
+                "17",
+                "--backend",
+                "cpu",
+                "--out-csv",
+                csv,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        data = subprocess.check_output(
+            [
+                sys.executable,
+                str(_paths.TOOLS_DIR / "sampling.py"),
+                csv,
+                "--column",
+                "temperature",
+                "--no-detect",
+            ]
+        )
+        (run,) = json.loads(data)["runs"]
         self.assertEqual((run["n"], run["first_step"], run["last_step"]), (17, 0, 64))
         self.assertGreater(run["sem"], 0)
 
@@ -159,31 +184,46 @@ class SamplingTests(unittest.TestCase):
             press = self.rng.normal(0.5, 0.1, size=n)
             ke = 1.5 * temp
             for i in range(n):
-                print(f"{stride*i},{i*dt:.8f},{ke[i]},{pe[i]},{ke[i]+pe[i]},{temp[i]},1.0,{press[i]}", file=f)
+                print(
+                    f"{stride * i},{i * dt:.8f},{ke[i]},{pe[i]},{ke[i] + pe[i]},{temp[i]},1.0,{press[i]}",
+                    file=f,
+                )
         return path
 
     def _write_order(self, name, dim=3, n=12, stride=16, dt=0.032, missing_idx=None):
         path = self.folder / name
         with path.open("w", encoding="utf-8") as f:
             if dim == 2:
-                print("step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
-                      "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6", file=f)
+                print(
+                    "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+                    "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6",
+                    file=f,
+                )
             else:
-                print("step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
-                      "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6", file=f)
+                print(
+                    "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+                    "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6",
+                    file=f,
+                )
             vals = self.rng.uniform(0.3, 0.6, size=(n, 2))
             for i in range(n):
                 if missing_idx is not None and i == missing_idx:
                     if dim == 2:
-                        print(f"{stride*i},{i*dt:.8f},2,64,1.7,3,0,0.0,0.5,,", file=f)
+                        print(f"{stride * i},{i * dt:.8f},2,64,1.7,3,0,0.0,0.5,,", file=f)
                     else:
-                        print(f"{stride*i},{i*dt:.8f},3,64,1.7,3,0,0.0,0.5,,,,", file=f)
+                        print(f"{stride * i},{i * dt:.8f},3,64,1.7,3,0,0.0,0.5,,,,", file=f)
                 else:
                     qf = 0.9 + 0.1 * (i / max(1, n - 1))
                     if dim == 2:
-                        print(f"{stride*i},{i*dt:.8f},2,64,1.7,3,60,{qf:.4f},5.5,{vals[i,0]},{vals[i,1]}", file=f)
+                        print(
+                            f"{stride * i},{i * dt:.8f},2,64,1.7,3,60,{qf:.4f},5.5,{vals[i, 0]},{vals[i, 1]}",
+                            file=f,
+                        )
                     else:
-                        print(f"{stride*i},{i*dt:.8f},3,64,1.7,3,60,{qf:.4f},11.0,0.1,0.05,{vals[i,0]},{vals[i,1]}", file=f)
+                        print(
+                            f"{stride * i},{i * dt:.8f},3,64,1.7,3,60,{qf:.4f},11.0,0.1,0.05,{vals[i, 0]},{vals[i, 1]}",
+                            file=f,
+                        )
         return path
 
     def test_diagnose_bundle_3d_and_2d_observables(self):

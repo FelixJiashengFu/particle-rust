@@ -70,6 +70,44 @@ jobs:
       - name: Release build check
         run: cargo build --locked --release -p hive-app
 
+  python-quality:
+    name: Python quality (lint, types, unit tests)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+
+      - name: Lint, format check, type check, and run Python unit tests
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          MPLBACKEND: Agg
+        run: |
+          set -euo pipefail
+          source .venv/bin/activate
+          ruff check tools tests/python
+          ruff format --check tools tests/python
+          mypy tools
+          python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
+          python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
+          python -m unittest discover -s tests/python -v
+
   gpu-tests:
     name: GPU tests (Linux lavapipe)
     runs-on: ubuntu-24.04
@@ -86,9 +124,16 @@ jobs:
         with:
           key: gpu-tests
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
       - name: Install Linux system dependencies and Mesa Vulkan software driver
         run: |
-          bash .github/scripts/linux-deps.sh mesa-vulkan-drivers vulkan-tools libxkbcommon-x11-0 xvfb xauth python3-venv
+          bash .github/scripts/linux-deps.sh mesa-vulkan-drivers vulkan-tools libxkbcommon-x11-0 xvfb xauth
 
       - name: Run full hive-gpu test suite under Mesa Lavapipe
         run: cargo test --locked -p hive-gpu
@@ -115,6 +160,13 @@ jobs:
             test -s "$png"
           done
 
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+
       - name: Test research tools and compare the native CLI with Python
         env:
           OMP_NUM_THREADS: '1'
@@ -124,9 +176,7 @@ jobs:
           HIVE_BIN: target/debug/particle-hive-rs
         run: |
           set -euo pipefail
-          /usr/bin/python3 -m venv "$RUNNER_TEMP/research"
-          source "$RUNNER_TEMP/research/bin/activate"
-          python -m pip install -r tools/requirements-test.txt -r tools/requirements-research.txt
-          python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation"
+          source .venv/bin/activate
+          python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
           python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
-          python -m unittest discover -s tools -v
+          python -m unittest discover -s tests/python -v

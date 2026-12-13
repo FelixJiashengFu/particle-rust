@@ -1,10 +1,2 @@
-# Tested with CPython 3.12. Optional, separate from molecular QM.
-numpy==2.5.5
-scipy==1.18.1
-freud-analysis==3.6.1
-gsd==5.0.1
-pymbar==4.0.3
-rocrate==0.17.0
-openmm==8.6.1
-mcp==1.30.0
-physical-validation==1.0.5
+# Thin wrapper over the root pyproject.toml [research] extra (run from the repository or archive root).
+-e .[research]

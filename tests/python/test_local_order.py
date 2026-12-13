@@ -1,24 +1,25 @@
 import csv
+import json
+import unittest
 from importlib.util import find_spec
 from itertools import product
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import numpy as np
 
+import _paths  # noqa: F401
 from local_order import iter_order
 
-
-GALLERY = Path(__file__).resolve().parents[1] / "docs/phase-gallery"
+GALLERY = Path(__file__).resolve().parents[2] / "docs/phase-gallery"
 
 
 def xyz(lines, step=1, *, bulk=False, length=10):
     z, pbc = (length, "T") if bulk else (1, "F")
-    return (f'{len(lines)}\nLattice="{length} 0 0 0 {length} 0 0 0 {z}" pbc="T T {pbc}" '
-            f'Step={step} Time={step / 10} Properties=species:S:1:pos:R:3:id:I:1\n'
-            + "\n".join(lines) + "\n")
+    return (
+        f'{len(lines)}\nLattice="{length} 0 0 0 {length} 0 0 0 {z}" pbc="T T {pbc}" '
+        f"Step={step} Time={step / 10} Properties=species:S:1:pos:R:3:id:I:1\n" + "\n".join(lines) + "\n"
+    )
 
 
 @unittest.skipUnless(find_spec("freud"), "requires freud-analysis")
@@ -44,24 +45,24 @@ class LocalOrderTests(unittest.TestCase):
     def test_cross_face_contacts_species_and_disconnected_domains(self):
         # Horizontal and vertical dimers have opposite exp(6 i theta). B lies
         # within the first dimer's cutoff and must be excluded on both ends.
-        self.src.write_text(xyz(["A 0.25 1 0 1", "A 9.75 1 0 2", "B 0 1 0 3",
-                                 "A 5 5 0 4", "A 5 5.5 0 5", "A 7 7 0 6"]))
-        row, = iter_order(self.src, 0.6, species="A", min_neighbors=1)
+        self.src.write_text(
+            xyz(["A 0.25 1 0 1", "A 9.75 1 0 2", "B 0 1 0 3", "A 5 5 0 4", "A 5 5.5 0 5", "A 7 7 0 6"])
+        )
+        (row,) = iter_order(self.src, 0.6, species="A", min_neighbors=1)
         self.assertEqual((row["particles"], row["qualified_sites"]), (5, 4))
         self.assertAlmostEqual(row["mean_coordination"], 0.8)
         self.assertAlmostEqual(row["mean_abs_psi6"], 1, places=6)
         self.assertAlmostEqual(row["global_psi6"], 0, places=6)
-        empty, = iter_order(self.src, 0.5, species="A", min_neighbors=1)
+        (empty,) = iter_order(self.src, 0.5, species="A", min_neighbors=1)
         self.assertEqual(empty["mean_coordination"], 0)
         self.assertIsNone(empty["global_psi6"])
         self.assertIsNone(empty["mean_abs_psi6"])
         json.dumps(empty, allow_nan=False)
 
     def test_simple_cubic_analytic_steinhardt(self):
-        lattice = [f"X {x} {y} {z} {i}" for i, (x, y, z) in
-                   enumerate(product(range(3), repeat=3))]
+        lattice = [f"X {x} {y} {z} {i}" for i, (x, y, z) in enumerate(product(range(3), repeat=3))]
         self.src.write_text(xyz(lattice, bulk=True, length=3))
-        row, = iter_order(self.src, 1.2)
+        (row,) = iter_order(self.src, 1.2)
         self.assertEqual(row["mean_coordination"], 6)
         # Addition theorem for six axial bonds gives q_l^2=(2+4 P_l(0))/6.
         for kind in ("mean", "global"):
@@ -73,9 +74,12 @@ class LocalOrderTests(unittest.TestCase):
         for cutoff in (float("nan"), float("inf"), 0, 5, -1):
             with self.assertRaisesRegex(ValueError, "cutoff"):
                 list(iter_order(self.src, cutoff))
-        for options, message in [({}, "coincident"), ({"species": "Q"}, "unknown species"),
-                                 ({"min_neighbors": 0}, "min_neighbors"),
-                                 ({"start_step": 2}, "no frames")]:
+        for options, message in [
+            ({}, "coincident"),
+            ({"species": "Q"}, "unknown species"),
+            ({"min_neighbors": 0}, "min_neighbors"),
+            ({"start_step": 2}, "no frames"),
+        ]:
             with self.assertRaisesRegex(ValueError, message):
                 list(iter_order(self.src, 2, **options))
 
@@ -85,8 +89,7 @@ class LocalOrderTests(unittest.TestCase):
 
         lines = ["Z 1 1 0 37", "A 2 1 0 5", "A 8 8 0 99"]
         self.src.write_text(xyz(lines) + xyz(lines[::-1], 2) + xyz(lines, 3))
-        rows = list(iter_order(self.src, 1.1, start_step=2, stop_step=3,
-                               min_neighbors=1, gsd=self.out))
+        rows = list(iter_order(self.src, 1.1, start_step=2, stop_step=3, min_neighbors=1, gsd=self.out))
         self.assertEqual([r["step"] for r in rows], [2, 3])
         with gsd.hoomd.open(self.out) as file:
             self.assertEqual(len(file), 2)
@@ -95,8 +98,7 @@ class LocalOrderTests(unittest.TestCase):
                 self.assertEqual(snap.configuration.step, step)
                 self.assertAlmostEqual(snap.log["time"][0], step / 10)
                 np.testing.assert_equal(snap.configuration.box, [10, 10, 0, 0, 0, 0])
-                np.testing.assert_equal(snap.particles.position, [[-3, -4, 0], [-4, -4, 0],
-                                                                  [3, 3, 0]])
+                np.testing.assert_equal(snap.particles.position, [[-3, -4, 0], [-4, -4, 0], [3, 3, 0]])
                 self.assertEqual(snap.particles.types, ["A", "Z"])
                 np.testing.assert_equal(snap.particles.typeid, [0, 1, 0])
                 np.testing.assert_equal(snap.log["particles/hive_id"], [5, 37, 99])

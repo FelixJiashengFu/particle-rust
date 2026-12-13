@@ -1,25 +1,53 @@
 """Exercise the read-only MCP server and multi-format bundle validation."""
 
 import asyncio
-from importlib.util import find_spec
 import json
 import os
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import _paths
 
 
 def make_v1_bundle(root, name):
     folder = root / name
     folder.mkdir()
-    metadata = dict(schema="hive-research/1", steps=100, backend="cpu", cutoff=1.25,
-                    seeds=[7], thermo_every=2, xyz_every=10, note="do not return this",
-                    openmm_passed=False, units="reduced", config_sha256="a" * 64)
+    metadata = dict(
+        schema="hive-research/1",
+        steps=100,
+        backend="cpu",
+        cutoff=1.25,
+        seeds=[7],
+        thermo_every=2,
+        xyz_every=10,
+        note="do not return this",
+        openmm_passed=False,
+        units="reduced",
+        config_sha256="a" * 64,
+    )
     (folder / "manifest.json").write_text(json.dumps(metadata), encoding="utf-8")
-    diagnostics = dict(column="temperature", detect=True, replicas=None, runs=[
-        dict(file="seed-7.csv", n=51, retained=32, t0_step=38, mean=1, g=2, n_eff=16,
-             sem=0.02, naive_sem=0.014, warnings=["low_effective_count"])])
+    diagnostics = dict(
+        column="temperature",
+        detect=True,
+        replicas=None,
+        runs=[
+            dict(
+                file="seed-7.csv",
+                n=51,
+                retained=32,
+                t0_step=38,
+                mean=1,
+                g=2,
+                n_eff=16,
+                sem=0.02,
+                naive_sem=0.014,
+                warnings=["low_effective_count"],
+            )
+        ],
+    )
     (folder / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
     (folder / "seed-7.csv").write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
     (folder / "seed-7-order.csv").write_text(
@@ -29,8 +57,7 @@ def make_v1_bundle(root, name):
         encoding="utf-8",
     )
     (folder / "seed-7-sk.csv").write_text(
-        "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n"
-        "0.1,0.2,0.15,3,11,10,2,1.42\n",
+        "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,11,10,2,1.42\n",
         encoding="utf-8",
     )
     return folder
@@ -66,19 +93,23 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
             (folder / rfile).write_text(json.dumps(run_doc), encoding="utf-8")
             (folder / tfile).write_text("step,time,potential_energy\n0,0,-1.0\n", encoding="utf-8")
         mean_val = sum(metrics) / len(metrics)
-        conditions_summary.append(dict(
-            condition_index=idx,
-            params=params,
-            n_seeds=len(seeds),
-            run_files=run_files,
-            observables={"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)},
-        ))
-        conditions_manifest.append(dict(
-            condition_index=idx,
-            params=params,
-            run_files=run_files,
-            thermo_files=thermo_files,
-        ))
+        conditions_summary.append(
+            dict(
+                condition_index=idx,
+                params=params,
+                n_seeds=len(seeds),
+                run_files=run_files,
+                observables={"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)},
+            )
+        )
+        conditions_manifest.append(
+            dict(
+                condition_index=idx,
+                params=params,
+                run_files=run_files,
+                thermo_files=thermo_files,
+            )
+        )
 
     sweep_summary = dict(
         name="Sweep Study",
@@ -94,7 +125,9 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
     )
     (folder / "sweep_summary.json").write_text(json.dumps(sweep_summary), encoding="utf-8")
     (folder / "sweep_table.csv").write_text("condition_index,n_seeds\n0,3\n1,3\n2,3\n", encoding="utf-8")
-    (folder / "ro-crate-metadata.json").write_text(json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
 
     diag_status = dict(status="unavailable", file=None)
     diag_artifact = None
@@ -110,13 +143,30 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
                     condition_index=idx,
                     params={"simulation.targetVelocity": val},
                     runs=[
-                        dict(seed=seed, file=f"run_c{idx:03}_s{seed}_thermo.csv", n=20,
-                             t0_step=4, retained=16, mean=-1.0, g=1.5, n_eff=10.6,
-                             sem=0.05, naive_sem=0.04, warnings=["low_effective_count"])
+                        dict(
+                            seed=seed,
+                            file=f"run_c{idx:03}_s{seed}_thermo.csv",
+                            n=20,
+                            t0_step=4,
+                            retained=16,
+                            mean=-1.0,
+                            g=1.5,
+                            n_eff=10.6,
+                            sem=0.05,
+                            naive_sem=0.04,
+                            warnings=["low_effective_count"],
+                        )
                         for seed in seeds
                     ],
-                    replicas=dict(count=3, common_start_step=4, common_n=16,
-                                  rhat=1.005, rhat_bulk=1.004, rhat_folded=1.005, warnings=[]),
+                    replicas=dict(
+                        count=3,
+                        common_start_step=4,
+                        common_n=16,
+                        rhat=1.005,
+                        rhat_bulk=1.004,
+                        rhat_folded=1.005,
+                        warnings=[],
+                    ),
                 )
                 for idx, val, _ in cond_vals
             ],
@@ -154,7 +204,9 @@ def make_lab_bundle(root, name):
     folder = root / name
     folder.mkdir()
     seeds = [17, 42, 73]
-    (folder / "study.json").write_text(json.dumps({"version": "0.10.0", "name": "Graphene"}), encoding="utf-8")
+    (folder / "study.json").write_text(
+        json.dumps({"version": "0.10.0", "name": "Graphene"}), encoding="utf-8"
+    )
     (folder / "summary.csv").write_text(
         "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem\n"
         "0,4,angle_rms_deg,3,6.0,0.2,,\n"
@@ -177,7 +229,9 @@ def make_lab_bundle(root, name):
         "1,65,73,20,0.2,10,10,2.0,-1.7\n",
         encoding="utf-8",
     )
-    (folder / "ro-crate-metadata.json").write_text(json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
     manifest = dict(
         schema="hive-study/2",
         study_kind="lab",
@@ -189,8 +243,16 @@ def make_lab_bundle(root, name):
         binary_version="0.10.0",
         parameter_axes=[dict(path="interactions.stillinger_weber.lambda", values=[4.0, 65.0])],
         conditions=[
-            dict(condition_index=0, params={"interactions.stillinger_weber.lambda": 4.0}, config_file="condition-00.yml"),
-            dict(condition_index=1, params={"interactions.stillinger_weber.lambda": 65.0}, config_file="condition-01.yml"),
+            dict(
+                condition_index=0,
+                params={"interactions.stillinger_weber.lambda": 4.0},
+                config_file="condition-00.yml",
+            ),
+            dict(
+                condition_index=1,
+                params={"interactions.stillinger_weber.lambda": 65.0},
+                config_file="condition-01.yml",
+            ),
         ],
         artifacts=dict(
             study_json="study.json",
@@ -254,7 +316,9 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             lab_conds = study_conditions_data(root_fd, "d-lab", offset=0, limit=10)
             self.assertEqual(lab_conds["total_conditions"], 2)
             self.assertEqual(lab_conds["conditions"][1]["observables"]["angle_rms_deg"]["mean"], 2.0)
-            self.assertEqual(lab_conds["conditions"][1]["observables"]["angle_rms_deg"]["paired_delta_vs_0"], -4.0)
+            self.assertEqual(
+                lab_conds["conditions"][1]["observables"]["angle_rms_deg"]["paired_delta_vs_0"], -4.0
+            )
 
             # paired_comparison on sweep
             sweep_cmp = paired_comparison_data(root_fd, "b-sweep", 0, 1, "statistics.thermo.potential.mean")
@@ -342,26 +406,36 @@ class ResearchMCPTests(unittest.TestCase):
         (self.root / "alias").symlink_to(self.study)
         (make_v1_bundle(self.root, "incomplete") / "seed-7-order.csv").unlink()
         (make_v1_bundle(self.root, "invalid") / "manifest.json").write_text('{"schema":"other/1"}')
-        server = Path(__file__).with_name("research_mcp.py").resolve()
-        params = StdioServerParameters(command=sys.executable, args=[
-            "-I", "-B", str(server), "--root", str(self.root)])
+        server = _paths.TOOLS_DIR / "research_mcp.py"
+        params = StdioServerParameters(
+            command=sys.executable, args=["-I", "-B", str(server), "--root", str(self.root)]
+        )
 
         async def exercise():
             async with stdio_client(params) as (reader, writer):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
                     tools = (await session.list_tools()).tools
-                    self.assertEqual({t.name for t in tools}, {
-                        "list_studies", "order_curve", "structure_factor", "sampling_diagnostics",
-                        "study_conditions", "paired_comparison", "thermo_curve", "seed_summary", "order_summary",
-                    })
+                    self.assertEqual(
+                        {t.name for t in tools},
+                        {
+                            "list_studies",
+                            "order_curve",
+                            "structure_factor",
+                            "sampling_diagnostics",
+                            "study_conditions",
+                            "paired_comparison",
+                            "thermo_curve",
+                            "seed_summary",
+                            "order_summary",
+                        },
+                    )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
 
                     async def call(name, **args):
                         result = await session.call_tool(name, args)
                         self.assertFalse(result.isError, result.content)
-                        self.assertEqual(result.structuredContent,
-                                         json.loads(result.content[0].text))
+                        self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
                         return result.structuredContent
 
                     page = await call("list_studies", limit=1)
@@ -372,30 +446,41 @@ class ResearchMCPTests(unittest.TestCase):
                     name = page["studies"][0]["study"]
                     self.assertEqual(name, "film-01")
                     all_studies = await call("list_studies", limit=10)
-                    self.assertEqual([s["study"] for s in all_studies["studies"]],
-                                     ["film-01", "film-02", "lab-01", "sweep-01"])
+                    self.assertEqual(
+                        [s["study"] for s in all_studies["studies"]],
+                        ["film-01", "film-02", "lab-01", "sweep-01"],
+                    )
                     diagnostics = await call("sampling_diagnostics", study=name)
                     self.assertEqual(diagnostics["runs"][0]["warnings"], ["low_effective_count"])
                     unavail = await call("sampling_diagnostics", study="sweep-01")
                     self.assertEqual(unavail["status"], "unavailable")
                     conds = await call("study_conditions", study="sweep-01", limit=2)
                     self.assertEqual(conds["next_offset"], 2)
-                    paired = await call("paired_comparison", study="sweep-01",
-                                        baseline=0, candidate=1,
-                                        metric="statistics.thermo.potential.mean")
+                    paired = await call(
+                        "paired_comparison",
+                        study="sweep-01",
+                        baseline=0,
+                        candidate=1,
+                        metric="statistics.thermo.potential.mean",
+                    )
                     self.assertEqual(paired["summary"]["mean_delta"], 2.0)
                     spectrum = await call("structure_factor", study=name, seed=7)
                     self.assertEqual(spectrum["rows"][0]["s_k"], 1.42)
                     order = await call("order_curve", study=name, seed=7, limit=1)
                     self.assertIsNone(order["rows"][0]["global_psi6"])
-                    final = await call("order_curve", study=name, seed=7,
-                                       offset=order["next_offset"])
+                    final = await call("order_curve", study=name, seed=7, offset=order["next_offset"])
                     self.assertEqual(final["rows"][0]["global_psi6"], 0.41)
                     self.assertIsNone(final["next_offset"])
-                    for args in [dict(study="../film-01"), dict(study=str(self.study)),
-                                 dict(study="alias"), dict(study="incomplete"),
-                                 dict(study="invalid"), dict(seed=12), dict(limit=51),
-                                 dict(offset=-1)]:
+                    for args in [
+                        dict(study="../film-01"),
+                        dict(study=str(self.study)),
+                        dict(study="alias"),
+                        dict(study="incomplete"),
+                        dict(study="invalid"),
+                        dict(seed=12),
+                        dict(limit=51),
+                        dict(offset=-1),
+                    ]:
                         request = dict(study=name, seed=7) | args
                         result = await session.call_tool("order_curve", request)
                         self.assertTrue(result.isError, request)
@@ -437,22 +522,49 @@ class ResearchMCPLegacyTests(unittest.TestCase):
     def bundle(self, name):
         folder = self.root / name
         folder.mkdir()
-        metadata = dict(schema="hive-research/1", steps=100, backend="cpu", cutoff=1.25,
-                        seeds=[7], thermo_every=2, xyz_every=10, note="do not return this",
-                        openmm_passed=False, units="reduced", config_sha256="a" * 64)
+        metadata = dict(
+            schema="hive-research/1",
+            steps=100,
+            backend="cpu",
+            cutoff=1.25,
+            seeds=[7],
+            thermo_every=2,
+            xyz_every=10,
+            note="do not return this",
+            openmm_passed=False,
+            units="reduced",
+            config_sha256="a" * 64,
+        )
         (folder / "manifest.json").write_text(json.dumps(metadata))
-        diagnostics = dict(column="temperature", detect=True, replicas=None, runs=[
-            dict(file="seed-7.csv", n=51, retained=32, t0_step=38, mean=1, g=2, n_eff=16,
-                 sem=0.02, naive_sem=0.014, warnings=["low_effective_count"])])
+        diagnostics = dict(
+            column="temperature",
+            detect=True,
+            replicas=None,
+            runs=[
+                dict(
+                    file="seed-7.csv",
+                    n=51,
+                    retained=32,
+                    t0_step=38,
+                    mean=1,
+                    g=2,
+                    n_eff=16,
+                    sem=0.02,
+                    naive_sem=0.014,
+                    warnings=["low_effective_count"],
+                )
+            ],
+        )
         (folder / "diagnostics.json").write_text(json.dumps(diagnostics))
         (folder / "seed-7.csv").write_text("step,time,temperature\n0,0,1\n")
         (folder / "seed-7-order.csv").write_text(
             "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
             "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6\n"
-            "0,0,2,10,1.25,3,0,0,0.8,,\n10,0.1,2,10,1.25,3,10,1,4,0.82,0.41\n")
+            "0,0,2,10,1.25,3,0,0,0.8,,\n10,0.1,2,10,1.25,3,10,1,4,0.82,0.41\n"
+        )
         (folder / "seed-7-sk.csv").write_text(
-            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n"
-            "0.1,0.2,0.15,3,11,10,2,1.42\n")
+            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,11,10,2,1.42\n"
+        )
         return folder
 
     def test_stdio_session(self):
@@ -464,26 +576,36 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         (self.root / "alias").symlink_to(self.study)
         (self.bundle("incomplete") / "seed-7-order.csv").unlink()
         (self.bundle("invalid") / "manifest.json").write_text('{"schema":"other/1"}')
-        server = Path(__file__).with_name("research_mcp.py").resolve()
-        params = StdioServerParameters(command=sys.executable, args=[
-            "-I", "-B", str(server), "--root", str(self.root)])
+        server = _paths.TOOLS_DIR / "research_mcp.py"
+        params = StdioServerParameters(
+            command=sys.executable, args=["-I", "-B", str(server), "--root", str(self.root)]
+        )
 
         async def exercise():
             async with stdio_client(params) as (reader, writer):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
                     tools = (await session.list_tools()).tools
-                    self.assertEqual({t.name for t in tools}, {
-                        "list_studies", "order_curve", "structure_factor", "sampling_diagnostics",
-                        "thermo_curve", "seed_summary", "order_summary", "study_conditions", "paired_comparison",
-                    })
+                    self.assertEqual(
+                        {t.name for t in tools},
+                        {
+                            "list_studies",
+                            "order_curve",
+                            "structure_factor",
+                            "sampling_diagnostics",
+                            "thermo_curve",
+                            "seed_summary",
+                            "order_summary",
+                            "study_conditions",
+                            "paired_comparison",
+                        },
+                    )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
 
                     async def call(name, **args):
                         result = await session.call_tool(name, args)
                         self.assertFalse(result.isError, result.content)
-                        self.assertEqual(result.structuredContent,
-                                         json.loads(result.content[0].text))
+                        self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
                         return result.structuredContent
 
                     page = await call("list_studies", limit=1)
@@ -502,8 +624,9 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertIsNone(diagnostics["sk_start_step"])
                     diag_col = await call("sampling_diagnostics", study=name, column="temperature")
                     self.assertEqual(diag_col["column"], "temperature")
-                    bad_col = await session.call_tool("sampling_diagnostics",
-                                                      dict(study=name, column="pressure"))
+                    bad_col = await session.call_tool(
+                        "sampling_diagnostics", dict(study=name, column="pressure")
+                    )
                     self.assertTrue(bad_col.isError)
                     legacy_order_sum = await call("order_summary", study=name)
                     self.assertIsNone(legacy_order_sum["dimensions"])
@@ -514,14 +637,19 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertEqual(spectrum["rows"][0]["s_k"], 1.42)
                     order = await call("order_curve", study=name, seed=7, limit=1)
                     self.assertIsNone(order["rows"][0]["global_psi6"])
-                    final = await call("order_curve", study=name, seed=7,
-                                       offset=order["next_offset"])
+                    final = await call("order_curve", study=name, seed=7, offset=order["next_offset"])
                     self.assertEqual(final["rows"][0]["global_psi6"], 0.41)
                     self.assertIsNone(final["next_offset"])
-                    for args in [dict(study="../film-01"), dict(study=str(self.study)),
-                                 dict(study="alias"), dict(study="incomplete"),
-                                 dict(study="invalid"), dict(seed=12), dict(limit=51),
-                                 dict(offset=-1)]:
+                    for args in [
+                        dict(study="../film-01"),
+                        dict(study=str(self.study)),
+                        dict(study="alias"),
+                        dict(study="incomplete"),
+                        dict(study="invalid"),
+                        dict(seed=12),
+                        dict(limit=51),
+                        dict(offset=-1),
+                    ]:
                         request = dict(study=name, seed=7) | args
                         result = await session.call_tool("order_curve", request)
                         self.assertTrue(result.isError, request)
@@ -532,44 +660,132 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         folder = self.root / name
         folder.mkdir()
         metadata = dict(
-            schema="hive-research/1", steps=100, backend="cpu", cutoff=1.7,
-            seeds=[17, 42], thermo_every=4, xyz_every=20, openmm_passed=True,
-            units="reduced", config_sha256="b" * 64, sk_start_step=40, sk_window_mode="auto",
+            schema="hive-research/1",
+            steps=100,
+            backend="cpu",
+            cutoff=1.7,
+            seeds=[17, 42],
+            thermo_every=4,
+            xyz_every=20,
+            openmm_passed=True,
+            units="reduced",
+            config_sha256="b" * 64,
+            sk_start_step=40,
+            sk_window_mode="auto",
         )
         (folder / "manifest.json").write_text(json.dumps(metadata))
         pe_runs = [
-            dict(file="seed-17.csv", n=26, retained=16, t0_step=40, mean=-2.5, g=1.4, n_eff=11.4,
-                 sem=0.05, naive_sem=0.04, warnings=["low_effective_count"]),
-            dict(file="seed-42.csv", n=26, retained=18, t0_step=32, mean=-2.48, g=1.3, n_eff=13.8,
-                 sem=0.04, naive_sem=0.035, warnings=["low_effective_count"]),
+            dict(
+                file="seed-17.csv",
+                n=26,
+                retained=16,
+                t0_step=40,
+                mean=-2.5,
+                g=1.4,
+                n_eff=11.4,
+                sem=0.05,
+                naive_sem=0.04,
+                warnings=["low_effective_count"],
+            ),
+            dict(
+                file="seed-42.csv",
+                n=26,
+                retained=18,
+                t0_step=32,
+                mean=-2.48,
+                g=1.3,
+                n_eff=13.8,
+                sem=0.04,
+                naive_sem=0.035,
+                warnings=["low_effective_count"],
+            ),
         ]
-        pe_rep = dict(count=2, common_start_step=40, common_n=16, rhat=1.004,
-                      rhat_bulk=1.004, rhat_folded=1.002, warnings=[])
+        pe_rep = dict(
+            count=2,
+            common_start_step=40,
+            common_n=16,
+            rhat=1.004,
+            rhat_bulk=1.004,
+            rhat_folded=1.002,
+            warnings=[],
+        )
         q6_runs = [
-            dict(file="seed-17-order.csv", n=6, retained=6, t0_step=0, mean=0.42, g=None, n_eff=None,
-                 sem=None, naive_sem=None, warnings=["short_tail"]),
-            dict(file="seed-42-order.csv", n=6, retained=6, t0_step=0, mean=0.44, g=None, n_eff=None,
-                 sem=None, naive_sem=None, warnings=["short_tail"]),
+            dict(
+                file="seed-17-order.csv",
+                n=6,
+                retained=6,
+                t0_step=0,
+                mean=0.42,
+                g=None,
+                n_eff=None,
+                sem=None,
+                naive_sem=None,
+                warnings=["short_tail"],
+            ),
+            dict(
+                file="seed-42-order.csv",
+                n=6,
+                retained=6,
+                t0_step=0,
+                mean=0.44,
+                g=None,
+                n_eff=None,
+                sem=None,
+                naive_sem=None,
+                warnings=["short_tail"],
+            ),
         ]
-        q6_rep = dict(count=2, common_start_step=0, common_n=6, rhat=None,
-                      rhat_bulk=None, rhat_folded=None, warnings=["short_tail"])
+        q6_rep = dict(
+            count=2,
+            common_start_step=0,
+            common_n=6,
+            rhat=None,
+            rhat_bulk=None,
+            rhat_folded=None,
+            warnings=["short_tail"],
+        )
         diagnostics = dict(
-            column="potential_energy", detect=True, runs=pe_runs, replicas=pe_rep,
-            sk_start_step=40, sk_window_mode="auto", warnings=[],
+            column="potential_energy",
+            detect=True,
+            runs=pe_runs,
+            replicas=pe_rep,
+            sk_start_step=40,
+            sk_window_mode="auto",
+            warnings=[],
             observables={
-                "potential_energy": dict(column="potential_energy", source="thermo", detect=True,
-                                         runs=pe_runs, replicas=pe_rep),
-                "temperature": dict(column="temperature", source="thermo", detect=True,
-                                    runs=pe_runs, replicas=pe_rep),
-                "mean_q6": dict(column="mean_q6", source="order", dimensions=3, detect=True,
-                                runs=q6_runs, replicas=q6_rep, ensemble_mean=0.43,
-                                ensemble_sem=0.01, qualified_fraction_min=0.95,
-                                qualified_fraction_max=1.0),
+                "potential_energy": dict(
+                    column="potential_energy", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                ),
+                "temperature": dict(
+                    column="temperature", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                ),
+                "mean_q6": dict(
+                    column="mean_q6",
+                    source="order",
+                    dimensions=3,
+                    detect=True,
+                    runs=q6_runs,
+                    replicas=q6_rep,
+                    ensemble_mean=0.43,
+                    ensemble_sem=0.01,
+                    qualified_fraction_min=0.95,
+                    qualified_fraction_max=1.0,
+                ),
             },
         )
         (folder / "diagnostics.json").write_text(json.dumps(diagnostics))
-        series_stats = dict(n=16, mean=0.8, std=0.05, sem=0.01, inefficiency=1.2,
-                            drift=0.0001, drift_err=0.001, span=0.2, min=0.7, max=0.9)
+        series_stats = dict(
+            n=16,
+            mean=0.8,
+            std=0.05,
+            sem=0.01,
+            inefficiency=1.2,
+            drift=0.0001,
+            drift_err=0.001,
+            span=0.2,
+            min=0.7,
+            max=0.9,
+        )
         for seed in (17, 42):
             (folder / f"seed-{seed}.csv").write_text(
                 "# provenance comment\n"
@@ -583,42 +799,84 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                 "0,0.0,3,216,1.7,3,216,1.0,12.0,0.1,0.05,0.42,0.08\n"
             )
             (folder / f"seed-{seed}-sk.csv").write_text(
-                "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n"
-                "0.7,0.9,0.785,6,4,216,3,0.95\n"
+                "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.7,0.9,0.785,6,4,216,3,0.95\n"
             )
             seed_json = dict(
-                schema_version="2", name="secret-name", backend="cpu", step=100, sim_time=0.2,
-                particle_count=216, is_3d=True, box_size=[8.0, 8.0, 8.0], boundary="Periodic",
-                integrator="Langevin", thermostat="None", unexpected_key="must-not-leak",
+                schema_version="2",
+                name="secret-name",
+                backend="cpu",
+                step=100,
+                sim_time=0.2,
+                particle_count=216,
+                is_3d=True,
+                box_size=[8.0, 8.0, 8.0],
+                boundary="Periodic",
+                integrator="Langevin",
+                thermostat="None",
+                unexpected_key="must-not-leak",
                 provenance=dict(
-                    schema_version="2", app_version="0.10.0", seed=seed, dt=0.002,
-                    backend="cpu", annealing=False, config_path="/secret/path/config.yml",
+                    schema_version="2",
+                    app_version="0.10.0",
+                    seed=seed,
+                    dt=0.002,
+                    backend="cpu",
+                    annealing=False,
+                    config_path="/secret/path/config.yml",
                     overrides={"params": {}},
                 ),
                 caveats=dict(
-                    canonical_fluctuations=True, non_canonical_reason=None,
-                    drift_significant=dict(temperature=False, kinetic=False, potential=False,
-                                           total=False, pressure=False),
-                    omitted_reason=None, omitted_observables=[],
+                    canonical_fluctuations=True,
+                    non_canonical_reason=None,
+                    drift_significant=dict(
+                        temperature=False, kinetic=False, potential=False, total=False, pressure=False
+                    ),
+                    omitted_reason=None,
+                    omitted_observables=[],
                 ),
                 thermodynamics=dict(
-                    kinetic_energy=1.25, potential_energy=-2.5, total_energy=-1.25,
-                    temperature=0.83, msqv=2.5, pressure=0.52, samples_recorded=26,
+                    kinetic_energy=1.25,
+                    potential_energy=-2.5,
+                    total_energy=-1.25,
+                    temperature=0.83,
+                    msqv=2.5,
+                    pressure=0.52,
+                    samples_recorded=26,
                 ),
                 statistics=dict(
-                    equilibration_discard=0.2, number_density=0.421875, ensemble="Nvt",
+                    equilibration_discard=0.2,
+                    number_density=0.421875,
+                    ensemble="Nvt",
                     canonical_fluctuations=True,
-                    thermo=dict(temperature=series_stats, kinetic=series_stats,
-                                potential=series_stats, total=series_stats,
-                                pressure=series_stats, ensemble="Nvt", cv_per_particle=1.5),
+                    thermo=dict(
+                        temperature=series_stats,
+                        kinetic=series_stats,
+                        potential=series_stats,
+                        total=series_stats,
+                        pressure=series_stats,
+                        ensemble="Nvt",
+                        cv_per_particle=1.5,
+                    ),
                 ),
             )
             (folder / f"seed-{seed}.json").write_text(json.dumps(seed_json))
-        (folder / "seed-17-openmm.json").write_text(json.dumps(dict(
-            openmm="8.6.1", platform="Reference", sigma=1.0, epsilon=1.0, rc=2.5,
-            units="reduced", passed=True, signal_frames=4, max_abs_force_error=0.0003,
-            max_abs_energy_error=0.0001, frames=[{"step": 0}], extra="leak",
-        )))
+        (folder / "seed-17-openmm.json").write_text(
+            json.dumps(
+                dict(
+                    openmm="8.6.1",
+                    platform="Reference",
+                    sigma=1.0,
+                    epsilon=1.0,
+                    rc=2.5,
+                    units="reduced",
+                    passed=True,
+                    signal_frames=4,
+                    max_abs_force_error=0.0003,
+                    max_abs_energy_error=0.0001,
+                    frames=[{"step": 0}],
+                    extra="leak",
+                )
+            )
+        )
         return folder
 
     def test_expanded_tools_allowlisting_and_multi_observable(self):
@@ -626,9 +884,10 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         self._rich_bundle("rich-01")
-        server = Path(__file__).with_name("research_mcp.py").resolve()
-        params = StdioServerParameters(command=sys.executable, args=[
-            "-I", "-B", str(server), "--root", str(self.root)])
+        server = _paths.TOOLS_DIR / "research_mcp.py"
+        params = StdioServerParameters(
+            command=sys.executable, args=["-I", "-B", str(server), "--root", str(self.root)]
+        )
 
         async def exercise():
             async with stdio_client(params) as (reader, writer):
@@ -719,6 +978,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         outside_json = self.root.parent / "outside.json"
         openmm.rename(outside_json)
         from research_mcp import server as make_server
+
         with _directory(self.root) as root:
             mcp = make_server(root)
             seed_summary_fn = mcp._tool_manager._tools["seed_summary"].fn

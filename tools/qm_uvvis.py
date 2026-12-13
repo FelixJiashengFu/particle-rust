@@ -7,7 +7,6 @@ import numpy as np
 
 from molecular_qm import geometry, metadata, parser, reference, run_cli, solve, staged_outputs
 
-
 HC_EV_NM = 1239.841984332
 
 
@@ -39,8 +38,15 @@ def transitions(mf, count, tda):
     rows = []
     for n, (root, strength, mu) in enumerate(zip(td.e, strengths, moments, strict=True), 1):
         ev = float(root * nist.HARTREE2EV)
-        rows.append(dict(state=n, energy_ev=ev, wavelength_nm=HC_EV_NM / ev,
-                         oscillator_strength=float(strength), transition_dipole_au=mu.tolist()))
+        rows.append(
+            dict(
+                state=n,
+                energy_ev=ev,
+                wavelength_nm=HC_EV_NM / ev,
+                oscillator_strength=float(strength),
+                transition_dipole_au=mu.tolist(),
+            )
+        )
     return rows
 
 
@@ -72,8 +78,11 @@ def plot(path, report, energy, density):
     top.fill_between(energy, density, color="#009688", alpha=0.13)
     top.set_ylabel("Strength density (eV⁻¹)")
     method = report["response"] + (" / TDA" if report["tamm_dancoff"] else "")
-    top.set_title(f'{method} · {report["method"].upper()} / {report["basis"]}'
-                  f' · FWHM {report["fwhm_ev"]:g} eV', loc="left", pad=15)
+    top.set_title(
+        f"{method} · {report['method'].upper()} / {report['basis']} · FWHM {report['fwhm_ev']:g} eV",
+        loc="left",
+        pad=15,
+    )
     for row in report["transitions"]:
         bottom.vlines(row["energy_ev"], 0, row["oscillator_strength"], color="#a94716", lw=2)
     bottom.set_xlabel("Photon energy (eV)")
@@ -100,8 +109,13 @@ def calculate(args):
         rows = transitions(mf, args.states, args.tda)
         result = metadata(args, ids, mf)
         response = "TDHF" if args.method == "hf" else "TDDFT"
-        result.update(response=response, tamm_dancoff=args.tda, gauge="length",
-                      transitions=rows, partial_strength_sum=sum(r["oscillator_strength"] for r in rows))
+        result.update(
+            response=response,
+            tamm_dancoff=args.tda,
+            gauge="length",
+            transitions=rows,
+            partial_strength_sum=sum(r["oscillator_strength"] for r in rows),
+        )
         if args.spectrum_csv or args.plot_svg:
             energy, density = spectrum(rows, args.fwhm_ev)
             result.update(fwhm_ev=args.fwhm_ev, profile_points=len(energy))

@@ -28,8 +28,10 @@ def fields(mf, size, margin):
     if not np.isfinite(values).all():
         raise ValueError("non-finite field value")
     data = dict(zip(("density", "homo", "lumo"), values.reshape(3, size, size, size)))
-    orbital = {name: dict(index_zero_based=int(idx), energy_eh=float(mf.mo_energy[idx]))
-               for name, idx in zip(("homo", "lumo"), frontier)}
+    orbital = {
+        name: dict(index_zero_based=int(idx), energy_eh=float(mf.mo_energy[idx]))
+        for name, idx in zip(("homo", "lumo"), frontier)
+    }
     return cube, data, orbital
 
 
@@ -40,13 +42,29 @@ def viewer(cube, data, report):
 
     fig = go.Figure()
     xyz = np.asarray(report["xyz_angstrom"])
-    palette = {"H": "#e1e8ef", "O": "#d9494c", "C": "#273947", "N": "#334ed5",
-               "S": "#d9ad26", "Cl": "#56a449", "F": "#56a449"}
-    fig.add_scatter3d(x=xyz[:, 0], y=xyz[:, 1], z=xyz[:, 2], mode="markers",
-                      marker=dict(size=8, color=[palette.get(s, "#7865a8") for s in report["symbols"]],
-                                  line=dict(color="#283949", width=1)),
-                      text=[f"{s} · ID {i}" for s, i in zip(report["symbols"], report["ids"])],
-                      hovertemplate="%{text}<extra></extra>", showlegend=False)
+    palette = {
+        "H": "#e1e8ef",
+        "O": "#d9494c",
+        "C": "#273947",
+        "N": "#334ed5",
+        "S": "#d9ad26",
+        "Cl": "#56a449",
+        "F": "#56a449",
+    }
+    fig.add_scatter3d(
+        x=xyz[:, 0],
+        y=xyz[:, 1],
+        z=xyz[:, 2],
+        mode="markers",
+        marker=dict(
+            size=8,
+            color=[palette.get(s, "#7865a8") for s in report["symbols"]],
+            line=dict(color="#283949", width=1),
+        ),
+        text=[f"{s} · ID {i}" for s, i in zip(report["symbols"], report["ids"])],
+        hovertemplate="%{text}<extra></extra>",
+        showlegend=False,
+    )
     spacing = report["spacing_bohr"]
     groups = ["nuclei"]
     labels = {"density": "Density", "homo": "HOMO", "lumo": "LUMO"}
@@ -58,28 +76,60 @@ def viewer(cube, data, report):
             verts, faces, _, _ = marching_cubes(field, level=sign * level, spacing=spacing)
             x, y, z = ((verts + cube.boxorig) * BOHR).T
             i, j, k = faces.T
-            fig.add_mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color=color,
-                           name=f"{labels[name]} {sign*level:+g} a.u.", hoverinfo="skip",
-                           opacity=0.32 if name == "density" else 0.63,
-                           lighting=dict(ambient=0.52, diffuse=0.85, specular=0.23),
-                           visible=name == "density", showlegend=True)
+            fig.add_mesh3d(
+                x=x,
+                y=y,
+                z=z,
+                i=i,
+                j=j,
+                k=k,
+                color=color,
+                name=f"{labels[name]} {sign * level:+g} a.u.",
+                hoverinfo="skip",
+                opacity=0.32 if name == "density" else 0.63,
+                lighting=dict(ambient=0.52, diffuse=0.85, specular=0.23),
+                visible=name == "density",
+                showlegend=True,
+            )
             groups.append(name)
         if name not in groups:
             raise ValueError(f"{name} surface absent, lower its isovalue or refine the grid")
-    buttons = [dict(label=label, method="restyle",
-                    args=[{"visible": [g in ("nuclei", name) for g in groups]}])
-               for name, label in labels.items()]
+    buttons = [
+        dict(label=label, method="restyle", args=[{"visible": [g in ("nuclei", name) for g in groups]}])
+        for name, label in labels.items()
+    ]
     axis = dict(visible=False)
     fig.update_layout(
-        title=dict(text=f'Molecular fields · {report["method"].upper()} / {report["basis"]}',
-                   font=dict(size=18), x=0.04, y=0.96),
-        margin=dict(l=0, r=0, t=103, b=55), paper_bgcolor="#f6f8fa",
+        title=dict(
+            text=f"Molecular fields · {report['method'].upper()} / {report['basis']}",
+            font=dict(size=18),
+            x=0.04,
+            y=0.96,
+        ),
+        margin=dict(l=0, r=0, t=103, b=55),
+        paper_bgcolor="#f6f8fa",
         font=dict(color="#243749", family="Arial"),
-        scene=dict(aspectmode="data", uirevision="keep", xaxis=axis, yaxis=axis, zaxis=axis,
-                   camera=dict(eye=dict(x=0.67, y=1.51, z=0.72))),
-        updatemenus=[dict(type="buttons", direction="right", buttons=buttons, x=0.035,
-                          xanchor="left", y=1.08, yanchor="top")],
-        legend=dict(orientation="h", x=0.04, y=-0.02, yanchor="top"))
+        scene=dict(
+            aspectmode="data",
+            uirevision="keep",
+            xaxis=axis,
+            yaxis=axis,
+            zaxis=axis,
+            camera=dict(eye=dict(x=0.67, y=1.51, z=0.72)),
+        ),
+        updatemenus=[
+            dict(
+                type="buttons",
+                direction="right",
+                buttons=buttons,
+                x=0.035,
+                xanchor="left",
+                y=1.08,
+                yanchor="top",
+            )
+        ],
+        legend=dict(orientation="h", x=0.04, y=-0.02, yanchor="top"),
+    )
     return fig
 
 
@@ -97,23 +147,33 @@ def calculate(args):
         step = np.diag(cube.box) / (args.grid - 1)
         weights = np.ones(args.grid)
         weights[[0, -1]] = 0.5
-        integral = float(np.einsum("ijk,i,j,k", data["density"], weights, weights, weights)
-                         * np.prod(step))
+        integral = float(np.einsum("ijk,i,j,k", data["density"], weights, weights, weights) * np.prod(step))
         report = metadata(args, ids, mf)
-        report.update(orbitals=orbital, points_per_axis=args.grid, spacing_bohr=step.tolist(),
-                      origin_bohr=cube.boxorig.tolist(), density_iso=args.density_iso,
-                      orbital_iso=args.orbital_iso, electron_count=int(mf.mol.nelectron),
-                      grid_electron_sum=integral, grid_error_electrons=integral - mf.mol.nelectron,
-                      integrated_orbital_norms={k: float(np.einsum("ijk,i,j,k", data[k] ** 2,
-                                                                  weights, weights, weights)
-                                                         * np.prod(step)) for k in orbital})
+        report.update(
+            orbitals=orbital,
+            points_per_axis=args.grid,
+            spacing_bohr=step.tolist(),
+            origin_bohr=cube.boxorig.tolist(),
+            density_iso=args.density_iso,
+            orbital_iso=args.orbital_iso,
+            electron_count=int(mf.mol.nelectron),
+            grid_electron_sum=integral,
+            grid_error_electrons=integral - mf.mol.nelectron,
+            integrated_orbital_norms={
+                k: float(np.einsum("ijk,i,j,k", data[k] ** 2, weights, weights, weights) * np.prod(step))
+                for k in orbital
+            },
+        )
         fig = viewer(cube, data, report) if args.html else None
         staging = stage["out"]
         for name, value in data.items():
             cube.write(value, str(staging / f"{name}.cube"), f"{name} in atomic units")
         if fig is not None:
-            fig.write_html(staging / "viewer.html", include_plotlyjs=True,
-                           config={"displaylogo": False, "responsive": True})
+            fig.write_html(
+                staging / "viewer.html",
+                include_plotlyjs=True,
+                config={"displaylogo": False, "responsive": True},
+            )
         stage.publish()
     return report
 
@@ -122,7 +182,7 @@ def command():
     cli = parser(__doc__, modes=False)
     cli.add_argument("--out", type=Path, required=True, help="new directory for the fields")
     cli.add_argument("--grid", type=int, default=113, help="number of samples per axis")
-    cli.add_argument("--margin", type=float, default=5., help="padding in bohr")
+    cli.add_argument("--margin", type=float, default=5.0, help="padding in bohr")
     cli.add_argument("--html", action="store_true", help="include an offline isosurface viewer")
     cli.add_argument("--density-iso", type=float, default=0.01, help="electrons per bohr cubed")
     cli.add_argument("--orbital-iso", type=float, default=0.04, help="amplitude in atomic units")

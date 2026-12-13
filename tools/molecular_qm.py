@@ -4,17 +4,17 @@ import argparse
 import errno
 import json
 import os
-from pathlib import Path
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from hive_xyz import frames
 
-
 _HARDLINK_FALLBACK_ERRNOS = frozenset(
-    code for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EMLINK")
+    code
+    for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EMLINK")
     if (code := getattr(errno, name, None)) is not None
 )
 
@@ -167,8 +167,7 @@ def geometry(args):
         rows = [line.split() for line in lines[2:]]
         if any(len(r) != 4 for r in rows):
             raise ValueError("expected Element x y z")
-        return list(range(len(rows))), [r[0] for r in rows], np.array(
-            [r[1:] for r in rows], dtype=float)
+        return list(range(len(rows))), [r[0] for r in rows], np.array([r[1:] for r in rows], dtype=float)
 
     scale = args.angstrom_per_unit
     if scale is None or not np.isfinite(scale) or scale <= 0:
@@ -197,7 +196,7 @@ def geometry(args):
     if np.any(np.ptp(delta, axis=0) >= frame.box / 2):
         raise ValueError("fragment spans half a cell or more, supply a whole molecular XYZ")
     xyz = np.zeros((len(indices), 3))
-    xyz[:, :len(frame.box)] = delta * scale
+    xyz[:, : len(frame.box)] = delta * scale
     return args.ids, [mapping[label] for label in labels], xyz
 
 
@@ -223,8 +222,14 @@ def reference(args, symbols, xyz):
     electrons = sum(ELEMENTS.index(s) for s in symbols) - args.charge
     if electrons <= 0 or not 0 <= spin <= electrons or (electrons - spin) % 2:
         raise ValueError("charge and multiplicity inconsistent with electron count")
-    mol = gto.M(atom=list(zip(symbols, xyz)), unit="Angstrom", basis=args.basis,
-                charge=args.charge, spin=spin, verbose=0)
+    mol = gto.M(
+        atom=list(zip(symbols, xyz)),
+        unit="Angstrom",
+        basis=args.basis,
+        charge=args.charge,
+        spin=spin,
+        verbose=0,
+    )
     if args.method == "hf":
         mf = scf.UHF(mol) if spin else scf.RHF(mol)
     else:
@@ -242,16 +247,32 @@ def solve(mf):
     return mf
 
 
+def nuclear_gradient(mf, method):
+    """Build a PySCF nuclear-gradient solver with DFT grid response enabled."""
+    grad = mf.nuc_grad_method()
+    if method != "hf":
+        grad.grid_response = True
+    return grad
+
+
 def metadata(args, ids, mf):
     """Record enough geometry and reference information to reproduce a single point."""
     import pyscf
 
-    return dict(pyscf_version=pyscf.__version__, method=args.method, basis=args.basis,
-                charge=args.charge, multiplicity=args.multiplicity, step=args.step,
-                angstrom_per_unit=args.angstrom_per_unit, ids=ids, boundary="isolated",
-                symbols=[mf.mol.atom_symbol(i) for i in range(mf.mol.natm)],
-                xyz_angstrom=mf.mol.atom_coords(unit="Angstrom").tolist(),
-                total_energy_eh=float(mf.e_tot))
+    return dict(
+        pyscf_version=pyscf.__version__,
+        method=args.method,
+        basis=args.basis,
+        charge=args.charge,
+        multiplicity=args.multiplicity,
+        step=args.step,
+        angstrom_per_unit=args.angstrom_per_unit,
+        ids=ids,
+        boundary="isolated",
+        symbols=[mf.mol.atom_symbol(i) for i in range(mf.mol.natm)],
+        xyz_angstrom=mf.mol.atom_coords(unit="Angstrom").tolist(),
+        total_energy_eh=float(mf.e_tot),
+    )
 
 
 def calculate(args):
@@ -263,24 +284,40 @@ def calculate(args):
     mf = solve(reference(args, symbols, xyz))
     mol = mf.mol
     spin = mol.spin
-    grad = mf.nuc_grad_method()
-    if args.method != "hf":
-        grad.grid_response = True
+    grad = nuclear_gradient(mf, args.method)
     force = -grad.kernel()
     _, charges = mf.mulliken_pop(verbose=0)
-    orbitals = ({key: frontier(e, occ) for key, e, occ in
-                 zip(("alpha", "beta"), mf.mo_energy, mf.mo_occ)}
-                if spin else {"restricted": frontier(mf.mo_energy, mf.mo_occ)})
+    orbitals = (
+        {key: frontier(e, occ) for key, e, occ in zip(("alpha", "beta"), mf.mo_energy, mf.mo_occ)}
+        if spin
+        else {"restricted": frontier(mf.mo_energy, mf.mo_occ)}
+    )
     max_force = float(np.linalg.norm(force, axis=1).max())
-    result = dict(pyscf_version=pyscf.__version__, method=args.method, basis=args.basis,
-                  charge=args.charge, multiplicity=args.multiplicity, electrons=mol.nelectron,
-                  step=args.step, angstrom_per_unit=args.angstrom_per_unit,
-                  boundary="isolated", total_energy_eh=float(mf.e_tot),
-                  dipole_debye=mf.dip_moment(unit="Debye", verbose=0).tolist(),
-                  frontier=orbitals, max_force_eh_per_bohr=max_force,
-                  atoms=[dict(id=i, element=s, xyz_angstrom=r.tolist(),
-                              mulliken_charge_e=float(q), force_eh_per_bohr=f.tolist())
-                         for i, s, r, q, f in zip(ids, symbols, xyz, charges, force)])
+    result = dict(
+        pyscf_version=pyscf.__version__,
+        method=args.method,
+        basis=args.basis,
+        charge=args.charge,
+        multiplicity=args.multiplicity,
+        electrons=mol.nelectron,
+        step=args.step,
+        angstrom_per_unit=args.angstrom_per_unit,
+        boundary="isolated",
+        total_energy_eh=float(mf.e_tot),
+        dipole_debye=mf.dip_moment(unit="Debye", verbose=0).tolist(),
+        frontier=orbitals,
+        max_force_eh_per_bohr=max_force,
+        atoms=[
+            dict(
+                id=i,
+                element=s,
+                xyz_angstrom=r.tolist(),
+                mulliken_charge_e=float(q),
+                force_eh_per_bohr=f.tolist(),
+            )
+            for i, s, r, q, f in zip(ids, symbols, xyz, charges, force)
+        ],
+    )
     if spin:
         result["spin_squared"] = float(mf.spin_square()[0])
     if args.modes:
@@ -289,10 +326,10 @@ def calculate(args):
         if max_force > 3e-4:
             raise ValueError("geometry is not stationary enough for --modes, optimize first")
         modes = harmonic_analysis(mol, mf.Hessian().kernel(), imaginary_freq=False)
-        result["modes"] = [dict(wavenumber_cm_inverse=float(freq),
-                                reduced_mass_amu=float(mass), displacement=mode.tolist())
-                           for freq, mass, mode in zip(modes["freq_wavenumber"],
-                                                       modes["reduced_mass"], modes["norm_mode"])]
+        result["modes"] = [
+            dict(wavenumber_cm_inverse=float(freq), reduced_mass_amu=float(mass), displacement=mode.tolist())
+            for freq, mass, mode in zip(modes["freq_wavenumber"], modes["reduced_mass"], modes["norm_mode"])
+        ]
     return result
 
 
@@ -304,8 +341,7 @@ def parser(description=__doc__, *, modes=True):
     cli.add_argument("--element", action="append", help="repeat Label=Element for HIVE species")
     cli.add_argument("--angstrom-per-unit", type=float)
     cli.add_argument("--method", choices=("hf", "pbe", "pbe0", "b3lyp"), default="hf")
-    cli.add_argument("--basis", choices=("sto-3g", "6-31g*", "def2-svp", "cc-pvdz"),
-                     default="def2-svp")
+    cli.add_argument("--basis", choices=("sto-3g", "6-31g*", "def2-svp", "cc-pvdz"), default="def2-svp")
     cli.add_argument("--charge", type=int, default=0)
     cli.add_argument("--multiplicity", type=int, default=1)
     if modes:

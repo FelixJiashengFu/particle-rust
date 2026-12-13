@@ -28,7 +28,7 @@ def sites(frame, species, cutoff):
         directions = dr[nearest] / np.sqrt(r2[nearest, None])
         cosines = (directions @ directions.T)[pairs]
         q = 1 - 3 / 8 * np.sum((cosines + 1 / 3) ** 2)
-        shell = set(ids[r2 < cutoff ** 2].tolist())
+        shell = set(ids[r2 < cutoff**2].tolist())
         yield int(ids[index]), q, np.sqrt(r2[nearest[-1]]), shell
 
 
@@ -46,19 +46,32 @@ def analyze(selected, args):
                 gained.append(len(shell - previous[particle]))
                 lost.append(len(previous[particle] - shell))
             if args.per_site:
-                yield dict(step=frame.step, time=frame.time, id=particle,
-                           coordination=len(shell), tetrahedral_q=q, fourth_distance=fourth,
-                           previous_step=previous_step, gained=gained[-1] if gained else None,
-                           lost=lost[-1] if lost else None)
+                yield dict(
+                    step=frame.step,
+                    time=frame.time,
+                    id=particle,
+                    coordination=len(shell),
+                    tetrahedral_q=q,
+                    fourth_distance=fourth,
+                    previous_step=previous_step,
+                    gained=gained[-1] if gained else None,
+                    lost=lost[-1] if lost else None,
+                )
         if not args.per_site:
             coordination = np.asarray(counts)
-            yield dict(step=frame.step, time=frame.time, particles=len(values),
-                       mean_tetrahedral_q=np.mean(values), mean_coordination=coordination.mean(),
-                       under_four_fraction=np.mean(coordination < 4),
-                       four_neighbors_fraction=np.mean(coordination == 4),
-                       over_four_fraction=np.mean(coordination > 4),
-                       previous_step=previous_step, mean_gained=np.mean(gained) if gained else None,
-                       mean_lost=np.mean(lost) if lost else None)
+            yield dict(
+                step=frame.step,
+                time=frame.time,
+                particles=len(values),
+                mean_tetrahedral_q=np.mean(values),
+                mean_coordination=coordination.mean(),
+                under_four_fraction=np.mean(coordination < 4),
+                four_neighbors_fraction=np.mean(coordination == 4),
+                over_four_fraction=np.mean(coordination > 4),
+                previous_step=previous_step,
+                mean_gained=np.mean(gained) if gained else None,
+                mean_lost=np.mean(lost) if lost else None,
+            )
         previous = current
         previous_step = frame.step
 

@@ -13,7 +13,7 @@ export HIVE_BIN="$PWD/particle-hive-rs"
 "$HIVE_BIN" trajectory structure-factor docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r tools/requirements-research.txt
+python -m pip install -e ".[research]"
 python tools/research.py run tools/examples/shifted-lj.yml --out out/lj \
   --seeds 17 42 73 --steps 400 --thermo-every 4 --xyz-every 40 \
   --cutoff 1.7 --k-max 8 --check-lj 1 1 2.5

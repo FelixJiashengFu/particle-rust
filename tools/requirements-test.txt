@@ -1,14 +1,2 @@
-# CPU research suite with Python 3.12
-numpy==2.5.5
-scipy==1.18.1
-# The 2.15.1 sdist lacks pyscf/lib/libxcfun.patch, and PyPI has no arm64 Mac wheel.
-# Use the exact upstream v2.15.1 commit on Apple Silicon.
-pyscf==2.15.1 ; sys_platform != "darwin" or platform_machine != "arm64"
-pyscf @ git+https://github.com/pyscf/pyscf.git@643c127ea6f86811de060a7845184bf51235e5be ; sys_platform == "darwin" and platform_machine == "arm64"
-pyscf-properties @ git+https://github.com/pyscf/properties.git@4eee5a430fb47eca5962f36fdcaf75c2b87e7ede
-geometric==1.1.1
-ase==3.30.0
-tblite==0.8.0
-plotly==7.2.0
-scikit-image==0.26.0
-matplotlib==3.11.2
+# Thin wrapper over the root pyproject.toml [qm] extra (run from the repository or archive root).
+-e .[qm]

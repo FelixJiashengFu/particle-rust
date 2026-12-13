@@ -1,17 +1,16 @@
 """Serve completed HIVE research, sweep, and lab bundles over read-only MCP stdio (macOS/Linux)."""
 
 import argparse
-from contextlib import contextmanager
 import csv
-from itertools import islice
 import json
 import math
 import os
-from pathlib import Path
 import re
 import stat
 import statistics
-
+from contextlib import contextmanager
+from itertools import islice
+from pathlib import Path
 
 MAX_JSON = 1024 * 1024
 MAX_STUDY_JSON = 16 * MAX_JSON
@@ -19,11 +18,28 @@ MAX_CSV = 64 * MAX_JSON
 MAX_SEEDS = 64
 MAX_CONDITIONS = 256
 MAX_AXES = 16
-ORDER = ("step", "time", "dimensions", "particles", "cutoff", "min_neighbors",
-         "qualified_sites", "qualified_fraction", "mean_coordination")
+ORDER = (
+    "step",
+    "time",
+    "dimensions",
+    "particles",
+    "cutoff",
+    "min_neighbors",
+    "qualified_sites",
+    "qualified_fraction",
+    "mean_coordination",
+)
 SPECTRUM = ("k_min", "k_max", "k_mean", "modes", "frames", "particles", "dimensions", "s_k")
-THERMO = ("step", "time", "kinetic_energy", "potential_energy", "total_energy",
-          "temperature", "msqv", "pressure")
+THERMO = (
+    "step",
+    "time",
+    "kinetic_energy",
+    "potential_energy",
+    "total_energy",
+    "temperature",
+    "msqv",
+    "pressure",
+)
 ORDER_OBSERVABLES = ("mean_abs_psi6", "global_psi6", "mean_q6", "global_q6")
 DRIFT_FIELDS = ("temperature", "kinetic", "potential", "total", "pressure")
 SERIES_STATS_FIELDS = ("n", "mean", "std", "sem", "inefficiency", "drift", "drift_err", "span", "min", "max")
@@ -104,16 +120,16 @@ def _validate_v1(directory, raw):
     seeds = _validate_seeds(meta["seeds"])
     _require(meta["backend"] in ("cpu", "gpu", "auto"))
     _require(_numeric(meta["cutoff"]) and meta["cutoff"] > 0)
-    _require(all(type(meta[k]) is int and 0 < meta[k] < 2**64
-                 for k in ("steps", "xyz_every", "thermo_every")))
+    _require(
+        all(type(meta[k]) is int and 0 < meta[k] < 2**64 for k in ("steps", "xyz_every", "thermo_every"))
+    )
     meta["schema"] = "hive-research/1"
     meta["study_kind"] = "research"
     if "units" in raw:
         _require(raw["units"] == "reduced")
         meta["units"] = raw["units"]
     if "config_sha256" in raw:
-        _require(isinstance(raw["config_sha256"], str)
-                 and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
+        _require(isinstance(raw["config_sha256"], str) and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
         meta["config_sha256"] = raw["config_sha256"]
     meta["openmm_passed"] = raw.get("openmm_passed")
     _require(meta["openmm_passed"] is None or type(meta["openmm_passed"]) is bool)
@@ -140,8 +156,7 @@ def _validate_v2(directory, raw):
     backend = raw.get("backend")
     _require(backend in ("cpu", "gpu", "auto"))
     binary_version = raw.get("binary_version")
-    _require(isinstance(binary_version, str)
-             and bool(re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", binary_version)))
+    _require(isinstance(binary_version, str) and bool(re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", binary_version)))
 
     raw_axes = raw.get("parameter_axes", [])
     _require(isinstance(raw_axes, list) and len(raw_axes) <= MAX_AXES)
@@ -151,8 +166,11 @@ def _validate_v2(directory, raw):
         path = axis.get("path")
         values = axis.get("values")
         _require(isinstance(path, str) and 1 <= len(path) <= 128)
-        _require(isinstance(values, list) and 1 <= len(values) <= MAX_CONDITIONS
-                 and all(_numeric(v) for v in values))
+        _require(
+            isinstance(values, list)
+            and 1 <= len(values) <= MAX_CONDITIONS
+            and all(_numeric(v) for v in values)
+        )
         axes.append({"path": path, "values": values})
 
     raw_conditions = raw.get("conditions")
@@ -167,8 +185,11 @@ def _validate_v2(directory, raw):
         params = _validate_params(cond.get("params", {}))
         run_files = cond.get("run_files")
         if run_files is not None:
-            _require(isinstance(run_files, list) and len(run_files) == len(seeds)
-                     and all(_safe_filename(f) for f in run_files))
+            _require(
+                isinstance(run_files, list)
+                and len(run_files) == len(seeds)
+                and all(_safe_filename(f) for f in run_files)
+            )
         conditions.append({"condition_index": idx, "params": params, "run_files": run_files})
 
     artifacts = raw.get("artifacts")
@@ -238,8 +259,7 @@ def _validate_v2(directory, raw):
         _require(raw["units"] == "reduced")
         meta["units"] = raw["units"]
     if "config_sha256" in raw and raw["config_sha256"] is not None:
-        _require(isinstance(raw["config_sha256"], str)
-                 and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
+        _require(isinstance(raw["config_sha256"], str) and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
         meta["config_sha256"] = raw["config_sha256"]
     openmm_passed = raw.get("openmm_passed")
     _require(openmm_passed is None or type(openmm_passed) is bool)
@@ -263,20 +283,37 @@ def _bundle(root, study):
                 yield directory, meta
             else:
                 raise ValueError("unsupported manifest schema")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError, csv.Error):
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        OverflowError,
+        RecursionError,
+        csv.Error,
+    ):
         # Don't expose absolute file paths, unrelated content, or parser excerpts.
         raise ValueError("unavailable study, invalid bundle or unknown seed") from None
 
 
 def _page(offset, limit):
-    if (type(offset) is not int or type(limit) is not int
-            or not 0 <= offset <= 1_000_000 or not 1 <= limit <= 50):
+    if (
+        type(offset) is not int
+        or type(limit) is not int
+        or not 0 <= offset <= 1_000_000
+        or not 1 <= limit <= 50
+    ):
         raise ValueError("offset must be 0..1000000 and limit must be 1..50")
 
 
 def _warnings_list(warnings):
-    _require(isinstance(warnings, list) and len(warnings) <= 12
-             and all(isinstance(w, str) and re.fullmatch("[a-z_]{1,64}", w) for w in warnings))
+    _require(
+        isinstance(warnings, list)
+        and len(warnings) <= 12
+        and all(isinstance(w, str) and re.fullmatch("[a-z_]{1,64}", w) for w in warnings)
+    )
     return list(warnings)
 
 
@@ -288,9 +325,14 @@ def _diagnostic(row, fields):
 
 def _parse_observable_diag(obs, seeds, expected_suffix):
     _require(isinstance(obs, dict))
-    _require(isinstance(obs.get("column"), str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,63}", obs["column"]))
-    _require(type(obs.get("detect")) is bool and isinstance(obs.get("runs"), list)
-             and len(obs["runs"]) == len(seeds))
+    _require(
+        isinstance(obs.get("column"), str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,63}", obs["column"])
+    )
+    _require(
+        type(obs.get("detect")) is bool
+        and isinstance(obs.get("runs"), list)
+        and len(obs["runs"]) == len(seeds)
+    )
     runs = []
     fields = ("n", "t0_step", "retained", "mean", "g", "n_eff", "sem", "naive_sem")
     for seed, row in zip(seeds, obs["runs"], strict=True):
@@ -300,8 +342,9 @@ def _parse_observable_diag(obs, seeds, expected_suffix):
     _require((checks is None) == (len(runs) == 1))
     if checks is not None:
         _require(isinstance(checks, dict))
-        checks = _diagnostic(checks, ("count", "common_start_step", "common_n",
-                                      "rhat", "rhat_bulk", "rhat_folded"))
+        checks = _diagnostic(
+            checks, ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
+        )
     return dict(column=obs["column"], detect=obs["detect"], runs=runs, replicas=checks)
 
 
@@ -397,8 +440,15 @@ def _project_seed_summary(raw, seed):
     thermodynamics = None
     if thermo_raw is not None:
         _require(isinstance(thermo_raw, dict))
-        thermo_keys = ("kinetic_energy", "potential_energy", "total_energy",
-                       "temperature", "msqv", "pressure", "samples_recorded")
+        thermo_keys = (
+            "kinetic_energy",
+            "potential_energy",
+            "total_energy",
+            "temperature",
+            "msqv",
+            "pressure",
+            "samples_recorded",
+        )
         thermodynamics = {k: thermo_raw[k] for k in thermo_keys}
         _require(all(_numeric(v) for v in thermodynamics.values()))
         _require(type(thermodynamics["samples_recorded"]) is int and thermodynamics["samples_recorded"] >= 0)
@@ -463,8 +513,13 @@ def _thermo_curve(root, study, seed, offset, limit):
                     _require(_numeric(x))
                     row[key] = x
                 rows.append(row)
-            return dict(study=study, seed=seed, offset=offset, rows=rows[:limit],
-                        next_offset=offset + limit if len(rows) > limit else None)
+            return dict(
+                study=study,
+                seed=seed,
+                offset=offset,
+                rows=rows[:limit],
+                next_offset=offset + limit if len(rows) > limit else None,
+            )
 
 
 def _sign_test(positive, negative):
@@ -511,8 +566,13 @@ def _curve(root, study, seed, suffix, offset, limit):
             if suffix == "sk":
                 _require(keys == SPECTRUM)
             else:
-                _require(keys in (ORDER + ("mean_abs_psi6", "global_psi6"),
-                                  ORDER + ("mean_q4", "global_q4", "mean_q6", "global_q6")))
+                _require(
+                    keys
+                    in (
+                        ORDER + ("mean_abs_psi6", "global_psi6"),
+                        ORDER + ("mean_q4", "global_q4", "mean_q6", "global_q6"),
+                    )
+                )
             rows = []
             for record in islice(records, offset, offset + limit + 1):
                 row = {}
@@ -527,11 +587,17 @@ def _curve(root, study, seed, suffix, offset, limit):
                 if suffix == "order":
                     _require(row["dimensions"] == (2 if "global_psi6" in row else 3))
                     _require(0 <= row["qualified_fraction"] <= 1)
-                    _require(all((row[k] is None) == (row["qualified_sites"] == 0)
-                                 for k in keys[len(ORDER):]))
+                    _require(
+                        all((row[k] is None) == (row["qualified_sites"] == 0) for k in keys[len(ORDER) :])
+                    )
                 rows.append(row)
-            return dict(study=study, seed=seed, offset=offset, rows=rows[:limit],
-                        next_offset=offset + limit if len(rows) > limit else None)
+            return dict(
+                study=study,
+                seed=seed,
+                offset=offset,
+                rows=rows[:limit],
+                next_offset=offset + limit if len(rows) > limit else None,
+            )
 
 
 def list_studies_data(root, offset=0, limit=10):
@@ -572,12 +638,22 @@ def sampling_diagnostics_data(root, study, column=None):
                     _require(isinstance(obs, dict))
                     suffix = "-order.csv" if obs.get("source") == "order" else ".csv"
                     parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
-                    return dict(study=study, **parsed, sk_start_step=sk_start,
-                                sk_window_mode=sk_mode, warnings=bundle_warnings)
+                    return dict(
+                        study=study,
+                        **parsed,
+                        sk_start_step=sk_start,
+                        sk_window_mode=sk_mode,
+                        warnings=bundle_warnings,
+                    )
                 _require(column == data.get("column"))
                 parsed = _parse_observable_diag(data, meta["seeds"], ".csv")
-                return dict(study=study, **parsed, sk_start_step=sk_start,
-                            sk_window_mode=sk_mode, warnings=bundle_warnings)
+                return dict(
+                    study=study,
+                    **parsed,
+                    sk_start_step=sk_start,
+                    sk_window_mode=sk_mode,
+                    warnings=bundle_warnings,
+                )
 
             primary = _parse_observable_diag(data, meta["seeds"], ".csv")
             observables = None
@@ -591,9 +667,14 @@ def sampling_diagnostics_data(root, study, column=None):
                     suffix = "-order.csv" if source == "order" else ".csv"
                     parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
                     observables[name] = dict(source=source, **parsed)
-            return dict(study=study, **primary, sk_start_step=sk_start,
-                        sk_window_mode=sk_mode, warnings=bundle_warnings,
-                        observables=observables)
+            return dict(
+                study=study,
+                **primary,
+                sk_start_step=sk_start,
+                sk_window_mode=sk_mode,
+                warnings=bundle_warnings,
+                observables=observables,
+            )
 
         # hive-study/2
         if not meta["diagnostics_available"]:
@@ -683,12 +764,14 @@ def study_conditions_data(root, study, offset=0, limit=20):
                 _require(type(idx) is int and idx >= 0)
                 n_seeds = cond["n_seeds"]
                 _require(type(n_seeds) is int and 1 <= n_seeds <= MAX_SEEDS)
-                all_conds.append(dict(
-                    condition_index=idx,
-                    params=_validate_params(cond.get("params", {})),
-                    n_seeds=n_seeds,
-                    observables=_sanitize_observables(cond.get("observables", {})),
-                ))
+                all_conds.append(
+                    dict(
+                        condition_index=idx,
+                        params=_validate_params(cond.get("params", {})),
+                        n_seeds=n_seeds,
+                        observables=_sanitize_observables(cond.get("observables", {})),
+                    )
+                )
         elif kind == "lab":
             raw_manifest = _json(directory, "manifest.json")
             _, manifest_conds = _validate_v2(directory, raw_manifest)
@@ -696,8 +779,16 @@ def study_conditions_data(root, study, offset=0, limit=20):
             seeds_by_cond = {c["condition_index"]: len(meta["seeds"]) for c in manifest_conds}
             with _read(directory, "summary.csv", MAX_CSV) as src:
                 reader = csv.DictReader(src)
-                expected_cols = {"condition", "value", "metric", "seeds", "mean", "sem",
-                                 "paired_delta_vs_0", "paired_sem"}
+                expected_cols = {
+                    "condition",
+                    "value",
+                    "metric",
+                    "seeds",
+                    "mean",
+                    "sem",
+                    "paired_delta_vs_0",
+                    "paired_sem",
+                }
                 _require(reader.fieldnames is not None and expected_cols.issubset(reader.fieldnames))
                 for row in reader:
                     idx = int(row["condition"])
@@ -723,7 +814,7 @@ def study_conditions_data(root, study, offset=0, limit=20):
         else:
             raise ValueError("unsupported study_kind")
 
-        page = all_conds[offset:offset + limit]
+        page = all_conds[offset : offset + limit]
         next_offset = offset + limit if offset + limit < len(all_conds) else None
         return dict(
             study=study,
@@ -752,8 +843,11 @@ def _sweep_condition_values(directory, summary, index, metric):
         _require(run.get("file") == filename)
         result = _json(directory, filename, MAX_JSON)
         source = result["provenance"]
-        _require(source["seed"] == seed and result["step"] == summary["steps"]
-                 and source["overrides"]["params"] == expected)
+        _require(
+            source["seed"] == seed
+            and result["step"] == summary["steps"]
+            and source["overrides"]["params"] == expected
+        )
         value = result
         for key in metric.split("."):
             _require(isinstance(value, dict) and key in value)
@@ -771,9 +865,9 @@ def _lab_condition_values(directory, manifest_conds, seeds, index, metric):
     per_seed = {s: [] for s in seeds}
     with _read(directory, "samples.csv", MAX_CSV) as src:
         reader = csv.DictReader(src)
-        _require(reader.fieldnames is not None
-                 and metric in reader.fieldnames
-                 and metric not in LAB_META_COLS)
+        _require(
+            reader.fieldnames is not None and metric in reader.fieldnames and metric not in LAB_META_COLS
+        )
         for row in reader:
             if int(row["condition"]) != index:
                 continue
@@ -790,8 +884,13 @@ def _lab_condition_values(directory, manifest_conds, seeds, index, metric):
 
 
 def paired_comparison_data(root, study, baseline, candidate, metric):
-    if (type(baseline) is not int or type(candidate) is not int
-            or baseline < 0 or candidate < 0 or baseline == candidate):
+    if (
+        type(baseline) is not int
+        or type(candidate) is not int
+        or baseline < 0
+        or candidate < 0
+        or baseline == candidate
+    ):
         raise ValueError("select two different nonnegative condition indices")
     if not isinstance(metric, str) or not METRIC_RE.fullmatch(metric):
         raise ValueError("invalid metric name")
@@ -813,10 +912,7 @@ def paired_comparison_data(root, study, baseline, candidate, metric):
         else:
             raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
 
-        pairs = [
-            dict(seed=s, baseline=a[s], candidate=b[s], delta=b[s] - a[s])
-            for s in sorted(seeds)
-        ]
+        pairs = [dict(seed=s, baseline=a[s], candidate=b[s], delta=b[s] - a[s]) for s in sorted(seeds)]
         _require(all(math.isfinite(row["delta"]) for row in pairs))
         return dict(
             study=study,
@@ -924,8 +1020,9 @@ def server(root):
                     ensemble_mean=ens_mean,
                     ensemble_sem=ens_sem,
                     rhat=rep["rhat"] if rep is not None else None,
-                    common_start_step=(rep["common_start_step"] if rep is not None
-                                       else parsed["runs"][0]["t0_step"]),
+                    common_start_step=(
+                        rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]
+                    ),
                     qualified_fraction=dict(min=qf_min, max=qf_max),
                     warnings=warnings,
                     runs=parsed["runs"],

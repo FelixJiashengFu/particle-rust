@@ -22,13 +22,22 @@ def dynamics(positions, velocities, grid):
         dr = positions[lag:] - positions[:origins]
         r2 = np.einsum("tnd,tnd->tn", dr, dr)
         msd = r2.mean()
-        fourth = np.mean(r2 ** 2)
-        alpha = dim * fourth / ((dim + 2) * msd ** 2) - 1 if msd else None
-        yield dict(lag_frames=lag, lag_time=time, origins=origins, particles=particles,
-                   dimensions=dim, msd=msd, fourth_moment=fourth, alpha2=alpha,
-                   vacf=vacf, normalized_vacf=vacf / initial if initial else None,
-                   diffusion_vacf_running=integral,
-                   diffusion_msd_lag=msd / (2 * dim * time) if time else None)
+        fourth = np.mean(r2**2)
+        alpha = dim * fourth / ((dim + 2) * msd**2) - 1 if msd else None
+        yield dict(
+            lag_frames=lag,
+            lag_time=time,
+            origins=origins,
+            particles=particles,
+            dimensions=dim,
+            msd=msd,
+            fourth_moment=fourth,
+            alpha2=alpha,
+            vacf=vacf,
+            normalized_vacf=vacf / initial if initial else None,
+            diffusion_vacf_running=integral,
+            diffusion_msd_lag=msd / (2 * dim * time) if time else None,
+        )
 
 
 def analyze(selected, args):

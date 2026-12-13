@@ -12,7 +12,7 @@ python3 -m pip install tblite==0.8.0
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/periodic_xtb.py tests/fixtures/qm-si8.xyz --steps 0 1 \
   --atomic-number Si=14 --angstrom-per-unit 1 > si.json
-python3 -m unittest discover -s tools -p 'test_periodic_xtb.py' -v
+python3 -m unittest discover -s tests/python -p 'test_periodic_xtb.py' -v
 ```
 
 The [test cell](../tests/fixtures/qm-si8.xyz) is synthetic. It contains the
