@@ -353,6 +353,9 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
                         continue;
                     }
                     let type_j = particles_in[j].p_meta.x;
+                    if (type_i >= num_species || type_j >= num_species) {
+                        continue;
+                    }
                     let pair_idx = type_i * num_species + type_j;
                     let flags = pair_table[pair_idx].p_meta.x;
                     if (flags == 0u) {

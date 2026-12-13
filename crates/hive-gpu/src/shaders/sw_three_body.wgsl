@@ -115,6 +115,10 @@ fn sw_build_neighbors(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pi = particles_in[id];
     let pos_i = pi.pos_radius.xyz;
     let type_i = pi.p_meta.x;
+    if (type_i >= num_species) {
+        sw_counts[id] = 0u;
+        return;
+    }
 
     let cell_i = grid_cell_coord(pos_i, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
@@ -145,6 +149,9 @@ fn sw_build_neighbors(@builtin(global_invocation_id) gid: vec3<u32>) {
                         continue;
                     }
                     let type_j = particles_in[j].p_meta.x;
+                    if (type_i >= num_species || type_j >= num_species) {
+                        continue;
+                    }
                     let pair_idx = type_i * num_species + type_j;
                     let pair_flags = pair_table[pair_idx].p_meta.x;
                     if ((pair_flags & PAIR_STILLINGER_WEBER) == 0u) {
@@ -202,6 +209,9 @@ fn accum_sw_arm_overflow(
     grid_cells: vec3<u32>,
     nr: NeighborRange,
 ) -> vec4<f32> {
+    if (type_j >= num_species) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
     let cell_j = grid_cell_coord(pos_j, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
 
     var acc_force = vec3<f32>(0.0, 0.0, 0.0);
@@ -230,6 +240,9 @@ fn accum_sw_arm_overflow(
                         continue;
                     }
                     let type_m = particles_in[m].p_meta.x;
+                    if (type_j >= num_species || type_m >= num_species) {
+                        continue;
+                    }
                     let pair_jm = type_j * num_species + type_m;
                     if ((pair_table[pair_jm].p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
                         continue;
@@ -288,6 +301,11 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pi = particles_in[id];
     let pos_i = pi.pos_radius.xyz;
     let type_i = pi.p_meta.x;
+    if (type_i >= num_species) {
+        particles_out[id].force_pot = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        virial_out[id] = 0.0;
+        return;
+    }
 
     var total_force = vec3<f32>(0.0, 0.0, 0.0);
     var total_pe = 0.0;
@@ -299,6 +317,9 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
         // 1) id as apex over unordered pairs (a < b)
         for (var a = 0u; a < count_i; a += 1u) {
             let bond_a = sw_bonds[base_i + a];
+            if (type_i >= num_species || bond_a.type_j >= num_species) {
+                continue;
+            }
             let pair_a = type_i * num_species + bond_a.type_j;
             let eps_a = pair_table[pair_a].sw_two.x;
             let lambda_a = pair_table[pair_a].sw_three.w;
@@ -318,6 +339,9 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
             let bond_ij = sw_bonds[base_i + a];
             let j = bond_ij.neighbor_idx;
             let type_j = bond_ij.type_j;
+            if (type_j >= num_species || type_i >= num_species) {
+                continue;
+            }
             let pair_ji = type_j * num_species + type_i;
             let eps_ji = pair_table[pair_ji].sw_two.x;
             let lambda_ji = pair_table[pair_ji].sw_three.w;
@@ -390,6 +414,9 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                             continue;
                         }
                         let type_j = particles_in[j].p_meta.x;
+                        if (type_i >= num_species || type_j >= num_species) {
+                            continue;
+                        }
                         let pair_ij = type_i * num_species + type_j;
                         if ((pair_table[pair_ij].p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
                             continue;
@@ -438,6 +465,9 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                                             continue;
                                         }
                                         let type_k = particles_in[k].p_meta.x;
+                                        if (type_i >= num_species || type_k >= num_species) {
+                                            continue;
+                                        }
                                         let pair_ik = type_i * num_species + type_k;
                                         if ((pair_table[pair_ik].p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
                                             continue;

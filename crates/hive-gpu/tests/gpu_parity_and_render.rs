@@ -3735,3 +3735,389 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     sim.update_overrides(&hive_core::RuntimeOverrides::default());
     check(&mut sim, [1.0, 10.0], [1.75, 1.5]);
 }
+
+#[test]
+fn out_of_range_type_id_produces_zero_pairwise_sw_forces_and_zero_bonds() {
+    let yaml = r#"
+simulation:
+  count: 2
+  minGridSize: 8.0
+  dT: 0.001
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  A: { color: "ff5533", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "3388ff", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+    A-B: { sigma: 2.0, epsilon: 1.0 }
+    B-B: { sigma: 2.0, epsilon: 1.0 }
+  stillingerWeber:
+    A-A: { epsilon: 2.0, sigma: 2.0, a: 1.8, bigA: 7.05, bigB: 0.602, p: 4.0, q: 0.0, lambda: 21.0, gamma: 1.2, cosTheta0: -0.3333 }
+    A-B: { epsilon: 2.0, sigma: 2.0, a: 1.8, bigA: 7.05, bigB: 0.602, p: 4.0, q: 0.0, lambda: 21.0, gamma: 1.2, cosTheta0: -0.3333 }
+    B-B: { epsilon: 2.0, sigma: 2.0, a: 1.8, bigA: 7.05, bigB: 0.602, p: 4.0, q: 0.0, lambda: 21.0, gamma: 1.2, cosTheta0: -0.3333 }
+bond_rules:
+  - { pair: "A-A", cutoff: 5.0, radius: 0.2 }
+  - { pair: "A-B", cutoff: 5.0, radius: 0.2 }
+  - { pair: "B-B", cutoff: 5.0, radius: 0.2 }
+"#;
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).expect("valid yaml"))
+        .expect("validated yaml");
+
+    // 1) Two valid particles (A, B) + one out-of-range particle (type_id = 99) within LJ/SW/bond cutoff.
+    let snap_mixed = hive_core::ParticleSnapshot {
+        positions: vec![[10.0, 10.0, 10.0], [12.0, 10.0, 10.0], [11.0, 11.5, 10.0]],
+        velocities: vec![[0.0; 3]; 3],
+        forces: vec![[0.0; 3]; 3],
+        potential_energies: vec![0.0; 3],
+        unwrapped_positions: vec![[10.0, 10.0, 10.0], [12.0, 10.0, 10.0], [11.0, 11.5, 10.0]],
+        types: vec![0, 1, 99],
+        orig_ids: vec![0, 1, 2],
+        local_counts: vec![0.0; 3],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size: [32.0, 32.0, 32.0],
+        is_3d: true,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["A".into(), "B".into()].into(),
+        species_masses: vec![1.0, 1.0].into(),
+        species_radii: vec![1.0, 1.0].into(),
+    };
+
+    let mut gpu = GpuSimulation::new_headless_from_snapshot(&cfg, &snap_mixed)
+        .expect("headless GPU init from mixed snapshot");
+    gpu.step(1);
+
+    let after_mixed = gpu.readback_snapshot().expect("mixed readback");
+    let oob_idx = after_mixed
+        .orig_ids
+        .iter()
+        .position(|&oid| oid == 2)
+        .expect("oob particle present");
+    assert_eq!(after_mixed.types[oob_idx], 99);
+    assert_eq!(after_mixed.forces[oob_idx], [0.0, 0.0, 0.0]);
+    assert_eq!(after_mixed.potential_energies[oob_idx], 0.0);
+
+    // Valid pair (0, 1) must still experience non-zero finite force.
+    let valid_idx = after_mixed
+        .orig_ids
+        .iter()
+        .position(|&oid| oid == 0)
+        .expect("valid particle present");
+    let valid_f_mag = after_mixed.forces[valid_idx]
+        .iter()
+        .map(|v| v * v)
+        .sum::<f32>()
+        .sqrt();
+    assert!(
+        valid_f_mag > 1e-4 && valid_f_mag.is_finite(),
+        "Expected valid A-B pair to interact (force={:?})",
+        after_mixed.forces[valid_idx]
+    );
+
+    let visual_bonds = VisualOptions {
+        color_mode: ColorMode::Type,
+        show_bonds: true,
+        ..Default::default()
+    };
+    let (_, bond_count_mixed) = gpu
+        .evaluate_visual_readback(&visual_bonds)
+        .expect("visual readback");
+    assert_eq!(
+        bond_count_mixed, 1,
+        "Only the valid A-B pair should form a bond; type_id=99 must form zero bonds"
+    );
+
+    // 2) Only a valid particle and a type_id = 99 particle within cutoff -> zero forces and zero bonds.
+    let snap_oob_only = hive_core::ParticleSnapshot {
+        positions: vec![[10.0, 10.0, 10.0], [11.5, 10.0, 10.0]],
+        velocities: vec![[0.0; 3]; 2],
+        forces: vec![[0.0; 3]; 2],
+        potential_energies: vec![0.0; 2],
+        unwrapped_positions: vec![[10.0, 10.0, 10.0], [11.5, 10.0, 10.0]],
+        types: vec![0, 99],
+        orig_ids: vec![0, 1],
+        local_counts: vec![0.0; 2],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size: [32.0, 32.0, 32.0],
+        is_3d: true,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["A".into(), "B".into()].into(),
+        species_masses: vec![1.0, 1.0].into(),
+        species_radii: vec![1.0, 1.0].into(),
+    };
+    gpu.upload_snapshot(&snap_oob_only)
+        .expect("upload oob-only snapshot");
+    gpu.step(1);
+    let after_oob = gpu.readback_snapshot().expect("oob-only readback");
+    for i in 0..after_oob.len() {
+        assert_eq!(after_oob.forces[i], [0.0, 0.0, 0.0]);
+        assert_eq!(after_oob.potential_energies[i], 0.0);
+    }
+    let (_, bond_count_oob) = gpu
+        .evaluate_visual_readback(&visual_bonds)
+        .expect("oob visual readback");
+    assert_eq!(bond_count_oob, 0, "type_id=99 must produce zero bonds");
+}
+
+#[test]
+fn one_based_orig_ids_beyond_64_receive_exact_clusters_and_order_colors() {
+    let yaml = r#"
+simulation:
+  count: 10
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "ff5533", radius: 0.5, mass: 1.0, distribution: 1 }
+"#;
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).expect("valid yaml"))
+        .expect("validated yaml");
+
+    // N = 80 (> 64) particles with 1-based orig_ids 1..=80 plus one particle beyond MAX_DENSE_ORIG_ID_LEN.
+    let n = 80usize;
+    let out_of_cap_oid = 1_048_576u32 + 5;
+    let mut positions = Vec::with_capacity(n + 1);
+    let mut orig_ids = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let x = 2.0 + (i % 10) as f32 * 3.5;
+        let y = 2.0 + (i / 10) as f32 * 3.5;
+        positions.push([x, y, 0.0]);
+        orig_ids.push((i + 1) as u32);
+    }
+    positions.push([38.0, 38.0, 0.0]);
+    orig_ids.push(out_of_cap_oid);
+
+    let total = positions.len();
+    let snap = hive_core::ParticleSnapshot {
+        positions: positions.clone(),
+        velocities: vec![[0.0; 3]; total],
+        forces: vec![[0.0; 3]; total],
+        potential_energies: vec![0.0; total],
+        unwrapped_positions: positions,
+        types: vec![0; total],
+        orig_ids,
+        local_counts: vec![0.0; total],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size: [40.0, 40.0, 40.0],
+        is_3d: false,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["A".into()].into(),
+        species_masses: vec![1.0].into(),
+        species_radii: vec![0.5].into(),
+    };
+
+    let mut gpu = GpuSimulation::new_headless_from_snapshot(&cfg, &snap)
+        .expect("headless GPU init with 1-based orig_ids");
+
+    let mut clusters = vec![-1i32; n + 1];
+    let mut orders = vec![0.0f32; n + 1];
+    for oid in 1..=n {
+        clusters[oid] = (oid % 7) as i32;
+        orders[oid] = if oid == n { 1.0 } else { 0.5 };
+    }
+    gpu.upload_clusters(&clusters);
+    gpu.upload_order_params(&orders);
+
+    let visual = VisualOptions {
+        color_mode: ColorMode::OrderParam,
+        colormap: Colormap::Viridis,
+        color_range_min: Some(0.0),
+        color_range_max: Some(1.0),
+        show_bonds: false,
+        ..Default::default()
+    };
+    let (colors, _) = gpu
+        .evaluate_visual_readback(&visual)
+        .expect("order color readback");
+    // Readback after evaluate_visual_readback has the same particle order as particles_a
+    // because orig_ids are not 0..total.
+    let read_snap = gpu.readback_snapshot().expect("snapshot readback");
+    let cids = read_snap
+        .cluster_ids
+        .as_ref()
+        .expect("cluster_ids populated");
+    assert_eq!(colors.len(), read_snap.len());
+
+    let mut color_at_last = None;
+    let mut color_at_mid = None;
+    let mut color_at_oob = None;
+    for (idx, &oid) in read_snap.orig_ids.iter().enumerate() {
+        if oid == out_of_cap_oid {
+            assert_eq!(cids[idx], u32::MAX, "out-of-cap orig_id must be unassigned");
+            color_at_oob = Some(colors[idx]);
+        } else {
+            assert!((1..=n as u32).contains(&oid), "unexpected orig_id {oid}");
+            assert_eq!(
+                cids[idx],
+                oid % 7,
+                "cluster mismatch for 1-based orig_id={oid}"
+            );
+            if oid == n as u32 {
+                color_at_last = Some(colors[idx]);
+            } else if oid == 1 {
+                color_at_mid = Some(colors[idx]);
+            }
+        }
+    }
+
+    let c_last = color_at_last.expect("orig_id == N present");
+    let c_mid = color_at_mid.expect("orig_id == 1 present");
+    let c_oob = color_at_oob.expect("out-of-cap orig_id present");
+
+    let color_dist = |a: [f32; 4], b: [f32; 4]| -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    assert!(
+        color_dist(c_last, c_mid) > 0.2,
+        "orig_id == N (order=1.0) should differ from order=0.5 (last={c_last:?}, mid={c_mid:?})"
+    );
+    assert!(
+        color_dist(c_mid, c_oob) > 0.2,
+        "order=0.5 should differ from out-of-cap fallback order=0.0 (mid={c_mid:?}, oob={c_oob:?})"
+    );
+    assert!(
+        color_dist(c_last, c_oob) > 0.5,
+        "orig_id == N (order=1.0) should differ strongly from fallback order=0.0 (last={c_last:?}, oob={c_oob:?})"
+    );
+}
+
+#[test]
+fn shorter_overlay_upload_and_snapshot_upload_clear_stale_tails() {
+    let yaml = r#"
+simulation:
+  count: 10
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "ff5533", radius: 0.5, mass: 1.0, distribution: 1 }
+"#;
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).expect("valid yaml"))
+        .expect("validated yaml");
+
+    let n = 80usize;
+    let mut positions = Vec::with_capacity(n);
+    let mut orig_ids = Vec::with_capacity(n);
+    for i in 0..n {
+        positions.push([
+            2.0 + (i % 10) as f32 * 3.5,
+            2.0 + (i / 10) as f32 * 3.5,
+            0.0,
+        ]);
+        orig_ids.push((i + 1) as u32);
+    }
+    let snap = hive_core::ParticleSnapshot {
+        positions: positions.clone(),
+        velocities: vec![[0.0; 3]; n],
+        forces: vec![[0.0; 3]; n],
+        potential_energies: vec![0.0; n],
+        unwrapped_positions: positions,
+        types: vec![0; n],
+        orig_ids,
+        local_counts: vec![0.0; n],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size: [40.0, 40.0, 40.0],
+        is_3d: false,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["A".into()].into(),
+        species_masses: vec![1.0].into(),
+        species_radii: vec![0.5].into(),
+    };
+
+    let mut gpu = GpuSimulation::new_headless_from_snapshot(&cfg, &snap)
+        .expect("headless GPU init for stale-tail test");
+    let visual = VisualOptions {
+        color_mode: ColorMode::OrderParam,
+        colormap: Colormap::Viridis,
+        color_range_min: Some(0.0),
+        color_range_max: Some(1.0),
+        show_bonds: false,
+        ..Default::default()
+    };
+
+    // Baseline zero-order color (before any upload).
+    let (baseline_colors, _) = gpu
+        .evaluate_visual_readback(&visual)
+        .expect("baseline color readback");
+    let zero_color = baseline_colors[0];
+
+    // Upload a long slice covering all orig_ids 1..=80.
+    let long_clusters = vec![5i32; n + 1];
+    let long_orders = vec![1.0f32; n + 1];
+    gpu.upload_clusters(&long_clusters);
+    gpu.upload_order_params(&long_orders);
+
+    let (long_colors, _) = gpu
+        .evaluate_visual_readback(&visual)
+        .expect("long order color readback");
+    let one_color = long_colors[0];
+    let color_dist = |a: [f32; 4], b: [f32; 4]| -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    assert!(
+        color_dist(zero_color, one_color) > 0.5,
+        "Expected order=1.0 color to differ from order=0.0"
+    );
+
+    // Now upload a shorter slice (length 20): orig_ids >= 20 must NOT retain cluster 5 or order 1.0.
+    let short_clusters = vec![2i32; 20];
+    let short_orders = vec![1.0f32; 20];
+    gpu.upload_clusters(&short_clusters);
+    gpu.upload_order_params(&short_orders);
+
+    let (short_colors, _) = gpu
+        .evaluate_visual_readback(&visual)
+        .expect("short order color readback");
+    let after_short = gpu.readback_snapshot().expect("short snapshot readback");
+    let cids = after_short.cluster_ids.expect("cluster_ids populated");
+
+    for (idx, &oid) in after_short.orig_ids.iter().enumerate() {
+        if (oid as usize) < 20 {
+            assert_eq!(cids[idx], 2, "orig_id={oid} should receive short cluster 2");
+            assert!(
+                color_dist(short_colors[idx], one_color) < 1e-4,
+                "orig_id={oid} should receive short order=1.0 color"
+            );
+        } else {
+            assert_eq!(
+                cids[idx],
+                u32::MAX,
+                "orig_id={oid} in stale tail must be cleared to unassigned"
+            );
+            assert!(
+                color_dist(short_colors[idx], zero_color) < 1e-4,
+                "orig_id={oid} in stale tail must be cleared to order=0.0 color"
+            );
+        }
+    }
+
+    // Uploading a fresh snapshot must clear order_params so prior values do not persist.
+    gpu.upload_snapshot(&snap).expect("fresh snapshot upload");
+    let (post_snap_colors, _) = gpu
+        .evaluate_visual_readback(&visual)
+        .expect("post-snapshot color readback");
+    for (idx, &col) in post_snap_colors.iter().enumerate() {
+        assert!(
+            color_dist(col, zero_color) < 1e-4,
+            "particle {idx} retained stale order color after upload_snapshot"
+        );
+    }
+}

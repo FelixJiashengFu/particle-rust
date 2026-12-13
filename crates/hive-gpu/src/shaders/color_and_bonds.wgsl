@@ -30,7 +30,10 @@ fn scalar_metric(id: u32, mode: u32) -> f32 {
         return aux[id].unwrapped_local.w;
     } else if (mode == 6u) {
         let oid = p.p_meta.y;
-        return order_params[oid];
+        if (oid < arrayLength(&order_params)) {
+            return order_params[oid];
+        }
+        return 0.0;
     }
     return 0.0;
 }

@@ -113,6 +113,9 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let pos_i = pi.pos_radius.xyz;
     let type_i = pi.p_meta.x;
+    if (type_i >= num_species) {
+        return;
+    }
     let cell = grid_cell_coord(pos_i, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
@@ -136,7 +139,11 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (particle_culled(pj)) {
                         continue;
                     }
-                    let pair_idx = type_i * num_species + pj.p_meta.x;
+                    let type_j = pj.p_meta.x;
+                    if (type_i >= num_species || type_j >= num_species) {
+                        continue;
+                    }
+                    let pair_idx = type_i * num_species + type_j;
                     if (pair_table[pair_idx].p_meta.z == 0u) {
                         continue;
                     }

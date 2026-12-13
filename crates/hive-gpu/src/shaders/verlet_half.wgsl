@@ -17,8 +17,12 @@ fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let oid = particles[id].p_meta.y;
-    let cid = cluster_by_orig[oid];
-    particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
+    if (oid < arrayLength(&cluster_by_orig)) {
+        let cid = cluster_by_orig[oid];
+        particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
+    } else {
+        particles[id].p_meta.z = 0xFFFFFFFFu;
+    }
 }
 
 fn wrap_periodic(x: f32, size: f32) -> f32 {

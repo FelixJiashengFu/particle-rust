@@ -16,6 +16,9 @@ use crate::types::{
 };
 
 pub const BATCH_UNIFORM_SLOTS: usize = 64;
+/// Upper bound on dense `orig_id`-indexed overlay GPU buffers (`cluster_upload`, `order_params`).
+/// Matches `hive_analytics::spatial::MAX_DENSE_ORIG_ID_LEN`.
+pub const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
 
 /// Shared WGSL header (numeric guard constants and 32-bit PCG / Box-Muller RNG helpers),
 /// `// #include`d by the physics shaders at build time; kept in parity with `hive_core::potentials`.
@@ -657,6 +660,8 @@ pub struct SwBuffers {
 
 pub struct GpuBuffers {
     pub particle_cap: usize,
+    pub order_params_cap: usize,
+    pub cluster_upload_cap: usize,
     pub species_cap: usize,
     pub reaction_cap: usize,
     pub total_cells: u32,
@@ -934,6 +939,8 @@ impl GpuBuffers {
 
         Ok(Self {
             particle_cap,
+            order_params_cap: particle_cap,
+            cluster_upload_cap: particle_cap,
             species_cap,
             reaction_cap,
             total_cells: cell_cap,
@@ -979,6 +986,28 @@ impl GpuBuffers {
         })
     }
 
+    /// Validates a single storage buffer byte size against device buffer and storage binding limits.
+    pub(crate) fn checked_storage_bytes(
+        device: &wgpu::Device,
+        count: usize,
+        elem_size: usize,
+        label: &str,
+    ) -> anyhow::Result<u64> {
+        let limits = device.limits();
+        let max_allowed = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        let bytes = (count as u64)
+            .checked_mul(elem_size as u64)
+            .ok_or_else(|| anyhow::anyhow!("GPU buffer `{label}` byte size overflow."))?;
+        if bytes > max_allowed {
+            anyhow::bail!(
+                "GPU buffer `{label}` requires {bytes} bytes, exceeding device limit ({max_allowed} bytes)."
+            );
+        }
+        Ok(bytes)
+    }
+
     /// Rejects buffer sizes that overflow or exceed the device's buffer / storage binding limits.
     fn validate_buffer_sizes(
         device: &wgpu::Device,
@@ -987,20 +1016,8 @@ impl GpuBuffers {
         reaction_cap: usize,
         sw_enabled: bool,
     ) -> anyhow::Result<()> {
-        let limits = device.limits();
-        let max_allowed = limits
-            .max_buffer_size
-            .min(limits.max_storage_buffer_binding_size);
         let checked_bytes = |count: usize, elem_size: usize, label: &str| -> anyhow::Result<u64> {
-            let bytes = (count as u64)
-                .checked_mul(elem_size as u64)
-                .ok_or_else(|| anyhow::anyhow!("GPU buffer `{label}` byte size overflow."))?;
-            if bytes > max_allowed {
-                anyhow::bail!(
-                    "GPU buffer `{label}` requires {bytes} bytes, exceeding device limit ({max_allowed} bytes)."
-                );
-            }
-            Ok(bytes)
+            Self::checked_storage_bytes(device, count, elem_size, label)
         };
 
         checked_bytes(
@@ -1015,6 +1032,8 @@ impl GpuBuffers {
             "particle_colors",
         )?;
         checked_bytes(particle_cap, 4, "particle_scalars")?;
+        checked_bytes(particle_cap, 4, "order_params")?;
+        checked_bytes(particle_cap, 4, "cluster_upload")?;
         let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
         num_wg_256
             .checked_mul(16)
@@ -1110,7 +1129,7 @@ impl GpuBuffers {
             particles_b: create_rw_storage(device, "particles_b", p_bytes, true),
             aux_a: create_rw_storage(device, "aux_a", a_bytes, true),
             aux_b: create_rw_storage(device, "aux_b", a_bytes, true),
-            particle_colors: create_rw_storage(device, "particle_colors", c_bytes, false),
+            particle_colors: create_rw_storage(device, "particle_colors", c_bytes, true),
             order_params: create_rw_storage(device, "order_params", f_bytes, false),
             cluster_upload: create_rw_storage(device, "cluster_upload", f_bytes, false),
             virial: create_rw_storage(device, "virial", f_bytes, false),
@@ -1209,7 +1228,8 @@ impl GpuBuffers {
             }),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST,
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
         });
 
         BondBuffers {
@@ -1886,6 +1906,160 @@ impl GpuBuffers {
         self.prefix_sum_dispatch = dispatch;
         self.total_cells = total_cells;
         Ok(())
+    }
+
+    fn max_overlay_elements(device: &wgpu::Device) -> usize {
+        let limits = device.limits();
+        let max_allowed = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        ((max_allowed / 4) as usize).min(MAX_DENSE_ORIG_ID_LEN)
+    }
+
+    /// Grows `cluster_upload` to fit `required_len` (capped at `MAX_DENSE_ORIG_ID_LEN` and device
+    /// storage buffer limits) and recreates `bg_verlet` if reallocated.
+    /// Returns the number of elements that can safely be uploaded (`<= self.cluster_upload_cap`).
+    pub fn ensure_cluster_upload_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        required_len: usize,
+    ) -> usize {
+        let max_elems = Self::max_overlay_elements(device);
+        let clamped_req = required_len.min(max_elems);
+        if required_len > max_elems {
+            log::warn!(
+                "Clamping cluster overlay upload from {required_len} to {max_elems} entries (dense orig_id cap / device limit)"
+            );
+        }
+        if clamped_req > self.cluster_upload_cap {
+            let new_cap = clamped_req
+                .max(self.cluster_upload_cap.saturating_mul(2))
+                .min(max_elems)
+                .max(64);
+            match Self::checked_storage_bytes(device, new_cap, 4, "cluster_upload") {
+                Ok(bytes) => {
+                    self.cluster_upload = create_rw_storage(device, "cluster_upload", bytes, false);
+                    self.cluster_upload_cap = new_cap;
+                    self.rebuild_verlet_bg(device, pipelines);
+                }
+                Err(err) => {
+                    log::warn!("Unable to grow cluster_upload buffer: {err:#}");
+                }
+            }
+        }
+        clamped_req.min(self.cluster_upload_cap)
+    }
+
+    /// Grows `order_params` to fit `required_len` (capped at `MAX_DENSE_ORIG_ID_LEN` and device
+    /// storage buffer limits) and recreates `bg_color` if reallocated.
+    /// Returns the number of elements that can safely be uploaded (`<= self.order_params_cap`).
+    pub fn ensure_order_params_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        required_len: usize,
+    ) -> usize {
+        let max_elems = Self::max_overlay_elements(device);
+        let clamped_req = required_len.min(max_elems);
+        if required_len > max_elems {
+            log::warn!(
+                "Clamping order parameter upload from {required_len} to {max_elems} entries (dense orig_id cap / device limit)"
+            );
+        }
+        if clamped_req > self.order_params_cap {
+            let new_cap = clamped_req
+                .max(self.order_params_cap.saturating_mul(2))
+                .min(max_elems)
+                .max(64);
+            match Self::checked_storage_bytes(device, new_cap, 4, "order_params") {
+                Ok(bytes) => {
+                    self.order_params = create_rw_storage(device, "order_params", bytes, false);
+                    self.order_params_cap = new_cap;
+                    self.rebuild_color_bg(device, pipelines);
+                }
+                Err(err) => {
+                    log::warn!("Unable to grow order_params buffer: {err:#}");
+                }
+            }
+        }
+        clamped_req.min(self.order_params_cap)
+    }
+
+    fn rebuild_verlet_bg(&mut self, device: &wgpu::Device, pipelines: &ComputePipelines) {
+        let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
+        let dyn_ring = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.uniform_ring,
+            offset: 0,
+            size: NonZeroU64::new(sim_u_sz),
+        });
+        self.bg_verlet = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_verlet"),
+            layout: &pipelines.bgl_verlet,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.cluster_upload.as_entire_binding(),
+                },
+            ],
+        });
+    }
+
+    fn rebuild_color_bg(&mut self, device: &wgpu::Device, pipelines: &ComputePipelines) {
+        self.bg_color = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_color"),
+            layout: &pipelines.bgl_color,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_static.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.visual_uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.species.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.order_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.thermo_state.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.particle_colors.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: self.partial_minmax.as_entire_binding(),
+                },
+            ],
+        });
     }
 }
 
