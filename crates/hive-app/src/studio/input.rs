@@ -17,6 +17,7 @@ use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
+use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title, tool_label, Msg};
@@ -278,10 +279,30 @@ pub fn cycle_particle(
             analytics.set_cached_snapshot(Arc::new(snap));
         }
     }
-    let next = analytics
-        .cached_snapshot
-        .as_ref()
-        .and_then(|snap| cycle_particle_id(&snap.orig_ids, state.tool.selected_orig_id, delta));
+    let vis = ViewportController::build_visual_options_for_state(
+        state,
+        1.0,
+        None,
+        analytics.cache.clusters.as_ref(),
+    );
+    let next = analytics.cached_snapshot.as_ref().and_then(|snap| {
+        let clusters = analytics
+            .cache
+            .clusters
+            .as_ref()
+            .map(|c| c.assignments_by_orig_id.as_slice());
+        let visible_ids: Vec<u32> = snap
+            .orig_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &oid)| {
+                let order_val = analytics.cache.order_value_for(oid);
+                vis.is_particle_visible_with_clusters(snap, i, order_val, clusters)
+                    .then_some(oid)
+            })
+            .collect();
+        cycle_particle_id(&visible_ids, state.tool.selected_orig_id, delta)
+    });
     if next != state.tool.selected_orig_id {
         state.chrome.follow_selected = false;
         analytics.inspected_particle = None;
@@ -915,6 +936,14 @@ pub fn apply_panel_events(
     if events.color_mode_changed {
         analytics.on_color_mode_changed(state, sim);
     }
+    if events.filter_needs_clusters || events.filter_needs_order {
+        analytics.on_filter_analytics_needed(
+            state,
+            sim,
+            events.filter_needs_clusters,
+            events.filter_needs_order,
+        );
+    }
     if events.analytics_became_visible {
         analytics.refresh_if_stale(state, sim);
     }
@@ -996,6 +1025,48 @@ mod tests {
         // Stale id not in snapshot resets cleanly to first/last.
         assert_eq!(cycle_particle_id(&ids, Some(999), 1), Some(10));
         assert_eq!(cycle_particle_id(&ids, Some(999), -1), Some(30));
+    }
+
+    #[test]
+    fn cycle_particle_visits_only_visible_particles_and_returns_none_when_all_filtered() {
+        let (_, mut state, sim, _, _, mut analytics, _, _, _) = make_harness();
+        let snap = ParticleSnapshot {
+            step: 0,
+            sim_time: 0.0,
+            box_size: [100.0, 100.0, 100.0],
+            is_3d: true,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[10.0, 10.0, 10.0], [20.0, 10.0, 10.0], [80.0, 10.0, 10.0]],
+            unwrapped_positions: vec![[10.0, 10.0, 10.0], [20.0, 10.0, 10.0], [80.0, 10.0, 10.0]],
+            velocities: vec![[1.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            forces: vec![[0.0; 3]; 3],
+            potential_energies: vec![0.0; 3],
+            local_counts: vec![0.0; 3],
+            types: vec![0, 0, 1],
+            orig_ids: vec![100, 200, 300],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_radii: vec![1.0, 1.0].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            cluster_ids: Some(vec![0, 1, u32::MAX]),
+        };
+        analytics.set_cached_snapshot(Arc::new(snap));
+
+        // Hide species 1 (300) and filter speed to [3.0, 7.0] (hides 100) -> only 200 is visible.
+        state.visuals.species_visibility_mask &= !(1u64 << 1);
+        state.visuals.scalar_filter_mode = hive_gpu::ScalarFilterMode::Hide;
+        state.visuals.scalar_filter_metric = ColorModeChoice::Speed;
+        state.visuals.scalar_filter_min = 3.0;
+        state.visuals.scalar_filter_max = 7.0;
+
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, Some(200));
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, Some(200));
+
+        // Filter out all particles -> returns None.
+        state.visuals.isolate_cluster_id = Some(99);
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, None);
     }
 
     #[test]

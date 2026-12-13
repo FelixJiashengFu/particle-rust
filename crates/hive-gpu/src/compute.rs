@@ -617,6 +617,7 @@ impl ComputePipelines {
                 bgl_storage(5, true),
                 bgl_storage(6, false),
                 bgl_storage(7, false),
+                bgl_storage(8, true),
             ],
             "pl_bonds",
         );
@@ -1676,6 +1677,10 @@ impl GpuBuffers {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: bonds.bond_indirect.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: particles.particle_colors.as_entire_binding(),
                 },
             ],
         })

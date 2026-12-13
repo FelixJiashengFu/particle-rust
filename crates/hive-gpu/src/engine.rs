@@ -1570,8 +1570,11 @@ impl GpuSimulation {
         // Ensure spatial hash is fresh (e.g., after spawn_particle while paused)
         self.encode_refresh_grid_if_dirty(encoder);
 
-        // Dispatch local_count if Neighbors coloring is active and not yet freshly computed
-        if visual.color_mode == ColorMode::Neighbors && !self.local_count_fresh {
+        // Dispatch local_count if Neighbors coloring or scalar filtering is active and not yet fresh
+        let needs_local_count = visual.color_mode == ColorMode::Neighbors
+            || (visual.scalar_filter_mode != crate::types::ScalarFilterMode::Off
+                && visual.scalar_filter_metric == ColorMode::Neighbors);
+        if needs_local_count && !self.local_count_fresh {
             self.encode_local_count_pass(encoder);
         }
 

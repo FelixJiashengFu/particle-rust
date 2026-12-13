@@ -177,11 +177,15 @@ pub struct VisualSettingsState {
     pub range_max: f32,
     /// 64-bit species visibility bitmask (bit `i` = 1 means species `i` is visible).
     pub species_visibility_mask: u64,
-    /// How particles outside the locked scalar range are filtered (`Off`, `Hide`, `Dim`).
+    /// How particles outside `[scalar_filter_min, scalar_filter_max]` are filtered (`Off`, `Hide`, `Dim`).
     pub scalar_filter_mode: hive_gpu::ScalarFilterMode,
-    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`) in Cluster mode.
+    /// Scalar metric evaluated by the independent scalar filter.
+    pub scalar_filter_metric: ColorModeChoice,
+    pub scalar_filter_min: f32,
+    pub scalar_filter_max: f32,
+    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`) in any color mode.
     pub hide_cluster_noise: bool,
-    /// Optional single cluster ID to isolate in Cluster mode.
+    /// Optional single cluster ID to isolate in any color mode.
     pub isolate_cluster_id: Option<u32>,
     /// Per-axis slab slice enable flags `[X, Y, Z]`.
     pub slab_enabled: [bool; 3],
@@ -275,6 +279,9 @@ impl Default for VisualSettingsState {
             range_max: 1.0,
             species_visibility_mask: u64::MAX,
             scalar_filter_mode: hive_gpu::ScalarFilterMode::Off,
+            scalar_filter_metric: ColorModeChoice::Speed,
+            scalar_filter_min: 0.0,
+            scalar_filter_max: 1.0,
             hide_cluster_noise: false,
             isolate_cluster_id: None,
             slab_enabled: [false; 3],
@@ -780,6 +787,9 @@ impl StudioState {
         next.visuals.range_lock = false;
         next.visuals.species_visibility_mask = u64::MAX;
         next.visuals.scalar_filter_mode = hive_gpu::ScalarFilterMode::Off;
+        next.visuals.scalar_filter_metric = ColorModeChoice::Speed;
+        next.visuals.scalar_filter_min = 0.0;
+        next.visuals.scalar_filter_max = 1.0;
         next.visuals.hide_cluster_noise = false;
         next.visuals.isolate_cluster_id = None;
         next.visuals.reset_slab(slab_max);

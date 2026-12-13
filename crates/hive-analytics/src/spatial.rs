@@ -8,9 +8,11 @@ pub(crate) const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
 
 #[inline]
 pub(crate) fn bounded_orig_id_len(snapshot: &ParticleSnapshot) -> usize {
-    let n = snapshot.len();
-    let max_oid = snapshot
-        .orig_ids
+    bounded_id_len(&snapshot.orig_ids, snapshot.len())
+}
+
+pub(crate) fn bounded_id_len(ids: &[u32], n: usize) -> usize {
+    let max_oid = ids
         .iter()
         .copied()
         .max()

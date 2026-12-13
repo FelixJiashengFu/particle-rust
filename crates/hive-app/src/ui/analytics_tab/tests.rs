@@ -235,6 +235,23 @@ fn analytics_cache_hits_and_invalidates_thermo_derived_entries() {
 }
 
 #[test]
+fn order_cache_bounds_sparse_trajectory_ids_and_clears_stale_lookup() {
+    let mut cache = AnalyticsCache::new();
+    let mut snap = sample_snapshot(0.0, 0.0);
+    snap.orig_ids = vec![1, u32::MAX];
+    let mut ord = hive_analytics::compute_order_metrics(&snap, None);
+    ord.per_particle_psi6 = vec![0.3, 0.4];
+    let expected = ord.primary_by_orig_id(&snap);
+    cache.set_order(ord, &snap);
+    assert_eq!(cache.order_by_orig_id_slice().unwrap(), expected);
+    assert_eq!(cache.order_value_for(1), Some(0.3));
+    assert_eq!(cache.order_value_for(u32::MAX), None);
+    cache.clear_stale_distributions(false, false);
+    assert!(cache.order_by_orig_id.is_empty());
+    assert!(cache.order_by_orig_id_slice().is_none());
+}
+
+#[test]
 fn analytics_cache_hits_and_invalidates_msd_and_order() {
     let mut cache = AnalyticsCache::new();
     let snap0 = sample_snapshot(0.0, 0.0);
@@ -1344,7 +1361,8 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
 
         // 4. Tab to trigger -> accepts keyboard focus, paints focus ring, opens popover.
         let mut focused_trigger = None;
-        for _ in 0..80 {
+        // Use a complete traversal of the rendered tree, including the new brush controls.
+        for _ in 0..=update.nodes.len() {
             let _ = run_analytics(
                 &ctx,
                 width,

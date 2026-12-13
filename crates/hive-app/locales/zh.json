@@ -882,5 +882,8 @@
   "zoom_camera": "缩放相机",
   "zoom_in_plus": "放大 (+)",
   "zoom_out": "缩小 (-)",
-  "zoom_plus": "缩放 (+ / -)"
+  "zoom_plus": "缩放 (+ / -)",
+  "filters": "过滤",
+  "isolate_cluster_short": "隔离",
+  "scalar_filter_metric": "指标"
 }

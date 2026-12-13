@@ -882,5 +882,8 @@
   "zoom_camera": "Zoom camera",
   "zoom_in_plus": "Zoom in (+)",
   "zoom_out": "Zoom out (-)",
-  "zoom_plus": "Zoom (+ / -)"
+  "zoom_plus": "Zoom (+ / -)",
+  "filters": "Filters",
+  "isolate_cluster_short": "Isolate",
+  "scalar_filter_metric": "Metric"
 }

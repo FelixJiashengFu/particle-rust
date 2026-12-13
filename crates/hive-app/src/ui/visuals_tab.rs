@@ -2,6 +2,7 @@ use crate::ui::i18n::Msg;
 mod legend;
 
 use egui::{ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use hive_analytics::ClusterResult;
 use hive_gpu::ScalarFilterMode;
 
 use crate::app_state::StudioState;
@@ -38,14 +39,21 @@ pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> egui::Response {
     resp
 }
 
-/// Renders the Visuals tab: colouring and its legend, lighting, bonds and overlays, the camera
-/// turntable and FPS calibration. (Themes, the backdrop and the glass live in Appearance.)
-pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
+/// Renders the Visuals tab: colouring and its legend, independent filters, lighting, bonds and
+/// overlays, the camera turntable and FPS calibration. (Themes, the backdrop and the glass live in
+/// Appearance.)
+pub fn show_visuals_tab(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    legend: LegendRange,
+    clusters: Option<&ClusterResult>,
+) {
     ScrollArea::vertical()
         .id_salt("visuals_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             coloring_section(ui, state, legend);
+            filters_section(ui, state, clusters);
             lighting_section(ui, state);
             bonds_and_trails_section(ui, state);
             viewport_section(ui, state);
@@ -76,27 +84,41 @@ fn coloring_section(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
     });
 
     match legend {
-        LegendRange::Species => legend::species_legend(ui, state),
-        LegendRange::Discrete => discrete_cluster_controls(ui, state),
+        LegendRange::Species => {}
+        LegendRange::Discrete => {
+            ui.label(
+                RichText::new(lang.tr(Msg::ClusterIdsHashToDistinctColoursGreyNoise))
+                    .size(11.5)
+                    .color(text_muted()),
+            );
+        }
         LegendRange::Auto(_, _) | LegendRange::Locked(_, _) | LegendRange::Unknown => {
             scalar_colormap_controls(ui, state, legend);
         }
     }
 }
 
-fn discrete_cluster_controls(ui: &mut Ui, state: &mut StudioState) {
+fn filters_section(ui: &mut Ui, state: &mut StudioState, clusters: Option<&ClusterResult>) {
     let lang = state.chrome.lang;
-    ui.label(
-        RichText::new(lang.tr(Msg::ClusterIdsHashToDistinctColoursGreyNoise))
-            .size(11.5)
-            .color(text_muted()),
-    );
+    section_header(ui, lang.tr(Msg::Filters));
+    legend::species_legend(ui, state);
+    ui.add_space(4.0);
+    cluster_filter_controls(ui, state, clusters);
+    ui.add_space(4.0);
+    scalar_filter_controls(ui, state);
+}
+
+fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Option<&ClusterResult>) {
+    let lang = state.chrome.lang;
     ui.checkbox(
         &mut state.visuals.hide_cluster_noise,
         lang.tr(Msg::HideNoise),
     )
     .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
     let mut iso_on = state.visuals.isolate_cluster_id.is_some();
+    let max_cid = clusters
+        .map(|cl| cl.num_clusters.saturating_sub(1) as u32)
+        .unwrap_or(100_000);
     ui.horizontal(|ui| {
         if ui
             .checkbox(&mut iso_on, lang.tr(Msg::IsolateCluster))
@@ -105,11 +127,76 @@ fn discrete_cluster_controls(ui: &mut Ui, state: &mut StudioState) {
             state.visuals.isolate_cluster_id = iso_on.then_some(0);
         }
         if let Some(cid) = &mut state.visuals.isolate_cluster_id {
+            if clusters.is_some() {
+                *cid = (*cid).min(max_cid);
+            }
             ui.label(RichText::new("#").size(12.0).color(text_secondary()));
-            let resp = ui.add(DragValue::new(cid).speed(0.2).range(0..=100_000));
+            let resp = ui.add(DragValue::new(cid).speed(0.2).range(0..=max_cid));
             glass::a11y_name(&resp, format!("{} #", lang.tr(Msg::IsolateCluster)));
         }
     });
+}
+
+fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState) {
+    let lang = state.chrome.lang;
+    let mut filter_on = state.visuals.scalar_filter_mode != ScalarFilterMode::Off;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
+            .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
+            .changed()
+        {
+            state.visuals.scalar_filter_mode = if filter_on {
+                ScalarFilterMode::Hide
+            } else {
+                ScalarFilterMode::Off
+            };
+        }
+        if filter_on {
+            ui.selectable_value(
+                &mut state.visuals.scalar_filter_mode,
+                ScalarFilterMode::Hide,
+                lang.tr(Msg::Hide),
+            );
+            ui.selectable_value(
+                &mut state.visuals.scalar_filter_mode,
+                ScalarFilterMode::Dim,
+                lang.tr(Msg::Dim),
+            );
+        }
+    });
+    if filter_on {
+        labeled_row(ui, lang.tr(Msg::ScalarFilterMetric), |ui, label_id| {
+            ComboBox::from_id_salt("vis_scalar_filter_metric")
+                .selected_text(color_mode_label(lang, state.visuals.scalar_filter_metric))
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for mode in ColorModeChoice::SCALAR_MODES {
+                        ui.selectable_value(
+                            &mut state.visuals.scalar_filter_metric,
+                            mode,
+                            color_mode_label(lang, mode),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label_id);
+        });
+        ui.horizontal(|ui| {
+            let speed = ((state.visuals.scalar_filter_max - state.visuals.scalar_filter_min).abs()
+                * 0.005)
+                .max(1e-4) as f64;
+            let min_label = ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
+            ui.add(DragValue::new(&mut state.visuals.scalar_filter_min).speed(speed))
+                .labelled_by(min_label.id);
+            let max_label = ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
+            ui.add(DragValue::new(&mut state.visuals.scalar_filter_max).speed(speed))
+                .labelled_by(max_label.id);
+        });
+        if state.visuals.scalar_filter_max <= state.visuals.scalar_filter_min {
+            state.visuals.scalar_filter_max = state.visuals.scalar_filter_min + 1e-3;
+        }
+    }
 }
 
 fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
@@ -172,32 +259,6 @@ fn locked_range_controls(ui: &mut Ui, state: &mut StudioState, lang: UiLang) {
     if state.visuals.range_max <= state.visuals.range_min {
         state.visuals.range_max = state.visuals.range_min + 1e-3;
     }
-    let mut filter_on = state.visuals.scalar_filter_mode != ScalarFilterMode::Off;
-    ui.horizontal(|ui| {
-        if ui
-            .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
-            .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
-            .changed()
-        {
-            state.visuals.scalar_filter_mode = if filter_on {
-                ScalarFilterMode::Hide
-            } else {
-                ScalarFilterMode::Off
-            };
-        }
-        if filter_on {
-            ui.selectable_value(
-                &mut state.visuals.scalar_filter_mode,
-                ScalarFilterMode::Hide,
-                lang.tr(Msg::Hide),
-            );
-            ui.selectable_value(
-                &mut state.visuals.scalar_filter_mode,
-                ScalarFilterMode::Dim,
-                lang.tr(Msg::Dim),
-            );
-        }
-    });
 }
 
 fn slider_row<Num: egui::emath::Numeric>(
@@ -456,7 +517,7 @@ particles:
         };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                show_visuals_tab(ui, state, legend);
+                show_visuals_tab(ui, state, legend, None);
             });
         });
         out.textures_delta.clear();
@@ -555,7 +616,7 @@ particles:
         ctx.enable_accesskit();
 
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            show_visuals_tab(ui, &mut state, LegendRange::Auto(0.0, 1.0));
+            show_visuals_tab(ui, &mut state, LegendRange::Auto(0.0, 1.0), None);
         });
         out.textures_delta.clear();
         let update = out
@@ -613,6 +674,7 @@ particles:
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
             state.visuals.isolate_cluster_id = Some(2);
+            state.visuals.scalar_filter_mode = ScalarFilterMode::Hide;
             state.visuals.range_lock = true;
             state.visuals.range_min = 1.0;
             state.visuals.range_max = 5.0;
@@ -622,7 +684,7 @@ particles:
 
             // 1. Discrete mode -> isolate_cluster_id DragValue
             let mut out_disc = ctx.run_ui(Default::default(), |ui| {
-                show_visuals_tab(ui, &mut state, LegendRange::Discrete);
+                show_visuals_tab(ui, &mut state, LegendRange::Discrete, None);
             });
             out_disc.textures_delta.clear();
             let update_disc = out_disc
@@ -647,7 +709,7 @@ particles:
 
             // 2. Locked range mode -> range_min & range_max DragValues + all Sliders
             let mut out_locked = ctx.run_ui(Default::default(), |ui| {
-                show_visuals_tab(ui, &mut state, LegendRange::Locked(1.0, 5.0));
+                show_visuals_tab(ui, &mut state, LegendRange::Locked(1.0, 5.0), None);
             });
             out_locked.textures_delta.clear();
             let update_locked = out_locked
@@ -678,6 +740,41 @@ particles:
                 assert!(
                     crate::ui::theme::accesskit_resolved_name(&update_locked, node).is_some(),
                     "{lang:?}: unlabeled Slider in visuals_tab"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn headless_filters_render_in_type_cluster_and_scalar_modes_including_range_lock() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        for (mode, legend, range_lock) in [
+            (ColorModeChoice::Type, LegendRange::Species, false),
+            (ColorModeChoice::Type, LegendRange::Species, true),
+            (ColorModeChoice::Cluster, LegendRange::Discrete, false),
+            (ColorModeChoice::Cluster, LegendRange::Discrete, true),
+            (ColorModeChoice::Speed, LegendRange::Auto(0.0, 5.0), false),
+            (ColorModeChoice::Speed, LegendRange::Locked(1.0, 4.0), true),
+        ] {
+            let mut state = test_state();
+            state.visuals.color_mode = mode;
+            state.visuals.range_lock = range_lock;
+            state.visuals.scalar_filter_mode = ScalarFilterMode::Hide;
+            let _ = run_visuals_frame(&ctx, &mut state, legend, vec![]);
+            let out = run_visuals_frame(&ctx, &mut state, legend, vec![]);
+
+            for expected in [
+                "Host",
+                "Guest",
+                "Hide noise",
+                "Isolate cluster",
+                "Filter outside range",
+            ] {
+                assert!(
+                    find_node_center(&out, expected).is_some(),
+                    "missing `{expected}` in mode={mode:?} legend={legend:?} range_lock={range_lock}"
                 );
             }
         }

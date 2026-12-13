@@ -88,10 +88,18 @@ pub struct OrderMetrics {
 impl OrderMetrics {
     /// Remaps any snapshot-ordered `values` slice into persistent `orig_id`-indexed order.
     pub fn values_by_orig_id(snapshot: &ParticleSnapshot, values: &[f32]) -> Vec<f32> {
-        let len = bounded_orig_id_len(snapshot);
+        Self::remap(&snapshot.orig_ids, values, bounded_orig_id_len(snapshot))
+    }
+
+    /// Build a bounded lookup for detached trajectory IDs, matching GPU upload limits.
+    pub fn values_by_ids(ids: &[u32], values: &[f32]) -> Vec<f32> {
+        Self::remap(ids, values, crate::spatial::bounded_id_len(ids, ids.len()))
+    }
+
+    fn remap(ids: &[u32], values: &[f32], len: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; len];
         for (idx, &val) in values.iter().enumerate() {
-            let oid = snapshot.orig_ids.get(idx).copied().unwrap_or(idx as u32) as usize;
+            let oid = ids.get(idx).copied().unwrap_or(idx as u32) as usize;
             if oid < out.len() {
                 out[oid] = val;
             }
