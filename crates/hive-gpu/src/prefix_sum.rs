@@ -92,45 +92,32 @@ impl PrefixSumPipeline {
         })
     }
 
-    pub fn prepare_bind_groups(
-        &mut self,
+    /// Validates `count` against device limits and `max_elements` without mutating GPU uniforms
+    /// or `cached_count`. Returns `(num_l1, num_l2)` on success.
+    pub fn validate_count(
+        &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        count: u32,
+    ) -> Result<(u32, u32), GpuLimitError> {
+        GpuLimitsValidator::from_device(device).validate_prefix_sum(count, self.max_elements)
+    }
+
+    /// Returns the last element count committed to the GPU scan uniform buffers.
+    pub fn cached_count(&self) -> u32 {
+        self.cached_count
+    }
+
+    /// Validates `count` and constructs bind groups for a prefix sum dispatch without writing
+    /// GPU uniform buffers (`params_l0`, `params_l1`, `params_l2`) or updating `cached_count`.
+    /// Call [`Self::commit_dispatch`] once the caller is ready to commit the transition.
+    pub fn build_dispatch(
+        &self,
+        device: &wgpu::Device,
         src: &wgpu::Buffer,
         dst: &wgpu::Buffer,
         count: u32,
     ) -> Result<PrefixSumDispatch, GpuLimitError> {
-        let validator = GpuLimitsValidator::from_device(device);
-        let (num_l1, num_l2) = validator.validate_prefix_sum(count, self.max_elements)?;
-        let n = count.max(1);
-
-        if self.cached_count != n {
-            queue.write_buffer(
-                &self.params_l0,
-                0,
-                bytemuck::bytes_of(&ScanParams {
-                    count: n,
-                    ..Default::default()
-                }),
-            );
-            queue.write_buffer(
-                &self.params_l1,
-                0,
-                bytemuck::bytes_of(&ScanParams {
-                    count: num_l1,
-                    ..Default::default()
-                }),
-            );
-            queue.write_buffer(
-                &self.params_l2,
-                0,
-                bytemuck::bytes_of(&ScanParams {
-                    count: num_l2,
-                    ..Default::default()
-                }),
-            );
-            self.cached_count = n;
-        }
+        let (num_l1, num_l2) = self.validate_count(device, count)?;
 
         let mk_bg = |label: &str,
                      params: &wgpu::Buffer,
@@ -195,6 +182,52 @@ impl PrefixSumPipeline {
             bg_add_l1,
             bg_add_l0,
         })
+    }
+
+    /// Commits a previously validated [`PrefixSumDispatch`] by writing `params_l0`, `params_l1`,
+    /// `params_l2` and updating `cached_count` when the element count has changed.
+    pub fn commit_dispatch(&mut self, queue: &wgpu::Queue, dispatch: &PrefixSumDispatch) {
+        let n = dispatch.count.max(1);
+        if self.cached_count != n {
+            queue.write_buffer(
+                &self.params_l0,
+                0,
+                bytemuck::bytes_of(&ScanParams {
+                    count: n,
+                    ..Default::default()
+                }),
+            );
+            queue.write_buffer(
+                &self.params_l1,
+                0,
+                bytemuck::bytes_of(&ScanParams {
+                    count: dispatch.num_l1,
+                    ..Default::default()
+                }),
+            );
+            queue.write_buffer(
+                &self.params_l2,
+                0,
+                bytemuck::bytes_of(&ScanParams {
+                    count: dispatch.num_l2,
+                    ..Default::default()
+                }),
+            );
+            self.cached_count = n;
+        }
+    }
+
+    pub fn prepare_bind_groups(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        src: &wgpu::Buffer,
+        dst: &wgpu::Buffer,
+        count: u32,
+    ) -> Result<PrefixSumDispatch, GpuLimitError> {
+        let dispatch = self.build_dispatch(device, src, dst, count)?;
+        self.commit_dispatch(queue, &dispatch);
+        Ok(dispatch)
     }
 
     pub fn encode(

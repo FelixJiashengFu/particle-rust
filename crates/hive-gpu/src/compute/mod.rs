@@ -6,6 +6,7 @@ mod sw_buffers;
 use bytemuck::{Pod, Zeroable};
 use hive_core::{SimUniformsGpu, MAX_GRID_CELLS};
 
+pub(crate) use buffers::PreparedBufferTransition;
 pub use buffers::{GpuBufferAllocDesc, GpuBuffers};
 pub use descriptors::{
     BindingKind, BindingSpec, ComputeStageDescriptor, ALL_COMPUTE_STAGE_DESCRIPTORS,
