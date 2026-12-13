@@ -232,23 +232,27 @@ fn write_series(
     })
 }
 
-/// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
-pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
+fn load_analysis_frames(
+    args: &AnalyzeArgs,
+) -> Result<(Vec<ExtendedXyzFrame>, usize, ResolvedTrajectoryConfig)> {
     let mut parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
     let frame_idx = args.frame.resolve(parsed_frames.len())?;
-    let target_frame = &parsed_frames[frame_idx];
-    let target_snap = &target_frame.snapshot;
-
     let resolved = resolve_trajectory_config(
         args.config.as_deref(),
         args.preset.as_deref(),
         &args.trajectory,
-        target_snap,
+        &parsed_frames[frame_idx].snapshot,
     )?;
-    let cfg = resolved.config;
     if args.config.is_some() || args.preset.is_some() {
-        hive_analytics::hydrate::align_frames_to_config(&mut parsed_frames, &cfg)?;
+        hive_analytics::hydrate::align_frames_to_config(&mut parsed_frames, &resolved.config)?;
     }
+    Ok((parsed_frames, frame_idx, resolved))
+}
+
+/// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
+pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
+    let (parsed_frames, frame_idx, resolved) = load_analysis_frames(&args)?;
+    let cfg = resolved.config;
     let target_frame = &parsed_frames[frame_idx];
     let target_snap = &target_frame.snapshot;
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
