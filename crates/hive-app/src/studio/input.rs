@@ -140,7 +140,7 @@ pub fn invalid_config_message(state: &StudioState) -> String {
 }
 
 /// Restarts analytics on a freshly (re)initialised simulation and moves the worker to the
-/// simulation's new buffer generation so stale readbacks and results are dropped.
+/// simulation's new epoch so stale readbacks and results are dropped.
 fn restart_after_reload(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
@@ -150,14 +150,14 @@ fn restart_after_reload(
 ) {
     // A fresh run is live; `restart_analytics` starts its timeline over.
     state.sim.playback_mode = PlaybackMode::Live;
-    let generation = match sim.buffer_generation() {
-        Ok(g) => g,
+    let sim_epoch = match sim.sim_epoch() {
+        Ok(epoch) => epoch,
         Err(err) => {
             sim.report_lock_error(state, &err);
             return;
         }
     };
-    analytics.restart_analytics(state, Arc::new(snap), stats, generation);
+    analytics.restart_analytics(state, Arc::new(snap), stats, sim_epoch);
 }
 
 pub fn load_preset(

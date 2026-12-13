@@ -252,8 +252,8 @@ pub fn return_to_live(
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
     analytics.set_cached_snapshot(snap);
-    match sim.buffer_generation() {
-        Ok(generation) => analytics.attach_generation(generation),
+    match sim.sim_epoch() {
+        Ok(generation) => analytics.attach_epoch(generation),
         Err(err) => sim.report_lock_error(state, &err),
     }
     analytics.replay_temperature = None;
@@ -380,7 +380,7 @@ pub fn commit_prepared_trajectory(
             return false;
         }
     };
-    let generation = match sim.buffer_generation() {
+    let sim_epoch = match sim.sim_epoch() {
         Ok(g) => g,
         Err(err) => {
             sim.report_lock_error(state, &err);
@@ -396,7 +396,7 @@ pub fn commit_prepared_trajectory(
 
     let first_frame = Arc::clone(&hydrated.frames[0]);
     let first_temperature = hydrated.first_temperature;
-    analytics.restart_analytics(state, first_frame, stats, generation);
+    analytics.restart_analytics(state, first_frame, stats, sim_epoch);
     analytics.replay_temperature = Some(first_temperature);
     let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
 
@@ -1012,7 +1012,7 @@ mod tests {
         let (mut state, sim, mut analytics) = setup();
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = crate::app_state::RightTab::Analytics;
-        analytics.attach_generation(sim.buffer_generation().expect("generation"));
+        analytics.attach_epoch(sim.sim_epoch().expect("sim_epoch"));
 
         let snap_10 = Arc::new(MockSimBackend::snapshot_for_config(
             &state.sim.effective_config,

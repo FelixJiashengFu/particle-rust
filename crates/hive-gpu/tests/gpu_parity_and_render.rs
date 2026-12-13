@@ -1421,23 +1421,32 @@ interactions:
     assert_eq!(raw.stats.sum_virial, sync_stats.sum_virial);
     assert_eq!(gpu.snapshot_ring_metrics(), (cap_initial, slots_initial));
 
-    // 2. Generation tagging on reload_config: in-flight readback is dropped safely.
+    // 2. Generation and epoch tagging on reload_config: in-flight readback is dropped safely.
     let gen_before = gpu.buffer_generation();
+    let epoch_before = gpu.sim_epoch();
     assert!(gpu.request_snapshot_readback());
     gpu.reload_config(&cfg, 456)
         .expect("reload_config should succeed");
     assert_ne!(gpu.buffer_generation(), gen_before);
+    assert_ne!(gpu.sim_epoch(), epoch_before);
     assert!(
         !gpu.has_inflight_snapshot_readback(),
         "reload_config must clear in-flight staging ring slots"
     );
     assert!(gpu.poll_snapshot_readback().is_none());
 
-    // 3. Buffer growth on spawn_particle safely drops and resizes the staging ring.
+    // 3. Buffer growth on spawn_particle safely drops and resizes the staging ring
+    // while keeping sim_epoch unchanged so live analytics remain continuous.
     let gen_before_grow = gpu.buffer_generation();
+    let epoch_before_grow = gpu.sim_epoch();
     let spawned_oid = gpu.spawn_particle(0, [5.0, 5.0, 5.0], [0.1, 0.0, 0.0]);
     assert_eq!(spawned_oid, 64);
     assert_ne!(gpu.buffer_generation(), gen_before_grow);
+    assert_eq!(
+        gpu.sim_epoch(),
+        epoch_before_grow,
+        "spawn_particle buffer growth must not bump sim_epoch"
+    );
     assert!(gpu.request_snapshot_readback());
     let (cap_grown, slots_grown) = gpu.snapshot_ring_metrics();
     assert!(cap_grown >= 65);
@@ -1451,6 +1460,14 @@ interactions:
     };
     assert_eq!(raw_grown.particles.len(), 65);
     assert_eq!(raw_grown.buffer_generation, gpu.buffer_generation());
+
+    // 4. upload_snapshot increments both buffer_generation and sim_epoch.
+    let gen_before_upload = gpu.buffer_generation();
+    let epoch_before_upload = gpu.sim_epoch();
+    gpu.upload_snapshot(&sync_snap)
+        .expect("upload_snapshot should succeed");
+    assert_ne!(gpu.buffer_generation(), gen_before_upload);
+    assert_ne!(gpu.sim_epoch(), epoch_before_upload);
 }
 
 #[test]
@@ -3756,6 +3773,7 @@ particles:
     let base_cfg = parse_yaml_config(base_yaml).unwrap();
     let mut sim = GpuSimulation::new_headless(&base_cfg, 11).unwrap();
     let gen0 = sim.buffer_generation();
+    let epoch0 = sim.sim_epoch();
 
     // Build a larger 3D snapshot (16 particles, triggering buffer growth) with known state.
     let target_yaml = r#"
@@ -3808,6 +3826,7 @@ particles:
         .expect("reload_config_with_snapshot should succeed");
 
     assert_eq!(sim.buffer_generation(), gen0 + 1);
+    assert_eq!(sim.sim_epoch(), epoch0 + 1);
     assert_eq!(sim.particle_count(), 16);
     assert_eq!(sim.step_count(), 42);
     assert!((sim.sim_time() - 1.25).abs() < 1e-9);
@@ -3831,6 +3850,7 @@ particles:
         sim.reload_config_with_snapshot(&bad_cfg, &hive_core::RuntimeOverrides::default(), &snap);
     assert!(err.is_err(), "invalid config must be rejected");
     assert_eq!(sim.buffer_generation(), gen0 + 1);
+    assert_eq!(sim.sim_epoch(), epoch0 + 1);
     assert_eq!(sim.particle_count(), 16);
     assert_eq!(sim.step_count(), 42);
 }
