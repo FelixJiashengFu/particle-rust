@@ -8,22 +8,22 @@ use hive_analytics::{
     scattering::ReciprocalPlane,
 };
 
-#[derive(Debug, Clone, Copy)]
-struct PlotTheme {
-    canvas: Color32,
-    grid: Color32,
-    link: Color32,
-    label: Color32,
-    highlight: Color32,
-    primary: Color32,
-    alert: Color32,
-    heat_low: Color32,
-    peak_low: Color32,
-    peak_high: Color32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PlotTheme {
+    pub(super) canvas: Color32,
+    pub(super) grid: Color32,
+    pub(super) link: Color32,
+    pub(super) label: Color32,
+    pub(super) highlight: Color32,
+    pub(super) primary: Color32,
+    pub(super) alert: Color32,
+    pub(super) heat_low: Color32,
+    pub(super) peak_low: Color32,
+    pub(super) peak_high: Color32,
 }
 
 impl PlotTheme {
-    fn from_palette(p: &Palette) -> Self {
+    pub(super) fn from_palette(p: &Palette) -> Self {
         let canvas = if p.dark {
             color32(p.panel_tint).lerp_to_gamma(p.clear, 0.35)
         } else {
@@ -43,7 +43,7 @@ impl PlotTheme {
         }
     }
 
-    fn heat(&self, t: f32) -> Color32 {
+    pub(super) fn heat(&self, t: f32) -> Color32 {
         let t = t.clamp(0., 1.);
         if t < 0.5 {
             self.heat_low.lerp_to_gamma(self.primary, 2. * t)
@@ -59,12 +59,12 @@ fn grid(ui: &mut Ui, height: f32, theme: &PlotTheme) -> (egui::Response, egui::P
     (resp, p)
 }
 
-fn aspect(rect: Rect, ratio: f32) -> Rect {
+pub(super) fn aspect(rect: Rect, ratio: f32) -> Rect {
     let w = rect.width().min(rect.height() * ratio);
     Rect::from_center_size(rect.center(), vec2(w, w / ratio))
 }
 
-fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
+pub(super) fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
     match mode {
         Paint::Species => None,
         Paint::Coordination => p
@@ -76,16 +76,16 @@ fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
     }
 }
 
-struct MapProjection {
+pub(super) struct MapProjection {
     axes: [usize; 2],
     lo: [f32; 3],
     hi: [f32; 3],
-    rect: Rect,
+    pub(super) ratio: f32,
     periodic: bool,
 }
 
 impl MapProjection {
-    fn new(map: &LocalMap, axes: [usize; 2], bounds: Rect) -> Self {
+    pub(super) fn new(map: &LocalMap, axes: [usize; 2]) -> Self {
         let [a, b] = axes;
         let (mut lo, mut hi) = ([0.; 3], map.lengths);
         if !map.periodic {
@@ -97,17 +97,17 @@ impl MapProjection {
             }
         }
         let ratio = (hi[a] - lo[a]) / (hi[b] - lo[b]);
-        let rect = aspect(bounds.shrink(23.), ratio.clamp(1e-5, 1e5));
+
         Self {
             axes,
             lo,
             hi,
-            rect,
+            ratio: ratio.clamp(1e-5, 1e5),
             periodic: map.periodic,
         }
     }
 
-    fn project(&self, position: [f32; 3]) -> Pos2 {
+    pub(super) fn normalize(&self, position: [f32; 3]) -> [f32; 2] {
         let [a, b] = self.axes;
         let frac = |ax: usize| {
             let t = (position[ax] - self.lo[ax]) / (self.hi[ax] - self.lo[ax]);
@@ -117,12 +117,11 @@ impl MapProjection {
                 t
             }
         };
-        pos2(
-            self.rect.left() + frac(a) * self.rect.width(),
-            self.rect.bottom() - frac(b) * self.rect.height(),
-        )
+        [frac(a), frac(b)]
     }
 }
+
+const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
 pub(super) struct MapView<'a> {
     pub map: &'a LocalMap,
@@ -130,133 +129,50 @@ pub(super) struct MapView<'a> {
     pub colors: &'a [Color32],
     pub mode: Paint,
     pub ruler: &'a mut ruler::Ruler,
+    pub cache: &'a mut cache::ViewCache,
+    pub obs_key: cache::ObsKey,
 }
 
 impl MapView<'_> {
     pub fn draw(&mut self, ui: &mut Ui, height: f32) {
         let theme = PlotTheme::from_palette(&pal());
-        let (resp, p) = grid(ui, height, &theme);
-        let proj = MapProjection::new(self.map, self.axes, resp.rect);
-        p.rect_stroke(
-            proj.rect,
-            0,
-            Stroke::new(1., theme.grid),
-            egui::StrokeKind::Inside,
+        let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+        if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
+            return;
+        }
+        let map = self.map;
+        let (geom, paint, tex) = self.cache.ensure_map(
+            ui.ctx(),
+            self.obs_key,
+            map,
+            self.axes,
+            self.colors,
+            self.mode,
+            resp.rect,
         );
-        let max = self
-            .map
-            .sites
-            .iter()
-            .filter_map(|s| spot(self.mode, s, self.map.probe.target))
-            .fold(0., f64::max);
-        let radius =
-            ((proj.rect.area() / self.map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
-        let closest = self.draw_links_and_pick(&p, &proj, resp.hover_pos(), &theme);
+        p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
+        let rect = aspect(resp.rect.shrink(23.), geom.ratio);
+        let project_idx = |idx: usize| {
+            let [nx, ny] = geom.norm_pos[idx];
+            pos2(
+                rect.left() + nx * rect.width(),
+                rect.bottom() - ny * rect.height(),
+            )
+        };
+        let max = paint.max;
+        let radius = ((rect.area() / map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
+
+        let closest = geom.closest(rect, resp.hover_pos());
         if resp.clicked() {
             self.ruler.pick(closest);
         }
         let highlight = closest.or(self.ruler.0.last().copied());
-        self.draw_sites(&p, &proj, radius, max, &theme);
-        self.draw_overlays(&p, &proj, resp.rect, radius, highlight, &theme);
-        if self.mode != Paint::Species {
-            self.draw_colorbar(&p, resp.rect, max, &theme);
-        }
-    }
-
-    fn draw_links_and_pick(
-        &self,
-        p: &egui::Painter,
-        proj: &MapProjection,
-        hover_pos: Option<Pos2>,
-        theme: &PlotTheme,
-    ) -> Option<usize> {
-        let [a, b] = self.axes;
-        let lengths = self.map.lengths;
-        let mut closest = None;
-        let mut distance = 12.;
-        for (i, site) in self.map.sites.iter().enumerate() {
-            let xy = proj.project(site.position);
-            if let Some(pos) = hover_pos {
-                let d = xy.distance(pos);
-                if d < distance {
-                    distance = d;
-                    closest = Some(i);
-                }
-            }
-            if let Some(list) = &site.neighbors {
-                for &j in list {
-                    let other = &self.map.sites[j];
-                    if j < i && other.neighbors.is_some() {
-                        continue;
-                    }
-                    if self.map.periodic
-                        && [a, b].iter().any(|&ax| {
-                            (site.position[ax] - other.position[ax]).abs() > lengths[ax] * 0.5
-                        })
-                    {
-                        continue;
-                    }
-                    p.line_segment(
-                        [xy, proj.project(other.position)],
-                        Stroke::new(1., theme.link),
-                    );
-                }
-            }
-        }
-        closest
-    }
-
-    fn draw_sites(
-        &self,
-        p: &egui::Painter,
-        proj: &MapProjection,
-        radius: f32,
-        max: f64,
-        theme: &PlotTheme,
-    ) {
-        let [a, b] = self.axes;
-        let mut order: Vec<_> = (0..self.map.sites.len()).collect();
-        if self.map.is_3d {
-            let z = 3 - a - b;
-            order.sort_unstable_by(|&i, &j| {
-                self.map.sites[i].position[z].total_cmp(&self.map.sites[j].position[z])
-            });
-        }
-        for i in order {
-            let site = &self.map.sites[i];
-            let pos = proj.project(site.position);
-            let color = match self.mode {
-                Paint::Species => self
-                    .colors
-                    .get(site.kind as usize)
-                    .copied()
-                    .unwrap_or(theme.primary),
-                _ => spot(self.mode, site, self.map.probe.target)
-                    .map_or(theme.grid, |v| theme.heat((v / max.max(1e-15)) as f32)),
-            };
-            p.circle_filled(pos, radius, color);
-            if self.mode == Paint::Species
-                && site
-                    .neighbors
-                    .as_ref()
-                    .is_some_and(|q| self.map.probe.target.is_some_and(|n| q.len() != n as usize))
-            {
-                p.circle_stroke(pos, radius + 1.8, Stroke::new(1.6, theme.alert));
-            }
-        }
-    }
-
-    fn draw_overlays(
-        &self,
-        p: &egui::Painter,
-        proj: &MapProjection,
-        resp_rect: Rect,
-        radius: f32,
-        highlight: Option<usize>,
-        theme: &PlotTheme,
-    ) {
         for (j, &index) in self.ruler.0.iter().enumerate() {
-            let pos = proj.project(self.map.sites[index].position);
+            if index >= geom.norm_pos.len() {
+                continue;
+            }
+            let pos = project_idx(index);
             p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
             p.text(
                 pos + vec2(radius + 5., -radius - 2.),
@@ -266,102 +182,71 @@ impl MapView<'_> {
                 theme.highlight,
             );
         }
-        if let Some(s) = highlight.and_then(|i| self.map.sites.get(i)) {
-            for &j in s.neighbors.iter().flatten() {
+        if let Some(idx) = highlight {
+            if let Some(s) = map.sites.get(idx) {
+                for &j in s.neighbors.iter().flatten() {
+                    p.circle_stroke(project_idx(j), radius + 2., Stroke::new(1.4, theme.primary));
+                }
                 p.circle_stroke(
-                    proj.project(self.map.sites[j].position),
-                    radius + 2.,
-                    Stroke::new(1.4, theme.primary),
+                    project_idx(idx),
+                    radius + 4.,
+                    Stroke::new(2., theme.highlight),
+                );
+                p.text(
+                    resp.rect.min + vec2(10., 8.),
+                    Align2::LEFT_TOP,
+                    format!(
+                        "#{}  {}  z={}",
+                        s.id,
+                        map.species[s.kind as usize],
+                        s.neighbors
+                            .as_ref()
+                            .map_or("—".into(), |q| q.len().to_string())
+                    ),
+                    FontId::monospace(12.),
+                    theme.highlight,
                 );
             }
-            p.circle_stroke(
-                proj.project(s.position),
-                radius + 4.,
-                Stroke::new(2., theme.highlight),
-            );
+        }
+        if self.mode != Paint::Species {
+            let o = resp.rect.left_bottom() + vec2(12., -13.);
+            for i in 0..64 {
+                p.line_segment(
+                    [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
+                    Stroke::new(1.2, theme.heat(i as f32 / 63.)),
+                );
+            }
             p.text(
-                resp_rect.min + vec2(10., 8.),
-                Align2::LEFT_TOP,
-                format!(
-                    "#{}  {}  z={}",
-                    s.id,
-                    self.map.species[s.kind as usize],
-                    s.neighbors
-                        .as_ref()
-                        .map_or("—".into(), |q| q.len().to_string())
-                ),
-                FontId::monospace(12.),
-                theme.highlight,
+                o + vec2(72., 0.),
+                Align2::LEFT_CENTER,
+                format!("0 – {}", num(Some(max))),
+                FontId::monospace(10.),
+                theme.label,
             );
         }
-    }
-
-    fn draw_colorbar(&self, p: &egui::Painter, resp_rect: Rect, max: f64, theme: &PlotTheme) {
-        let o = resp_rect.left_bottom() + vec2(12., -13.);
-        for i in 0..64 {
-            p.line_segment(
-                [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
-                Stroke::new(1.2, theme.heat(i as f32 / 63.)),
-            );
-        }
-        p.text(
-            o + vec2(72., 0.),
-            Align2::LEFT_CENTER,
-            format!("0 – {}", num(Some(max))),
-            FontId::monospace(10.),
-            theme.label,
-        );
     }
 }
 
-pub(super) fn diffraction(ui: &mut Ui, section: &ReciprocalPlane, height: f32) {
+pub(super) fn diffraction(
+    ui: &mut Ui,
+    section: &ReciprocalPlane,
+    height: f32,
+    cache: &mut cache::ViewCache,
+    obs_key: cache::ObsKey,
+) {
     let theme = PlotTheme::from_palette(&pal());
-    let (resp, p) = grid(ui, height, &theme);
+    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+    if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
+        return;
+    }
+    let (data, tex) = cache.ensure_diffraction(ui.ctx(), obs_key, section, resp.rect);
+    p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
     let [sx, sy] = section.spacing.map(|s| s as f32);
     let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
-    let mid = rect.center();
-    let n = section.order as f32;
-    let scale = rect.size() / (2. * n);
-    for step in -2..=2 {
-        let f = step as f32 / 2.;
-        let y = mid.y + f * rect.height() / 2.;
-        let x = mid.x + f * rect.width() / 2.;
-        p.hline(rect.x_range(), y, Stroke::new(1., theme.grid));
-        p.vline(x, rect.y_range(), Stroke::new(1., theme.grid));
-    }
-    let max = section
-        .points
-        .iter()
-        .map(|x| x.intensity)
-        .fold(0., f64::max)
-        .ln_1p()
-        .max(1e-12);
-    let mut nearest = 10.0;
-    let mut info = None;
-    for point in &section.points {
-        let [h, k] = point.index;
-        let v = (point.intensity.ln_1p() / max) as f32;
-        for sign in [-1, 1] {
-            let xy = mid + vec2((h * sign) as f32, -(k * sign) as f32) * scale;
-            if let Some(mouse) = resp.hover_pos() {
-                let dist = xy.distance(mouse);
-                if dist < nearest {
-                    nearest = dist;
-                    info = Some((xy, sign * h, sign * k, point.intensity));
-                }
-            }
-            let radius = (scale.x.min(scale.y) * 0.26).clamp(0.8, 2.4);
-            if v > 0.3 {
-                p.circle_filled(xy, radius + 7. * v, theme.primary.gamma_multiply(0.12 * v));
-            }
-            let c = theme
-                .peak_low
-                .lerp_to_gamma(theme.primary, (v * 1.8).min(1.))
-                .lerp_to_gamma(theme.peak_high, (v * 2. - 1.).max(0.));
-            p.circle_filled(xy, radius + 2.5 * v, c);
-        }
-    }
-    p.circle_stroke(mid, 3., Stroke::new(1., theme.label));
+    let info = resp
+        .hover_pos()
+        .and_then(|mouse| data.hit_test(section, rect, mouse));
     let text = if let Some((pos, h, k, v)) = info {
         p.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
         format!("({h}, {k})   S = {}", num(Some(v)))
@@ -552,20 +437,19 @@ mod tests {
         let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
         let snap = hive_core::CpuSimulation::new(&cfg, 7).snapshot();
         let mut map = hive_analytics::local::local_map(&snap, None, defaults(&cfg).0).unwrap();
-        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(320., 320.));
 
-        let periodic_proj = MapProjection::new(&map, [0, 1], bounds);
-        let p0 = periodic_proj.project([0.0, 0.0, 0.0]);
-        let p_wrap = periodic_proj.project([map.lengths[0], map.lengths[1], 0.0]);
-        assert!((p0.x - p_wrap.x).abs() < 1e-3);
-        assert!((p0.y - p_wrap.y).abs() < 1e-3);
+        let periodic_proj = MapProjection::new(&map, [0, 1]);
+        let p0 = periodic_proj.normalize([0.0, 0.0, 0.0]);
+        let p_wrap = periodic_proj.normalize([map.lengths[0], map.lengths[1], 0.0]);
+        assert!((p0[0] - p_wrap[0]).abs() < 1e-3);
+        assert!((p0[1] - p_wrap[1]).abs() < 1e-3);
 
         map.periodic = false;
         map.sites[0].position = [-5.0, map.lengths[1] + 5.0, 0.0];
-        let open_proj = MapProjection::new(&map, [0, 1], bounds);
-        let top_left = open_proj.project(map.sites[0].position);
-        assert!((top_left.x - open_proj.rect.left()).abs() < 1e-3);
-        assert!((top_left.y - open_proj.rect.top()).abs() < 1e-3);
+        let open_proj = MapProjection::new(&map, [0, 1]);
+        let top_left = open_proj.normalize(map.sites[0].position);
+        assert!((top_left[0]).abs() < 1e-3);
+        assert!((top_left[1] - 1.0).abs() < 1e-3);
     }
 
     #[test]
@@ -618,10 +502,17 @@ mod tests {
         let mut ruler = ruler::Ruler::default();
         let colors = vec![Palette::default().accent];
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(400., 300.));
-        let target_pos =
-            MapProjection::new(&obs.map, [0, 1], screen).project(obs.map.sites[0].position);
+        let projection = MapProjection::new(&obs.map, [0, 1]);
+        let rect = aspect(screen.shrink(23.), projection.ratio);
+        let [x, y] = projection.normalize(obs.map.sites[0].position);
+        let target_pos = pos2(
+            rect.left() + x * rect.width(),
+            rect.bottom() - y * rect.height(),
+        );
+        let obs_key = cache::ObsKey::new(1, &obs, false, 0);
+        let mut cache = cache::ViewCache::default();
 
-        let run_map = |events: Vec<egui::Event>, ruler: &mut ruler::Ruler| {
+        let mut run_map = |events: Vec<egui::Event>, ruler: &mut ruler::Ruler| {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 events,
@@ -635,6 +526,8 @@ mod tests {
                         colors: &colors,
                         mode: Paint::Species,
                         ruler,
+                        cache: &mut cache,
+                        obs_key,
                     }
                     .draw(ui, 300.);
                 });
@@ -667,7 +560,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::no_frame().show(ui, |ui| {
                 if let Some(plane) = &obs.plane {
-                    diffraction(ui, plane, 240.);
+                    diffraction(ui, plane, 240., &mut cache, obs_key);
                 }
                 response(ui, &study, Metric::Coordination, &mut case);
                 response(ui, &study, Metric::AngleRms, &mut case);
