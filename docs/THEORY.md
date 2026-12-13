@@ -141,26 +141,31 @@ Sources / 源码：[statistics and fits](https://github.com/FelixJiashengFu/part
 
 ### Matched seeds in a parameter sweep / 同种子配对比较
 
-Use [paired_sweep.py](../tools/paired_sweep.py) with Python 3.10+ (standard
-library only) for two conditions from one HIVE sweep. For example, compare
-mean potential energy at two tracer binding strengths using a common seed list.
+Use `particle-hive-rs paired-sweep` for two or more conditions from one HIVE
+sweep. For example, compare mean potential energy at two tracer binding
+strengths using a common seed list, or batch across multiple `--metric` flags
+and `--all-conditions` with Holm-Bonferroni or Benjamini-Hochberg adjustment
+and `--fail-on-caveats`.
 
-Use `particle-hive-rs paired-sweep` in the release binary or `python3 tools/paired_sweep.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+发行版内置原生 Rust 命令 `particle-hive-rs paired-sweep`，支持同种子配对比较、运行 caveats 汇总、`--fail-on-caveats` 门禁以及多指标/多条件批量检验校正。
 
 ```sh
 particle-hive-rs sweep presets/17_dynamic_ion_traps.yml --backend cpu \
   --param interactions.morse.Li-Site.De=0,6 --seed-count 12 --steps 12000 \
   --out-dir binding-sweep
 particle-hive-rs paired-sweep binding-sweep --baseline 0 --candidate 1 \
-  --metric statistics.thermo.potential.mean > energy-differences.json
-python3 -m unittest discover -s tests/python -p 'test_paired_sweep.py'
+  --metric statistics.thermo.potential.mean --out energy-differences.json
+particle-hive-rs paired-sweep binding-sweep --baseline 0 --all-conditions \
+  --metric statistics.thermo.potential.mean \
+  --metric statistics.thermo.temperature.mean \
+  --p-adjust holm --fail-on-caveats --out batch-report.json
 ```
 
-Check the condition parameters in the report. The metric is a dotted path
-to one finite numeric scalar per run. The tool reads the manifest and the
-original run JSONs. Keep their filenames intact. It requires the full declared
-seed set on both sides and checks recorded seeds, steps and parameter overrides.
+Check the condition parameters and the `caveats` object in the report. The
+metric is a dotted path to one finite numeric scalar per run. The tool reads
+the manifest and the original run JSONs. Keep their filenames intact. It
+requires the full declared seed set on both sides and checks recorded seeds,
+steps, parameter overrides, `caveats`, and `provenance.analytics_params`.
 
 For each seed subtract baseline from candidate. The reported SEM is the sample
 standard deviation of these differences divided by the square root of the
@@ -173,9 +178,10 @@ uses a binomial probability of 1/2 for either sign among nonzero differences.
 It asks whether one direction predominates. It does not test the size or mean of
 the change. Exact ties are excluded from the test and retained in the effect
 summary. With three nonzero pairs even unanimous signs give p = 0.25. The p-value
-is null for all ties or floating-point underflow (see `p_underflow`). Select the
-metric and contrast before inspecting results. No multiple-testing correction
-is applied. Check equilibration and run length separately.
+is null for all ties or floating-point underflow (see `p_underflow`). When
+evaluating multiple metrics or conditions in one invocation, the batch report
+includes Holm-Bonferroni (`--p-adjust holm`, default) and Benjamini-Hochberg
+(`--p-adjust bh`) adjusted p-values. Check equilibration and run length separately.
 
 用同一批种子比较两个条件。逐种子计算候选值减去基线值，再对差值求均值、样本标准差
 和标准误。请核对初始条件是否适合配对、不同种子是否独立，并检查平衡与采样时长。
