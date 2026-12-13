@@ -2,7 +2,8 @@ use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,
     stillinger_weber_three_body_precomputed, stillinger_weber_two_body, tersoff_simple, wca,
-    yukawa, SwPrecomputedPair,
+    yukawa, StillingerWeberThreeBodyParams, StillingerWeberTwoBodyParams, SwPrecomputedPair,
+    TersoffSimpleParams,
 };
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
@@ -42,13 +43,19 @@ fn all_9_pairwise_potentials_match_finite_difference() {
         &[2.1, 2.5, 3.0, 4.2],
         2e-3,
     );
+    let tersoff_params = TersoffSimpleParams {
+        big_a: 3264.7,
+        big_b: 95.373,
+        lambda1: 3.2394,
+        lambda2: 1.3258,
+        beta: 0.33675,
+        n: 22.956,
+        cutoff_r: 3.0,
+        cutoff_d: 0.2,
+    };
     assert_force_matches_fd(
         "TersoffSimple(lc=2.4)",
-        |r| {
-            tersoff_simple(
-                r, 2.4, 3264.7, 95.373, 3.2394, 1.3258, 0.33675, 22.956, 3.0, 0.2,
-            )
-        },
+        |r| tersoff_simple(r, 2.4, tersoff_params),
         &[1.6, 2.2, 2.7, 2.95, 3.1, 3.5],
         5e-3,
     );
@@ -114,9 +121,27 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
     let gamma = 1.20;
     let cos0 = -1.0 / 3.0;
 
+    let sw2_params = StillingerWeberTwoBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        big_a,
+        big_b,
+        p: 4.0,
+        q: 0.0,
+    };
+    let sw3_params = StillingerWeberThreeBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        lambda,
+        gamma,
+        cos_theta0: cos0,
+    };
+
     assert_force_matches_fd(
         "SW_2body",
-        |r| stillinger_weber_two_body(r, eps, sig, a_cut, big_a, big_b, 4.0, 0.0),
+        |r| stillinger_weber_two_body(r, sw2_params),
         &[1.9, 2.35, 3.0, 3.6, 4.0],
         3e-3,
     );
@@ -126,36 +151,17 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
     let p_j = Vec3::new(12.2, 10.4, 10.1);
     let p_k = Vec3::new(9.2, 11.9, 10.8);
 
-    let (e0, fi, fj, fk) =
-        stillinger_weber_three_body(p_j - p_i, p_k - p_i, eps, sig, a_cut, lambda, gamma, cos0);
+    let (e0, fi, fj, fk) = stillinger_weber_three_body(p_j - p_i, p_k - p_i, sw3_params);
     assert!(e0 > 0.0);
     assert!((fi + fj + fk).length() < 1e-4, "3-body momentum non-zero");
 
     let h = 1e-3f32;
     let axes = [Vec3::X, Vec3::Y, Vec3::Z];
     for (ax_idx, ax) in axes.iter().enumerate() {
-        let ep = stillinger_weber_three_body(
-            p_j - (p_i + *ax * h),
-            p_k - (p_i + *ax * h),
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
-        let em = stillinger_weber_three_body(
-            p_j - (p_i - *ax * h),
-            p_k - (p_i - *ax * h),
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
+        let ep =
+            stillinger_weber_three_body(p_j - (p_i + *ax * h), p_k - (p_i + *ax * h), sw3_params).0;
+        let em =
+            stillinger_weber_three_body(p_j - (p_i - *ax * h), p_k - (p_i - *ax * h), sw3_params).0;
         let fd_i = -(ep - em) / (2.0 * h);
         assert!(
             (fi[ax_idx] - fd_i).abs() / fi[ax_idx].abs().max(1.0) < 3e-3,
@@ -163,28 +169,8 @@ fn stillinger_weber_two_and_three_body_match_finite_difference() {
             fi[ax_idx]
         );
 
-        let ep_j = stillinger_weber_three_body(
-            (p_j + *ax * h) - p_i,
-            p_k - p_i,
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
-        let em_j = stillinger_weber_three_body(
-            (p_j - *ax * h) - p_i,
-            p_k - p_i,
-            eps,
-            sig,
-            a_cut,
-            lambda,
-            gamma,
-            cos0,
-        )
-        .0;
+        let ep_j = stillinger_weber_three_body((p_j + *ax * h) - p_i, p_k - p_i, sw3_params).0;
+        let em_j = stillinger_weber_three_body((p_j - *ax * h) - p_i, p_k - p_i, sw3_params).0;
         let fd_j = -(ep_j - em_j) / (2.0 * h);
         assert!(
             (fj[ax_idx] - fd_j).abs() / fj[ax_idx].abs().max(1.0) < 3e-3,
@@ -327,9 +313,17 @@ fn stillinger_weber_precomputed_matches_reference_and_conserves_momentum() {
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.5, 0.0, 0.0)), // collinear
     ];
 
+    let sw3_params = StillingerWeberThreeBodyParams {
+        epsilon: eps,
+        sigma: sig,
+        a_cut,
+        lambda,
+        gamma,
+        cos_theta0: cos0,
+    };
+
     for (u, v) in triplets {
-        let (e_ref, fi_ref, fj_ref, fk_ref) =
-            stillinger_weber_three_body(u, v, eps, sig, a_cut, lambda, gamma, cos0);
+        let (e_ref, fi_ref, fj_ref, fk_ref) = stillinger_weber_three_body(u, v, sw3_params);
         let pa = SwPrecomputedPair::new(u, u.length(), sig, a_cut, gamma)
             .expect("valid pair u within cutoff");
         let pb = SwPrecomputedPair::new(v, v.length(), sig, a_cut, gamma)
@@ -2792,4 +2786,597 @@ fn pair_table_precomputes_max_cutoff_sq_yukawa_shift_and_mie_c() {
     assert_eq!(mie_invalid.mie_gauss[3], 6.0);
     // For (12, 6), C = (12/6) * (12/6)^(6/6) = 4.0
     assert!((mie_invalid.gaussian[3] - 4.0).abs() < 1e-5);
+}
+
+#[test]
+fn three_body_scope_validation_rejects_unknown_species_and_accepts_valid_scopes() {
+    let base = |scope: &str| {
+        format!(
+            r#"
+simulation:
+  count: 6
+  minGridSize: 4.5
+  dT: 0.001
+  threeDimensions: true
+  size: {{ width: 20, height: 20, depth: 20 }}
+particles:
+  A: {{ color: "ff0000", radius: 1.0, distribution: 1 }}
+  B: {{ color: "00ff00", radius: 1.0, distribution: 1 }}
+  C: {{ color: "0000ff", radius: 1.0, distribution: 1 }}
+interactions:
+  stillinger_weber:
+    {scope}:
+      epsilon: 2.0
+      sigma: 2.0
+      a: 1.8
+      lambda: 21.0
+      gamma: 1.2
+      cosTheta0: -0.3333333
+"#
+        )
+    };
+
+    for valid_scope in ["A-B-C", "A-B", "A", "global", "all", "\"*\""] {
+        let cfg = parse_yaml_config(&base(valid_scope)).unwrap();
+        let msgs = validate_config(&cfg);
+        let errors: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "expected valid scope `{valid_scope}` to have no errors, got: {errors:?}"
+        );
+    }
+
+    let unknown = parse_yaml_config(&base("Ghost"))
+        .expect_err("unknown single-species scope must fail during parsing");
+    assert!(unknown.to_string().contains("Ghost"));
+    for (invalid_scope, bad_species) in [
+        ("A-B-Unknown", "Unknown"),
+        ("Typo-B-C", "Typo"),
+        ("A-Bad", "Bad"),
+    ] {
+        let cfg = parse_yaml_config(&base(invalid_scope)).unwrap();
+        let msgs = validate_config(&cfg);
+        assert!(
+            msgs.iter().any(|m| {
+                m.level == ValidationLevel::Error && m.message.contains(bad_species)
+            }),
+            "expected ValidationLevel::Error mentioning `{bad_species}` for scope `{invalid_scope}`, got: {msgs:?}"
+        );
+    }
+}
+
+#[test]
+fn sw_triplet_packing_is_symmetric_and_preserves_both_arm_pairs() {
+    use hive_core::gpu_types::{sw_triplet_count, sw_triplet_index, PAIR_STILLINGER_WEBER};
+
+    let yaml = r#"
+simulation:
+  count: 4
+  minGridSize: 4.5
+  dT: 0.001
+  threeDimensions: true
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ff0000", radius: 1.0, distribution: 1 }
+  B: { color: "00ff00", radius: 1.0, distribution: 1 }
+  C: { color: "0000ff", radius: 1.0, distribution: 1 }
+  D: { color: "ffff00", radius: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-C:
+      epsilon: 2.5
+      sigma: 1.8
+      a: 1.7
+      A: 7.0
+      B: 0.6
+      p: 4.0
+      q: 0.0
+      lambda: 19.0
+      gamma: 1.1
+      cosTheta0: -0.25
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut pairwise_only = cfg.clone();
+    pairwise_only.three_body.clear();
+    assert!(pairwise_only.try_to_gpu_sw_triplets().unwrap().is_empty());
+    let n = 4usize;
+    let triplets = cfg.try_to_gpu_sw_triplets().unwrap();
+    assert_eq!(triplets.len(), sw_triplet_count(n));
+
+    let idx_abc = sw_triplet_index(0, 1, 2, n);
+    let idx_acb = sw_triplet_index(0, 2, 1, n);
+    assert_eq!(idx_abc, idx_acb);
+    assert_eq!(triplets[idx_abc].params, [2.5, 19.0, -0.25, 1.0]);
+
+    for (apex, arm_a, arm_b) in [
+        (0, 1, 3), // A-B-D
+        (0, 1, 1), // A-B-B
+        (0, 2, 2), // A-C-C
+        (1, 0, 2), // B-A-C
+        (2, 0, 1), // C-A-B
+        (3, 0, 1), // D-A-B
+    ] {
+        let entry = triplets[sw_triplet_index(apex, arm_a, arm_b, n)];
+        assert_eq!(
+            entry.params[3], 0.0,
+            "unrelated triplet ({apex}, {arm_a}, {arm_b}) must remain inactive"
+        );
+    }
+
+    let pairs = cfg.try_to_gpu_pair_table().unwrap();
+    for (a, b) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+        let entry = pairs[a * n + b];
+        assert_ne!(entry.meta[0] & PAIR_STILLINGER_WEBER, 0);
+        assert_eq!(entry.sw_two[1], 1.8);
+        assert_eq!(entry.sw_two[2], 1.7);
+        assert_eq!(entry.sw_angle[0], 1.1);
+    }
+    for (a, b) in [(1, 2), (2, 1), (0, 3), (3, 0), (1, 1), (2, 2)] {
+        assert_eq!(
+            pairs[a * n + b].meta[0] & PAIR_STILLINGER_WEBER,
+            0,
+            "unrelated pair ({a}, {b}) must not have PAIR_STILLINGER_WEBER"
+        );
+    }
+}
+
+#[test]
+fn multi_species_sw_cpu_conserves_momentum_three_particle_and_n_particle() {
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.25
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "ff5555", radius: 0.8, mass: 1.5, distribution: 1 }
+  B: { color: "55ff55", radius: 0.9, mass: 2.0, distribution: 1 }
+  C: { color: "5555ff", radius: 0.7, mass: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-B:
+      epsilon: 1.9
+      sigma: 1.85
+      a: 1.8
+      lambda: 18.0
+      gamma: 1.15
+      cosTheta0: -0.3333333
+    B-A-B:
+      epsilon: 1.5
+      sigma: 1.95
+      a: 1.75
+      lambda: 15.0
+      gamma: 1.25
+      cosTheta0: -0.5
+    A-B-C:
+      epsilon: 2.3
+      sigma: 2.1
+      a: 1.85
+      lambda: 24.0
+      gamma: 1.05
+      cosTheta0: 0.0
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+
+    // 1) Three-particle heterogeneous triplet (A apex, B and C arms): sum of forces == 0, order-invariant.
+    let make_p = |id: u32, tid: u32, pos: [f32; 3], mass: f32| {
+        (
+            ParticleGpu {
+                pos_radius: [pos[0], pos[1], pos[2], 0.8],
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0 / mass],
+                force_pot: [0.0; 4],
+                meta: [tid, id, u32::MAX, 0],
+            },
+            AuxParticleGpu {
+                unwrapped_local: [pos[0], pos[1], pos[2], 0.0],
+            },
+        )
+    };
+    let (p0, a0) = make_p(0, 0, [8.0, 8.0, 8.0], 1.5);
+    let (p1, a1) = make_p(1, 1, [10.2, 8.3, 8.1], 2.0);
+    let (p2, a2) = make_p(2, 2, [7.6, 10.1, 8.4], 1.0);
+
+    let sim_fwd = CpuSimulation::from_particles(&cfg, vec![p0, p1, p2], vec![a0, a1, a2], 7);
+    let sim_rev = CpuSimulation::from_particles(&cfg, vec![p2, p1, p0], vec![a2, a1, a0], 7);
+    let snap_fwd = sim_fwd.snapshot();
+    let snap_rev = sim_rev.snapshot();
+
+    let sum_f: [f32; 3] = snap_fwd.forces.iter().fold([0.0; 3], |acc, f| {
+        [acc[0] + f[0], acc[1] + f[1], acc[2] + f[2]]
+    });
+    let sum_norm = (sum_f[0] * sum_f[0] + sum_f[1] * sum_f[1] + sum_f[2] * sum_f[2]).sqrt();
+    assert!(
+        sum_norm < 1e-5,
+        "3-particle SW forces must sum to 0, got {sum_f:?} (norm={sum_norm})"
+    );
+
+    // Order invariance: compare by orig_id
+    for orig in 0..3u32 {
+        let i_f = snap_fwd.orig_ids.iter().position(|&id| id == orig).unwrap();
+        let i_r = snap_rev.orig_ids.iter().position(|&id| id == orig).unwrap();
+        for axis in 0..3 {
+            assert!(
+                (snap_fwd.forces[i_f][axis] - snap_rev.forces[i_r][axis]).abs() < 1e-5,
+                "force mismatch for orig_id={orig} axis={axis}"
+            );
+        }
+    }
+
+    // 2) N-particle NVE run over 100 steps conserves total linear momentum.
+    let mut sim = CpuSimulation::new(&cfg, 2026);
+    let total_momentum = |snap: &hive_core::ParticleSnapshot| -> [f64; 3] {
+        let mut p = [0.0f64; 3];
+        for (i, v) in snap.velocities.iter().enumerate() {
+            let m = snap.species_masses[snap.types[i] as usize] as f64;
+            p[0] += m * v[0] as f64;
+            p[1] += m * v[1] as f64;
+            p[2] += m * v[2] as f64;
+        }
+        p
+    };
+    let p_init = total_momentum(&sim.snapshot());
+    sim.step(100);
+    let p_final = total_momentum(&sim.snapshot());
+    let dp = ((p_final[0] - p_init[0]).powi(2)
+        + (p_final[1] - p_init[1]).powi(2)
+        + (p_final[2] - p_init[2]).powi(2))
+    .sqrt();
+    assert!(
+        dp < 1e-3,
+        "CPU multi-species SW momentum drift over 100 NVE steps too large: dp={dp} (init={p_init:?}, final={p_final:?})"
+    );
+}
+
+#[test]
+fn cached_pair_evaluators_match_uncached_across_all_potentials_and_edge_cases() {
+    use hive_core::gpu_flags::{
+        PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE,
+        PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
+    };
+    use hive_core::potentials::{
+        eval_pairwise_entry, eval_pairwise_entry_cached, mie, mie_validated_norm, mie_with_norm,
+        stillinger_weber_two_body, tersoff_b_ij, tersoff_simple, tersoff_simple_with_b_ij, yukawa,
+        yukawa_v_shift, yukawa_with_shift, CachedPairInvariants, EXP_CLAMP_MAX, EXP_CLAMP_MIN,
+        R_SAFE_MIN, SW_DENOM_EPS, SW_S_MIN,
+    };
+    use hive_core::PairInteractionGpu;
+
+    let assert_close = |label: &str, a: (f32, f32), b: (f32, f32), tol: f32| {
+        let dv = (a.0 - b.0).abs();
+        let df = (a.1 - b.1).abs();
+        let v_scale = a.0.abs().max(b.0.abs()).max(1.0);
+        let f_scale = a.1.abs().max(b.1.abs()).max(1.0);
+        assert!(
+            dv <= tol * v_scale && df <= tol * f_scale,
+            "{label}: cached={a:?} uncached={b:?} dv={dv} df={df}"
+        );
+    };
+
+    let distances = [0.6f32, 0.9, 1.15, 1.5, 2.0, 2.5, 3.0, 4.5, 6.0, 9.0];
+    let local_count = 3.25f32;
+    let max_force = 1e5f32;
+
+    // 1. All 10 pair potentials individually (plus shifted-force LJ and unbounded Yukawa/Harmonic).
+    let mut entries: Vec<(&str, PairInteractionGpu, bool)> = Vec::new();
+
+    // Legacy LJ (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_LENNARD_JONES;
+    e.lj_wca = [1.5, 2.0, 0.0, 0.0];
+    entries.push(("lj_legacy", e, false));
+
+    // Shifted-force LJ (bounded at rc=3.5)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_LENNARD_JONES;
+    e.lj_wca = [1.5, 2.0, 0.0, 0.0];
+    e.harm_gauss[2] = 3.5;
+    entries.push(("lj_shifted", e, true));
+
+    // Morse (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MORSE;
+    e.morse = [4.0, 1.8, 2.2, 0.0];
+    entries.push(("morse", e, false));
+
+    // Tersoff simple (bounded at cutoff_r + cutoff_d = 3.1)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_TERSOFF_SIMPLE;
+    e.tersoff_a = [1800.0, 450.0, 2.6, 1.5];
+    e.tersoff_b = [0.25, 0.78, 2.8, 0.3];
+    entries.push(("tersoff", e, true));
+
+    // Yukawa bounded (cutoff=5.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_YUKAWA;
+    e.yukawa_harm = [12.0, 0.4, 5.0, 0.0];
+    entries.push(("yukawa_bounded", e, true));
+
+    // Yukawa unbounded (cutoff=0.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_YUKAWA;
+    e.yukawa_harm = [-8.0, 0.2, 0.0, 0.0];
+    entries.push(("yukawa_unbounded", e, false));
+
+    // WCA (bounded at 2^(1/6)*sigma)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_WCA;
+    e.lj_wca = [0.0, 0.0, 1.8, 1.5];
+    entries.push(("wca", e, true));
+
+    // Buckingham (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_BUCKINGHAM;
+    e.buckingham = [500.0, 2.5, 20.0, 1.1];
+    entries.push(("buckingham", e, false));
+
+    // Harmonic bounded (cutoff=4.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_HARMONIC;
+    e.yukawa_harm[3] = 6.0;
+    e.harm_gauss = [2.0, 4.0, 0.0, 0.0];
+    entries.push(("harmonic_bounded", e, true));
+
+    // Harmonic unbounded (cutoff=0.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_HARMONIC;
+    e.yukawa_harm[3] = 6.0;
+    e.harm_gauss = [2.0, 0.0, 0.0, 0.0];
+    entries.push(("harmonic_unbounded", e, false));
+
+    // Mie (unbounded, both valid custom exponents and degenerate fallback)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MIE;
+    e.mie_gauss = [1.7, 1.2, 9.0, 6.0];
+    entries.push(("mie_9_6", e, false));
+
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MIE;
+    e.mie_gauss = [1.7, 1.2, 6.0, 6.0];
+    entries.push(("mie_fallback", e, false));
+
+    // Gaussian (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_GAUSSIAN;
+    e.gaussian = [3.5, 1.1, 2.4, 0.0];
+    entries.push(("gaussian", e, false));
+
+    // Stillinger-Weber standard (p=4, q=0, bounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_STILLINGER_WEBER;
+    e.sw_two = [2.168, 2.0951, 1.8, 7.049556];
+    e.sw_three = [0.602225, 4.0, 0.0, 21.0];
+    e.sw_angle = [1.2, -1.0 / 3.0, 0.0, 0.0];
+    entries.push(("sw_standard", e, true));
+
+    // Stillinger-Weber fractional exponents (p=3.5, q=0.5, bounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_STILLINGER_WEBER;
+    e.sw_two = [2.168, 2.0951, 1.8, 7.049556];
+    e.sw_three = [0.602225, 3.5, 0.5, 21.0];
+    e.sw_angle = [1.2, -1.0 / 3.0, 0.0, 0.0];
+    entries.push(("sw_fractional", e, true));
+
+    // Mixed bounded (Yukawa cutoff=4.0 + WCA) + unbounded (Morse)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MORSE | PAIR_YUKAWA | PAIR_WCA;
+    e.morse = [3.0, 1.5, 2.1, 0.0];
+    e.yukawa_harm = [10.0, 0.5, 4.0, 0.0];
+    e.lj_wca = [0.0, 0.0, 1.4, 1.0];
+    entries.push(("mixed_morse_yukawa_wca", e, false));
+
+    // Mixed bounded-only (WCA + Yukawa cutoff=5.0 + Harmonic cutoff=3.5)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_WCA | PAIR_YUKAWA | PAIR_HARMONIC;
+    e.lj_wca = [0.0, 0.0, 1.4, 1.0];
+    e.yukawa_harm = [10.0, 0.5, 5.0, 4.0];
+    e.harm_gauss = [2.0, 3.5, 0.0, 0.0];
+    entries.push(("mixed_bounded_only", e, true));
+
+    for (name, entry, expect_finite_cut) in &entries {
+        let cache = CachedPairInvariants::from_entry(entry);
+        assert_eq!(
+            cache.max_r_cut_sq.is_finite(),
+            *expect_finite_cut,
+            "{name}: unexpected max_r_cut_sq={}",
+            cache.max_r_cut_sq
+        );
+        let b_ij = if (cache.flags & PAIR_TERSOFF_SIMPLE) != 0 {
+            tersoff_b_ij(local_count, entry.tersoff_b[0], entry.tersoff_b[1])
+        } else {
+            0.0
+        };
+        for &r in &distances {
+            let uncached = eval_pairwise_entry(entry, r, local_count, max_force);
+            let r2 = r * r;
+            let cached = if r2 > cache.max_r_cut_sq {
+                (0.0, 0.0)
+            } else {
+                eval_pairwise_entry_cached(entry, &cache, r, b_ij, max_force)
+            };
+            assert_close(&format!("{name} r={r}"), cached, uncached, 1e-6);
+        }
+    }
+
+    // 2. Direct helper parity checks.
+    let v_shift = yukawa_v_shift(12.0, 0.4, 5.0);
+    for &r in &[0.8f32, 2.5, 4.999, 5.0, 6.0] {
+        assert_close(
+            "yukawa_with_shift",
+            yukawa_with_shift(r, 12.0, 0.4, 5.0, v_shift),
+            yukawa(r, 12.0, 0.4, 5.0),
+            1e-6,
+        );
+    }
+    let (mn, mm, mc) = mie_validated_norm(10.0, 5.0);
+    for &r in &[1.0f32, 1.7, 2.5, 5.0] {
+        assert_close(
+            "mie_with_norm",
+            mie_with_norm(r, 1.7, 1.2, mn, mm, mc),
+            mie(r, 1.7, 1.2, 10.0, 5.0),
+            1e-6,
+        );
+    }
+    let b_ij = tersoff_b_ij(local_count, 0.25, 0.78);
+    for &r in &[1.2f32, 2.4, 2.8, 3.05, 3.1, 4.0] {
+        assert_close(
+            "tersoff_simple_with_b_ij",
+            tersoff_simple_with_b_ij(r, b_ij, 1800.0, 450.0, 2.6, 1.5, 2.8, 0.3),
+            tersoff_simple(
+                r,
+                local_count,
+                TersoffSimpleParams {
+                    big_a: 1800.,
+                    big_b: 450.,
+                    lambda1: 2.6,
+                    lambda2: 1.5,
+                    beta: 0.25,
+                    n: 0.78,
+                    cutoff_r: 2.8,
+                    cutoff_d: 0.3,
+                },
+            ),
+            1e-6,
+        );
+    }
+
+    // 3. Verify Stillinger-Weber fast path (p=4, q=0) matches generic ln/exp reference.
+    let sw_generic_ref =
+        |r: f32, eps: f32, sigma: f32, a_cut: f32, big_a: f32, big_b: f32, p: f32, q: f32| {
+            let sig = sigma.max(R_SAFE_MIN);
+            let r_cut = a_cut * sig;
+            if r >= r_cut {
+                return (0.0, 0.0);
+            }
+            let denom = r - r_cut;
+            if denom >= SW_DENOM_EPS {
+                return (0.0, 0.0);
+            }
+            let r_safe = r.max(R_SAFE_MIN);
+            let s = (r_safe / sig).max(SW_S_MIN);
+            let log_s = s.ln();
+            let sp = (-p * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+            let sq = (-q * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+            let g = big_b * sp - sq;
+            let dg = (-p * big_b * (sp / s) + q * (sq / s)) / sig;
+            let exp_term = (sig / denom).clamp(EXP_CLAMP_MIN, 0.0).exp();
+            let dexp = exp_term * (-sig / (denom * denom));
+            let pref = eps * big_a;
+            (pref * g * exp_term, -pref * (dg * exp_term + g * dexp))
+        };
+    for &r in &[1.5f32, 2.0, 2.35, 3.0, 3.7, 3.8] {
+        assert_close(
+            &format!("sw_fast_path r={r}"),
+            stillinger_weber_two_body(
+                r,
+                StillingerWeberTwoBodyParams {
+                    epsilon: 2.168,
+                    sigma: 2.0951,
+                    a_cut: 1.8,
+                    big_a: 7.049556,
+                    big_b: 0.602225,
+                    p: 4.0,
+                    q: 0.0,
+                },
+            ),
+            sw_generic_ref(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 4.0, 0.0),
+            1e-5,
+        );
+        assert_close(
+            &format!("sw_fractional_path r={r}"),
+            stillinger_weber_two_body(
+                r,
+                StillingerWeberTwoBodyParams {
+                    epsilon: 2.168,
+                    sigma: 2.0951,
+                    a_cut: 1.8,
+                    big_a: 7.049556,
+                    big_b: 0.602225,
+                    p: 3.5,
+                    q: 0.5,
+                },
+            ),
+            sw_generic_ref(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 3.5, 0.5),
+            1e-6,
+        );
+    }
+}
+
+#[test]
+fn canonical_param_path_and_three_body_scope_drift_regressions() {
+    use hive_core::{canonicalize_param_path, ThreeBodyForceRule};
+
+    let yaml = r#"
+simulation:
+  count: 16
+  dt: !param;min=0.0005;max=0.01 0.002
+  size:
+    x: !param;min=20;max=100 50
+    height: 50
+    depth: 50
+particles:
+  Si:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1.0
+interactions:
+  stillinger_weber:
+    Si:
+      lambda: !param;min=1;max=50 21.0
+"#;
+    let cfg = parse_yaml_config(yaml).expect("parse valid config");
+
+    assert_eq!(
+        canonicalize_param_path("simulation.dT", &cfg),
+        canonicalize_param_path("simulation.dt", &cfg)
+    );
+    assert_eq!(
+        canonicalize_param_path("simulation.size.x", &cfg),
+        canonicalize_param_path("simulation.size.width", &cfg)
+    );
+    assert_eq!(
+        canonicalize_param_path("particles.Si.Mass", &cfg),
+        canonicalize_param_path("particles.Si.mass", &cfg)
+    );
+    assert!(cfg.live_params.iter().any(|p| p.path == "simulation.dT"));
+    assert!(cfg
+        .live_params
+        .iter()
+        .any(|p| p.path == "simulation.size.width"));
+
+    // Unrecognized single-token three-body scope must not silently become global.
+    let bad_scope_yaml = yaml.replace("    Si:\n", "    Sii:\n");
+    let err = parse_yaml_config(&bad_scope_yaml)
+        .expect_err("unrecognized single-token stillinger_weber scope must fail");
+    assert!(
+        err.to_string().contains("Sii"),
+        "expected error mentioning typo scope, got: {err}"
+    );
+
+    // Three-body triplet referencing an unknown species must fail validation.
+    let mut bad_triplet_cfg = cfg.clone();
+    bad_triplet_cfg.three_body.push(ThreeBodyForceRule {
+        triplet: Some(["Si".into(), "Unknown".into(), "Si".into()]),
+        kind: ForceKind::StillingerWeber,
+        params: [("lambda".into(), 10.0)].into_iter().collect(),
+    });
+    let val_err = ValidatedConfig::try_new(bad_triplet_cfg)
+        .expect_err("unknown species in three_body triplet must fail validation");
+    assert!(
+        val_err
+            .errors()
+            .any(|m| m.message.contains("Three-body") && m.message.contains("Unknown")),
+        "unexpected validation error: {val_err}"
+    );
 }

@@ -2,7 +2,9 @@ use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
 use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
-use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
+use hive_core::{
+    BoundaryMode, IntegratorMode, SimSettingsOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
+};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
@@ -49,7 +51,7 @@ fn override_badge_and_reset(
     ui: &mut Ui,
     lang: UiLang,
     overridden: bool,
-    reset_fn: impl FnOnce(),
+    reset_fn: impl FnOnce() -> bool,
 ) -> bool {
     if !overridden {
         return false;
@@ -59,8 +61,7 @@ fn override_badge_and_reset(
         .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
         .clicked()
     {
-        reset_fn();
-        return true;
+        return reset_fn();
     }
     false
 }
@@ -79,9 +80,6 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
             changed |= force_field_section(ui, state);
         });
 
-    if changed {
-        state.recompute_effective();
-    }
     changed
 }
 
@@ -150,7 +148,7 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= override_badge_and_reset(ui, lang, is_ov, || {
-                    state.clear_param_override(&spec.path);
+                    state.clear_param_override(&spec.path)
                 });
                 let def_txt = match lang {
                     UiLang::Zh => format!("默认 {:.3}", spec.default),
@@ -183,28 +181,33 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
 
 fn sim_field_row<T: Copy + PartialEq>(
     ui: &mut Ui,
-    lang: UiLang,
+    state: &mut StudioState,
     label: &str,
     sym: Option<&str>,
     eff: T,
-    slot: &mut Option<T>,
+    slot: fn(&mut SimSettingsOverrides) -> &mut Option<T>,
     widget: impl FnOnce(&mut Ui, &mut T) -> bool,
 ) -> bool {
-    let mut changed = false;
-    let is_ov = slot.is_some();
+    let lang = state.chrome.lang;
+    let is_ov = slot(&mut state.sim.overrides.sim).is_some();
     let mut val = eff;
+    let mut next_override: Option<Option<T>> = None;
     ui.horizontal(|ui| {
         ui.label(label);
         if let Some(tex) = sym {
             formula(ui, tex);
         }
         if widget(ui, &mut val) {
-            *slot = Some(val);
-            changed = true;
+            next_override = Some(Some(val));
         }
-        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+        if override_badge_and_reset(ui, lang, is_ov, || true) {
+            next_override = Some(None);
+        }
     });
-    changed
+    match next_override {
+        Some(replacement) => state.update_sim_overrides(|sim| *slot(sim) = replacement),
+        None => false,
+    }
 }
 
 fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
@@ -213,15 +216,14 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     section_header(ui, lang.tr(Msg::SimulationIntegrator));
     let base_v2 = state.sim.base_config.simulation.target_velocity;
     let eff = state.sim.effective_config.simulation.clone();
-    let ov = &mut state.sim.overrides.sim;
 
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::TimeStep),
         Some("Δt"),
         eff.dt,
-        &mut ov.dt,
+        |ov| &mut ov.dt,
         |ui, v| {
             ui.add(
                 DragValue::new(v)
@@ -234,21 +236,21 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::PassesFrame),
         None,
         eff.passes_per_frame,
-        &mut ov.passes_per_frame,
+        |ov| &mut ov.passes_per_frame,
         |ui, v| ui.add(Slider::new(v, 1..=MAX_PASSES_PER_FRAME)).changed(),
     );
     let max_v2 = (base_v2.abs() * 4.0).max(20.0);
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::TargetMeanSquaredSpeed),
         Some("⟨v^2⟩"),
         eff.target_velocity,
-        &mut ov.target_velocity,
+        |ov| &mut ov.target_velocity,
         |ui, v| {
             ui.add(Slider::new(v, 0.0..=max_v2).clamping(egui::SliderClamping::Never))
                 .changed()
@@ -256,11 +258,11 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::ThermoCoupling),
         None,
         eff.target_velocity_strength,
-        &mut ov.target_velocity_strength,
+        |ov| &mut ov.target_velocity_strength,
         |ui, v| {
             ui.add(Slider::new(v, 0.0..=15.0).clamping(egui::SliderClamping::Never))
                 .changed()
@@ -268,11 +270,11 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::Maxvelocity),
         None,
         eff.max_velocity,
-        &mut ov.max_velocity,
+        |ov| &mut ov.max_velocity,
         |ui, v| {
             ui.add(DragValue::new(v).speed(0.1).range(0.1..=500.0))
                 .changed()
@@ -280,11 +282,11 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::Maxforce),
         None,
         eff.max_force,
-        &mut ov.max_force,
+        |ov| &mut ov.max_force,
         |ui, v| {
             ui.add(DragValue::new(v).speed(50.0).range(1.0..=1_000_000.0))
                 .changed()
@@ -295,16 +297,17 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
 
 fn sim_combo_row<T: Copy + PartialEq>(
     ui: &mut Ui,
-    lang: UiLang,
+    state: &mut StudioState,
     (label, id_salt): (&str, &str),
     eff: T,
     modes: &[T],
     label_fn: fn(UiLang, T) -> &'static str,
-    slot: &mut Option<T>,
+    slot: fn(&mut SimSettingsOverrides) -> &mut Option<T>,
 ) -> bool {
-    let mut changed = false;
-    let is_ov = slot.is_some();
+    let lang = state.chrome.lang;
+    let is_ov = slot(&mut state.sim.overrides.sim).is_some();
     let mut val = eff;
+    let mut next_override: Option<Option<T>> = None;
     ui.horizontal(|ui| {
         labeled_combo_box(ui, label, id_salt, label_fn(lang, val), None, |ui| {
             for &mode in modes {
@@ -312,25 +315,28 @@ fn sim_combo_row<T: Copy + PartialEq>(
                     .selectable_value(&mut val, mode, label_fn(lang, mode))
                     .changed()
                 {
-                    *slot = Some(val);
-                    changed = true;
+                    next_override = Some(Some(val));
                 }
             }
         });
-        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+        if override_badge_and_reset(ui, lang, is_ov, || true) {
+            next_override = Some(None);
+        }
     });
-    changed
+    match next_override {
+        Some(replacement) => state.update_sim_overrides(|sim| *slot(sim) = replacement),
+        None => false,
+    }
 }
 
 fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     let lang = state.chrome.lang;
     let eff = state.sim.effective_config.simulation.clone();
-    let ov = &mut state.sim.overrides.sim;
     let mut changed = false;
 
     changed |= sim_combo_row(
         ui,
-        lang,
+        state,
         (lang.tr(Msg::Boundary), "sim_boundary"),
         eff.boundary,
         &[
@@ -339,11 +345,11 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             BoundaryMode::Reflect,
         ],
         boundary_label,
-        &mut ov.boundary,
+        |ov| &mut ov.boundary,
     );
     changed |= sim_combo_row(
         ui,
-        lang,
+        state,
         (lang.tr(Msg::Integrator), "sim_integrator"),
         eff.integrator,
         &[
@@ -352,11 +358,11 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             IntegratorMode::Minimize,
         ],
         integrator_label,
-        &mut ov.integrator,
+        |ov| &mut ov.integrator,
     );
     changed |= sim_combo_row(
         ui,
-        lang,
+        state,
         (lang.tr(Msg::Thermostat), "sim_thermostat"),
         eff.thermostat,
         &[
@@ -366,15 +372,15 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             ThermostatMode::NoseHoover,
         ],
         thermostat_label,
-        &mut ov.thermostat,
+        |ov| &mut ov.thermostat,
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::LangevinFriction),
         Some("γ"),
         eff.langevin_gamma,
-        &mut ov.langevin_gamma,
+        |ov| &mut ov.langevin_gamma,
         |ui, v| {
             ui.add(Slider::new(v, 0.0..=10.0).clamping(egui::SliderClamping::Never))
                 .changed()
@@ -389,15 +395,14 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
         return false;
     }
     let lang = state.chrome.lang;
-    let ov = &mut state.sim.overrides.sim;
     let mut changed = false;
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::WallLengthScale),
         Some("σ"),
         eff.wall_sigma,
-        &mut ov.wall_sigma,
+        |ov| &mut ov.wall_sigma,
         |ui, v| {
             ui.add(DragValue::new(v).speed(0.05).range(0.1..=50.0))
                 .changed()
@@ -405,11 +410,11 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        lang,
+        state,
         lang.tr(Msg::WallEnergyScale),
         Some("ε"),
         eff.wall_epsilon,
-        &mut ov.wall_epsilon,
+        |ov| &mut ov.wall_epsilon,
         |ui, v| {
             ui.add(
                 DragValue::new(v)
@@ -465,7 +470,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         changed |= override_badge_and_reset(ui, lang, is_ov, || {
-                            state.clear_param_override(&item.path);
+                            state.clear_param_override(&item.path)
                         });
                     });
                 });

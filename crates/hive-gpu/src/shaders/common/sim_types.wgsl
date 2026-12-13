@@ -54,6 +54,10 @@ struct PairInteractionGpu {
     bond_color: vec4<f32>,
 };
 
+struct SwTripletGpu {
+    params: vec4<f32>, // [epsilon, lambda, cos_theta0, active]
+};
+
 struct ThermoStateGpu {
     state: vec4<f32>,  // [nose_hoover_xi, scale, last_target_v2, 0.0]
     bounds: vec4<f32>, // [metric_min, metric_max, 0.0, 0.0]

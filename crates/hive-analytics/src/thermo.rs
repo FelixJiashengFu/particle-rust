@@ -246,7 +246,7 @@ interactions:
         overrides
             .params
             .insert("particles.A.mass".into(), 2_000_000.0);
-        sim.update_overrides(&overrides);
+        sim.update_overrides(&overrides).expect("valid overrides");
 
         let snap = sim.snapshot();
         let stats = sim.stats();

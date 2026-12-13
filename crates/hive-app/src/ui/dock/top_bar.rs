@@ -129,9 +129,8 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
         .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
         .changed()
+        && state.update_sim_overrides(|sim| sim.passes_per_frame = Some(passes))
     {
-        state.sim.overrides.sim.passes_per_frame = Some(passes);
-        state.recompute_effective();
         *action = StudioAction::PassesChanged;
     }
 }

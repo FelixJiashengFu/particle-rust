@@ -3,6 +3,7 @@
 
 // #include "common/sim_types.wgsl"
 // #include "common/render_types.wgsl"
+// #include "common/visibility.wgsl"
 // #include "common/color_space.wgsl"
 
 @group(0) @binding(0) var<uniform> camera: CameraUniformsGpu;
@@ -23,65 +24,6 @@ struct FsOut {
     @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 };
-
-fn species_visible(tid: u32) -> bool {
-    if (tid >= 64u) {
-        return true;
-    }
-    if (tid < 32u) {
-        return ((visual.filter_meta.x >> tid) & 1u) != 0u;
-    }
-    return ((visual.filter_meta.y >> (tid - 32u)) & 1u) != 0u;
-}
-
-fn in_slab(pos: vec3<f32>) -> bool {
-    let mask = (visual.filter_meta.z >> 4u) & 7u;
-    if ((mask & 1u) != 0u && (pos.x < visual.slab_min.x || pos.x > visual.slab_max.x)) {
-        return false;
-    }
-    if ((mask & 2u) != 0u && (pos.y < visual.slab_min.y || pos.y > visual.slab_max.y)) {
-        return false;
-    }
-    if ((mask & 4u) != 0u && (pos.z < visual.slab_min.z || pos.z > visual.slab_max.z)) {
-        return false;
-    }
-    return true;
-}
-
-fn cluster_visible(cid: u32) -> bool {
-    let flags = visual.filter_meta.z;
-    if (((flags >> 2u) & 1u) != 0u && cid == 0xFFFFFFFFu) {
-        return false;
-    }
-    if (((flags >> 3u) & 1u) != 0u && cid != visual.filter_meta.w) {
-        return false;
-    }
-    return true;
-}
-
-fn matches_plot_brush(p: ParticleGpu) -> bool {
-    let bmode = (visual.filter_meta.z >> 8u) & 15u;
-    let bmin = visual.filter_bounds.z;
-    let bmax = visual.filter_bounds.w;
-    if (bmode == 1u) {
-        let spd = length(p.vel_inv_mass.xyz);
-        return spd >= bmin && spd <= bmax;
-    } else if (bmode == 2u) {
-        let cid = p.p_meta.z;
-        if (cid == 0xFFFFFFFFu || bmin > bmax) {
-            return false;
-        }
-        let cid_f = f32(cid);
-        return cid_f >= bmin && cid_f <= bmax;
-    } else if (bmode == 3u) {
-        return p.pos_radius.x >= bmin && p.pos_radius.x <= bmax;
-    } else if (bmode == 4u) {
-        return p.pos_radius.y >= bmin && p.pos_radius.y <= bmax;
-    } else if (bmode == 5u) {
-        return p.pos_radius.z >= bmin && p.pos_radius.z <= bmax;
-    }
-    return false;
-}
 
 @vertex
 fn vs_main(
@@ -107,9 +49,9 @@ fn vs_main(
 
     // Cull particles hidden by species mask, slab bounds, cluster filters, or scalar-hide pass.
     if (col.a <= 0.0
-        || !species_visible(p.p_meta.x)
-        || !in_slab(p.pos_radius.xyz)
-        || !cluster_visible(p.p_meta.z))
+        || !species_visible(visual, p.p_meta.x)
+        || !in_slab(visual, p.pos_radius.xyz)
+        || !cluster_visible(visual, p.p_meta.z))
     {
         out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         out.radius = -1.0;
@@ -137,7 +79,7 @@ fn vs_main(
     }
 
     let is_selected = visual.select_meta.y != 0u && p.p_meta.y == visual.select_meta.x;
-    let is_brushed = matches_plot_brush(p);
+    let is_brushed = matches_plot_brush(visual, p);
     // The selected particle's quad also covers its halo ring (drawn here on the GPU).
     let expand = r * select(1.45, 1.95, is_selected);
     let z_quad = min(center_view.z, -near - 0.02);

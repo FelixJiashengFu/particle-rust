@@ -3057,6 +3057,51 @@ mod tests {
     }
 
     #[test]
+    fn set_overrides_deduplicate_simulation_and_size_aliases_with_yaml_params() {
+        let yaml = r#"
+simulation:
+  count: 16
+  dt: !param;min=0.0005;max=0.01 0.002
+  size:
+    width: !param;min=20;max=100 50
+    height: 50
+particles:
+  A:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1.0
+"#;
+        let cfg = parse_yaml_config(yaml).expect("parse yaml");
+        let overrides = parse_and_validate_set_overrides(
+            &[
+                "simulation.dt=0.001".to_string(),
+                "simulation.dT=0.005".to_string(),
+                "simulation.size.x=80".to_string(),
+                "simulation.size.width=90".to_string(),
+                "particles.A.Mass=2.5".to_string(),
+                "particles.A.mass=3.0".to_string(),
+            ],
+            &cfg,
+        )
+        .expect("canonical alias overrides");
+
+        assert_eq!(overrides.params.len(), 3, "params: {:?}", overrides.params);
+        assert_eq!(overrides.params.get("simulation.dT"), Some(&0.005));
+        assert_eq!(overrides.params.get("simulation.size.width"), Some(&90.0));
+        assert_eq!(overrides.params.get("particles.A.mass"), Some(&3.0));
+
+        // Keys match the canonicalized YAML !param paths.
+        for spec in &cfg.live_params {
+            assert!(
+                overrides.params.contains_key(&spec.path),
+                "expected override key `{}` in {:?}",
+                spec.path,
+                overrides.params
+            );
+        }
+    }
+
+    #[test]
     fn linspace_and_cartesian_product_are_deterministic() {
         let cfg = parse_yaml_config(find_preset("06_stillinger_weber_3d").unwrap().yaml).unwrap();
         let a1 = parse_linspace_axis(
