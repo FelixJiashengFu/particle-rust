@@ -1,5 +1,5 @@
 use super::reading::{estimate, Estimate, Metric, Reading, Trial};
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use hive_analytics::{
     local::{local_map, LocalMap, Probe, MAX_LAB_PARTICLES},
     scattering::{reciprocal_plane, ReciprocalPlane},
@@ -8,7 +8,12 @@ use hive_core::{
     ensure_valid_config, serialize_yaml_config, BoundaryMode, CpuSimulation, ParticleSnapshot,
     SimulationConfig, MAX_YAML_BYTES,
 };
+use rayon::prelude::*;
 use serde::Serialize;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Condvar, Mutex,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
@@ -259,6 +264,147 @@ pub fn scan_config(
     Ok(cfg)
 }
 
+struct ProgressSignal {
+    state: Mutex<(bool, bool)>,
+    cvar: Condvar,
+}
+
+impl ProgressSignal {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((false, false)),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn notify_progress(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0 = true;
+        self.cvar.notify_one();
+    }
+
+    fn mark_finished(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.1 = true;
+        self.cvar.notify_one();
+    }
+
+    fn wait_next(&self) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.0 && !guard.1 {
+            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.0 = false;
+        guard.1
+    }
+}
+
+struct FinishGuard<'a>(&'a ProgressSignal);
+
+impl Drop for FinishGuard<'_> {
+    fn drop(&mut self) {
+        self.0.mark_finished();
+    }
+}
+
+struct TrialContext<'a> {
+    plan: &'a Plan,
+    done: &'a AtomicU64,
+    stop: &'a AtomicBool,
+    signal: &'a ProgressSignal,
+}
+
+struct TrialOutput {
+    condition_index: usize,
+    replica_index: usize,
+    trial: Trial,
+    example: Option<Observation>,
+}
+
+enum TrialError {
+    Cancelled,
+    Failed(anyhow::Error),
+}
+
+fn execute_trial(
+    cfg: &SimulationConfig,
+    ctx: &TrialContext<'_>,
+    condition_index: usize,
+    replica_index: usize,
+    seed: u64,
+) -> std::result::Result<TrialOutput, TrialError> {
+    match execute_trial_inner(cfg, ctx, condition_index, replica_index, seed) {
+        Ok(out) => Ok(out),
+        Err(TrialError::Cancelled) => Err(TrialError::Cancelled),
+        Err(TrialError::Failed(err)) => {
+            ctx.stop.store(true, Ordering::Release);
+            Err(TrialError::Failed(err))
+        }
+    }
+}
+
+fn execute_trial_inner(
+    cfg: &SimulationConfig,
+    ctx: &TrialContext<'_>,
+    condition_index: usize,
+    replica_index: usize,
+    seed: u64,
+) -> std::result::Result<TrialOutput, TrialError> {
+    if ctx.stop.load(Ordering::Acquire) {
+        return Err(TrialError::Cancelled);
+    }
+    let mut sim = CpuSimulation::try_new(cfg, seed).map_err(TrialError::Failed)?;
+    let start = sim.snapshot();
+    let plan = ctx.plan;
+    let mut readings = Vec::with_capacity(plan.samples as usize);
+    let mut example = None;
+    for sample in 1..=plan.samples {
+        let target = plan.discard + (plan.steps - plan.discard) * sample / plan.samples;
+        while sim.step_count() < u64::from(target) {
+            if ctx.stop.load(Ordering::Acquire) {
+                return Err(TrialError::Cancelled);
+            }
+            let batch = (target - sim.step_count() as u32).min(16);
+            sim.step(batch);
+            ctx.done.fetch_add(u64::from(batch), Ordering::Release);
+            ctx.signal.notify_progress();
+        }
+        if ctx.stop.load(Ordering::Acquire) {
+            return Err(TrialError::Cancelled);
+        }
+        let frame = sim.snapshot();
+        let stats = sim.stats();
+        let thermo = hive_analytics::compute_thermo(&frame, cfg, stats.sum_virial);
+        if !(thermo.temperature.is_finite()
+            && thermo.potential_energy.is_finite()
+            && stats.sum_ke.is_finite()
+            && stats.sum_pe.is_finite()
+            && frame.sim_time.is_finite())
+        {
+            return Err(TrialError::Failed(anyhow!(
+                "Non-finite observable at step {target}"
+            )));
+        }
+        let map = local_map(&frame, Some(&start), plan.probe).map_err(TrialError::Failed)?;
+        readings.push(Reading {
+            step: frame.step,
+            time: frame.sim_time,
+            temperature: thermo.temperature as f64,
+            potential_per_site: thermo.potential_energy as f64 / frame.len() as f64,
+            shell: map.stats.clone(),
+        });
+        if replica_index == 0 && sample == plan.samples {
+            example = Some(Observation::with_plane(map, &frame, plan).map_err(TrialError::Failed)?);
+        }
+    }
+    Ok(TrialOutput {
+        condition_index,
+        replica_index,
+        trial: Trial { seed, readings },
+        example,
+    })
+}
+
 /// Each condition starts from its own configuration with the same seed list.
 /// Return false from progress to cancel between small integration batches.
 pub fn run(
@@ -268,53 +414,106 @@ pub fn run(
 ) -> Result<Study> {
     plan.validate(source)?;
     let count = plan.values.len().max(1);
-    let total = count as u64 * plan.seeds.len() as u64 * plan.steps as u64;
-    let mut done = 0;
-    let mut conditions = Vec::with_capacity(count);
+    let mut prepared = Vec::with_capacity(count);
     for index in 0..count {
         let cfg = scan_config(source, &plan, index)?;
         let yaml = serialize_yaml_config(&cfg)?;
         ensure!(yaml.len() <= MAX_YAML_BYTES, "Condition YAML is too large");
-        let mut trials = Vec::new();
-        let mut example = None;
-        for (replica, &seed) in plan.seeds.iter().enumerate() {
-            ensure!(progress(done, total), "Cancelled");
-            let mut sim = CpuSimulation::try_new(&cfg, seed)?;
-            let start = sim.snapshot();
-            let mut readings = Vec::new();
-            for sample in 1..=plan.samples {
-                let target = plan.discard + (plan.steps - plan.discard) * sample / plan.samples;
-                while sim.step_count() < u64::from(target) {
-                    let batch = (target - sim.step_count() as u32).min(16);
-                    sim.step(batch);
-                    done += u64::from(batch);
-                    ensure!(progress(done, total), "Cancelled");
-                }
-                let frame = sim.snapshot();
-                let stats = sim.stats();
-                let thermo = hive_analytics::compute_thermo(&frame, &cfg, stats.sum_virial);
-                ensure!(
-                    thermo.temperature.is_finite()
-                        && thermo.potential_energy.is_finite()
-                        && stats.sum_ke.is_finite()
-                        && stats.sum_pe.is_finite()
-                        && frame.sim_time.is_finite(),
-                    "Non-finite observable at step {target}"
-                );
-                let map = local_map(&frame, Some(&start), plan.probe)?;
-                readings.push(Reading {
-                    step: frame.step,
-                    time: frame.sim_time,
-                    temperature: thermo.temperature as f64,
-                    potential_per_site: thermo.potential_energy as f64 / frame.len() as f64,
-                    shell: map.stats.clone(),
-                });
-                if replica == 0 && sample == plan.samples {
-                    example = Some(Observation::with_plane(map, &frame, &plan)?);
+        prepared.push((cfg, yaml));
+    }
+
+    let seed_count = plan.seeds.len();
+    let total = count as u64 * seed_count as u64 * plan.steps as u64;
+    ensure!(progress(0, total), "Cancelled");
+
+    let tasks: Vec<(usize, usize, u64)> = (0..count)
+        .flat_map(|condition_index| {
+            plan.seeds
+                .iter()
+                .enumerate()
+                .map(move |(replica_index, &seed)| (condition_index, replica_index, seed))
+        })
+        .collect();
+
+    let done = AtomicU64::new(0);
+    let stop = AtomicBool::new(false);
+    let signal = ProgressSignal::new();
+    let ctx = TrialContext {
+        plan: &plan,
+        done: &done,
+        stop: &stop,
+        signal: &signal,
+    };
+
+    let mut cancelled_by_progress = false;
+    let mut last_reported = 0u64;
+    let outcomes = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let _finish = FinishGuard(&signal);
+            tasks
+                .par_iter()
+                .map(|&(condition_index, replica_index, seed)| {
+                    execute_trial(
+                        &prepared[condition_index].0,
+                        &ctx,
+                        condition_index,
+                        replica_index,
+                        seed,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+
+        loop {
+            let finished = signal.wait_next();
+            let current = done.load(Ordering::Acquire);
+            if current > last_reported {
+                last_reported = current;
+                if !cancelled_by_progress && !progress(current, total) {
+                    cancelled_by_progress = true;
+                    stop.store(true, Ordering::Release);
                 }
             }
-            trials.push(Trial { seed, readings });
+            if finished {
+                break;
+            }
         }
+
+        match worker.join() {
+            Ok(results) => results,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    });
+
+    let mut trials_by_cond: Vec<Vec<Option<Trial>>> = (0..count)
+        .map(|_| (0..seed_count).map(|_| None).collect())
+        .collect();
+    let mut examples_by_cond: Vec<Option<Observation>> = (0..count).map(|_| None).collect();
+    let mut saw_cancelled = false;
+    for outcome in outcomes {
+        match outcome {
+            Ok(out) => {
+                trials_by_cond[out.condition_index][out.replica_index] = Some(out.trial);
+                if out.replica_index == 0 {
+                    examples_by_cond[out.condition_index] = out.example;
+                }
+            }
+            Err(TrialError::Failed(err)) => return Err(err),
+            Err(TrialError::Cancelled) => saw_cancelled = true,
+        }
+    }
+    ensure!(!cancelled_by_progress && !saw_cancelled, "Cancelled");
+
+    let mut conditions = Vec::with_capacity(count);
+    for (index, ((_cfg, yaml), (trials, example))) in prepared
+        .into_iter()
+        .zip(trials_by_cond.into_iter().zip(examples_by_cond))
+        .enumerate()
+    {
+        let trials = trials
+            .into_iter()
+            .map(|t| t.context("Missing trial output"))
+            .collect::<Result<Vec<_>>>()?;
         conditions.push(Condition {
             value: plan.values.get(index).copied(),
             yaml,
@@ -391,5 +590,160 @@ mod tests {
         assert!(p.validate(&cfg).is_err());
         p.values = vec![10000.];
         assert!(run(&cfg, p, |_, _| true).is_err());
+    }
+
+    fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan) -> Study {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            plan.validate(source).unwrap();
+            let count = plan.values.len().max(1);
+            let done = AtomicU64::new(0);
+            let stop = AtomicBool::new(false);
+            let signal = ProgressSignal::new();
+            let ctx = TrialContext {
+                plan,
+                done: &done,
+                stop: &stop,
+                signal: &signal,
+            };
+            let mut conditions = Vec::with_capacity(count);
+            for index in 0..count {
+                let cfg = scan_config(source, plan, index).unwrap();
+                let yaml = serialize_yaml_config(&cfg).unwrap();
+                let mut trials = Vec::with_capacity(plan.seeds.len());
+                let mut example = None;
+                for (replica, &seed) in plan.seeds.iter().enumerate() {
+                    let out = execute_trial(&cfg, &ctx, index, replica, seed)
+                        .ok()
+                        .unwrap();
+                    if replica == 0 {
+                        example = out.example;
+                    }
+                    trials.push(out.trial);
+                }
+                conditions.push(Condition {
+                    value: plan.values.get(index).copied(),
+                    yaml,
+                    trials,
+                    example: example.unwrap(),
+                });
+            }
+            Study {
+                version: env!("CARGO_PKG_VERSION"),
+                name: source.name.clone(),
+                plan: plan.clone(),
+                conditions,
+            }
+        })
+    }
+
+    fn assert_opt_approx(a: Option<f64>, b: Option<f64>, tol: f64, label: &str) {
+        match (a, b) {
+            (Some(x), Some(y)) => {
+                assert!(
+                    (x - y).abs() <= tol,
+                    "{label}: parallel={x} vs sequential={y} (diff={})",
+                    (x - y).abs()
+                );
+            }
+            (None, None) => {}
+            _ => panic!("{label}: option mismatch parallel={a:?} vs sequential={b:?}"),
+        }
+    }
+
+    #[test]
+    fn parallel_study_matches_single_threaded_reference() {
+        let (cfg, mut p) = setup();
+        p.values = vec![4., 25., 50., 65.];
+        p.seeds = vec![17, 42, 73];
+        p.steps = 32;
+        p.discard = 8;
+        p.samples = 4;
+
+        let parallel = run(&cfg, p.clone(), |_, _| true).unwrap();
+        let sequential = run_sequential_single_thread_reference(&cfg, &p);
+
+        assert_eq!(parallel.conditions.len(), sequential.conditions.len());
+        for (ci, (pc, sc)) in parallel
+            .conditions
+            .iter()
+            .zip(&sequential.conditions)
+            .enumerate()
+        {
+            assert_eq!(pc.value, sc.value, "condition {ci} value");
+            assert_eq!(pc.yaml, sc.yaml, "condition {ci} yaml");
+            assert_eq!(pc.trials.len(), sc.trials.len(), "condition {ci} trials");
+            assert_eq!(pc.example.map.step, sc.example.map.step);
+            assert_eq!(pc.example.map.sites.len(), sc.example.map.sites.len());
+            assert_eq!(pc.example.plane.is_some(), sc.example.plane.is_some());
+            if let (Some(pp), Some(sp)) = (&pc.example.plane, &sc.example.plane) {
+                assert_eq!(pp.points.len(), sp.points.len());
+                for (k, (a, b)) in pp.points.iter().zip(&sp.points).enumerate() {
+                    assert_eq!(a.index, b.index, "cond {ci} plane point {k}");
+                    assert!(
+                        (a.intensity - b.intensity).abs() <= 1e-4,
+                        "cond {ci} plane point {k}: {} vs {}",
+                        a.intensity,
+                        b.intensity
+                    );
+                }
+            }
+            for (ti, (pt, st)) in pc.trials.iter().zip(&sc.trials).enumerate() {
+                assert_eq!(pt.seed, st.seed, "cond {ci} trial {ti} seed");
+                assert_eq!(pt.readings.len(), st.readings.len());
+                for (ri, (pr, sr)) in pt.readings.iter().zip(&st.readings).enumerate() {
+                    assert_eq!(pr.step, sr.step, "cond {ci} trial {ti} reading {ri} step");
+                    assert!((pr.time - sr.time).abs() <= 1e-9);
+                    assert_eq!(pr.shell.centers, sr.shell.centers);
+                    assert_eq!(pr.shell.fitted, sr.shell.fitted);
+                    for metric in Metric::ALL {
+                        assert_opt_approx(
+                            metric.value(pr),
+                            metric.value(sr),
+                            1e-4,
+                            &format!("cond {ci} trial {ti} reading {ri} {}", metric.key()),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mid_study_cancellation_stops_promptly_and_returns_cancelled() {
+        let (cfg, mut p) = setup();
+        p.values = vec![4., 25., 50., 65.];
+        p.seeds = vec![17, 42, 73, 99];
+        p.steps = 160;
+        p.discard = 32;
+        p.samples = 4;
+
+        let expected_total = 4u64 * 4u64 * 160u64;
+        let mut last_done = 0u64;
+        let mut callbacks = 0usize;
+        let err = run(&cfg, p, |done, total| {
+            assert_eq!(total, expected_total);
+            assert!(
+                done >= last_done,
+                "progress regressed: {done} < {last_done}"
+            );
+            last_done = done;
+            callbacks += 1;
+            done < 64
+        })
+        .unwrap_err();
+
+        assert!(
+            err.to_string().contains("Cancelled"),
+            "unexpected error: {err}"
+        );
+        assert!(callbacks >= 2, "expected progress updates before cancel");
+        assert!(
+            last_done < expected_total,
+            "cancellation should stop before completing all {expected_total} steps (stopped at {last_done})"
+        );
     }
 }
