@@ -4,10 +4,9 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, density_profile, materials_morphology,
-    number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
-    StructureFactor, ThermoHistory,
+    compute_velocity_histogram, dbscan_clusters, density_profile, number_density, structure_factor,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+    DensityProfile, MsdTracker, RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
     ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
@@ -22,9 +21,9 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
-    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
-    save_xyz, APP_VERSION,
+    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
+    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
+    save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -463,16 +462,12 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(materials_path) = &args.out_materials {
-        let morphology = match bundle_materials {
-            Some(m) => m,
-            None => {
-                let opts = materials_opts.ok_or_else(|| {
-                    anyhow::anyhow!("No particle species available for material morphology")
-                })?;
-                materials_morphology(&final_snap, opts)?
-            }
-        };
-        save_materials_csv(materials_path, &morphology)?;
+        resolve_and_save_materials_csv(
+            materials_path,
+            bundle_materials.as_ref(),
+            &final_snap,
+            materials_opts,
+        )?;
         println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
