@@ -242,13 +242,15 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 
 ### `trajectory` and `paired-sweep`
 
-`trajectory` reads periodic HIVE Extended XYZ trajectories with IDs and times, including gzip. Choose `contact-survival`, `charge-transport`, `tracer-dynamics`, `structure-factor` or `silicon-order`. Use each subcommand’s `--help` for required columns. Direct S(k) with `--per-mode` preserves directional information.
+`trajectory` reads one or more periodic HIVE Extended XYZ trajectories with IDs and times, including gzip. Choose `contact-survival`, `charge-transport`, `tracer-dynamics`, `structure-factor` or `silicon-order`. Use `--with-provenance` to prepend `# ` provenance comments to CSV output, or pass `--format json --out summary.json` across one or more replicate files to export provenance, derived scalars, and cross-seed mean, SD, and SEM. Direct S(k) with `--per-mode` preserves directional information.
 
-`paired-sweep` reads an existing `sweep` output folder. Baseline and candidate conditions must share the same seeds. Specify a numeric JSON field path. A lab study already includes paired differences in `summary.csv`.
+`paired-sweep` reads an existing `sweep` output folder. Baseline and candidate conditions must share the same seeds. Pass repeatable `--metric` and `--candidate` flags (or `--all-conditions`) for batch comparisons with Holm-Bonferroni or Benjamini-Hochberg p-value adjustment, `--out report.json` to write to disk, and `--fail-on-caveats` to fail pipelines when any compared run has non-canonical fluctuations, significant drift, omitted observables, or mismatched `analytics_params`. A lab study already includes paired differences in `summary.csv`.
 
 ```sh
 ./particle-hive-rs trajectory structure-factor \
   docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
+./particle-hive-rs trajectory silicon-order \
+  seed1.xyz.gz seed2.xyz.gz --format json --out silicon-summary.json
 ./particle-hive-rs paired-sweep --help
 ```
 

@@ -11,7 +11,8 @@ use crate::ui::theme::{
 
 use super::cache::AnalyticsCache;
 use super::{
-    heavy_analytics_notice_slot, heavy_analytics_paused, section_header_with_csv, AnalyticsAction,
+    draw_playhead_vline, heavy_analytics_notice_slot, heavy_analytics_paused, read_plot_seek_time,
+    section_header_with_csv, AnalyticsAction,
 };
 
 fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
@@ -205,7 +206,7 @@ pub(super) fn order_msd_section(
             },
         );
     }
-    msd_and_order_plots(ui, lang, is_3d, cache, fit);
+    msd_and_order_plots(ui, lang, is_3d, cache, fit, action);
 }
 
 fn msd_and_order_plots(
@@ -214,6 +215,7 @@ fn msd_and_order_plots(
     is_3d: bool,
     cache: &AnalyticsCache,
     fit: Option<DiffusionFit>,
+    action: &mut AnalyticsAction,
 ) {
     let msd_pts: Vec<[f64; 2]> = cache
         .msd_tracker
@@ -221,7 +223,8 @@ fn msd_and_order_plots(
         .iter()
         .map(|m| [m.time, m.msd as f64])
         .collect();
-    Plot::new("msd_plot")
+    let has_msd = !msd_pts.is_empty();
+    let msd_resp = Plot::new("msd_plot")
         .height(125.0)
         .legend(Legend::default())
         .show(ui, |plot_ui| {
@@ -242,7 +245,13 @@ fn msd_and_order_plots(
                         .width(1.5),
                 );
             }
+            if has_msd {
+                draw_playhead_vline(plot_ui, lang, cache.active_sim_time);
+            }
         });
+    if let Some(t) = read_plot_seek_time(&msd_resp) {
+        *action = AnalyticsAction::SeekTime(t);
+    }
     if cache.order_history.len() >= 2 {
         let name = if is_3d {
             lang.tr(Msg::SixthOrderSteinhardtParameter)
@@ -250,7 +259,7 @@ fn msd_and_order_plots(
             lang.tr(Msg::SixfoldBondOrder)
         };
         let pts = cache.order_history.clone();
-        Plot::new("order_history_plot")
+        let order_resp = Plot::new("order_history_plot")
             .height(100.0)
             .legend(Legend::default())
             .include_y(0.0)
@@ -261,6 +270,10 @@ fn msd_and_order_plots(
                         .color(accent())
                         .width(1.8),
                 );
+                draw_playhead_vline(plot_ui, lang, cache.active_sim_time);
             });
+        if let Some(t) = read_plot_seek_time(&order_resp) {
+            *action = AnalyticsAction::SeekTime(t);
+        }
     }
 }

@@ -243,13 +243,15 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 
 ### `trajectory` 和 `paired-sweep`
 
-`trajectory` 读取带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ，也可读取 gzip 压缩文件。提供 `contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。各命令所需列不同，运行子命令的 `--help` 检查。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
+`trajectory` 读取一个或多个带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ（支持 gzip）。提供 `contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。添加 `--with-provenance` 可在 CSV 表头前写入 `# ` 溯源注释；传入 `--format json --out summary.json` 和多个重复轨迹文件可输出完整溯源、派生标量以及跨种子均值、标准差和标准误。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
 
-`paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。指标名使用 JSON 标量路径。实验室导出的 `summary.csv` 已包含同种子差异。
+`paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。支持可重复的 `--metric` 和 `--candidate`（或 `--all-conditions`）进行批量比较与 Holm-Bonferroni / Benjamini-Hochberg 多重检验校正，支持 `--out report.json` 写盘与 `--fail-on-caveats` 在存在非正则涨落、显著漂移、省略观测量或 `analytics_params` 不一致时返回非零退出码。实验室导出的 `summary.csv` 已包含同种子差异。
 
 ```sh
 ./particle-hive-rs trajectory structure-factor \
   docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
+./particle-hive-rs trajectory silicon-order \
+  seed1.xyz.gz seed2.xyz.gz --format json --out silicon-summary.json
 ./particle-hive-rs paired-sweep --help
 ```
 
