@@ -46,6 +46,9 @@ const OPTIONAL_SUMMARY_NULL_KEYS: &[&str] = &[
     "seed",
     "rel_delta",
     "z_score",
+    "welch_df",
+    "p_value",
+    "fdr_q_value",
     "preset",
     "config",
     "clusters",
@@ -92,8 +95,8 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
     "curves.materials",
 ];
 
-/// Only comparison rows use null for an unavailable uncertainty estimate.
-fn is_optional_comparison_sem(path: &str) -> bool {
+/// Comparison rows can have unavailable uncertainty or significance estimates.
+fn is_optional_comparison_stat(path: &str) -> bool {
     let obs_path = if let Some(rest) = path.strip_prefix("comparisons[") {
         let Some((cond_idx, after)) = rest.split_once("].") else {
             return false;
@@ -110,7 +113,26 @@ fn is_optional_comparison_sem(path: &str) -> bool {
         .and_then(|s| s.split_once("]."))
         .is_some_and(|(index, field)| {
             index.parse::<usize>().is_ok()
-                && matches!(field, "baseline.sem" | "candidate.sem" | "combined_sem")
+                && matches!(
+                    field,
+                    "baseline.std"
+                        | "baseline.sem"
+                        | "candidate.std"
+                        | "candidate.sem"
+                        | "combined_sem"
+                        | "welch_df"
+                        | "p_value"
+                        | "fdr_q_value"
+                )
+        })
+}
+
+/// Sweep summary observables use null for `std` and `sem` when `n < 2` (single-seed sweeps).
+fn is_optional_sweep_dispersion(path: &str) -> bool {
+    path.strip_prefix("conditions[")
+        .and_then(|s| s.split_once("].observables."))
+        .is_some_and(|(index, rest)| {
+            index.parse::<usize>().is_ok() && (rest.ends_with(".std") || rest.ends_with(".sem"))
         })
 }
 
@@ -135,7 +157,8 @@ fn validate_json_value(val: &serde_json::Value, path: &str, key: Option<&str>) -
                 // Runtime overrides are sparse by design: unset fields serialise as null.
                 if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k)
                     || OPTIONAL_OBSERVABLE_PATHS.contains(&path)
-                    || is_optional_comparison_sem(path)
+                    || is_optional_comparison_stat(path)
+                    || is_optional_sweep_dispersion(path)
                     || path.contains(".overrides.")
                 {
                     return Ok(());

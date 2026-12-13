@@ -7,8 +7,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    ensemble_stats, format_csv_field, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
+    benjamini_hochberg_fdr, ensemble_stats, format_csv_field, student_t_two_sided_p_value,
+    welch_satterthwaite_df, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    CachedObservables, EnsembleStats, ExportCaveats, MaterialsOptions, RunProvenance,
+    ANALYTICS_SCHEMA_VERSION,
 };
 use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use rayon::prelude::*;
@@ -351,6 +353,120 @@ struct SweepRunOutcome {
     bundle_dir: Option<String>,
     wall_secs: f64,
     observables: BTreeMap<String, f64>,
+    provenance: RunProvenance,
+    caveats: ExportCaveats,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+struct DriftCounts {
+    temperature: usize,
+    kinetic: usize,
+    potential: usize,
+    total: usize,
+    pressure: usize,
+}
+
+impl DriftCounts {
+    fn series_with_drift(&self) -> usize {
+        usize::from(self.temperature > 0)
+            + usize::from(self.kinetic > 0)
+            + usize::from(self.potential > 0)
+            + usize::from(self.total > 0)
+            + usize::from(self.pressure > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct CaveatsSummary {
+    total_runs: usize,
+    canonical_fluctuations: bool,
+    non_canonical_runs: usize,
+    non_canonical_reason: Option<String>,
+    non_canonical_reasons: Vec<String>,
+    any_drift_significant: bool,
+    runs_with_drift: usize,
+    drift_significant_counts: DriftCounts,
+    drift_significant_series_count: usize,
+    omitted_observables: Vec<String>,
+    omitted_reasons: Vec<String>,
+    missing_caveats_runs: usize,
+}
+
+fn summarize_caveats<'a>(
+    caveats: impl IntoIterator<Item = Option<&'a ExportCaveats>>,
+) -> CaveatsSummary {
+    let mut total_runs = 0usize;
+    let mut non_canonical_runs = 0usize;
+    let mut runs_with_drift = 0usize;
+    let mut missing_caveats_runs = 0usize;
+    let mut drift_counts = DriftCounts::default();
+    let mut non_canonical_reasons_set = BTreeSet::new();
+    let mut omitted_observables_set = BTreeSet::new();
+    let mut omitted_reasons_set = BTreeSet::new();
+
+    for opt_c in caveats {
+        total_runs += 1;
+        let Some(c) = opt_c else {
+            missing_caveats_runs += 1;
+            continue;
+        };
+        if !c.canonical_fluctuations {
+            non_canonical_runs += 1;
+            if let Some(ref reason) = c.non_canonical_reason {
+                non_canonical_reasons_set.insert(reason.clone());
+            }
+        }
+        if let Some(d) = c.drift_significant {
+            if d.temperature {
+                drift_counts.temperature += 1;
+            }
+            if d.kinetic {
+                drift_counts.kinetic += 1;
+            }
+            if d.potential {
+                drift_counts.potential += 1;
+            }
+            if d.total {
+                drift_counts.total += 1;
+            }
+            if d.pressure {
+                drift_counts.pressure += 1;
+            }
+            if d.temperature || d.kinetic || d.potential || d.total || d.pressure {
+                runs_with_drift += 1;
+            }
+        }
+        for obs in &c.omitted_observables {
+            omitted_observables_set.insert(obs.clone());
+        }
+        if let Some(ref reason) = c.omitted_reason {
+            omitted_reasons_set.insert(reason.clone());
+        }
+    }
+
+    let non_canonical_reasons: Vec<String> = non_canonical_reasons_set.into_iter().collect();
+    let non_canonical_reason = if non_canonical_reasons.is_empty() {
+        None
+    } else {
+        Some(non_canonical_reasons.join("; "))
+    };
+    let drift_significant_series_count = drift_counts.series_with_drift();
+    CaveatsSummary {
+        total_runs,
+        canonical_fluctuations: total_runs > 0
+            && non_canonical_runs == 0
+            && missing_caveats_runs == 0,
+        non_canonical_runs,
+        non_canonical_reason,
+        non_canonical_reasons,
+        any_drift_significant: runs_with_drift > 0,
+        runs_with_drift,
+        drift_significant_counts: drift_counts,
+        drift_significant_series_count,
+        omitted_observables: omitted_observables_set.into_iter().collect(),
+        omitted_reasons: omitted_reasons_set.into_iter().collect(),
+        missing_caveats_runs,
+    }
 }
 
 fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
@@ -462,7 +578,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
         })?;
     }
     let observables = extract_numeric_observables(&bundle.summary_json);
-    drop(bundle);
+
     let file_name = job
         .out_path
         .file_name()
@@ -482,6 +598,8 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
         bundle_dir,
         wall_secs: run.wall_secs,
         observables,
+        provenance: bundle.provenance,
+        caveats: bundle.caveats,
     })
 }
 
@@ -495,11 +613,16 @@ fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
+    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
+}
+
 fn write_sweep_table_csv(
     path: &Path,
     axes: &[SweepAxis],
     condition_params: &[BTreeMap<String, f32>],
     condition_stats: &[BTreeMap<String, EnsembleStats>],
+    condition_caveats: &[CaveatsSummary],
     seed_counts: &[usize],
 ) -> Result<()> {
     ensure_parent_dir(path)?;
@@ -529,7 +652,7 @@ fn write_sweep_table_csv(
             format_csv_field(&format!("{key}_sem"))
         )?;
     }
-    writeln!(w)?;
+    writeln!(w, ",canonical_fluctuations,any_drift_significant")?;
 
     for (idx, params) in condition_params.iter().enumerate() {
         write!(w, "{idx}")?;
@@ -541,12 +664,23 @@ fn write_sweep_table_csv(
         let stats_map = &condition_stats[idx];
         for key in &obs_keys {
             if let Some(st) = stats_map.get(key) {
-                write!(w, ",{:.8},{:.8},{:.8}", st.mean, st.std, st.sem)?;
+                write!(
+                    w,
+                    ",{:.8},{},{}",
+                    st.mean,
+                    format_optional_fixed(st.std, 8),
+                    format_optional_fixed(st.sem, 8)
+                )?;
             } else {
                 write!(w, ",,,")?;
             }
         }
-        writeln!(w)?;
+        let cav = &condition_caveats[idx];
+        writeln!(
+            w,
+            ",{},{}",
+            cav.canonical_fluctuations, cav.any_drift_significant
+        )?;
     }
     w.flush()?;
     Ok(())
@@ -672,17 +806,20 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
 
     let total_wall_secs = t_all.elapsed().as_secs_f64();
 
-    // Group outcomes by condition_index and compute ensemble statistics across seeds.
+    // Group outcomes by condition_index and compute ensemble statistics and caveat summaries.
     let mut condition_stats: Vec<BTreeMap<String, EnsembleStats>> =
         Vec::with_capacity(conditions.len());
+    let mut condition_caveats: Vec<CaveatsSummary> = Vec::with_capacity(conditions.len());
     let mut condition_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
     let mut seed_counts: Vec<usize> = vec![0; conditions.len()];
 
     for cond_idx in 0..conditions.len() {
         let mut per_obs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut cond_run_caveats = Vec::new();
         for o in outcomes.iter().filter(|o| o.condition_index == cond_idx) {
             condition_files[cond_idx].push(o.file_name.clone());
             seed_counts[cond_idx] += 1;
+            cond_run_caveats.push(Some(&o.caveats));
             for (k, &v) in &o.observables {
                 per_obs.entry(k.clone()).or_default().push(v);
             }
@@ -694,7 +831,43 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             }
         }
         condition_stats.push(agg);
+        condition_caveats.push(summarize_caveats(cond_run_caveats));
     }
+
+    let overall_caveats = summarize_caveats(outcomes.iter().map(|o| Some(&o.caveats)));
+    let first_prov = outcomes.first().map(|o| &o.provenance);
+    let mut unique_dts: Vec<f32> = Vec::new();
+    for o in &outcomes {
+        if !unique_dts
+            .iter()
+            .any(|&v| (v - o.provenance.dt).abs() <= 1e-9)
+        {
+            unique_dts.push(o.provenance.dt);
+        }
+    }
+    let backend_str = match args.backend {
+        BackendChoice::Cpu => "cpu",
+        BackendChoice::Gpu => "gpu",
+    };
+    let provenance_summary = json!({
+        "schema_version": first_prov.map(|p| p.schema_version.as_str()).unwrap_or(ANALYTICS_SCHEMA_VERSION),
+        "app_version": first_prov.map(|p| p.app_version.as_str()).unwrap_or(APP_VERSION),
+        "preset_id": preset_id,
+        "config_path": config_path,
+        "dt": base_cfg.simulation.dt,
+        "dt_varies": unique_dts.len() > 1,
+        "backend": first_prov.map(|p| p.backend.as_str()).unwrap_or(backend_str),
+        "annealing": !base_cfg.annealing.is_empty(),
+        "canonical_fluctuations": overall_caveats.canonical_fluctuations,
+        "non_canonical_runs": overall_caveats.non_canonical_runs,
+        "non_canonical_reason": overall_caveats.non_canonical_reason,
+        "runs_with_drift": overall_caveats.runs_with_drift,
+        "omitted_observables": overall_caveats.omitted_observables,
+    });
+    let analytics_params_json = first_prov
+        .map(|p| serde_json::to_value(&p.analytics_params))
+        .transpose()?
+        .unwrap_or(Value::Null);
 
     let conditions_json: Vec<Value> = conditions
         .iter()
@@ -705,6 +878,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 "params": params,
                 "n_seeds": seed_counts[idx],
                 "run_files": condition_files[idx],
+                "caveats": condition_caveats[idx],
                 "observables": condition_stats[idx],
             })
         })
@@ -734,13 +908,15 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "name": base_cfg.name,
         "preset": preset_id,
         "config": config_path,
-        "backend": match args.backend { BackendChoice::Cpu => "cpu", BackendChoice::Gpu => "gpu" },
+        "backend": backend_str,
         "steps": args.steps,
         "seeds": seeds,
         "fixed_overrides": fixed_overrides.params,
         "axes": axes_json,
         "total_runs": outcomes.len(),
         "wall_seconds": total_wall_secs,
+        "provenance_summary": provenance_summary,
+        "analytics_params": analytics_params_json,
         "conditions": conditions_json,
         "runs": runs_json,
     });
@@ -754,6 +930,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         &axes,
         &conditions,
         &condition_stats,
+        &condition_caveats,
         &seed_counts,
     )?;
 
@@ -1012,16 +1189,567 @@ fn extract_blocked_thermo_sems(summary: &Value) -> BTreeMap<String, f64> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct MaterialsMetadata {
+    species_a: Option<String>,
+    species_b: Option<String>,
+    cutoff: Option<f64>,
+    axis: Option<usize>,
+    bins: Option<usize>,
+}
+
+impl MaterialsMetadata {
+    fn species_pair(&self) -> Option<String> {
+        match (&self.species_a, &self.species_b) {
+            (Some(a), Some(b)) => Some(format!("{a}-{b}")),
+            (Some(a), None) => Some(format!("{a}-?")),
+            (None, Some(b)) => Some(format!("?-{b}")),
+            (None, None) => None,
+        }
+    }
+}
+
+fn extract_species_label(
+    mat: &serde_json::Map<String, Value>,
+    name_key: &str,
+    id_key: &str,
+) -> Option<String> {
+    if let Some(s) = mat.get(name_key).and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    match mat.get(id_key) {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn extract_materials_metadata(summary: &Value) -> Option<MaterialsMetadata> {
+    let mat = summary.get("materials")?.as_object()?;
+    let species_a = extract_species_label(mat, "species_a_name", "species_a");
+    let species_b = extract_species_label(mat, "species_b_name", "species_b");
+    let cutoff = mat
+        .get("cutoff")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite());
+    let axis = mat.get("axis").and_then(Value::as_u64).map(|v| v as usize);
+    let bins = mat.get("bins").and_then(Value::as_u64).map(|v| v as usize);
+    Some(MaterialsMetadata {
+        species_a,
+        species_b,
+        cutoff,
+        axis,
+        bins,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct RunMetadata {
+    schema_version: Option<String>,
+    provenance: Option<RunProvenance>,
+    caveats: Option<ExportCaveats>,
+    materials: Option<MaterialsMetadata>,
+    stats_discard: Option<f64>,
+    msd_fit_skip: Option<f64>,
+}
+
+impl RunMetadata {
+    fn from_summary(val: &Value) -> Self {
+        let provenance = val
+            .get("provenance")
+            .and_then(|v| serde_json::from_value::<RunProvenance>(v.clone()).ok());
+        let caveats = val
+            .get("caveats")
+            .and_then(|v| serde_json::from_value::<ExportCaveats>(v.clone()).ok());
+        let schema_version = val
+            .get("schema_version")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| provenance.as_ref().map(|p| p.schema_version.clone()));
+        let materials = extract_materials_metadata(val);
+        let stats_discard = provenance
+            .as_ref()
+            .map(|p| p.analytics_params.stats_discard)
+            .or_else(|| {
+                val.get("statistics")
+                    .and_then(|s| s.get("equilibration_discard"))
+                    .and_then(Value::as_f64)
+            })
+            .filter(|v| v.is_finite());
+        let msd_fit_skip = provenance
+            .as_ref()
+            .map(|p| p.analytics_params.msd_fit_skip)
+            .or_else(|| {
+                val.get("statistics")
+                    .and_then(|s| s.get("msd_fit_skip"))
+                    .and_then(Value::as_f64)
+            })
+            .filter(|v| v.is_finite());
+        Self {
+            schema_version,
+            provenance,
+            caveats,
+            materials,
+            stats_discard,
+            msd_fit_skip,
+        }
+    }
+
+    fn preset_id(&self) -> Option<&str> {
+        self.provenance.as_ref()?.preset_id.as_deref()
+    }
+
+    fn dt(&self) -> Option<f64> {
+        self.provenance
+            .as_ref()
+            .map(|p| p.dt as f64)
+            .filter(|v| v.is_finite())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct CompatibilityWarning {
+    code: String,
+    scope: String,
+    field: String,
+    message: String,
+}
+
+fn floats_differ(a: f64, b: f64) -> bool {
+    (a - b).abs() > 1e-6 * (1.0 + a.abs().max(b.abs()))
+}
+
+fn unique_floats(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for v in values {
+        if !out.iter().any(|&existing| !floats_differ(existing, v)) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn format_float_list(vals: &[f64]) -> String {
+    vals.iter()
+        .map(|v| {
+            format!("{v:.6}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn check_within_ensemble_heterogeneity(
+    runs: &[RunMetadata],
+    label: &str,
+    warnings: &mut Vec<CompatibilityWarning>,
+) {
+    let missing_prov = runs.iter().filter(|r| r.provenance.is_none()).count();
+    if missing_prov > 0 {
+        warnings.push(CompatibilityWarning {
+            code: "unverified_provenance".to_string(),
+            scope: label.to_string(),
+            field: "provenance".to_string(),
+            message: format!(
+                "{label}: {missing_prov}/{} run(s) omit `provenance` metadata (legacy pre-v2.0.0 summary); compatibility cannot be fully verified",
+                runs.len()
+            ),
+        });
+    }
+
+    if runs.len() < 2 {
+        return;
+    }
+
+    let push_het = |warnings: &mut Vec<CompatibilityWarning>, field: &str, detail: String| {
+        warnings.push(CompatibilityWarning {
+            code: "within_ensemble_heterogeneity".to_string(),
+            scope: label.to_string(),
+            field: field.to_string(),
+            message: format!("{label} runs disagree on `{field}`: {detail}"),
+        });
+    };
+
+    let schemas: BTreeSet<String> = runs
+        .iter()
+        .map(|r| {
+            r.schema_version
+                .clone()
+                .unwrap_or_else(|| "<legacy>".to_string())
+        })
+        .collect();
+    if schemas.len() > 1 {
+        push_het(
+            warnings,
+            "schema_version",
+            schemas.into_iter().collect::<Vec<_>>().join(", "),
+        );
+    }
+
+    let presets: BTreeSet<String> = runs
+        .iter()
+        .filter(|r| r.provenance.is_some())
+        .map(|r| r.preset_id().unwrap_or("<custom>").to_string())
+        .collect();
+    if presets.len() > 1 {
+        push_het(
+            warnings,
+            "preset_id",
+            presets.into_iter().collect::<Vec<_>>().join(", "),
+        );
+    }
+
+    let dts = unique_floats(runs.iter().filter_map(RunMetadata::dt));
+    if dts.len() > 1 {
+        push_het(warnings, "dt", format_float_list(&dts));
+    }
+
+    let discards = unique_floats(runs.iter().filter_map(|r| r.stats_discard));
+    if discards.len() > 1 {
+        push_het(warnings, "stats_discard", format_float_list(&discards));
+    }
+
+    let msd_skips = unique_floats(runs.iter().filter_map(|r| r.msd_fit_skip));
+    if msd_skips.len() > 1 {
+        push_het(warnings, "msd_fit_skip", format_float_list(&msd_skips));
+    }
+
+    let mat_present = runs.iter().filter(|r| r.materials.is_some()).count();
+    if mat_present > 0 && mat_present < runs.len() {
+        push_het(
+            warnings,
+            "materials",
+            format!("present in {mat_present}/{} runs", runs.len()),
+        );
+    }
+
+    let species_pairs: BTreeSet<String> = runs
+        .iter()
+        .filter_map(|r| {
+            r.materials
+                .as_ref()
+                .and_then(MaterialsMetadata::species_pair)
+        })
+        .collect();
+    if species_pairs.len() > 1 {
+        push_het(
+            warnings,
+            "materials.species",
+            species_pairs.into_iter().collect::<Vec<_>>().join(", "),
+        );
+    }
+
+    let cutoffs = unique_floats(
+        runs.iter()
+            .filter_map(|r| r.materials.as_ref().and_then(|m| m.cutoff)),
+    );
+    if cutoffs.len() > 1 {
+        push_het(warnings, "materials.cutoff", format_float_list(&cutoffs));
+    }
+
+    let axes: BTreeSet<usize> = runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.axis))
+        .collect();
+    if axes.len() > 1 {
+        push_het(
+            warnings,
+            "materials.axis",
+            axes.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+
+    let bins: BTreeSet<usize> = runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.bins))
+        .collect();
+    if bins.len() > 1 {
+        push_het(
+            warnings,
+            "materials.bins",
+            bins.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+}
+
+fn check_compatibility(
+    base_runs: &[RunMetadata],
+    cand_runs: &[RunMetadata],
+) -> Vec<CompatibilityWarning> {
+    let mut warnings = Vec::new();
+    check_within_ensemble_heterogeneity(base_runs, "baseline", &mut warnings);
+    check_within_ensemble_heterogeneity(cand_runs, "candidate", &mut warnings);
+
+    let push_cross =
+        |warnings: &mut Vec<CompatibilityWarning>, code: &str, field: &str, message: String| {
+            warnings.push(CompatibilityWarning {
+                code: code.to_string(),
+                scope: "cross_ensemble".to_string(),
+                field: field.to_string(),
+                message,
+            });
+        };
+
+    // schema_version
+    let base_schemas: BTreeSet<String> = base_runs
+        .iter()
+        .map(|r| {
+            r.schema_version
+                .clone()
+                .unwrap_or_else(|| "<legacy>".to_string())
+        })
+        .collect();
+    let cand_schemas: BTreeSet<String> = cand_runs
+        .iter()
+        .map(|r| {
+            r.schema_version
+                .clone()
+                .unwrap_or_else(|| "<legacy>".to_string())
+        })
+        .collect();
+    if base_schemas != cand_schemas {
+        push_cross(
+            &mut warnings,
+            "schema_version_mismatch",
+            "schema_version",
+            format!(
+                "schema_version mismatch: baseline [{}] vs candidate [{}]",
+                base_schemas.into_iter().collect::<Vec<_>>().join(", "),
+                cand_schemas.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+
+    // preset_id (when both sides have provenance)
+    let base_presets: BTreeSet<String> = base_runs
+        .iter()
+        .filter(|r| r.provenance.is_some())
+        .map(|r| r.preset_id().unwrap_or("<custom>").to_string())
+        .collect();
+    let cand_presets: BTreeSet<String> = cand_runs
+        .iter()
+        .filter(|r| r.provenance.is_some())
+        .map(|r| r.preset_id().unwrap_or("<custom>").to_string())
+        .collect();
+    if !base_presets.is_empty() && !cand_presets.is_empty() && base_presets != cand_presets {
+        push_cross(
+            &mut warnings,
+            "preset_id_mismatch",
+            "preset_id",
+            format!(
+                "preset_id mismatch: baseline [{}] vs candidate [{}]",
+                base_presets.into_iter().collect::<Vec<_>>().join(", "),
+                cand_presets.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+
+    // dt
+    let base_dts = unique_floats(base_runs.iter().filter_map(RunMetadata::dt));
+    let cand_dts = unique_floats(cand_runs.iter().filter_map(RunMetadata::dt));
+    if !base_dts.is_empty()
+        && !cand_dts.is_empty()
+        && (base_dts.len() != cand_dts.len()
+            || base_dts
+                .iter()
+                .any(|&a| !cand_dts.iter().any(|&b| !floats_differ(a, b))))
+    {
+        push_cross(
+            &mut warnings,
+            "dt_mismatch",
+            "dt",
+            format!(
+                "timestep dt mismatch: baseline [{}] vs candidate [{}]",
+                format_float_list(&base_dts),
+                format_float_list(&cand_dts)
+            ),
+        );
+    }
+
+    // stats_discard
+    let base_disc = unique_floats(base_runs.iter().filter_map(|r| r.stats_discard));
+    let cand_disc = unique_floats(cand_runs.iter().filter_map(|r| r.stats_discard));
+    if !base_disc.is_empty()
+        && !cand_disc.is_empty()
+        && (base_disc.len() != cand_disc.len()
+            || base_disc
+                .iter()
+                .any(|&a| !cand_disc.iter().any(|&b| !floats_differ(a, b))))
+    {
+        push_cross(
+            &mut warnings,
+            "stats_discard_mismatch",
+            "stats_discard",
+            format!(
+                "stats_discard mismatch: baseline [{}] vs candidate [{}]",
+                format_float_list(&base_disc),
+                format_float_list(&cand_disc)
+            ),
+        );
+    }
+
+    // msd_fit_skip
+    let base_skip = unique_floats(base_runs.iter().filter_map(|r| r.msd_fit_skip));
+    let cand_skip = unique_floats(cand_runs.iter().filter_map(|r| r.msd_fit_skip));
+    if !base_skip.is_empty()
+        && !cand_skip.is_empty()
+        && (base_skip.len() != cand_skip.len()
+            || base_skip
+                .iter()
+                .any(|&a| !cand_skip.iter().any(|&b| !floats_differ(a, b))))
+    {
+        push_cross(
+            &mut warnings,
+            "msd_fit_skip_mismatch",
+            "msd_fit_skip",
+            format!(
+                "msd_fit_skip mismatch: baseline [{}] vs candidate [{}]",
+                format_float_list(&base_skip),
+                format_float_list(&cand_skip)
+            ),
+        );
+    }
+
+    // materials metadata
+    let base_species: BTreeSet<String> = base_runs
+        .iter()
+        .filter_map(|r| {
+            r.materials
+                .as_ref()
+                .and_then(MaterialsMetadata::species_pair)
+        })
+        .collect();
+    let cand_species: BTreeSet<String> = cand_runs
+        .iter()
+        .filter_map(|r| {
+            r.materials
+                .as_ref()
+                .and_then(MaterialsMetadata::species_pair)
+        })
+        .collect();
+    if (!base_species.is_empty() || !cand_species.is_empty()) && base_species != cand_species {
+        push_cross(
+            &mut warnings,
+            "materials_species_mismatch",
+            "materials.species",
+            format!(
+                "materials species pair mismatch: baseline [{}] vs candidate [{}]",
+                base_species.into_iter().collect::<Vec<_>>().join(", "),
+                cand_species.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+
+    let base_cutoffs = unique_floats(
+        base_runs
+            .iter()
+            .filter_map(|r| r.materials.as_ref().and_then(|m| m.cutoff)),
+    );
+    let cand_cutoffs = unique_floats(
+        cand_runs
+            .iter()
+            .filter_map(|r| r.materials.as_ref().and_then(|m| m.cutoff)),
+    );
+    if !base_cutoffs.is_empty()
+        && !cand_cutoffs.is_empty()
+        && (base_cutoffs.len() != cand_cutoffs.len()
+            || base_cutoffs
+                .iter()
+                .any(|&a| !cand_cutoffs.iter().any(|&b| !floats_differ(a, b))))
+    {
+        push_cross(
+            &mut warnings,
+            "materials_cutoff_mismatch",
+            "materials.cutoff",
+            format!(
+                "materials.cutoff mismatch: baseline [{}] vs candidate [{}]",
+                format_float_list(&base_cutoffs),
+                format_float_list(&cand_cutoffs)
+            ),
+        );
+    }
+
+    let base_axes: BTreeSet<usize> = base_runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.axis))
+        .collect();
+    let cand_axes: BTreeSet<usize> = cand_runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.axis))
+        .collect();
+    if !base_axes.is_empty() && !cand_axes.is_empty() && base_axes != cand_axes {
+        push_cross(
+            &mut warnings,
+            "materials_axis_mismatch",
+            "materials.axis",
+            format!(
+                "materials.axis mismatch: baseline [{}] vs candidate [{}]",
+                base_axes
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                cand_axes
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+
+    let base_bins: BTreeSet<usize> = base_runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.bins))
+        .collect();
+    let cand_bins: BTreeSet<usize> = cand_runs
+        .iter()
+        .filter_map(|r| r.materials.as_ref().and_then(|m| m.bins))
+        .collect();
+    if !base_bins.is_empty() && !cand_bins.is_empty() && base_bins != cand_bins {
+        push_cross(
+            &mut warnings,
+            "materials_bins_mismatch",
+            "materials.bins",
+            format!(
+                "materials.bins mismatch: baseline [{}] vs candidate [{}]",
+                base_bins
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                cand_bins
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+
+    warnings
+}
+
 struct EnsembleInput {
     files: Vec<PathBuf>,
     observables: BTreeMap<String, Vec<f64>>,
     blocked_sems: BTreeMap<String, Vec<f64>>,
+    metadata: Vec<RunMetadata>,
 }
 
 fn load_ensemble_observables(files: Vec<CompareInputFile>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut blocked_sems: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut valid_files = Vec::new();
+    let mut metadata = Vec::new();
     let mut seen = BTreeSet::new();
     for CompareInputFile { path, required } in files {
         let text = read_json_file_bounded(&path, label)?;
@@ -1047,6 +1775,7 @@ fn load_ensemble_observables(files: Vec<CompareInputFile>, label: &str) -> Resul
             );
         }
         valid_files.push(path);
+        metadata.push(RunMetadata::from_summary(&val));
         for (k, v) in observables {
             acc.entry(k).or_default().push(v);
         }
@@ -1061,6 +1790,7 @@ fn load_ensemble_observables(files: Vec<CompareInputFile>, label: &str) -> Resul
         files: valid_files,
         observables: acc,
         blocked_sems,
+        metadata,
     })
 }
 
@@ -1082,11 +1812,68 @@ impl SemSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ObservableTier {
+    EquilibratedMean,
+    InstantaneousFinalFrame,
+    Diagnostic,
+}
+
+impl ObservableTier {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::EquilibratedMean => "equilibrated_mean",
+            Self::InstantaneousFinalFrame => "instantaneous_final_frame",
+            Self::Diagnostic => "diagnostic",
+        }
+    }
+}
+
+fn classify_observable_tier(key: &str) -> ObservableTier {
+    if key.starts_with("statistics.thermo.") {
+        if key.ends_with(".mean") || key == "statistics.thermo.cv_per_particle" {
+            ObservableTier::EquilibratedMean
+        } else {
+            ObservableTier::Diagnostic
+        }
+    } else if key.starts_with("statistics.diffusion.") {
+        if matches!(
+            key,
+            "statistics.diffusion.d" | "statistics.diffusion.alpha" | "statistics.diffusion.slope"
+        ) {
+            ObservableTier::EquilibratedMean
+        } else {
+            ObservableTier::Diagnostic
+        }
+    } else if key == "statistics.number_density"
+        || matches!(
+            key,
+            "order_parameters.cutoff_used" | "order_parameters.qualified_fraction"
+        )
+    {
+        ObservableTier::Diagnostic
+    } else if key.starts_with("thermodynamics.")
+        || key.starts_with("order_parameters.")
+        || key.starts_with("density_profile.")
+        || key.starts_with("velocity_histogram.")
+        || key.starts_with("clusters.")
+        || key.starts_with("materials.")
+        || key.starts_with("order_history.")
+        || key.starts_with("statistics.rdf_shells.")
+        || key.starts_with("statistics.structure_factor_peak.")
+    {
+        ObservableTier::InstantaneousFinalFrame
+    } else {
+        ObservableTier::Diagnostic
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 struct ComparisonStats {
     n: usize,
     mean: f64,
-    std: f64,
+    std: Option<f64>,
     sem: Option<f64>,
     min: f64,
     max: f64,
@@ -1095,7 +1882,7 @@ struct ComparisonStats {
 impl ComparisonStats {
     fn from_runs(stats: EnsembleStats, blocked: Option<&[f64]>) -> (Self, SemSource) {
         let (sem, source) = if stats.n > 1 {
-            (Some(stats.sem), SemSource::Ensemble)
+            (stats.sem, SemSource::Ensemble)
         } else if let Some([sem]) = blocked {
             (Some(*sem), SemSource::BlockedSingleRun)
         } else {
@@ -1124,6 +1911,10 @@ struct ObservableComparison {
     rel_delta: Option<f64>,
     combined_sem: Option<f64>,
     z_score: Option<f64>,
+    welch_df: Option<f64>,
+    p_value: Option<f64>,
+    fdr_q_value: Option<f64>,
+    observable_tier: ObservableTier,
     baseline_sem_source: SemSource,
     candidate_sem_source: SemSource,
 }
@@ -1157,22 +1948,22 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
     let mut w = BufWriter::new(file);
     writeln!(
         w,
-        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source"
+        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"
     )?;
     for r in rows {
         let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
         let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
         writeln!(
             w,
-            "{},{},{:.8},{:.8},{},{},{:.8},{:.8},{},{:.8},{},{},{},{},{},{}",
+            "{},{},{:.8},{},{},{},{:.8},{},{},{:.8},{},{},{},{},{},{},{},{},{},{}",
             format_csv_field(&r.observable),
             r.baseline.n,
             r.baseline.mean,
-            r.baseline.std,
+            format_optional(r.baseline.std, 8),
             format_optional(r.baseline.sem, 8),
             r.candidate.n,
             r.candidate.mean,
-            r.candidate.std,
+            format_optional(r.candidate.std, 8),
             format_optional(r.candidate.sem, 8),
             r.delta,
             rel,
@@ -1180,7 +1971,11 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
             z,
             r.sem_source(),
             r.baseline_sem_source.as_str(),
-            r.candidate_sem_source.as_str()
+            r.candidate_sem_source.as_str(),
+            format_optional(r.welch_df, 6),
+            format_optional(r.p_value, 6),
+            format_optional(r.fdr_q_value, 6),
+            r.observable_tier.as_str()
         )?;
     }
     w.flush()?;
@@ -1193,6 +1988,84 @@ fn format_condition_params(params: &BTreeMap<String, Value>) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn format_caveat_warnings(label: &str, caveats: &CaveatsSummary) -> Vec<String> {
+    let mut out = Vec::new();
+    if caveats.non_canonical_runs > 0 {
+        let reason = caveats
+            .non_canonical_reason
+            .as_deref()
+            .unwrap_or("non-canonical thermostat/integrator");
+        out.push(format!(
+            "{label}: {}/{} run(s) have non-canonical energy fluctuations ({reason})",
+            caveats.non_canonical_runs, caveats.total_runs
+        ));
+    }
+    if caveats.any_drift_significant {
+        out.push(format!(
+            "{label}: significant thermodynamic drift in {}/{} run(s) ({}/5 series flagged: T={}, K={}, U={}, E={}, P={})",
+            caveats.runs_with_drift,
+            caveats.total_runs,
+            caveats.drift_significant_series_count,
+            caveats.drift_significant_counts.temperature,
+            caveats.drift_significant_counts.kinetic,
+            caveats.drift_significant_counts.potential,
+            caveats.drift_significant_counts.total,
+            caveats.drift_significant_counts.pressure
+        ));
+    }
+    out
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ComparisonDiagnostics {
+    compatibility_warnings: Vec<CompatibilityWarning>,
+    baseline_caveats: CaveatsSummary,
+    candidate_caveats: CaveatsSummary,
+}
+
+fn comparison_diagnostics(
+    base_meta: &[RunMetadata],
+    cand_meta: &[RunMetadata],
+    strict: bool,
+) -> Result<ComparisonDiagnostics> {
+    let compatibility_warnings = check_compatibility(base_meta, cand_meta);
+    let baseline_caveats = summarize_caveats(base_meta.iter().map(|m| m.caveats.as_ref()));
+    let candidate_caveats = summarize_caveats(cand_meta.iter().map(|m| m.caveats.as_ref()));
+
+    let mut caveat_warning_lines = format_caveat_warnings("baseline", &baseline_caveats);
+    caveat_warning_lines.extend(format_caveat_warnings("candidate", &candidate_caveats));
+
+    for w in &compatibility_warnings {
+        eprintln!("Warning [{}]: {}", w.code, w.message);
+    }
+    for msg in &caveat_warning_lines {
+        eprintln!("Warning [caveat]: {msg}");
+    }
+
+    if strict && (!compatibility_warnings.is_empty() || !caveat_warning_lines.is_empty()) {
+        let mut reasons: Vec<String> = compatibility_warnings
+            .iter()
+            .map(|w| format!("[{}] {}", w.code, w.message))
+            .collect();
+        reasons.extend(
+            caveat_warning_lines
+                .into_iter()
+                .map(|m| format!("[caveat] {m}")),
+        );
+        bail!(
+            "Strict comparison failed due to {} compatibility/caveat issue(s):\n  - {}",
+            reasons.len(),
+            reasons.join("\n  - ")
+        );
+    }
+
+    Ok(ComparisonDiagnostics {
+        compatibility_warnings,
+        baseline_caveats,
+        candidate_caveats,
+    })
 }
 
 fn glob_match_chars(text: &[char], pat: &[char]) -> bool {
@@ -1320,9 +2193,13 @@ fn compute_pairwise_comparison(
         let (Some(b_st), Some(c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals)) else {
             continue;
         };
-        if ![b_st.mean, b_st.std, c_st.mean, c_st.std]
-            .iter()
-            .all(|v| v.is_finite())
+        if ![b_st.mean, c_st.mean]
+            .into_iter()
+            .chain(b_st.std)
+            .chain(b_st.sem)
+            .chain(c_st.std)
+            .chain(c_st.sem)
+            .all(f64::is_finite)
         {
             bail!("Comparison statistics overflow for observable `{key}`.");
         }
@@ -1338,8 +2215,22 @@ fn compute_pairwise_comparison(
         };
         let combined_sem = b_st.sem.zip(c_st.sem).map(|(a, b)| a.hypot(b));
         let z_score = combined_sem.filter(|&v| v > 0.0).map(|v| delta / v);
+        let (welch_df, p_value) = if baseline_sem_source == SemSource::Ensemble
+            && candidate_sem_source == SemSource::Ensemble
+        {
+            let df = b_st
+                .std
+                .zip(c_st.std)
+                .and_then(|(sb, sc)| welch_satterthwaite_df(sb, b_st.n, sc, c_st.n));
+            let p = z_score
+                .zip(df)
+                .and_then(|(t, nu)| student_t_two_sided_p_value(t, nu));
+            (df, p)
+        } else {
+            (None, None)
+        };
         if !delta.is_finite()
-            || [rel_delta, combined_sem, z_score]
+            || [rel_delta, combined_sem, z_score, welch_df, p_value]
                 .into_iter()
                 .flatten()
                 .any(|v| !v.is_finite())
@@ -1354,6 +2245,10 @@ fn compute_pairwise_comparison(
             rel_delta,
             combined_sem,
             z_score,
+            welch_df,
+            p_value,
+            fdr_q_value: None,
+            observable_tier: classify_observable_tier(key),
             baseline_sem_source,
             candidate_sem_source,
         });
@@ -1361,6 +2256,12 @@ fn compute_pairwise_comparison(
     if rows.is_empty() {
         bail!("No shared numeric observables found between baseline and candidate summaries.");
     }
+    let p_values: Vec<Option<f64>> = rows.iter().map(|r| r.p_value).collect();
+    let q_values = benjamini_hochberg_fdr(&p_values);
+    for (row, q) in rows.iter_mut().zip(q_values) {
+        row.fdr_q_value = q;
+    }
+
     Ok(rows)
 }
 
@@ -1368,16 +2269,20 @@ fn comparison_rows_to_json(rows: &[ObservableComparison]) -> Vec<Value> {
     rows.iter()
         .map(|r| {
             json!({
-                "observable": r.observable,
-                "baseline": r.baseline,
-                "candidate": r.candidate,
-                "delta": r.delta,
-                "rel_delta": r.rel_delta,
-                "combined_sem": r.combined_sem,
-                "z_score": r.z_score,
-                "sem_source": r.sem_source(),
-                "baseline_sem_source": r.baseline_sem_source,
-                "candidate_sem_source": r.candidate_sem_source,
+                    "observable": r.observable,
+                    "observable_tier": r.observable_tier,
+                    "baseline": r.baseline,
+                    "candidate": r.candidate,
+                    "delta": r.delta,
+                    "rel_delta": r.rel_delta,
+                    "combined_sem": r.combined_sem,
+                    "z_score": r.z_score,
+                    "welch_df": r.welch_df,
+                    "p_value": r.p_value,
+                    "fdr_q_value": r.fdr_q_value,
+                    "sem_source": r.sem_source(),
+                    "baseline_sem_source": r.baseline_sem_source,
+                    "candidate_sem_source": r.candidate_sem_source,
             })
         })
         .collect()
@@ -1440,7 +2345,7 @@ fn print_compare_table(
             format_args!(
                 "{}/{}",
                 r.baseline_sem_source.as_str(),
-                r.candidate_sem_source.as_str()
+                r.candidate_sem_source.as_str(),
             )
         );
     }
@@ -1563,6 +2468,7 @@ fn write_compare_markdown(
 }
 
 struct ConditionComparison {
+    diagnostics: ComparisonDiagnostics,
     condition_index: usize,
     params: BTreeMap<String, Value>,
     candidate_files: Vec<PathBuf>,
@@ -1581,7 +2487,7 @@ fn write_multi_condition_compare_csv(
     let mut w = BufWriter::new(file);
     writeln!(
         w,
-        "condition_index,condition_params,observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source"
+        "condition_index,condition_params,observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"
     )?;
     for comp in comparisons {
         let params_cell = format_csv_field(&format_condition_params(&comp.params));
@@ -1590,17 +2496,17 @@ fn write_multi_condition_compare_csv(
             let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
             writeln!(
                 w,
-                "{},{},{},{},{:.8},{:.8},{},{},{:.8},{:.8},{},{:.8},{},{},{},{},{},{}",
+                "{},{},{},{},{:.8},{},{},{},{:.8},{},{},{:.8},{},{},{},{},{},{},{},{},{},{}",
                 comp.condition_index,
                 params_cell,
                 format_csv_field(&r.observable),
                 r.baseline.n,
                 r.baseline.mean,
-                r.baseline.std,
+                format_optional(r.baseline.std, 8),
                 format_optional(r.baseline.sem, 8),
                 r.candidate.n,
                 r.candidate.mean,
-                r.candidate.std,
+                format_optional(r.candidate.std, 8),
                 format_optional(r.candidate.sem, 8),
                 r.delta,
                 rel,
@@ -1608,7 +2514,11 @@ fn write_multi_condition_compare_csv(
                 z,
                 r.sem_source(),
                 r.baseline_sem_source.as_str(),
-                r.candidate_sem_source.as_str()
+                r.candidate_sem_source.as_str(),
+                format_optional(r.welch_df, 8),
+                format_optional(r.p_value, 8),
+                format_optional(r.fdr_q_value, 8),
+                r.observable_tier.as_str()
             )?;
         }
     }
@@ -1766,10 +2676,16 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             false,
         )?;
         let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
+        let diagnostics = comparison_diagnostics(
+            &base_ensemble.metadata,
+            &cand_ensemble.metadata,
+            args.strict,
+        )?;
         let raw_rows = compute_pairwise_comparison(&base_ensemble, &cand_ensemble)?;
         let (rows, matched_count, total_shared) =
             filter_sort_truncate_rows(raw_rows, &args.filter, args.sort_by, args.top)?;
         comparisons.push(ConditionComparison {
+            diagnostics,
             condition_index: cond.condition_index,
             params: cond.params.clone(),
             candidate_files: cand_ensemble.files,
@@ -1817,6 +2733,9 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             .map(|c| {
                 json!({
                     "condition_index": c.condition_index,
+                    "compatibility_warnings": c.diagnostics.compatibility_warnings,
+                    "baseline_caveats": c.diagnostics.baseline_caveats,
+                    "candidate_caveats": c.diagnostics.candidate_caveats,
                     "params": c.params,
                     "candidate_files": c.candidate_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
                     "candidate_count": c.candidate_files.len(),
@@ -1906,6 +2825,11 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
     let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
 
+    let diagnostics = comparison_diagnostics(
+        &base_ensemble.metadata,
+        &cand_ensemble.metadata,
+        args.strict,
+    )?;
     let raw_rows = compute_pairwise_comparison(&base_ensemble, &cand_ensemble)?;
     let (rows, matched_count, total_shared) =
         filter_sort_truncate_rows(raw_rows, &args.filter, args.sort_by, args.top)?;
@@ -1925,6 +2849,9 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             "candidate_files": cand_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "baseline_count": base_ensemble.files.len(),
             "candidate_count": cand_ensemble.files.len(),
+            "compatibility_warnings": diagnostics.compatibility_warnings,
+            "baseline_caveats": diagnostics.baseline_caveats,
+            "candidate_caveats": diagnostics.candidate_caveats,
             "observables": obs_json,
         });
         save_summary_json(json_path, &report)?;
@@ -2161,6 +3088,7 @@ mod tests {
             out_json: Some(diff_json.clone()),
             out_csv: Some(diff_csv.clone()),
             out_md: None,
+            strict: false,
         })
         .expect("cmd_compare");
 
@@ -2236,6 +3164,7 @@ mod tests {
             out_json: None,
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .unwrap_err();
         let unpooled_msg = unpooled_err.to_string();
@@ -2264,6 +3193,7 @@ mod tests {
             out_json: Some(cond_diff_json.clone()),
             out_csv: Some(cond_diff_csv.clone()),
             out_md: None,
+            strict: false,
         })
         .expect("cmd_compare with --baseline-condition 0 --against-condition 1");
         let cond_cmp_val: Value =
@@ -2281,8 +3211,8 @@ mod tests {
                 .lines()
                 .next()
                 .unwrap()
-                .ends_with(",sem_source,baseline_sem_source,candidate_sem_source"),
-            "CSV header should include sem_source"
+                .ends_with(",sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"),
+            "CSV header should include sem_source, Welch/FDR stats, and observable_tier"
         );
         assert!(cond_csv_text.contains("density_profile.segregation,"));
         assert!(cond_csv_text.contains("velocity_histogram.mean_speed,"));
@@ -2303,6 +3233,7 @@ mod tests {
             out_json: None,
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .unwrap_err();
         let bad_cond_msg = bad_cond_err.to_string();
@@ -2326,6 +3257,7 @@ mod tests {
             out_json: Some(pooled_json.clone()),
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .expect("cmd_compare with --pool-conditions");
         let pooled_val: Value =
@@ -2625,6 +3557,7 @@ mod tests {
             out_json: Some(cmp_json.clone()),
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .expect("cmd_compare bundle vs sweep");
         let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
@@ -2683,10 +3616,19 @@ mod tests {
             out_json: Some(out_json.clone()),
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .expect("compare legacy vs v2");
 
         let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let warn_codes: BTreeSet<&str> = cmp_val["compatibility_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| w["code"].as_str())
+            .collect();
+        assert!(warn_codes.contains("unverified_provenance"));
+        assert!(warn_codes.contains("schema_version_mismatch"));
         let obs_names: BTreeSet<&str> = cmp_val["observables"]
             .as_array()
             .unwrap()
@@ -3175,6 +4117,7 @@ particles:
             out_json: Some(out_json.clone()),
             out_csv: Some(out_csv.clone()),
             out_md: None,
+            strict: false,
         })
         .expect("compare two single v2.0.0 runs");
 
@@ -3186,11 +4129,17 @@ particles:
             .find(|o| o["observable"] == "statistics.thermo.temperature.mean")
             .expect("temperature mean row");
         assert_eq!(temp_row["sem_source"], "blocked_single_run");
+        assert_eq!(temp_row["observable_tier"], "equilibrated_mean");
+        assert!(temp_row["baseline"]["std"].is_null());
+        assert!(temp_row["candidate"]["std"].is_null());
         assert!((temp_row["baseline"]["sem"].as_f64().unwrap() - 0.03).abs() < 1e-12);
         assert!((temp_row["candidate"]["sem"].as_f64().unwrap() - 0.04).abs() < 1e-12);
         // combined_sem = sqrt(0.03^2 + 0.04^2) = 0.05; delta = 0.6; z_score = 12.0
         assert!((temp_row["combined_sem"].as_f64().unwrap() - 0.05).abs() < 1e-12);
         assert!((temp_row["z_score"].as_f64().unwrap() - 12.0).abs() < 1e-9);
+        assert!(temp_row["welch_df"].is_null());
+        assert!(temp_row["p_value"].is_null());
+        assert!(temp_row["fdr_q_value"].is_null());
 
         // Negative blocked SEMs must not be substituted.
         let pressure_row = obs
@@ -3200,6 +4149,9 @@ particles:
         assert_eq!(pressure_row["sem_source"], "unavailable");
         assert!(pressure_row["combined_sem"].is_null());
         assert!(pressure_row["z_score"].is_null());
+        assert!(pressure_row["welch_df"].is_null());
+        assert!(pressure_row["p_value"].is_null());
+        assert!(pressure_row["fdr_q_value"].is_null());
 
         // Single-run observables without a blocked SEM have unavailable uncertainty.
         for key in [
@@ -3215,7 +4167,7 @@ particles:
             assert_eq!(row["sem_source"], "unavailable");
         }
 
-        // CSV output must carry sem_source and computed z_score for temperature mean.
+        // CSV output must carry sem_source and computed z_score for temperature mean, with empty Welch/FDR fields.
         let csv_text = fs::read_to_string(&out_csv).unwrap();
         let temp_csv_line = csv_text
             .lines()
@@ -3223,7 +4175,7 @@ particles:
             .expect("temperature mean CSV line");
         assert!(
             temp_csv_line.ends_with(
-                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run"
+                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run,,,,equilibrated_mean"
             ),
             "unexpected temperature mean CSV row: {temp_csv_line}"
         );
@@ -3244,6 +4196,7 @@ particles:
                 out_json: Some(out_json.clone()),
                 out_csv: None,
                 out_md: None,
+                strict: false,
             })
             .unwrap();
             let report: Value = serde_json::from_slice(&fs::read(&out_json).unwrap()).unwrap();
@@ -3297,6 +4250,7 @@ particles:
             out_json: None,
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .unwrap_err();
         assert!(file_cond_err
@@ -3483,11 +4437,15 @@ particles:
         let path = dir.join("diff.csv");
 
         let make_row = |observable: &str, delta: f64| ObservableComparison {
+            fdr_q_value: Default::default(),
+            observable_tier: classify_observable_tier(observable),
+            welch_df: None,
+            p_value: Default::default(),
             observable: observable.to_string(),
             baseline: ComparisonStats {
                 n: 2,
                 mean: 1.0,
-                std: 0.1,
+                std: Some(0.1),
                 sem: Some(0.05),
                 min: 0.9,
                 max: 1.1,
@@ -3495,7 +4453,7 @@ particles:
             candidate: ComparisonStats {
                 n: 2,
                 mean: 1.0 + delta,
-                std: 0.1,
+                std: Some(0.1),
                 sem: Some(0.05),
                 min: 0.9 + delta,
                 max: 1.1 + delta,
@@ -3568,8 +4526,8 @@ particles:
             EnsembleStats {
                 n: 1,
                 mean: 1.0,
-                std: 0.0,
-                sem: 0.0,
+                std: None,
+                sem: None,
                 min: 1.0,
                 max: 1.0,
             },
@@ -3579,14 +4537,22 @@ particles:
             EnsembleStats {
                 n: 1,
                 mean: -2.5,
-                std: 0.0,
-                sem: 0.0,
+                std: None,
+                sem: None,
                 min: -2.5,
                 max: -2.5,
             },
         );
 
-        write_sweep_table_csv(&path, &axes, &[params], &[stats], &[1]).unwrap();
+        write_sweep_table_csv(
+            &path,
+            &axes,
+            &[params],
+            &[stats],
+            &[summarize_caveats([None])],
+            &[1],
+        )
+        .unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
         // Untrusted axis paths and observable headers are quoted and formula-neutralized.
@@ -3596,7 +4562,7 @@ particles:
         assert!(text.contains(",\"'=obs,1_mean\",\"'=obs,1_std\",\"'=obs,1_sem\""));
         assert!(text.contains(",thermodynamics.temperature_mean,thermodynamics.temperature_std,thermodynamics.temperature_sem"));
         // Negative numeric cells remain unprefixed.
-        assert!(text.contains("\n0,-1.5,2,1,-2.50000000,0.00000000,0.00000000,1.00000000,"));
+        assert!(text.contains("\n0,-1.5,2,1,-2.50000000,,,1.00000000,"));
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -3686,6 +4652,7 @@ particles:
         let pair_csv = tmp_root.join("pair.csv");
         let pair_md = tmp_root.join("pair.md");
         cmd_compare(CompareArgs {
+            strict: Default::default(),
             baseline: vec![sweep_dir.clone()],
             against: vec![sweep_dir.clone()],
             baseline_condition: Some(0),
@@ -3735,6 +4702,7 @@ particles:
 
         // Verify empty filter returns actionable error listing top-level sections
         let empty_filter_err = cmd_compare(CompareArgs {
+            strict: Default::default(),
             baseline: vec![sweep_dir.clone()],
             against: vec![sweep_dir.clone()],
             baseline_condition: Some(0),
@@ -3762,6 +4730,7 @@ particles:
         let all_csv = tmp_root.join("all.csv");
         let all_md = tmp_root.join("all.md");
         cmd_compare(CompareArgs {
+            strict: Default::default(),
             baseline: vec![sweep_dir.clone()],
             against: vec![],
             baseline_condition: None, // defaults to 0
@@ -3870,6 +4839,7 @@ particles:
         assert!(sweep_sum["runs"][0].get("bundle_dir").is_none());
 
         cmd_compare(CompareArgs {
+            strict: Default::default(),
             baseline: vec![sweep_dir],
             against: vec![],
             baseline_condition: Some(1),
@@ -3890,6 +4860,359 @@ particles:
         assert_eq!(val["comparisons"].as_array().unwrap().len(), 1);
         assert_eq!(val["comparisons"][0]["condition_index"], 0);
         assert!(val.get("top").is_none());
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn single_seed_sweep_propagates_caveats_and_writes_null_uncertainty() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_single_seed_caveats_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            include_curves: Default::default(),
+            out_bundles: Default::default(),
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 100,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs {
+                order_every: Default::default(),
+                thermo_every: Some(2),
+                equilibration_discard: 0.2,
+                msd_fit_skip: 0.3,
+            },
+        })
+        .expect("1-seed sweep on 01_morse_liquids");
+
+        let summary: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            summary["provenance_summary"]["preset_id"],
+            "01_morse_liquids"
+        );
+        assert_eq!(
+            summary["provenance_summary"]["canonical_fluctuations"],
+            false
+        );
+        assert_eq!(summary["provenance_summary"]["non_canonical_runs"], 1);
+        assert!(summary["provenance_summary"]["non_canonical_reason"]
+            .as_str()
+            .unwrap()
+            .contains("Berendsen"));
+        assert_eq!(summary["analytics_params"]["stats_discard"], 0.2);
+        assert_eq!(summary["analytics_params"]["msd_fit_skip"], 0.3);
+
+        let cond0 = &summary["conditions"][0];
+        let cond_cav = &cond0["caveats"];
+        assert_eq!(cond_cav["canonical_fluctuations"], false);
+        assert_eq!(cond_cav["non_canonical_runs"], 1);
+        assert!(cond_cav["non_canonical_reason"]
+            .as_str()
+            .unwrap()
+            .contains("Berendsen"));
+        assert!(cond_cav["drift_significant_counts"].is_object());
+        assert!(cond_cav["omitted_observables"].is_array());
+
+        let obs = cond0["observables"].as_object().unwrap();
+        assert!(!obs.is_empty());
+        for (key, st) in obs {
+            assert_eq!(st["n"], 1, "observable `{key}` should have n=1");
+            assert!(
+                st["std"].is_null(),
+                "single-seed observable `{key}` must serialize std: null, got {}",
+                st["std"]
+            );
+            assert!(
+                st["sem"].is_null(),
+                "single-seed observable `{key}` must serialize sem: null, got {}",
+                st["sem"]
+            );
+        }
+
+        let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
+        let mut lines = csv_text.lines();
+        let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+        let row: Vec<&str> = lines.next().unwrap().split(',').collect();
+        assert_eq!(header.len(), row.len());
+        assert_eq!(header[header.len() - 2], "canonical_fluctuations");
+        assert_eq!(header[header.len() - 1], "any_drift_significant");
+        assert_eq!(row[row.len() - 2], "false");
+        for (col_name, cell) in header.iter().zip(row.iter()) {
+            if col_name.ends_with("_std") || col_name.ends_with("_sem") {
+                assert!(
+                    cell.is_empty(),
+                    "single-seed CSV cell `{col_name}` must be blank, got `{cell}`"
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode() {
+        use crate::cli::MaterialsCliArgs;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_electrolyte_mismatch_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let base_dir = tmp_root.join("base");
+        let cand_dir = tmp_root.join("cand");
+        let out_json = tmp_root.join("compare.json");
+        let out_csv = tmp_root.join("compare.csv");
+
+        cmd_sweep(SweepArgs {
+            include_curves: Default::default(),
+            out_bundles: Default::default(),
+            config: None,
+            preset: Some("15_electrolyte_dilute".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            out_dir: base_dir.clone(),
+            out_materials: false,
+            materials: MaterialsCliArgs {
+                materials_species_a: Some("Cation".to_string()),
+                materials_species_b: Some("Anion".to_string()),
+                materials_cutoff: Some(4.0),
+                materials_axis: None,
+                materials_slabs: None,
+            },
+            analysis: AnalysisWindowArgs {
+                order_every: Default::default(),
+                thermo_every: Some(2),
+                equilibration_discard: 0.2,
+                msd_fit_skip: 0.3,
+            },
+        })
+        .expect("baseline electrolyte sweep");
+
+        cmd_sweep(SweepArgs {
+            include_curves: Default::default(),
+            out_bundles: Default::default(),
+            config: None,
+            preset: Some("15_electrolyte_dilute".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            out_dir: cand_dir.clone(),
+            out_materials: false,
+            materials: MaterialsCliArgs {
+                materials_species_a: Some("Cation".to_string()),
+                materials_species_b: Some("Solvent".to_string()),
+                materials_cutoff: Some(6.0),
+                materials_axis: None,
+                materials_slabs: None,
+            },
+            analysis: AnalysisWindowArgs {
+                order_every: Default::default(),
+                thermo_every: Some(2),
+                equilibration_discard: 0.5,
+                msd_fit_skip: 0.3,
+            },
+        })
+        .expect("candidate electrolyte sweep");
+
+        // Default mode succeeds and records structured warnings, caveats, Welch stats, and tiers.
+        cmd_compare(CompareArgs {
+            all_conditions: false,
+            sort_by: Default::default(),
+            top: None,
+            filter: Default::default(),
+            out_md: Default::default(),
+            baseline: vec![base_dir.clone()],
+            against: vec![cand_dir.clone()],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: Some(out_json.clone()),
+            out_csv: Some(out_csv.clone()),
+            strict: false,
+        })
+        .expect("default compare should succeed with warnings");
+
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let warn_codes: BTreeSet<&str> = cmp_val["compatibility_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| w["code"].as_str())
+            .collect();
+        assert!(
+            warn_codes.contains("materials_species_mismatch"),
+            "missing materials_species_mismatch in {warn_codes:?}"
+        );
+        assert!(
+            warn_codes.contains("materials_cutoff_mismatch"),
+            "missing materials_cutoff_mismatch in {warn_codes:?}"
+        );
+        assert!(
+            warn_codes.contains("stats_discard_mismatch"),
+            "missing stats_discard_mismatch in {warn_codes:?}"
+        );
+        assert!(cmp_val["baseline_caveats"].is_object());
+        assert!(cmp_val["candidate_caveats"].is_object());
+
+        let obs = cmp_val["observables"].as_array().unwrap();
+        let raw_temp = obs
+            .iter()
+            .find(|o| o["observable"] == "thermodynamics.temperature")
+            .expect("thermodynamics.temperature");
+        assert_eq!(raw_temp["observable_tier"], "instantaneous_final_frame");
+
+        let mean_temp = obs
+            .iter()
+            .find(|o| o["observable"] == "statistics.thermo.temperature.mean")
+            .expect("statistics.thermo.temperature.mean");
+        assert_eq!(mean_temp["observable_tier"], "equilibrated_mean");
+        assert!(mean_temp["welch_df"].as_f64().is_some_and(f64::is_finite));
+        assert!(mean_temp["p_value"]
+            .as_f64()
+            .is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
+        assert!(mean_temp["fdr_q_value"]
+            .as_f64()
+            .is_some_and(|q| q.is_finite() && (0.0..=1.0).contains(&q)));
+
+        let std_temp = obs
+            .iter()
+            .find(|o| o["observable"] == "statistics.thermo.temperature.std")
+            .expect("statistics.thermo.temperature.std");
+        assert_eq!(std_temp["observable_tier"], "diagnostic");
+
+        // --strict must fail fast and report the mismatches.
+        let strict_err = cmd_compare(CompareArgs {
+            all_conditions: false,
+            sort_by: Default::default(),
+            top: None,
+            filter: Default::default(),
+            out_md: Default::default(),
+            baseline: vec![base_dir],
+            against: vec![cand_dir],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+            strict: true,
+        })
+        .unwrap_err();
+        let msg = strict_err.to_string();
+        assert!(
+            msg.contains("materials_species_mismatch")
+                && msg.contains("materials_cutoff_mismatch")
+                && msg.contains("stats_discard_mismatch"),
+            "unexpected strict error message: {msg}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_detects_within_ensemble_heterogeneity() {
+        let tmp_root =
+            std::env::temp_dir().join(format!("hive_app_within_het_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let make_run = |temp: f64, discard: f64, cutoff: f64| {
+            json!({
+                "schema_version": "2.0.0",
+                "thermodynamics": { "temperature": temp },
+                "statistics": { "equilibration_discard": discard, "msd_fit_skip": 0.3 },
+                "materials": {
+                    "species_a_name": "A",
+                    "species_b_name": "B",
+                    "cutoff": cutoff,
+                    "axis": 0,
+                    "bins": 16,
+                    "pair_count": 10
+                }
+            })
+        };
+        let b1 = tmp_root.join("b1.json");
+        let b2 = tmp_root.join("b2.json");
+        let c1 = tmp_root.join("c1.json");
+        let out_json = tmp_root.join("het.json");
+
+        fs::write(&b1, serde_json::to_vec(&make_run(1.0, 0.2, 4.0)).unwrap()).unwrap();
+        fs::write(&b2, serde_json::to_vec(&make_run(1.1, 0.5, 6.0)).unwrap()).unwrap();
+        fs::write(&c1, serde_json::to_vec(&make_run(1.2, 0.2, 4.0)).unwrap()).unwrap();
+
+        cmd_compare(CompareArgs {
+            all_conditions: false,
+            sort_by: Default::default(),
+            top: None,
+            filter: Default::default(),
+            out_md: Default::default(),
+            baseline: vec![b1.clone(), b2.clone()],
+            against: vec![c1.clone()],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: Some(out_json.clone()),
+            out_csv: None,
+            strict: false,
+        })
+        .expect("default compare with heterogeneity");
+
+        let report: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let het_fields: BTreeSet<&str> = report["compatibility_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "within_ensemble_heterogeneity" && w["scope"] == "baseline")
+            .filter_map(|w| w["field"].as_str())
+            .collect();
+        assert!(het_fields.contains("stats_discard"), "got {het_fields:?}");
+        assert!(
+            het_fields.contains("materials.cutoff"),
+            "got {het_fields:?}"
+        );
+
+        assert!(cmd_compare(CompareArgs {
+            all_conditions: false,
+            sort_by: Default::default(),
+            top: None,
+            filter: Default::default(),
+            out_md: Default::default(),
+            baseline: vec![b1, b2],
+            against: vec![c1],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+            strict: true,
+        })
+        .is_err());
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
@@ -3940,6 +5263,7 @@ particles:
             out_json: None,
             out_csv: None,
             out_md: None,
+            strict: false,
         })
         .expect_err("cmd_compare should reject oversized summary JSON");
         assert!(
@@ -4025,6 +5349,7 @@ particles:
                     out_json: None,
                     out_csv: None,
                     out_md: None,
+                    strict: false,
                 })
                 .expect_err("cmd_compare must reject /dev/zero");
                 assert!(

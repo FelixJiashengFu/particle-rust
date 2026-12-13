@@ -593,6 +593,9 @@ pub struct CompareArgs {
     /// Optional output path for GitHub-flavored Markdown comparison table
     #[arg(long, value_name = "PATH")]
     pub out_md: Option<PathBuf>,
+    /// Fail fast with a non-zero exit code when compatibility mismatches, drift, or non-canonical caveats are present
+    #[arg(long, default_value_t = false)]
+    pub strict: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1252,6 +1255,7 @@ mod tests {
                 assert_eq!(c.baseline_condition, None);
                 assert_eq!(c.against_condition, None);
                 assert!(!c.pool_conditions);
+                assert!(!c.strict);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -1267,6 +1271,7 @@ mod tests {
             "--against-condition",
             "2",
             "--pool-conditions",
+            "--strict",
         ])
         .expect("parse compare with condition flags");
         match cli_cmp_cond.command {
@@ -1276,6 +1281,7 @@ mod tests {
                 assert_eq!(c.baseline_condition, Some(0));
                 assert_eq!(c.against_condition, Some(2));
                 assert!(c.pool_conditions);
+                assert!(c.strict);
             }
             other => panic!("unexpected command: {other:?}"),
         }
