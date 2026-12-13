@@ -10,7 +10,7 @@ use super::analytics_tab::{
 };
 use super::glass;
 use super::i18n::UiLang;
-use super::math::{formula, formula_styled};
+use super::math::{formula, formula_styled_focusable};
 use super::theme::{
     accent, amber, amber_dim, card_frame, labeled_combo_box, labeled_selectable, pill_badge,
     plot_series, rose, text_muted,
@@ -137,6 +137,16 @@ fn materials_controls(
             .labelled_by(label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
+    let computing_status = if cache.materials_pending.is_some() {
+        lang.tr(Msg::Computing)
+    } else {
+        ""
+    };
+    glass::a11y_live_status(
+        ui,
+        ui.make_persistent_id("materials_computing_status"),
+        computing_status,
+    );
     if ui
         .add_enabled(
             cache.materials_pending.is_none(),
@@ -169,7 +179,9 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
             .color(text_muted()),
         );
         if is_stale {
-            pill_badge(ui, lang.tr(Msg::StaleUpdating), amber(), amber_dim());
+            let stale_text = lang.tr(Msg::StaleUpdating);
+            let badge_resp = pill_badge(ui, stale_text, amber(), amber_dim());
+            glass::a11y_live_region(&badge_resp, false, stale_text);
         }
     });
     card_frame(false).show(ui, |ui| {
@@ -180,21 +192,21 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
         ui.label(lang.tr(Msg::MeanCoordination));
         ui.horizontal_wrapped(|ui| {
             let value = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |z| format!("{z:.3}"));
-            formula_styled(
+            let z_ab = formula_styled_focusable(
                 ui,
                 &format!("Z_{{AB}}={}", value(result.coordination_a)),
                 15.0,
                 accent(),
-            )
-            .on_hover_text(lang.tr(Msg::BNeighborsPerAParticle));
+            );
+            glass::accessible_popover_text(ui, &z_ab, lang.tr(Msg::BNeighborsPerAParticle));
             if result.options.species_a != result.options.species_b {
-                formula_styled(
+                let z_ba = formula_styled_focusable(
                     ui,
                     &format!("Z_{{BA}}={}", value(result.coordination_b)),
                     15.0,
                     accent(),
-                )
-                .on_hover_text(lang.tr(Msg::ANeighborsPerBParticle));
+                );
+                glass::accessible_popover_text(ui, &z_ba, lang.tr(Msg::ANeighborsPerBParticle));
             }
         });
         if let (Some(n), Some(largest)) = (result.aggregate_count, result.largest_aggregate) {
@@ -209,11 +221,11 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
             ui.horizontal_wrapped(|ui| {
                 ui.label(lang.tr(Msg::ProfileOverlap));
                 if let Some(value) = result.overlap {
-                    formula_styled(ui, &format!("O={value:.3}"), 15.0, accent()).on_hover_ui(
-                        |ui| {
-                            formula(ui, r"O=\sum_i \mathrm{min}(p_{A,i},p_{B,i})");
-                        },
-                    );
+                    let overlap_resp =
+                        formula_styled_focusable(ui, &format!("O={value:.3}"), 15.0, accent());
+                    glass::accessible_popover(ui, &overlap_resp, |ui| {
+                        formula(ui, r"O=\sum_i \mathrm{min}(p_{A,i},p_{B,i})");
+                    });
                 } else {
                     ui.label("—");
                 }
@@ -664,5 +676,251 @@ particles:
         });
         let (_, out_same) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
         assert!(!out_same.shapes.is_empty());
+    }
+
+    #[test]
+    fn materials_computing_and_stale_emit_polite_live_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let mut cache = AnalyticsCache::new();
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics.materials,
+            step: 100,
+            sim_time: 1.0,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Guest".into(),
+            count_a: 10,
+            count_b: 10,
+            pair_count: 20,
+            coordination_a: Some(2.0),
+            coordination_b: Some(2.0),
+            aggregate_count: None,
+            largest_aggregate: None,
+            overlap: Some(0.5),
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![5, 5],
+            bins_b: vec![5, 5],
+        });
+
+        // Mark pending computation AND make cached options stale.
+        cache.materials_pending = Some(1);
+        state.analytics.materials.cutoff += 0.5;
+
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let has_polite_status = |expected: &str| {
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Status
+                    && n.live() == Some(egui::accesskit::Live::Polite)
+                    && n.is_live_atomic()
+                    && n.label() == Some(expected)
+            })
+        };
+        assert!(
+            has_polite_status(UiLang::En.tr(Msg::Computing)),
+            "Computing status must emit polite live region"
+        );
+        assert!(
+            has_polite_status(UiLang::En.tr(Msg::StaleUpdating)),
+            "StaleUpdating pill_badge must emit polite live region"
+        );
+    }
+
+    #[test]
+    fn materials_scientific_popovers_support_focus_ring_hover_popup_persistence_and_escape() {
+        let mut state = test_state();
+        state.analytics.materials.species_a = 0;
+        state.analytics.materials.species_b = 1;
+        let mut cache = AnalyticsCache::new();
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics.materials,
+            step: 200,
+            sim_time: 2.0,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Guest".into(),
+            count_a: 60,
+            count_b: 40,
+            pair_count: 180,
+            coordination_a: Some(3.0),
+            coordination_b: Some(4.5),
+            aggregate_count: None,
+            largest_aggregate: None,
+            overlap: Some(0.75),
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![15, 20, 15, 10],
+            bins_b: vec![5, 15, 15, 5],
+        });
+
+        let targets = [
+            ("Z_(AB)=3.000", UiLang::En.tr(Msg::BNeighborsPerAParticle)),
+            ("Z_(BA)=4.500", UiLang::En.tr(Msg::ANeighborsPerBParticle)),
+            ("O=0.750", "min"),
+        ];
+
+        for (trigger_substr, popup_substr) in targets {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            // Baseline frame: find trigger widget id and center.
+            let (_, base_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+            let base_shapes = base_out.shapes.len();
+            let update = base_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit update");
+            let (trigger_ak_id, trigger_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label()
+                        .or_else(|| n.value())
+                        .is_some_and(|l| l.contains(trigger_substr))
+                })
+                .unwrap_or_else(|| panic!("missing trigger containing `{trigger_substr}`"));
+            let b = trigger_node.bounds().expect("trigger bounds");
+            let trigger_center = egui::pos2(
+                ((b.x0 + b.x1) * 0.5) as f32 / base_out.pixels_per_point,
+                ((b.y0 + b.y1) * 0.5) as f32 / base_out.pixels_per_point,
+            );
+
+            // Hover trigger -> popover opens and shows expected content.
+            let hover_ev = vec![egui::Event::PointerMoved(trigger_center)];
+            let _ = run_materials_frame(&ctx, &mut state, &cache, hover_ev.clone());
+            let (_, hover_out) = run_materials_frame(&ctx, &mut state, &cache, hover_ev);
+            let hover_up = hover_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("hover update");
+            let popup_node = hover_up
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                })
+                .map(|(_, n)| n)
+                .unwrap_or_else(|| panic!("popover `{popup_substr}` did not open on hover"));
+            let pb = popup_node.bounds().expect("popup bounds");
+            let popup_center = egui::pos2(
+                ((pb.x0 + pb.x1) * 0.5) as f32 / hover_out.pixels_per_point,
+                ((pb.y0 + pb.y1) * 0.5) as f32 / hover_out.pixels_per_point,
+            );
+
+            // Move pointer onto popup rect -> stays open (SCR39 / F95).
+            let (_, over_popup_out) = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::PointerMoved(popup_center)],
+            );
+            let over_up = over_popup_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("over popup update");
+            assert!(
+                over_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "popover `{popup_substr}` must stay open while pointer is over popup"
+            );
+
+            // Move pointer away -> closes.
+            let _ = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+            );
+
+            // Tab through controls until this trigger receives keyboard focus.
+            let mut focused_trigger = None;
+            for _ in 0..40 {
+                let _ = run_materials_frame(
+                    &ctx,
+                    &mut state,
+                    &cache,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                if let Some(fid) = ctx.memory(|m| m.focused()) {
+                    if fid.accesskit_id() == *trigger_ak_id {
+                        focused_trigger = Some(fid);
+                        break;
+                    }
+                }
+            }
+            let focused_id = focused_trigger
+                .unwrap_or_else(|| panic!("trigger `{trigger_substr}` was not reachable by Tab"));
+
+            // Next frame with focus: focus ring painted and popover open.
+            let (_, focused_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+            assert!(
+                focused_out.shapes.len() > base_shapes,
+                "focused `{trigger_substr}` should paint focus ring and popover"
+            );
+            let focused_up = focused_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("focused update");
+            assert!(
+                focused_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "popover `{popup_substr}` must open on keyboard focus"
+            );
+
+            // Press Escape -> dismisses popover without moving keyboard focus.
+            let (_, esc_out) = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(focused_id),
+                "Escape must keep focus on `{trigger_substr}`"
+            );
+            let esc_up = esc_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("esc update");
+            assert!(
+                !esc_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "Escape must dismiss popover `{popup_substr}`"
+            );
+        }
     }
 }

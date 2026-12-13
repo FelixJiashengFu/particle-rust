@@ -186,13 +186,36 @@ fn palette_results_list(
         Sense::hover(),
     );
     let first = palette.cursor.saturating_sub(MAX_ROWS - 1);
+    let empty_msg = if found.is_empty() {
+        lang.tr(Msg::NoMatches)
+    } else {
+        ""
+    };
+    glass::a11y_live_status_debounced(
+        ui,
+        id.with("empty_status"),
+        empty_msg,
+        glass::LIVE_STATUS_DEBOUNCE_SECS,
+    );
     if found.is_empty() {
-        ui.painter().text(
-            list_rect.left_top() + Vec2::new(8.0, ROW * 0.5),
-            Align2::LEFT_CENTER,
-            lang.tr(Msg::NoMatches),
-            egui::FontId::proportional(13.0),
-            text_muted(),
+        let empty_rect = Rect::from_min_size(
+            list_rect.left_top() + Vec2::new(8.0, 0.0),
+            Vec2::new((list_rect.width() - 16.0).max(0.0), ROW),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(empty_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(lang.tr(Msg::NoMatches))
+                            .size(13.0)
+                            .color(text_muted()),
+                    )
+                    .selectable(false),
+                );
+            },
         );
     }
     let cursor_y = list_rect.top() + (palette.cursor - first) as f32 * ROW;

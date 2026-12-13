@@ -12,8 +12,8 @@ use crate::ui::theme::{
 
 use super::cache::AnalyticsCache;
 use super::{
-    csv_export_label, draw_playhead_vline, heavy_analytics_paused, read_plot_seek_time,
-    section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction,
+    csv_export_label, draw_playhead_vline, heavy_analytics_notice_slot, heavy_analytics_paused,
+    read_plot_seek_time, section_header_with_csv, AnalyticsAction,
 };
 
 fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
@@ -149,14 +149,13 @@ pub(super) fn order_msd_section(
             *action = AnalyticsAction::SaveOrderHistoryCsv;
         }
     });
-    if heavy_analytics_paused(cache.n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::MetricOrderParameter,
-            Msg::ClickComputeOrderToComputeManually,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(cache.n_particles),
+        lang,
+        Msg::MetricOrderParameter,
+        Msg::ClickComputeOrderToComputeManually,
+    );
 
     order_msd_summary_card(ui, lang, is_3d, cache);
 
@@ -183,23 +182,33 @@ pub(super) fn order_msd_section(
             None => "—",
         };
         let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr(Msg::LinearFit));
-            for expression in [
-                format!("D = {:.5}", f.d),
-                format!("R^2 = {:.3}", f.r2),
-                format!("α = {alpha_txt}"),
-            ] {
-                formula_styled(ui, &expression, 13.5, emerald());
-            }
-            ui.label(regime);
-        })
-        .response
-        .on_hover_ui(|ui| {
-            ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
-            formula(ui, r"\mathrm{MSD} = 2dDt");
-            formula(ui, r"\mathrm{MSD} ∝ t^{α}");
-        });
+        let fit_label = format!(
+            "{} D = {:.5}, R^2 = {:.3}, α = {alpha_txt} ({regime})",
+            lang.tr(Msg::LinearFit),
+            f.d,
+            f.r2
+        );
+        crate::ui::glass::focusable_popover_group(
+            ui,
+            "msd_linear_fit",
+            &fit_label,
+            |ui| {
+                ui.label(lang.tr(Msg::LinearFit));
+                for expression in [
+                    format!("D = {:.5}", f.d),
+                    format!("R^2 = {:.3}", f.r2),
+                    format!("α = {alpha_txt}"),
+                ] {
+                    formula_styled(ui, &expression, 13.5, emerald());
+                }
+                ui.label(regime);
+            },
+            |ui| {
+                ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
+                formula(ui, r"\mathrm{MSD} = 2dDt");
+                formula(ui, r"\mathrm{MSD} ∝ t^{α}");
+            },
+        );
     }
     msd_and_order_plots(ui, lang, is_3d, cache, fit, action);
 }

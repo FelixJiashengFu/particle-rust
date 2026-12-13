@@ -15,8 +15,8 @@ use super::brush::{
 };
 use super::cache::AnalyticsCache;
 use super::{
-    apply_distribution_slider_response, axis_selectable_label, heavy_analytics_paused,
-    section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction, DistributionTarget,
+    apply_distribution_slider_response, axis_selectable_label, heavy_analytics_notice_slot,
+    heavy_analytics_paused, section_header_with_csv, AnalyticsAction, DistributionTarget,
 };
 
 /// `S(q)` from `g(r)`, with its main peak.
@@ -36,14 +36,13 @@ pub(super) fn structure_section(
     ) {
         *action = AnalyticsAction::SaveStructureFactorCsv;
     }
-    if heavy_analytics_paused(cache.n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::StructureFactor2,
-            Msg::RefreshItInTheRadialDistributionSection,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(cache.n_particles),
+        lang,
+        Msg::StructureFactor2,
+        Msg::RefreshItInTheRadialDistributionSection,
+    );
     let Some(sq) = &cache.structure else {
         if !heavy_analytics_paused(cache.n_particles) {
             ui.label(
@@ -55,23 +54,31 @@ pub(super) fn structure_section(
         return;
     };
     if let Some((q, s)) = sq.peak {
-        ui.horizontal_wrapped(|ui| {
-            for expression in [
-                format!("q^* = {q:.3}"),
-                format!("S(q^*) = {s:.2}"),
-                format!(
-                    r"\frac{{2π}}{{q^*}} = {:.3}",
-                    2.0 * std::f64::consts::PI / q
-                ),
-            ] {
-                formula_styled(ui, &expression, 13.0, text_secondary());
-            }
-        })
-        .response
-        .on_hover_ui(|ui| {
-            ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
-            formula(ui, "S(q^*) ≈ 2.8");
-        });
+        let peak_label = format!(
+            "q* = {q:.3}, S(q*) = {s:.2}, 2π/q* = {:.3}",
+            2.0 * std::f64::consts::PI / q
+        );
+        crate::ui::glass::focusable_popover_group(
+            ui,
+            "structure_factor_peak",
+            &peak_label,
+            |ui| {
+                for expression in [
+                    format!("q^* = {q:.3}"),
+                    format!("S(q^*) = {s:.2}"),
+                    format!(
+                        r"\frac{{2π}}{{q^*}} = {:.3}",
+                        2.0 * std::f64::consts::PI / q
+                    ),
+                ] {
+                    formula_styled(ui, &expression, 13.0, text_secondary());
+                }
+            },
+            |ui| {
+                ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
+                formula(ui, "S(q^*) ≈ 2.8");
+            },
+        );
     }
     let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
     let peak = sq.peak;

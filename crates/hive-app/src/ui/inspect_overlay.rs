@@ -189,6 +189,16 @@ pub fn show_inspector(
                         .color(accent()),
                 );
             }
+            let follow_status = if state.chrome.follow_selected {
+                lang.tr(Msg::CameraIsFollowing)
+            } else {
+                ""
+            };
+            glass::a11y_live_status(
+                ui,
+                Id::unique("particle_inspector_follow_status"),
+                follow_status,
+            );
         },
     );
     action
@@ -311,5 +321,67 @@ mod tests {
         let ids = [0, 1, 5];
         assert_eq!(order_for(&order, &ids, 5, false), Some((0.3, 0.6)));
         assert_eq!(order_for(&order, &ids, 2, false), None);
+    }
+
+    #[test]
+    fn inspector_follow_status_emits_polite_accesskit_live_region() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let sim = hive_core::CpuSimulation::new(&state.sim.effective_config, 1);
+        let snap = sim.snapshot();
+        state.tool.selected_orig_id = Some(snap.orig_ids[0]);
+        state.chrome.follow_selected = false;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_frame = |state: &StudioState| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_inspector(
+                    ui.ctx(),
+                    Pos2::new(20.0, 20.0),
+                    state,
+                    None,
+                    Some(&snap),
+                    None,
+                    &[],
+                    None,
+                );
+            });
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accesskit update")
+        };
+
+        // Warm up Area sizing pass + verify persistent Status node is mounted empty first.
+        let _ = run_frame(&state);
+        let up_idle = run_frame(&state);
+        let idle_status = up_idle
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .map(|(_, n)| n)
+            .expect("persistent Status node when follow is off");
+        assert_eq!(idle_status.live(), Some(egui::accesskit::Live::Polite));
+        assert!(idle_status.is_live_atomic());
+        assert_eq!(idle_status.label(), Some(""));
+
+        // Enable camera follow -> updates polite live region without stealing focus.
+        state.chrome.follow_selected = true;
+        let up_follow = run_frame(&state);
+        let follow_status = up_follow
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .map(|(_, n)| n)
+            .expect("Status node when follow is on");
+        assert_eq!(follow_status.live(), Some(egui::accesskit::Live::Polite));
+        assert!(follow_status.is_live_atomic());
+        assert_eq!(
+            follow_status.label(),
+            Some(UiLang::En.tr(Msg::CameraIsFollowing))
+        );
     }
 }

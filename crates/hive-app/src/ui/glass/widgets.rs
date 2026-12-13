@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
-    Vec2, WidgetInfo,
+    Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 use crate::ui::theme::{accent, strong, text_primary, text_secondary, wash};
@@ -8,6 +10,10 @@ use crate::ui::themes::pal;
 
 use super::spring::{press_light, spring, SPRING_SLIDE, SPRING_STRETCH};
 use super::{push, push_lit, GlassKind};
+
+/// Default debounce window (250 ms) for search/filter live status announcements so rapid typing
+/// does not flood screen readers.
+pub const LIVE_STATUS_DEBOUNCE_SECS: f64 = 0.25;
 
 /// Registers AccessKit metadata for a labeled interactive control (WCAG 2.2 SC 4.1.2 / G10).
 pub fn a11y_label(resp: &egui::Response, role: Role, label: impl Into<String>) {
@@ -62,6 +68,237 @@ pub fn a11y_live_region(resp: &egui::Response, assertive: bool, summary: &str) -
         node.set_label(cached_label);
     });
     changed
+}
+
+fn normalize_live_text(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Clone, Default)]
+struct LiveStatusState {
+    pending: String,
+    pending_since: f64,
+    has_pending: bool,
+    announced: String,
+}
+
+/// Mounts a persistent polite AccessKit `Role::Status` (`Live::Polite`, `live_atomic`) node
+/// keyed by `id` without moving keyboard focus or occupying visual layout space
+/// (WCAG 2.2 SC 4.1.3 / ARIA22).
+pub fn a11y_live_status(ui: &mut Ui, id: Id, message: &str) -> bool {
+    a11y_live_status_debounced(ui, id, message, 0.0)
+}
+
+/// Like [`a11y_live_status`], but debounces updates by `debounce_secs` so rapid typing does
+/// not flood assistive technology. Always mounts the persistent node before text changes so
+/// UIA, NSAccessibility, and AT-SPI observe subsequent updates. Returns `true` only on frames
+/// when the announced label actually changes.
+pub fn a11y_live_status_debounced(ui: &mut Ui, id: Id, message: &str, debounce_secs: f64) -> bool {
+    let rect = Rect::from_min_size(ui.next_widget_position(), Vec2::splat(1.0));
+    let resp = ui.interact(rect, id, Sense::empty());
+    let normalized = normalize_live_text(message);
+    let now = ui.ctx().input(|i| i.time);
+    let state_id = resp.id.with("a11y_live_status_state");
+    let debounce = debounce_secs.max(0.0);
+
+    let (announced, changed, repaint_after) = ui.ctx().data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<LiveStatusState>(state_id);
+        if debounce <= 0.0 {
+            let changed = state.announced != normalized;
+            if changed {
+                state.announced = normalized;
+            }
+            state.has_pending = false;
+            return (state.announced.clone(), changed, None);
+        }
+
+        if normalized == state.announced {
+            state.has_pending = false;
+            state.pending.clear();
+            return (state.announced.clone(), false, None);
+        }
+
+        if !state.has_pending || state.pending != normalized {
+            state.pending = normalized;
+            state.pending_since = now;
+            state.has_pending = true;
+            return (state.announced.clone(), false, Some(debounce));
+        }
+
+        let elapsed = (now - state.pending_since).max(0.0);
+        if elapsed >= debounce {
+            state.announced = state.pending.clone();
+            state.has_pending = false;
+            (state.announced.clone(), true, None)
+        } else {
+            (
+                state.announced.clone(),
+                false,
+                Some((debounce - elapsed).max(0.01)),
+            )
+        }
+    });
+
+    if let Some(secs) = repaint_after {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(secs));
+    }
+
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_live_atomic();
+        node.set_label(announced);
+    });
+
+    changed
+}
+
+#[derive(Clone, Default)]
+struct AccessiblePopoverState {
+    open: bool,
+    dismissed: bool,
+    was_focused: bool,
+    popup_rect: Option<Rect>,
+}
+
+fn rect_bridge(a: Rect, b: Rect) -> Rect {
+    let expand = 4.0;
+    if b.top() >= a.bottom() {
+        Rect::from_min_max(
+            Pos2::new(a.left().min(b.left()) - expand, a.bottom() - expand),
+            Pos2::new(a.right().max(b.right()) + expand, b.top() + expand),
+        )
+    } else if a.top() >= b.bottom() {
+        Rect::from_min_max(
+            Pos2::new(a.left().min(b.left()) - expand, b.bottom() - expand),
+            Pos2::new(a.right().max(b.right()) + expand, a.top() + expand),
+        )
+    } else if b.left() >= a.right() {
+        Rect::from_min_max(
+            Pos2::new(a.right() - expand, a.top().min(b.top()) - expand),
+            Pos2::new(b.left() + expand, a.bottom().max(b.bottom()) + expand),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(b.right() - expand, a.top().min(b.top()) - expand),
+            Pos2::new(a.left() + expand, a.bottom().max(b.bottom()) + expand),
+        )
+    }
+}
+
+/// Attaches a WCAG 2.2 SC 1.4.13 accessible popover to `trigger_resp`:
+/// - paints a high-contrast focus ring when `trigger_resp.has_focus()`,
+/// - opens on pointer hover or keyboard focus,
+/// - stays open when the pointer moves onto the popover or crosses the gap (SCR39 / F95),
+/// - dismisses on `Escape` (consuming the key before parent modals) without moving focus.
+///
+/// Returns the popover's screen rect while open.
+pub fn accessible_popover(
+    ui: &mut Ui,
+    trigger_resp: &egui::Response,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Option<Rect> {
+    paint_focus_ring_rect(
+        ui.painter(),
+        trigger_resp,
+        trigger_resp.rect.expand(2.0),
+        4.0,
+    );
+
+    let ctx = ui.ctx();
+    let popup_id = egui::Popup::default_response_id(trigger_resp);
+    let state_id = popup_id.with("accessible_popover_state");
+    let mut state = ctx
+        .data(|d| d.get_temp::<AccessiblePopoverState>(state_id))
+        .unwrap_or_default();
+
+    let pointer_pos = ctx.pointer_hover_pos();
+    let trigger_hovered = trigger_resp.hovered() || trigger_resp.contains_pointer();
+    let mut trigger_focused = trigger_resp.has_focus();
+    let pointer_in_popup = state.open
+        && state.popup_rect.is_some_and(|popup_rect| {
+            pointer_pos.is_some_and(|pos| {
+                popup_rect.expand(4.0).contains(pos)
+                    || rect_bridge(trigger_resp.rect, popup_rect).contains(pos)
+            })
+        });
+
+    // Check Escape first because egui's begin_pass may surrender widget focus on Escape.
+    // Consume Escape so parent modals do not close, and keep focus on the trigger (WCAG 1.4.13).
+    if state.open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        state.open = false;
+        state.dismissed = true;
+        state.popup_rect = None;
+        if state.was_focused {
+            trigger_resp.request_focus();
+            trigger_focused = true;
+        }
+    } else {
+        let active = trigger_hovered || trigger_focused || pointer_in_popup;
+        if !active {
+            state.open = false;
+            state.dismissed = false;
+            state.popup_rect = None;
+        } else if !state.dismissed {
+            state.open = true;
+        }
+    }
+    state.was_focused = trigger_focused;
+
+    let shown_rect = if state.open {
+        let inner = egui::Popup::from_response(trigger_resp)
+            .id(popup_id)
+            .kind(egui::PopupKind::Tooltip)
+            .open(true)
+            .gap(4.0)
+            .interactable(true)
+            .sense(Sense::hover())
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .show(|ui| {
+                ui.set_max_width(340.0);
+                add_contents(ui);
+            });
+        let rect = inner.map(|r| r.response.rect);
+        state.popup_rect = rect;
+        rect
+    } else {
+        None
+    };
+
+    ctx.data_mut(|d| d.insert_temp(state_id, state));
+    shown_rect
+}
+
+/// Convenience wrapper around [`accessible_popover`] for plain text explanations.
+pub fn accessible_popover_text(
+    ui: &mut Ui,
+    trigger_resp: &egui::Response,
+    text: &str,
+) -> Option<Rect> {
+    accessible_popover(ui, trigger_resp, |ui| {
+        ui.label(text);
+    })
+}
+
+/// Renders a wrapped horizontal group as a single keyboard-focusable readout with a focus ring,
+/// AccessKit label, and accessible popover (WCAG 2.2 SC 1.4.13 / 2.1.1 / 2.4.7).
+pub fn focusable_popover_group(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    add_trigger: impl FnOnce(&mut Ui),
+    add_popover: impl FnOnce(&mut Ui),
+) -> egui::Response {
+    let inner = ui.horizontal_wrapped(add_trigger);
+    let resp = ui.interact(
+        inner.response.rect,
+        ui.make_persistent_id(id_salt),
+        Sense::focusable_noninteractive(),
+    );
+    a11y_label(&resp, Role::Label, label);
+    let _ = accessible_popover(ui, &resp, add_popover);
+    resp
 }
 
 /// Returns `(core, halo)` colors for a high-contrast keyboard focus ring that stays legible on

@@ -659,6 +659,7 @@
   "show_the_workbench_click_or_pull": "Show the workbench (click or pull)",
   "show_zero_radius_sites": "Show zero-radius sites",
   "side_view_of_the_yz_plane": "Side view of the YZ plane",
+  "significant_drift_badge": "Significant",
   "significant_drift_suggests_the_system_may_still": "Significant drift suggests the system may still be equilibrating.",
   "simulation_box": "Simulation box",
   "simulation_engine_lock_poisoned_please_reset_or": "Simulation engine lock poisoned; please reset or restart the studio",

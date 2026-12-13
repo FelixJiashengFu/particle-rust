@@ -33,6 +33,16 @@ pub fn formula(ui: &mut Ui, tex: &str) -> Response {
 }
 
 pub fn formula_styled(ui: &mut Ui, tex: &str, size: f32, color: Color32) -> Response {
+    formula_with_sense(ui, tex, size, color, Sense::hover())
+}
+
+/// Like [`formula_styled`], but accepts keyboard Tab focus so readouts paired with accessible
+/// popovers are reachable without a pointer (WCAG 2.2 SC 1.4.13 / 2.1.1).
+pub fn formula_styled_focusable(ui: &mut Ui, tex: &str, size: f32, color: Color32) -> Response {
+    formula_with_sense(ui, tex, size, color, Sense::focusable_noninteractive())
+}
+
+fn formula_with_sense(ui: &mut Ui, tex: &str, size: f32, color: Color32, sense: Sense) -> Response {
     let expr = Parser(tex.chars().peekable()).row(false);
     let math = FontFamily::Name(FONT.into());
     // Headless embedding clients can supply a default egui Context without Studio fonts.
@@ -50,7 +60,7 @@ pub fn formula_styled(ui: &mut Ui, tex: &str, size: f32, color: Color32) -> Resp
         .max(size * 0.45)
         + 1.0;
     let size = egui::vec2(layout.width + 2.0, 2.0 * half_height);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), expr.plain()));
     if ui.is_rect_visible(rect) {
         let origin = egui::pos2(rect.left() + 1.0, rect.center().y + axis_height);
