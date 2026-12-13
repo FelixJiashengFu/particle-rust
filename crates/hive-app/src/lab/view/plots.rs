@@ -7,11 +7,12 @@ use hive_analytics::{
     scattering::ReciprocalPlane,
 };
 
-const SKY: Color32 = Color32::from_rgb(12, 20, 36);
-const GRID: Color32 = Color32::from_rgb(36, 49, 69);
-const PALE: Color32 = Color32::from_rgb(171, 190, 214);
-const AQUA: Color32 = Color32::from_rgb(84, 226, 202);
-const CORAL: Color32 = Color32::from_rgb(255, 124, 107);
+pub(super) const SKY: Color32 = Color32::from_rgb(12, 20, 36);
+pub(super) const GRID: Color32 = Color32::from_rgb(36, 49, 69);
+pub(super) const PALE: Color32 = Color32::from_rgb(171, 190, 214);
+pub(super) const AQUA: Color32 = Color32::from_rgb(84, 226, 202);
+pub(super) const CORAL: Color32 = Color32::from_rgb(255, 124, 107);
+const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
 fn grid(ui: &mut Ui, height: f32) -> (egui::Response, egui::Painter) {
     let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
@@ -19,12 +20,12 @@ fn grid(ui: &mut Ui, height: f32) -> (egui::Response, egui::Painter) {
     (resp, p)
 }
 
-fn aspect(rect: Rect, ratio: f32) -> Rect {
+pub(super) fn aspect(rect: Rect, ratio: f32) -> Rect {
     let w = rect.width().min(rect.height() * ratio);
     Rect::from_center_size(rect.center(), vec2(w, w / ratio))
 }
 
-fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
+pub(super) fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
     match mode {
         Paint::Species => None,
         Paint::Coordination => p
@@ -36,7 +37,7 @@ fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
     }
 }
 
-fn heat(t: f32) -> Color32 {
+pub(super) fn heat(t: f32) -> Color32 {
     let t = t.clamp(0., 1.);
     if t < 0.5 {
         Color32::from_rgb(68, 115, 209).lerp_to_gamma(AQUA, 2. * t)
@@ -51,75 +52,53 @@ pub(super) struct MapView<'a> {
     pub colors: &'a [Color32],
     pub mode: Paint,
     pub ruler: &'a mut ruler::Ruler,
+    pub cache: &'a mut cache::ViewCache,
+    pub obs_key: cache::ObsKey,
 }
 
 impl MapView<'_> {
     pub fn draw(&mut self, ui: &mut Ui, height: f32) {
-        let (resp, p) = grid(ui, height);
-        let [a, b] = self.axes;
-        let map = self.map;
-        let lengths = map.lengths;
-        let (mut lo, mut hi) = ([0.; 3], lengths);
-        if !map.periodic {
-            for site in &map.sites {
-                for ax in [a, b] {
-                    lo[ax] = f32::min(lo[ax], site.position[ax]);
-                    hi[ax] = f32::max(hi[ax], site.position[ax]);
-                }
-            }
+        let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+        if resp.rect.width() <= 0.0 || resp.rect.height() <= 0.0 {
+            return;
         }
-        let ratio = (hi[a] - lo[a]) / (hi[b] - lo[b]);
-        let rect = aspect(resp.rect.shrink(23.), ratio.clamp(1e-5, 1e5));
-        let project = |site: &Site| {
-            let r = site.position;
-            let f = |ax: usize| {
-                let t = (r[ax] - lo[ax]) / (hi[ax] - lo[ax]);
-                if map.periodic {
-                    t.rem_euclid(1.)
-                } else {
-                    t
-                }
-            };
+        let map = self.map;
+        let (geom, paint, tex) = self.cache.ensure_map(
+            ui.ctx(),
+            self.obs_key,
+            map,
+            self.axes,
+            self.colors,
+            self.mode,
+            resp.rect,
+        );
+        p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
+        let rect = aspect(resp.rect.shrink(23.), geom.ratio);
+        let project_idx = |idx: usize| {
+            let [nx, ny] = geom.norm_pos[idx];
             pos2(
-                rect.left() + f(a) * rect.width(),
-                rect.bottom() - f(b) * rect.height(),
+                rect.left() + nx * rect.width(),
+                rect.bottom() - ny * rect.height(),
             )
         };
-        p.rect_stroke(rect, 0, Stroke::new(1., GRID), egui::StrokeKind::Inside);
-        let max = map
-            .sites
-            .iter()
-            .filter_map(|s| spot(self.mode, s, map.probe.target))
-            .fold(0., f64::max);
-        let radius = ((rect.area() / map.sites.len() as f32).sqrt() * 0.23).clamp(1.4, 7.0);
+        let max = paint.max;
+        let radius = ((rect.area() / map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
+
         let mut closest = None;
-        let mut distance = 12.;
-        for (i, site) in map.sites.iter().enumerate() {
-            let xy = project(site);
-            if let Some(pos) = resp.hover_pos() {
-                let d = xy.distance(pos);
-                if d < distance {
-                    distance = d;
+        if let Some(pos) = resp.hover_pos() {
+            let mut best_d2 = 12.0_f32 * 12.0_f32;
+            let left = rect.left();
+            let bottom = rect.bottom();
+            let w = rect.width();
+            let h = rect.height();
+            for (i, &[nx, ny]) in geom.norm_pos.iter().enumerate() {
+                let dx = left + nx * w - pos.x;
+                let dy = bottom - ny * h - pos.y;
+                let d2 = dx * dx + dy * dy;
+                if d2 < best_d2 {
+                    best_d2 = d2;
                     closest = Some(i);
-                }
-            }
-            if let Some(list) = &site.neighbors {
-                for &j in list {
-                    let other = &map.sites[j];
-                    if j < i && other.neighbors.is_some() {
-                        continue;
-                    }
-                    if map.periodic
-                        && [a, b].iter().any(|&ax| {
-                            (site.position[ax] - other.position[ax]).abs() > lengths[ax] * 0.5
-                        })
-                    {
-                        continue;
-                    }
-                    p.line_segment(
-                        [xy, project(other)],
-                        Stroke::new(1., Color32::from_rgb(63, 94, 125)),
-                    );
                 }
             }
         }
@@ -127,33 +106,8 @@ impl MapView<'_> {
             self.ruler.pick(closest);
         }
         let highlight = closest.or(self.ruler.0.last().copied());
-        let mut order: Vec<_> = (0..map.sites.len()).collect();
-        if map.is_3d {
-            let z = 3 - a - b;
-            order.sort_unstable_by(|&i, &j| {
-                map.sites[i].position[z].total_cmp(&map.sites[j].position[z])
-            });
-        }
-        for i in order {
-            let site = &map.sites[i];
-            let pos = project(site);
-            let color = match self.mode {
-                Paint::Species => self.colors.get(site.kind as usize).copied().unwrap_or(AQUA),
-                _ => spot(self.mode, site, map.probe.target)
-                    .map_or(GRID, |v| heat((v / max.max(1e-15)) as f32)),
-            };
-            p.circle_filled(pos, radius, color);
-            if self.mode == Paint::Species
-                && site
-                    .neighbors
-                    .as_ref()
-                    .is_some_and(|q| map.probe.target.is_some_and(|n| q.len() != n as usize))
-            {
-                p.circle_stroke(pos, radius + 1.8, Stroke::new(1.6, CORAL));
-            }
-        }
         for (j, &index) in self.ruler.0.iter().enumerate() {
-            let pos = project(&map.sites[index]);
+            let pos = project_idx(index);
             p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, Color32::WHITE));
             p.text(
                 pos + vec2(radius + 5., -radius - 2.),
@@ -163,25 +117,31 @@ impl MapView<'_> {
                 Color32::WHITE,
             );
         }
-        if let Some(s) = highlight.and_then(|i| map.sites.get(i)) {
-            for &j in s.neighbors.iter().flatten() {
-                p.circle_stroke(project(&map.sites[j]), radius + 2., Stroke::new(1.4, AQUA));
+        if let Some(idx) = highlight {
+            if let Some(s) = map.sites.get(idx) {
+                for &j in s.neighbors.iter().flatten() {
+                    p.circle_stroke(project_idx(j), radius + 2., Stroke::new(1.4, AQUA));
+                }
+                p.circle_stroke(
+                    project_idx(idx),
+                    radius + 4.,
+                    Stroke::new(2., Color32::WHITE),
+                );
+                p.text(
+                    resp.rect.min + vec2(10., 8.),
+                    Align2::LEFT_TOP,
+                    format!(
+                        "#{}  {}  z={}",
+                        s.id,
+                        map.species[s.kind as usize],
+                        s.neighbors
+                            .as_ref()
+                            .map_or("—".into(), |q| q.len().to_string())
+                    ),
+                    FontId::monospace(12.),
+                    Color32::WHITE,
+                );
             }
-            p.circle_stroke(project(s), radius + 4., Stroke::new(2., Color32::WHITE));
-            p.text(
-                resp.rect.min + vec2(10., 8.),
-                Align2::LEFT_TOP,
-                format!(
-                    "#{}  {}  z={}",
-                    s.id,
-                    map.species[s.kind as usize],
-                    s.neighbors
-                        .as_ref()
-                        .map_or("—".into(), |q| q.len().to_string())
-                ),
-                FontId::monospace(12.),
-                Color32::WHITE,
-            );
         }
         if self.mode != Paint::Species {
             let o = resp.rect.left_bottom() + vec2(12., -13.);
@@ -202,52 +162,25 @@ impl MapView<'_> {
     }
 }
 
-pub(super) fn diffraction(ui: &mut Ui, section: &ReciprocalPlane, height: f32) {
-    let (resp, p) = grid(ui, height);
+pub(super) fn diffraction(
+    ui: &mut Ui,
+    section: &ReciprocalPlane,
+    height: f32,
+    cache: &mut cache::ViewCache,
+    obs_key: cache::ObsKey,
+) {
+    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+    if resp.rect.width() <= 0.0 || resp.rect.height() <= 0.0 {
+        return;
+    }
+    let (data, tex) = cache.ensure_diffraction(ui.ctx(), obs_key, section, resp.rect);
+    p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
     let [sx, sy] = section.spacing.map(|s| s as f32);
     let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
-    let mid = rect.center();
-    let n = section.order as f32;
-    let scale = rect.size() / (2. * n);
-    for step in -2..=2 {
-        let f = step as f32 / 2.;
-        let y = mid.y + f * rect.height() / 2.;
-        let x = mid.x + f * rect.width() / 2.;
-        p.hline(rect.x_range(), y, Stroke::new(1., GRID));
-        p.vline(x, rect.y_range(), Stroke::new(1., GRID));
-    }
-    let max = section
-        .points
-        .iter()
-        .map(|x| x.intensity)
-        .fold(0., f64::max)
-        .ln_1p()
-        .max(1e-12);
-    let mut nearest = 10.0;
-    let mut info = None;
-    for point in &section.points {
-        let [h, k] = point.index;
-        let v = (point.intensity.ln_1p() / max) as f32;
-        for sign in [-1, 1] {
-            let xy = mid + vec2((h * sign) as f32, -(k * sign) as f32) * scale;
-            if let Some(mouse) = resp.hover_pos() {
-                let dist = xy.distance(mouse);
-                if dist < nearest {
-                    nearest = dist;
-                    info = Some((xy, sign * h, sign * k, point.intensity));
-                }
-            }
-            let radius = (scale.x.min(scale.y) * 0.26).clamp(0.8, 2.4);
-            if v > 0.3 {
-                p.circle_filled(xy, radius + 7. * v, AQUA.gamma_multiply(0.12 * v));
-            }
-            let c = Color32::from_rgb(29, 48, 74)
-                .lerp_to_gamma(AQUA, (v * 1.8).min(1.))
-                .lerp_to_gamma(Color32::from_rgb(255, 243, 183), (v * 2. - 1.).max(0.));
-            p.circle_filled(xy, radius + 2.5 * v, c);
-        }
-    }
-    p.circle_stroke(mid, 3., Stroke::new(1., PALE));
+    let info = resp
+        .hover_pos()
+        .and_then(|mouse| data.hit_test(section, rect, mouse));
     let text = if let Some((pos, h, k, v)) = info {
         p.circle_stroke(pos, 7., Stroke::new(1.3, Color32::WHITE));
         format!("({h}, {k})   S = {}", num(Some(v)))

@@ -15,6 +15,7 @@ use crate::ui::{
     i18n::{preset_text, Msg, UiLang},
     theme::*,
 };
+mod cache;
 mod controls;
 mod plots;
 mod results;
@@ -26,7 +27,7 @@ pub enum Action {
     Load(String, u64),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Paint {
     Species,
     Coordination,
@@ -68,6 +69,8 @@ pub struct Laboratory {
     error: Option<String>,
     status: String,
     captured: bool,
+    obs_version: u64,
+    cache: cache::ViewCache,
 }
 
 impl Laboratory {
@@ -110,6 +113,8 @@ impl Laboratory {
             error: None,
             status: String::new(),
             captured: false,
+            obs_version: 0,
+            cache: cache::ViewCache::default(),
         }
     }
 
@@ -214,6 +219,7 @@ impl Laboratory {
         match result {
             Ok(Output::Frame(observation)) => {
                 self.frame = Some(observation);
+                self.obs_version = self.obs_version.wrapping_add(1);
                 self.captured = *kind == Work::Capture;
                 self.ruler.0.clear();
                 self.show_example = false;
@@ -222,6 +228,7 @@ impl Laboratory {
             }
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
+                self.obs_version = self.obs_version.wrapping_add(1);
                 self.case = 0;
                 self.show_example = true;
                 self.ruler.0.clear();
@@ -800,6 +807,567 @@ mod tests {
                     lab.show(ui, &mut lang, false);
                 });
                 out.textures_delta.clear();
+            }
+        }
+    }
+
+    fn synthetic_observation(n: usize, z: usize, order: i32) -> Box<Observation> {
+        use hive_analytics::{
+            local::{LocalMap, Probe, ShellStats, Site},
+            scattering::{ReciprocalPlane, ReciprocalPoint},
+        };
+        let side = (n as f32).cbrt().ceil() as usize;
+        let len = side as f32 * 2.0;
+        let mut sites = Vec::with_capacity(n);
+        for i in 0..n {
+            let ix = i % side;
+            let iy = (i / side) % side;
+            let iz = i / (side * side);
+            let mut neighbors = Vec::with_capacity(z);
+            for k in 1..=z {
+                let j = (i + k) % n;
+                if j != i {
+                    neighbors.push(j);
+                }
+            }
+            sites.push(Site {
+                id: i as u32,
+                kind: (i % 2) as u32,
+                position: [
+                    (ix as f32 + 0.25) * 2.0,
+                    (iy as f32 + 0.25) * 2.0,
+                    (iz as f32 + 0.25) * 2.0,
+                ],
+                neighbors: Some(neighbors),
+                mean_distance: Some(2.0),
+                shift: Some((i % 17) as f64 * 0.05),
+                d2_min: Some((i % 13) as f64 * 0.02),
+                dilation: Some(0.01),
+                lost: Some(0),
+            });
+        }
+        let mut points = Vec::with_capacity(2 * order as usize * (order as usize + 1));
+        for h in 0..=order {
+            for k in -order..=order {
+                if h == 0 && k <= 0 {
+                    continue;
+                }
+                let r2 = (h * h + k * k) as f64;
+                let intensity = if (h % 6 == 0) && (k % 6 == 0) {
+                    100.0 / (1.0 + r2 * 0.01)
+                } else {
+                    1.0 / (1.0 + r2 * 0.05)
+                };
+                points.push(ReciprocalPoint {
+                    index: [h, k],
+                    intensity,
+                });
+            }
+        }
+        let map = LocalMap {
+            step: 100,
+            reference_step: Some(0),
+            lengths: [len, len, len],
+            is_3d: true,
+            periodic: true,
+            species: vec!["A".into(), "B".into()],
+            probe: Probe {
+                center: None,
+                neighbor: None,
+                cutoff: 2.5,
+                target: Some(z as u32),
+                angle_deg: Some(109.5),
+            },
+            sites,
+            stats: ShellStats {
+                centers: n,
+                mean_coordination: z as f64,
+                mismatches: Some(0),
+                mean_distance: Some(2.0),
+                distance_sd: Some(0.05),
+                angle_rms_deg: Some(1.2),
+                rms_shift: Some(0.1),
+                fitted: n,
+                mean_d2_min: Some(0.02),
+                histogram: vec![0; z + 1],
+            },
+        };
+        let plane = ReciprocalPlane {
+            axes: [0, 1],
+            spacing: [0.2, 0.2],
+            particles: n,
+            order,
+            points,
+        };
+        Box::new(Observation {
+            map,
+            plane: Some(plane),
+        })
+    }
+
+    fn count_shapes(shapes: &[egui::epaint::ClippedShape]) -> usize {
+        fn count_shape(s: &egui::epaint::Shape) -> usize {
+            match s {
+                egui::epaint::Shape::Vec(v) => v.iter().map(count_shape).sum(),
+                egui::epaint::Shape::Noop => 0,
+                _ => 1,
+            }
+        }
+        shapes.iter().map(|cs| count_shape(&cs.shape)).sum()
+    }
+
+    #[test]
+    fn benchmark_structure_view_100_frames() {
+        let cfg = parse_yaml_config(hive_core::find_preset("28").unwrap().yaml).unwrap();
+        for n in [2048usize, 8192usize] {
+            let ctx = egui::Context::default();
+            let mut lab = Laboratory::new(cfg.clone(), Some("28_diamond".into()), None, 42);
+            lab.frame = Some(synthetic_observation(n, 12, 48));
+            let mut lang = UiLang::En;
+            // Warmup frame
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440., 900.),
+                )),
+                ..Default::default()
+            };
+            let mut warm = ctx.run_ui(input, |ui| {
+                lab.show(ui, &mut lang, false);
+            });
+            warm.textures_delta.clear();
+
+            let start = std::time::Instant::now();
+            let mut last_shapes = 0usize;
+            for f in 0..100 {
+                let hover = egui::pos2(600. + (f % 20) as f32 * 4., 320. + (f / 20) as f32 * 4.);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440., 900.),
+                    )),
+                    events: vec![egui::Event::PointerMoved(hover)],
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    lab.show(ui, &mut lang, false);
+                });
+                last_shapes = count_shapes(&out.shapes);
+                out.textures_delta.clear();
+            }
+            let elapsed = start.elapsed();
+            assert_eq!(
+                lab.cache.stats,
+                cache::CacheStats {
+                    map_geometry_rebuilds: 1,
+                    map_paint_rebuilds: 1,
+                    map_texture_rebuilds: 1,
+                    diffraction_data_rebuilds: 1,
+                    diffraction_texture_rebuilds: 1,
+                },
+                "steady-state frames must not rebuild caches"
+            );
+            assert!(
+                last_shapes < 500,
+                "expected static plot geometry to collapse to 2 textured quads, got {last_shapes} shapes"
+            );
+            eprintln!(
+                "[BENCH] N={n} z=12 order=48: 100 frames in {:.2} ms ({:.3} ms/frame), shapes={last_shapes}",
+                elapsed.as_secs_f64() * 1000.0,
+                elapsed.as_secs_f64() * 10.0,
+            );
+        }
+    }
+
+    #[test]
+    fn cache_stays_warm_across_hover_clicks_and_repaints() {
+        let ctx = egui::Context::default();
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        lab.edit.edits = 2;
+        lab.edit.from = Some(lab.cfg.species_names()[0].clone());
+        let prepared = lab.prepared().unwrap();
+        let Output::Frame(frame) =
+            worker::preview(&prepared, &lab.plan, 42, 0, &|_, _| true).unwrap()
+        else {
+            panic!("expected preview frame");
+        };
+        lab.frame = Some(frame);
+
+        let mut lang = UiLang::En;
+        let mut run_frame = |lab: &mut Laboratory, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440., 900.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                lab.show(ui, &mut lang, false);
+            })
+        };
+
+        // Frame 1 populates all caches and uploads both plot textures.
+        let mut first = run_frame(&mut lab, vec![]);
+        let initial_user_uploads = first
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(id, _)| matches!(id, egui::TextureId::Managed(n) if *n > 0))
+            .count();
+        assert!(
+            initial_user_uploads >= 2,
+            "expected map and diffraction textures to upload on first frame"
+        );
+        first.textures_delta.clear();
+        assert_eq!(
+            lab.cache.stats,
+            cache::CacheStats {
+                map_geometry_rebuilds: 1,
+                map_paint_rebuilds: 1,
+                map_texture_rebuilds: 1,
+                diffraction_data_rebuilds: 1,
+                diffraction_texture_rebuilds: 1,
+            }
+        );
+
+        // Repeated hover, click, and steady-state repaints must perform zero rebuilds or texture uploads.
+        for step in 0..5 {
+            let pos = egui::pos2(540. + step as f32 * 25., 320. + step as f32 * 10.);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if step == 2 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else if step == 3 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = run_frame(&mut lab, events);
+            let steady_user_uploads = out
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(id, _)| matches!(id, egui::TextureId::Managed(n) if *n > 0))
+                .count();
+            assert_eq!(
+                steady_user_uploads, 0,
+                "steady-state frame {step} should not re-upload plot textures"
+            );
+            out.textures_delta.clear();
+        }
+
+        assert_eq!(
+            lab.cache.stats,
+            cache::CacheStats {
+                map_geometry_rebuilds: 1,
+                map_paint_rebuilds: 1,
+                map_texture_rebuilds: 1,
+                diffraction_data_rebuilds: 1,
+                diffraction_texture_rebuilds: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn cache_invalidates_on_mode_axes_viewport_dpi_and_observation_changes() {
+        let ctx = egui::Context::default();
+        let cfg = parse_yaml_config(hive_core::find_preset("28").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(cfg, Some("28_diamond".into()), None, 42);
+        let mut obs = synthetic_observation(64, 4, 8);
+        obs.plane = None; // Without plane, axes follows self.plan.axes in 3D.
+        lab.frame = Some(obs);
+
+        let mut lang = UiLang::En;
+        let mut run_sized = |lab: &mut Laboratory, width: f32, ppp: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 900.),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let mut out = ctx.run_ui(input, |ui| {
+                lab.show(ui, &mut lang, false);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Initial frame
+        run_sized(&mut lab, 1440., 1.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 1);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 1);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 1);
+
+        // Changing paint mode rebuilds paint + texture only (geometry untouched).
+        lab.mode = Paint::Coordination;
+        run_sized(&mut lab, 1440., 1.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 1);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 2);
+
+        // Changing projection axes rebuilds geometry + texture only (paint untouched).
+        lab.plan.axes = [0, 2];
+        run_sized(&mut lab, 1440., 1.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 3);
+
+        // Resizing window width rebuilds texture only.
+        run_sized(&mut lab, 1100., 1.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 4);
+
+        // Changing pixels_per_point rebuilds texture only.
+        run_sized(&mut lab, 1100., 2.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 2);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 5);
+
+        // Replacing frame observation with a plane invalidates everything and builds diffraction.
+        lab.frame = Some(synthetic_observation(64, 4, 8));
+        lab.obs_version = lab.obs_version.wrapping_add(1);
+        run_sized(&mut lab, 1100., 2.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 3);
+        assert_eq!(lab.cache.stats.map_paint_rebuilds, 3);
+        assert_eq!(lab.cache.stats.map_texture_rebuilds, 6);
+        assert_eq!(lab.cache.stats.diffraction_data_rebuilds, 1);
+        assert_eq!(lab.cache.stats.diffraction_texture_rebuilds, 1);
+
+        // Switching to a scan study example and changing case invalidates caches.
+        let cfg2 = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut study_lab = Laboratory::new(cfg2, Some("21_graphene".into()), None, 42);
+        study_lab.plan.steps = 4;
+        study_lab.plan.discard = 2;
+        study_lab.plan.samples = 2;
+        study_lab.plan.order = 5;
+        study_lab.points = 2;
+        study_lab.seeds = "13,27".into();
+        let p = study_lab.scan_plan().unwrap();
+        let Output::Run(study) = worker::experiment(&study_lab.cfg, p, &|_, _| true).unwrap()
+        else {
+            panic!("expected study");
+        };
+        lab.last = Some(study);
+        lab.show_example = true;
+        lab.case = 0;
+        run_sized(&mut lab, 1100., 2.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 4);
+        assert_eq!(lab.cache.stats.diffraction_data_rebuilds, 2);
+
+        lab.case = 1;
+        run_sized(&mut lab, 1100., 2.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 5);
+        assert_eq!(lab.cache.stats.diffraction_data_rebuilds, 3);
+
+        lab.show_example = false;
+        run_sized(&mut lab, 1100., 2.0);
+        assert_eq!(lab.cache.stats.map_geometry_rebuilds, 6);
+        assert_eq!(lab.cache.stats.diffraction_data_rebuilds, 4);
+    }
+
+    #[test]
+    fn top_three_peaks_matches_full_sort() {
+        use hive_analytics::scattering::ReciprocalPoint;
+
+        // Edge cases: empty, 1, 2, 3, and larger planes.
+        let empty: Vec<ReciprocalPoint> = vec![];
+        assert_eq!(cache::top_three_peaks(&empty).1, 0);
+
+        let one = vec![ReciprocalPoint {
+            index: [1, 0],
+            intensity: 4.5,
+        }];
+        let (top1, len1) = cache::top_three_peaks(&one);
+        assert_eq!(len1, 1);
+        assert_eq!(top1[0].index, [1, 0]);
+
+        let two = vec![
+            ReciprocalPoint {
+                index: [1, 0],
+                intensity: 2.0,
+            },
+            ReciprocalPoint {
+                index: [0, 1],
+                intensity: 9.0,
+            },
+        ];
+        let (top2, len2) = cache::top_three_peaks(&two);
+        assert_eq!(len2, 2);
+        assert_eq!(top2[0].index, [0, 1]);
+        assert_eq!(top2[1].index, [1, 0]);
+
+        // Realistic graphene diffraction plane.
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let plan = Plan::new(&cfg);
+        let Output::Frame(obs) = worker::preview(&cfg, &plan, 42, 0, &|_, _| true).unwrap() else {
+            panic!("expected frame");
+        };
+        let plane = obs.plane.as_ref().unwrap();
+        let (linear_top, linear_len) = cache::top_three_peaks(&plane.points);
+        let mut sorted = plane.points.to_vec();
+        sorted.sort_unstable_by(|a, b| b.intensity.total_cmp(&a.intensity));
+        assert_eq!(linear_len, 3);
+        for i in 0..3 {
+            assert_eq!(linear_top[i].intensity, sorted[i].intensity);
+            assert!(plane
+                .points
+                .iter()
+                .any(|p| p.index == linear_top[i].index && p.intensity == linear_top[i].intensity));
+        }
+    }
+
+    #[test]
+    fn diffraction_inverse_grid_hit_test_matches_bruteforce() {
+        let obs = synthetic_observation(128, 4, 16);
+        let plane = obs.plane.as_ref().unwrap();
+        let mut view_cache = cache::ViewCache::default();
+        let key = cache::ObsKey::new(0, &obs, false, 0);
+        let data = view_cache.ensure_diffraction_data(key, plane);
+
+        let rect = egui::Rect::from_min_size(egui::pos2(100., 100.), egui::vec2(320., 320.));
+        let mid = rect.center();
+        let scale = rect.size() / (2.0 * plane.order as f32);
+
+        let brute = |mouse: egui::Pos2| {
+            let mut nearest = 10.0_f32;
+            let mut info = None;
+            for pt in &plane.points {
+                let [h, k] = pt.index;
+                for sign in [-1, 1] {
+                    let xy = mid + egui::vec2((h * sign) as f32, -(k * sign) as f32) * scale;
+                    let dist = xy.distance(mouse);
+                    if dist < nearest {
+                        nearest = dist;
+                        info = Some((xy, sign * h, sign * k, pt.intensity));
+                    }
+                }
+            }
+            info
+        };
+
+        // Probe exact spots (both +k and -k), near-origin, offsets, and outside points.
+        let samples = [
+            mid,
+            mid + egui::vec2(3.0, -4.0) * scale + egui::vec2(1.2, -0.8),
+            mid + egui::vec2(-6.0, 6.0) * scale + egui::vec2(-0.5, 0.7),
+            mid + egui::vec2(0.0, -5.0) * scale,
+            mid + egui::vec2(0.0, 5.0) * scale,
+            egui::pos2(10.0, 10.0),
+        ];
+        for mouse in samples {
+            let expected = brute(mouse);
+            let actual = data.hit_test(plane, rect, mouse);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some((ep, eh, ek, ev)), Some((ap, ah, ak, av))) => {
+                    assert_eq!((ah, ak), (eh, ek), "mismatch at {mouse:?}");
+                    assert_eq!(av, ev);
+                    assert!(ap.distance(ep) < 1e-4);
+                }
+                _ => {
+                    panic!("hit-test mismatch at {mouse:?}: expected {expected:?}, got {actual:?}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rasterization_matches_palette_at_1x_and_2x_dpi() {
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        lab.edit.edits = 3;
+        lab.edit.from = Some(lab.cfg.species_names()[0].clone());
+        let prepared = lab.prepared().unwrap();
+        let Output::Frame(obs) =
+            worker::preview(&prepared, &lab.plan, 42, 0, &|_, _| true).unwrap()
+        else {
+            panic!("expected preview frame");
+        };
+        let colors: Vec<_> = lab
+            .cfg
+            .particles
+            .iter()
+            .map(|sp| {
+                let [r, g, b, _] = sp.def.color_rgba();
+                Color32::from_rgb((255. * r) as u8, (255. * g) as u8, (255. * b) as u8)
+            })
+            .collect();
+        let plane = obs.plane.as_ref().unwrap();
+        let key = cache::ObsKey::new(0, &obs, false, 0);
+        let outer = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
+
+        for ppp in [1.0_f32, 2.0_f32] {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let mut view_cache = cache::ViewCache::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = view_cache.ensure_map(
+                    ui.ctx(),
+                    key,
+                    &obs.map,
+                    [0, 1],
+                    &colors,
+                    Paint::Species,
+                    outer,
+                );
+                let _ = view_cache.ensure_diffraction(ui.ctx(), key, plane, outer);
+            });
+            out.textures_delta.clear();
+            let px = [
+                (outer.width() * ppp).round() as usize,
+                (outer.height() * ppp).round() as usize,
+            ];
+            let (geom, paint, _) =
+                view_cache.ensure_map(&ctx, key, &obs.map, [0, 1], &colors, Paint::Species, outer);
+            let map_img = cache::rasterize_map(geom, paint, outer, px, ppp);
+            assert_eq!(map_img.resolution(), px);
+            // Corner pixel is masked transparent by rounded corners.
+            assert_eq!(map_img.pixels()[0], Color32::TRANSPARENT);
+            // Interior contains SKY background, species fill, and CORAL mismatch rings.
+            assert!(map_img.pixels().contains(&plots::SKY));
+            assert!(map_img.pixels().contains(&colors[0]));
+            assert!(map_img.pixels().iter().any(|c| c.r() > 200 && c.g() < 150));
+
+            let diff_data = view_cache.ensure_diffraction_data(key, plane);
+            let diff_img = cache::rasterize_diffraction(diff_data, plane, outer, px, ppp);
+            assert_eq!(diff_img.resolution(), px);
+            assert_eq!(diff_img.pixels()[0], Color32::TRANSPARENT);
+            assert!(diff_img.pixels().contains(&plots::SKY));
+            assert!(diff_img.pixels().contains(&plots::GRID));
+
+            if std::env::var_os("HIVE_DUMP_LAB_PLOTS").is_some() {
+                let tag = if ppp > 1.5 { "2x" } else { "1x" };
+                crate::studio::io_worker::save_color_image_png(
+                    std::path::Path::new(&format!("/tmp/lab_map_{tag}.png")),
+                    &map_img,
+                )
+                .unwrap();
+                crate::studio::io_worker::save_color_image_png(
+                    std::path::Path::new(&format!("/tmp/lab_diff_{tag}.png")),
+                    &diff_img,
+                )
+                .unwrap();
             }
         }
     }

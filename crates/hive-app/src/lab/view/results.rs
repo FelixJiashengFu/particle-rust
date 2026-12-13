@@ -144,6 +144,7 @@ impl Laboratory {
             })
             .collect();
         let height = (ui.available_width() * 0.4).clamp(220., 430.);
+        let obs_key = cache::ObsKey::new(self.obs_version, obs, self.show_example, self.case);
         ui.columns(2, |cols| {
             let left = &mut cols[0];
             left.horizontal(|ui| {
@@ -178,6 +179,8 @@ impl Laboratory {
                 colors: &colors,
                 mode: self.mode,
                 ruler: &mut self.ruler,
+                cache: &mut self.cache,
+                obs_key,
             }
             .draw(left, height);
             left.horizontal_wrapped(|ui| {
@@ -201,12 +204,14 @@ impl Laboratory {
                 ui.label(RichText::new("S(k)").color(accent()).monospace());
             });
             if let Some(plane) = &obs.plane {
-                plots::diffraction(right, plane, height);
-                let mut peaks: Vec<_> = plane.points.iter().collect();
-                peaks.sort_unstable_by(|a, b| b.intensity.total_cmp(&a.intensity));
+                plots::diffraction(right, plane, height, &mut self.cache, obs_key);
+                let peaks = self
+                    .cache
+                    .ensure_diffraction_data(obs_key, plane)
+                    .top_peaks();
                 right.horizontal_wrapped(|ui| {
                     ui.small(l.tr(Msg::LabPeaks));
-                    for peak in peaks.iter().take(3) {
+                    for peak in peaks {
                         ui.small(format!(
                             "({},{}) {:.2}",
                             peak.index[0], peak.index[1], peak.intensity
