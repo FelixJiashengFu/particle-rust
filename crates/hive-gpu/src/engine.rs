@@ -9,7 +9,8 @@ use hive_core::{
 };
 use pollster::block_on;
 
-use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
+use crate::compute::{ComputePipelines, GpuBuffers, PreparedBufferTransition, BATCH_UNIFORM_SLOTS};
+use crate::limits::GpuLimitsValidator;
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectReadbackRing,
     InspectedParticle, RawSnapshotReadback, SnapshotReadbackRequest, SnapshotReadbackRing,
@@ -249,6 +250,79 @@ impl GpuSimulation {
         Ok(sim)
     }
 
+    /// Validates all GPU limits and prepares any buffer reallocation, prefix-sum update, or
+    /// Stillinger-Weber buffer transition without mutating `self` or writing GPU uniform buffers.
+    fn prepare_buffer_transition(
+        &self,
+        particle_count: usize,
+        species_count: usize,
+        reaction_count: usize,
+        total_cells: u32,
+        sw_enabled: bool,
+    ) -> anyhow::Result<PreparedBufferTransition> {
+        let validator = GpuLimitsValidator::from_device(&self.device);
+        let sw_cap_oversized = sw_enabled
+            && validator
+                .validate_sw_buffers(self.buffers.particle_cap)
+                .is_err();
+        let need_realloc = particle_count > self.buffers.particle_cap
+            || species_count > self.buffers.species_cap
+            || reaction_count > self.buffers.reaction_cap
+            || sw_cap_oversized;
+
+        if need_realloc {
+            let buffers = GpuBuffers::allocate_uncommitted(
+                &self.device,
+                &self.pipelines,
+                particle_count,
+                species_count,
+                reaction_count,
+                total_cells,
+                sw_enabled,
+            )?;
+            Ok(PreparedBufferTransition::Replace(Box::new(buffers)))
+        } else {
+            let prefix_sum = self.buffers.prepare_prefix_sum_dispatch(
+                &self.device,
+                &self.pipelines,
+                total_cells,
+            )?;
+            let sw =
+                self.buffers
+                    .prepare_sw_transition(&self.device, &self.pipelines, sw_enabled)?;
+            Ok(PreparedBufferTransition::Reuse { prefix_sum, sw })
+        }
+    }
+
+    /// Commits a previously validated [`PreparedBufferTransition`] infallibly, updating
+    /// GPU scan uniforms and `PrefixSumPipeline::cached_count` only after all checks passed.
+    /// Returns `true` if buffers or `total_cells` changed.
+    fn commit_buffer_transition(&mut self, transition: PreparedBufferTransition) -> bool {
+        match transition {
+            PreparedBufferTransition::Replace(new_buffers) => {
+                self.pipelines
+                    .prefix_sum
+                    .commit_dispatch(&self.queue, &new_buffers.prefix_sum_dispatch);
+                self.buffers = *new_buffers;
+                true
+            }
+            PreparedBufferTransition::Reuse { prefix_sum, sw } => {
+                let grid_changed = if let Some((dispatch, total_cells)) = prefix_sum {
+                    self.pipelines
+                        .prefix_sum
+                        .commit_dispatch(&self.queue, &dispatch);
+                    self.buffers.prefix_sum_dispatch = dispatch;
+                    self.buffers.total_cells = total_cells;
+                    true
+                } else {
+                    false
+                };
+                self.buffers.apply_sw_transition(sw);
+                grid_changed
+            }
+        }
+    }
+
     /// Uploads a CPU `ParticleSnapshot` (positions, velocities, forces, types, and metadata)
     /// directly into GPU buffers without stepping the GPU engine.
     pub fn upload_snapshot(&mut self, snapshot: &ParticleSnapshot) -> anyhow::Result<()> {
@@ -263,33 +337,14 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[2]);
 
         let sw_enabled = self.effective_config.has_stillinger_weber();
-        let need_realloc = particles.len() > self.buffers.particle_cap
-            || species_data.len() > self.buffers.species_cap
-            || rxn_data.len() > self.buffers.reaction_cap;
-
-        if need_realloc {
-            self.buffers = GpuBuffers::allocate(
-                &self.device,
-                &self.queue,
-                &mut self.pipelines,
-                particles.len(),
-                species_data.len(),
-                rxn_data.len(),
-                total_cells,
-                sw_enabled,
-            )?;
-        } else {
-            if total_cells != self.buffers.total_cells {
-                self.buffers.refresh_prefix_sum_count(
-                    &self.device,
-                    &self.queue,
-                    &mut self.pipelines,
-                    total_cells,
-                )?;
-            }
-            self.buffers
-                .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
-        }
+        let transition = self.prepare_buffer_transition(
+            particles.len(),
+            species_data.len(),
+            rxn_data.len(),
+            total_cells,
+            sw_enabled,
+        )?;
+        self.commit_buffer_transition(transition);
 
         // Always bump generation and drop staging rings on snapshot upload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
@@ -354,6 +409,26 @@ impl GpuSimulation {
     /// Returns whether the lazily allocated Stillinger-Weber 3-body neighbor buffers are currently allocated.
     pub fn has_sw_buffers(&self) -> bool {
         self.buffers.sw.is_some()
+    }
+
+    /// Returns the currently allocated GPU particle buffer capacity.
+    pub fn particle_cap(&self) -> usize {
+        self.buffers.particle_cap
+    }
+
+    /// Returns the currently active spatial-hash grid cell count.
+    pub fn total_cells(&self) -> u32 {
+        self.buffers.total_cells
+    }
+
+    /// Returns the currently active runtime overrides.
+    pub fn overrides(&self) -> &RuntimeOverrides {
+        &self.overrides
+    }
+
+    /// Returns the last element count committed to the GPU prefix-sum uniform buffers.
+    pub fn prefix_sum_cached_count(&self) -> u32 {
+        self.pipelines.prefix_sum.cached_count()
     }
 
     fn upload_initial_buffers(
@@ -832,31 +907,39 @@ impl GpuSimulation {
             return;
         };
         let effective = effective.into_inner();
+        let Ok(pair_table) = effective.try_to_gpu_pair_table() else {
+            log::warn!("Rejected RuntimeOverrides with invalid pair table");
+            return;
+        };
         let refresh_forces = self.effective_config.force_parameters_differ(&effective);
         let (_, cells) = effective.effective_grid();
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
-        // Resize the grid scan first: if the device cannot take the new cell count, the
-        // previous overrides stay in force (nothing has been changed yet).
-        if total_cells != self.buffers.total_cells {
-            if let Err(err) = self.buffers.refresh_prefix_sum_count(
-                &self.device,
-                &self.queue,
-                &mut self.pipelines,
-                total_cells,
-            ) {
+
+        // Validate and prepare both prefix-sum and Stillinger-Weber buffer transitions before
+        // mutating `self.overrides`, `self.buffers.total_cells`, `self.grid_dirty`, or GPU uniforms.
+        let prefix_sum = match self.buffers.prepare_prefix_sum_dispatch(
+            &self.device,
+            &self.pipelines,
+            total_cells,
+        ) {
+            Ok(ps) => ps,
+            Err(err) => {
                 log::warn!("Rejected RuntimeOverrides exceeding GPU limits: {err:#}");
                 return;
             }
-            self.grid_dirty = true;
-        }
-        if let Err(err) = self.buffers.sync_sw_buffers(
+        };
+        let sw_transition = match self.buffers.prepare_sw_transition(
             &self.device,
             &self.pipelines,
             effective.has_stillinger_weber(),
         ) {
-            log::warn!("Rejected RuntimeOverrides exceeding GPU SW limits: {err:#}");
-            return;
-        }
+            Ok(sw) => sw,
+            Err(err) => {
+                log::warn!("Rejected RuntimeOverrides exceeding GPU SW limits: {err:#}");
+                return;
+            }
+        };
+
         // Uploaded frames can carry their own mass and radius. Preserve each cached
         // field until an override actually changes that field for this species.
         let mut species = effective.to_gpu_species();
@@ -868,11 +951,17 @@ impl GpuSimulation {
             packed.convert_meta[2] = i32::from(old.def.radius != new.def.radius);
             packed.convert_meta[3] = i32::from(old.def.mass != new.def.mass);
         }
+        let reactions = effective.to_gpu_reactions();
+
+        // All fallible checks and allocations succeeded; commit atomically.
+        if self.commit_buffer_transition(PreparedBufferTransition::Reuse {
+            prefix_sum,
+            sw: sw_transition,
+        }) {
+            self.grid_dirty = true;
+        }
         self.overrides = overrides.clone();
         self.effective_config = effective;
-
-        let pair_table = self.effective_config.to_gpu_pair_table();
-        let reactions = self.effective_config.to_gpu_reactions();
 
         if !species.is_empty() {
             self.queue
@@ -906,17 +995,34 @@ impl GpuSimulation {
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
-        let effective_config =
-            match ValidatedConfig::try_new(config.apply_overrides(&self.overrides)) {
-                Ok(eff) => eff.into_inner(),
-                Err(err) => {
-                    log::warn!(
-                    "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config: {err}"
-                );
-                    self.overrides.clear();
-                    config.clone()
-                }
-            };
+        let overrides = self.overrides.clone();
+        self.reload_config_with_overrides(config, &overrides, seed)
+    }
+
+    fn resolve_reload_overrides(
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        context: &'static str,
+    ) -> (RuntimeOverrides, SimulationConfig) {
+        match ValidatedConfig::try_new(config.apply_overrides(overrides)) {
+            Ok(eff) => (overrides.clone(), eff.into_inner()),
+            Err(err) => {
+                log::warn!("Clearing incompatible RuntimeOverrides in {context}: {err}");
+                (RuntimeOverrides::default(), config.clone())
+            }
+        }
+    }
+
+    /// Atomically reloads `config` with `overrides` and initializes particles from `seed`.
+    /// On failure, the previous simulation state, overrides, buffers, and GPU uniforms remain unchanged.
+    pub fn reload_config_with_overrides(
+        &mut self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        seed: u64,
+    ) -> anyhow::Result<()> {
+        let (next_overrides, effective_config) =
+            Self::resolve_reload_overrides(config, overrides, "GpuSimulation::reload_config");
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -927,39 +1033,22 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[2]);
 
         let sw_enabled = effective_config.has_stillinger_weber();
-        let need_realloc = init.particles.len() > self.buffers.particle_cap
-            || species_data.len() > self.buffers.species_cap
-            || rxn_data.len() > self.buffers.reaction_cap;
+        let transition = self.prepare_buffer_transition(
+            init.particles.len(),
+            species_data.len(),
+            rxn_data.len(),
+            total_cells,
+            sw_enabled,
+        )?;
+        self.commit_buffer_transition(transition);
 
-        if need_realloc {
-            self.buffers = GpuBuffers::allocate(
-                &self.device,
-                &self.queue,
-                &mut self.pipelines,
-                init.particles.len(),
-                species_data.len(),
-                rxn_data.len(),
-                total_cells,
-                sw_enabled,
-            )?;
-        } else {
-            if total_cells != self.buffers.total_cells {
-                self.buffers.refresh_prefix_sum_count(
-                    &self.device,
-                    &self.queue,
-                    &mut self.pipelines,
-                    total_cells,
-                )?;
-            }
-            self.buffers
-                .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
-        }
         // Always bump generation and drop staging rings on reset/reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
         self.invalidate_readback_rings();
 
         self.base_config = config.clone();
         self.effective_config = effective_config;
+        self.overrides = next_overrides;
         self.particle_count = init.particles.len() as u32;
         self.next_orig_id = self.particle_count;
         self.has_convert_to = self
@@ -979,6 +1068,65 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.initialize_forces();
+        Ok(())
+    }
+
+    /// Atomically reloads `config` (with `overrides`) and uploads `snapshot` as the initial state.
+    /// On failure, the previous simulation state, overrides, buffers, and GPU uniforms remain unchanged.
+    pub fn reload_config_with_snapshot(
+        &mut self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> anyhow::Result<()> {
+        let (next_overrides, effective_config) = Self::resolve_reload_overrides(
+            config,
+            overrides,
+            "GpuSimulation::reload_config_with_snapshot",
+        );
+        let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
+        let species_data = effective_config.to_gpu_species();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = effective_config.to_gpu_reactions();
+        let (_, grid_cells) = effective_config.effective_grid();
+        let total_cells = grid_cells[0]
+            .saturating_mul(grid_cells[1])
+            .saturating_mul(grid_cells[2]);
+
+        let sw_enabled = effective_config.has_stillinger_weber();
+        let transition = self.prepare_buffer_transition(
+            particles.len(),
+            species_data.len(),
+            rxn_data.len(),
+            total_cells,
+            sw_enabled,
+        )?;
+        self.commit_buffer_transition(transition);
+
+        // Always bump generation and drop staging rings on reload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+
+        self.base_config = config.clone();
+        self.effective_config = effective_config;
+        self.overrides = next_overrides;
+        self.particle_count = particles.len() as u32;
+        self.next_orig_id = next_orig_id;
+        self.has_convert_to = self
+            .effective_config
+            .particles
+            .iter()
+            .any(|p| p.def.convert_to.is_some());
+        self.step_count = snapshot.step;
+        self.sim_time = snapshot.sim_time;
+        self.rng_seed = (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9;
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
+
+        self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        self.refresh_snapshot_stats();
         Ok(())
     }
 
@@ -1011,7 +1159,15 @@ impl GpuSimulation {
         self.next_orig_id = self.next_orig_id.saturating_add(1);
         let old_count = self.particle_count as usize;
         let new_count = old_count + 1;
-        if new_count > MAX_PARTICLE_COUNT as usize {
+        let sw_enabled = self.effective_config.has_stillinger_weber();
+        let max_cap = GpuLimitsValidator::from_device(&self.device)
+            .max_particle_cap(sw_enabled)
+            .min(MAX_PARTICLE_COUNT as usize);
+        if new_count > max_cap {
+            log::warn!(
+                "Cannot spawn particle: count {new_count} exceeds device maximum ({max_cap}) for {} simulation",
+                if sw_enabled { "Stillinger-Weber" } else { "pairwise" }
+            );
             self.next_orig_id = orig_id;
             return 0;
         }
@@ -1041,8 +1197,8 @@ impl GpuSimulation {
             };
             let new_cap = (self.buffers.particle_cap.saturating_mul(2))
                 .max(new_count)
-                .min(MAX_PARTICLE_COUNT as usize);
-            let Ok(new_buffers) = GpuBuffers::allocate(
+                .min(max_cap);
+            let new_buffers = match GpuBuffers::allocate(
                 &self.device,
                 &self.queue,
                 &mut self.pipelines,
@@ -1050,10 +1206,16 @@ impl GpuSimulation {
                 self.buffers.species_cap,
                 self.buffers.reaction_cap,
                 self.buffers.total_cells,
-                self.effective_config.has_stillinger_weber(),
-            ) else {
-                self.next_orig_id = orig_id;
-                return 0;
+                sw_enabled,
+            ) {
+                Ok(buffers) => buffers,
+                Err(err) => {
+                    log::error!(
+                        "Failed to grow GPU buffers to capacity {new_cap} during spawn_particle: {err:#}"
+                    );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
             };
             self.buffers = new_buffers;
             self.invalidate_readback_rings();
