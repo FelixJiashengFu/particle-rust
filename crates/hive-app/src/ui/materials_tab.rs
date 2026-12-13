@@ -4,14 +4,16 @@ use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
 
 use super::analytics_tab::{
-    apply_distribution_slider_response, brush_status_row, draw_brush_band, read_horizontal_brush,
-    section_header_with_csv, AnalyticsAction, AnalyticsCache, DistributionTarget,
+    apply_distribution_slider_response, axis_selectable_label, brush_status_row, draw_brush_band,
+    read_horizontal_brush, section_header_with_csv, AnalyticsAction, AnalyticsCache,
+    DistributionTarget,
 };
 use super::glass;
 use super::i18n::UiLang;
 use super::math::{formula, formula_styled};
 use super::theme::{
-    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, rose, text_muted,
+    accent, amber, amber_dim, card_frame, labeled_combo_box, labeled_selectable, pill_badge, rose,
+    text_muted,
 };
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::Msg;
@@ -109,10 +111,13 @@ fn materials_controls(
                 2
             })
         {
-            if ui
-                .selectable_value(&mut state.analytics.materials.axis, i, *axis)
-                .changed()
+            let axis_label =
+                axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, axis);
+            if labeled_selectable(ui, state.analytics.materials.axis == i, *axis, &axis_label)
+                .clicked()
+                && state.analytics.materials.axis != i
             {
+                state.analytics.materials.axis = i;
                 if matches!(
                     state.analytics.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })

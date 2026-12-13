@@ -541,7 +541,9 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
                 if let Some(update) = &out.platform_output.accesskit_update {
                     for (_, node) in &update.nodes {
                         if node.role() == egui::Role::Button
-                            && node.label() == Some(lang.tr(crate::ui::i18n::Msg::SaveCsv))
+                            && node.label().is_some_and(|l| {
+                                l.starts_with(lang.tr(crate::ui::i18n::Msg::SaveCsv))
+                            })
                         {
                             csv_buttons += 1;
                             let bounds = node.bounds().expect("CSV action bounds");
@@ -682,4 +684,218 @@ fn thermo_plot_click_emits_seek_time_and_drag_is_ignored() {
         AnalyticsAction::None,
         "dragging to pan must not trigger SeekTime"
     );
+}
+
+#[test]
+fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_languages() {
+    use std::collections::HashSet;
+
+    let preset = &hive_core::builtin_presets()[0];
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
+        let mut cache = AnalyticsCache::new();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::theme::install_fonts(&ctx, Default::default());
+        crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+
+        let mut last_update = None;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 4000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_analytics_tab(ui, &mut state, &mut cache);
+                },
+            );
+            last_update = out.platform_output.accesskit_update.take();
+            out.textures_delta.clear();
+        }
+
+        let update = last_update.expect("accesskit update");
+        let save_csv = lang.tr(Msg::SaveCsv);
+        let order_csv = lang.tr(Msg::OrderCsv);
+
+        // No bare generic Save CSV or Order CSV labels may remain.
+        for (_, node) in &update.nodes {
+            if node.role() == egui::Role::Button {
+                assert_ne!(node.label(), Some(save_csv), "{lang:?}: bare Save CSV");
+                assert_ne!(node.label(), Some(order_csv), "{lang:?}: bare Order CSV");
+            }
+        }
+
+        let expected: Vec<(String, &str)> = vec![
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N1ThermodynamicsTimeSeries)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N2VelocityMaxwellBoltzmann)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N3RadialDistribution)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N4OrderParametersAndMsd)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::OrderCsv, lang.tr(Msg::N4OrderParametersAndMsd)),
+                order_csv,
+            ),
+            (
+                csv_export_label(
+                    lang,
+                    Msg::SaveCsv,
+                    lang.tr(Msg::N5UniversalDbscanClustering),
+                ),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N6StaticStructureFactor)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N7DensityProfile)),
+                save_csv,
+            ),
+            (
+                csv_export_label(lang, Msg::SaveCsv, lang.tr(Msg::N8MaterialMorphology)),
+                save_csv,
+            ),
+        ];
+
+        let mut seen = HashSet::new();
+        for (expected_label, visible) in &expected {
+            assert!(
+                expected_label.contains(visible),
+                "{lang:?}: Label in Name violated for {expected_label:?} (visible {visible:?})"
+            );
+            assert!(seen.insert(expected_label.clone()));
+            let matches: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.role() == egui::Role::Button && n.label() == Some(expected_label.as_str())
+                })
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{lang:?}: expected exactly one CSV button labeled {expected_label:?}, found {}",
+                matches.len()
+            );
+            let node = &matches[0].1;
+            assert!(
+                node.is_disabled(),
+                "{lang:?}: empty-cache CSV button {expected_label:?} should report disabled state"
+            );
+            let bounds = node.bounds().expect("CSV button bounds");
+            let w = bounds.x1 - bounds.x0;
+            let h = bounds.y1 - bounds.y0;
+            assert!(
+                w >= 24.0 && h >= 24.0,
+                "{lang:?}: CSV button {expected_label:?} too small: {w:.1}x{h:.1}"
+            );
+        }
+    }
+}
+
+#[test]
+fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state() {
+    let preset = &hive_core::builtin_presets()[0];
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
+        state.sim.effective_config.simulation.three_dimensions = true;
+        state.analytics.density_axis = 0; // x
+        state.analytics.materials.axis = 2; // z
+        let mut cache = AnalyticsCache::new();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+
+        let run_and_get = |state: &mut StudioState, cache: &mut AnalyticsCache| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 4000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_analytics_tab(ui, state, cache);
+                },
+            );
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit update");
+            out.textures_delta.clear();
+            update
+        };
+
+        let _ = run_and_get(&mut state, &mut cache);
+        let update = run_and_get(&mut state, &mut cache);
+
+        for (k, axis) in ["x", "y", "z"].iter().enumerate() {
+            let density_label = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, axis);
+            let materials_label =
+                axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, axis);
+            assert!(density_label.contains(axis));
+            assert!(materials_label.contains(axis));
+            assert_ne!(density_label, materials_label);
+
+            let (_, d_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(density_label.as_str()))
+                .unwrap_or_else(|| panic!("{lang:?}: missing density axis {density_label:?}"));
+            assert_eq!(
+                d_node.toggled(),
+                Some(if k == 0 {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                })
+            );
+
+            let (_, m_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(materials_label.as_str()))
+                .unwrap_or_else(|| panic!("{lang:?}: missing materials axis {materials_label:?}"));
+            assert_eq!(
+                m_node.toggled(),
+                Some(if k == 2 {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                })
+            );
+        }
+
+        // Toggle both axes and confirm AccessKit Toggled state updates accordingly.
+        state.analytics.density_axis = 1;
+        state.analytics.materials.axis = 0;
+        let updated = run_and_get(&mut state, &mut cache);
+        let d_y = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, "y");
+        let m_x = axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, "x");
+        assert!(updated.nodes.iter().any(|(_, n)| {
+            n.label() == Some(d_y.as_str()) && n.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+        assert!(updated.nodes.iter().any(|(_, n)| {
+            n.label() == Some(m_x.as_str()) && n.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+    }
 }

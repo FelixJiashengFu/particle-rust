@@ -5,31 +5,11 @@ use crate::app_state::StudioState;
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
-use crate::ui::panels::{DockSide, LayoutPreset, PanelId, PanelPlacement, RailSide};
-use crate::ui::theme::{labeled_compact_button, text_muted, text_secondary};
-
-fn panel_action_label(id: PanelId, lang: UiLang, msg: Msg) -> String {
-    format!("{}: {}", id.label(lang), lang.tr(msg))
-}
-
-fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
-    let panel = id.label(lang);
-    match (lang, kind) {
-        (UiLang::En, DockSide::Left | DockSide::Right) => format!("Reset {panel} width"),
-        (UiLang::En, DockSide::Top | DockSide::Bottom) => format!("Reset {panel} height"),
-        (UiLang::En, DockSide::Float) => format!("Reset {panel} floating size"),
-        (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
-        (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
-        (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
-        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
-            panel_action_label(id, lang, Msg::ResetPanelWidth)
-        }
-        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
-            panel_action_label(id, lang, Msg::ResetPanelHeight)
-        }
-        (UiLang::Uk, DockSide::Float) => panel_action_label(id, lang, Msg::ResetFloatingSize),
-    }
-}
+use crate::ui::panels::{
+    panel_action_label, panel_reset_label, DockSide, LayoutPreset, PanelId, PanelPlacement,
+    RailSide,
+};
+use crate::ui::theme::{labeled_compact_button, labeled_selectable, text_muted, text_secondary};
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 pub(super) fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
@@ -97,11 +77,8 @@ fn panel_dock_row(
                 DockSide::Bottom => lang.tr(Msg::PositionBottom),
                 DockSide::Float => lang.tr(Msg::Float),
             };
-            if ui
-                .selectable_label(current == side, short)
-                .on_hover_text(side.label(lang))
-                .clicked()
-            {
+            let a11y_name = format!("{}: {short}", id.label(lang));
+            if labeled_selectable(ui, current == side, short, &a11y_name).clicked() {
                 *action = StudioAction::DockPanel(id, side);
             }
         }
@@ -276,8 +253,13 @@ fn rail_side_row(ui: &mut Ui, rail: &mut RailSide, lang: UiLang) {
                 .size(11.5)
                 .color(text_muted()),
         );
-        ui.selectable_value(rail, RailSide::Left, lang.tr(Msg::Left));
-        ui.selectable_value(rail, RailSide::Right, lang.tr(Msg::Right));
+        for (side, msg) in [(RailSide::Left, Msg::Left), (RailSide::Right, Msg::Right)] {
+            let short = lang.tr(msg);
+            let a11y_name = format!("{}: {short}", lang.tr(Msg::ToolRail));
+            if labeled_selectable(ui, *rail == side, short, &a11y_name).clicked() {
+                *rail = side;
+            }
+        }
     });
     ui.label(
         RichText::new(lang.tr(Msg::TipUseAltPlusArrowsToResizePanelsAndAlt))

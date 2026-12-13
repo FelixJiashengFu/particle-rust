@@ -337,22 +337,39 @@ pub fn labeled_combo_box<R>(
     inner
 }
 
-fn compact_button_sized(
+fn compact_button_sized_enabled(
     ui: &mut Ui,
+    enabled: bool,
     text: impl Into<egui::WidgetText>,
     min_size: Vec2,
 ) -> egui::Response {
     let min_size = min_size.max(Vec2::new(24.0, 24.0));
     let prev_padding = ui.spacing().button_padding;
     ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
-    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    let response = ui.add_enabled(enabled, egui::Button::new(text).min_size(min_size));
     ui.spacing_mut().button_padding = prev_padding;
     response
 }
 
 /// A compact action button that still meets the WCAG 2.2 24×24 logical-pixel minimum target size.
 pub fn compact_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    compact_button_sized(ui, text, Vec2::new(24.0, 24.0))
+    compact_button_sized_enabled(ui, true, text, Vec2::new(24.0, 24.0))
+}
+
+/// A compact action button with explicit enabled state, 24×24 logical-pixel minimum target size,
+/// AccessKit button label, and hover tooltip (WCAG 2.2 SC 2.5.8, SC 4.1.2, and SC 2.4.6).
+pub fn labeled_compact_button_enabled(
+    ui: &mut Ui,
+    enabled: bool,
+    text: impl Into<egui::WidgetText>,
+    a11y_name: &str,
+    min_size: Vec2,
+) -> egui::Response {
+    let response = compact_button_sized_enabled(ui, enabled, text, min_size);
+    crate::ui::glass::a11y_label(&response, egui::Role::Button, a11y_name);
+    response
+        .on_hover_text(a11y_name)
+        .on_disabled_hover_text(a11y_name)
 }
 
 /// A compact action button with an explicit AccessKit button label and hover tooltip
@@ -363,8 +380,19 @@ pub fn labeled_compact_button(
     a11y_name: &str,
     min_size: Vec2,
 ) -> egui::Response {
-    let response = compact_button_sized(ui, text, min_size);
-    crate::ui::glass::a11y_label(&response, egui::Role::Button, a11y_name);
+    labeled_compact_button_enabled(ui, true, text, a11y_name, min_size)
+}
+
+/// A selectable label with an explicit contextual AccessKit name and hover tooltip,
+/// preserving `egui`'s native selectable role and toggled state (WCAG 2.2 SC 4.1.2 / SC 2.4.6).
+pub fn labeled_selectable(
+    ui: &mut Ui,
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+    a11y_name: &str,
+) -> egui::Response {
+    let response = ui.selectable_label(selected, text);
+    crate::ui::glass::a11y_name(&response, a11y_name);
     response.on_hover_text(a11y_name)
 }
 
@@ -753,6 +781,116 @@ mod tests {
             Some("Cluster radius")
         );
         assert_eq!(slider.numeric_value(), Some(12.0));
+    }
+
+    #[test]
+    fn labeled_compact_button_enabled_preserves_24px_size_and_disabled_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::default();
+        apply_palette(&ctx, &p);
+
+        let cases = [
+            (
+                true,
+                "Save CSV",
+                "Save CSV: 1. Thermodynamics (time series)",
+            ),
+            (false, "导出 CSV", "导出 CSV: 1. 热力学（时间序列）"),
+            (false, "Зберегти CSV", "Зберегти CSV: 1. Термодинаміка"),
+        ];
+
+        let mut results = Vec::new();
+        let mut padding_restored = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let before = ui.spacing().button_padding;
+            for (enabled, visible, a11y_name) in cases {
+                let resp = labeled_compact_button_enabled(
+                    ui,
+                    enabled,
+                    visible,
+                    a11y_name,
+                    Vec2::new(10.0, 12.0),
+                );
+                results.push((enabled, visible, a11y_name, resp.id, resp.rect));
+            }
+            padding_restored = ui.spacing().button_padding == before;
+        });
+        out.textures_delta.clear();
+
+        assert!(padding_restored, "button_padding should be restored");
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        for (enabled, visible, a11y_name, id, rect) in results {
+            assert!(
+                rect.width() >= 24.0 && rect.height() >= 24.0,
+                "labeled_compact_button_enabled({enabled}, {visible:?}) too small: {rect:?}"
+            );
+            assert!(
+                a11y_name.contains(visible),
+                "SC 2.5.3 Label in Name: {a11y_name:?} must contain {visible:?}"
+            );
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(nid, _)| *nid == id.accesskit_id())
+                .unwrap_or_else(|| panic!("missing AccessKit node for {a11y_name:?}"));
+            assert_eq!(node.role(), egui::accesskit::Role::Button);
+            assert_eq!(node.label(), Some(a11y_name));
+            assert_eq!(node.is_disabled(), !enabled);
+        }
+    }
+
+    #[test]
+    fn labeled_selectable_preserves_toggled_state_and_contextual_label() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::default();
+        apply_palette(&ctx, &p);
+
+        let cases = [
+            (true, "x", "7. Density Profile: Axis x"),
+            (false, "y", "7. 密度分布: 方向 y"),
+            (true, "Ліворуч", "Робоча панель: Ліворуч"),
+        ];
+
+        let mut results = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (selected, visible, a11y_name) in cases {
+                let resp = labeled_selectable(ui, selected, visible, a11y_name);
+                results.push((selected, visible, a11y_name, resp.id));
+            }
+        });
+        out.textures_delta.clear();
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        for (selected, visible, a11y_name, id) in results {
+            assert!(
+                a11y_name.contains(visible),
+                "SC 2.5.3 Label in Name: {a11y_name:?} must contain {visible:?}"
+            );
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(nid, _)| *nid == id.accesskit_id())
+                .unwrap_or_else(|| panic!("missing AccessKit node for {a11y_name:?}"));
+            assert_eq!(node.label(), Some(a11y_name));
+            assert_eq!(
+                node.toggled(),
+                Some(if selected {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                }),
+                "labeled_selectable({visible:?}) must preserve native toggled state"
+            );
+        }
     }
 }
 
