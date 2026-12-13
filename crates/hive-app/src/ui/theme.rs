@@ -64,6 +64,19 @@ pub fn border() -> Color32 {
 pub fn border_strong() -> Color32 {
     pal().border_strong
 }
+/// Calibrated foreground/stroke color for active plot brushes.
+pub fn brush_fg() -> Color32 {
+    pal().brush_fg
+}
+/// Calibrated translucent fill color for active plot brush bands and status badges.
+pub fn brush_fill() -> Color32 {
+    pal().brush_fill
+}
+/// Calibrated plot series line color (`index` wraps across the 6-color palette).
+pub fn plot_series(index: usize) -> Color32 {
+    let series = pal().plot_series;
+    series[index % series.len()]
+}
 
 /// Register only the active face set. Code keeps its fixed-width Latin face, while CJK
 /// follows the selection. The unsubsetted WenKai remains available for user-entered names.

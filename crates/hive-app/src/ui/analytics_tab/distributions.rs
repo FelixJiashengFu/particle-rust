@@ -6,14 +6,16 @@ use hive_analytics::VelocityHistogram;
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, compact_button, labeled_slider, strong, text_muted, text_secondary,
+    accent, amber, compact_button, labeled_slider, plot_series, strong, text_muted, text_secondary,
 };
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 use super::cache::{AnalyticsCache, PlotBufferCache};
 use super::{
     apply_distribution_slider_response, heavy_analytics_paused, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
+    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget,
 };
 
 pub(super) fn velocity_section(
@@ -99,8 +101,13 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
     brush_status_row(
         ui,
         lang,
-        active_vel_brush
-            .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
+        BrushBarSpec {
+            id_salt: "velocity_brush",
+            kind: BrushKind::Velocity,
+            active_label: active_vel_brush
+                .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
+        },
+        &mut state.analytics.velocity_brush_draft,
         &mut state.analytics.active_brush,
     );
     let resp = Plot::new("velocity_plot")
@@ -127,6 +134,9 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
         &mut state.analytics.brush_drag_anchor,
         width * 0.5,
     ) {
+        let lo = lo.max(0.0);
+        let hi = hi.max(lo);
+        state.analytics.velocity_brush_draft = (lo, hi);
         state.analytics.active_brush = Some(ActivePlotBrush::Velocity {
             min: lo as f32,
             max: hi as f32,
@@ -283,7 +293,7 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                 );
                 if state.analytics.rdf_show_pairs {
                     for (idx, (pair_name, _)) in rdf.pair_gr.iter().enumerate() {
-                        let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
+                        let col = plot_series(idx);
                         let pts = PlotPoints::Borrowed(buffers.get(("rdf_pair", idx)));
                         plot_ui.line(Line::new(pair_name, pts).color(col));
                     }

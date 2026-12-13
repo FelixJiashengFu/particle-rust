@@ -9,7 +9,10 @@ use crate::ui::theme::{
     labeled_compact_button_enabled, labeled_slider, pill_badge, section_header, text_primary,
 };
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, normalize_cluster_brush_range, read_horizontal_brush,
+    BrushBarSpec, BrushKind,
+};
 use super::cache::AnalyticsCache;
 use super::{csv_export_label, AnalyticsAction};
 
@@ -146,14 +149,19 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
     brush_status_row(
         ui,
         lang,
-        active_cl_brush.map(|(lo, hi)| {
-            format!(
-                "{} {:.0}–{:.0}",
-                lang.tr(Msg::Size),
-                lo.ceil().max(1.0),
-                hi.floor().max(1.0)
-            )
-        }),
+        BrushBarSpec {
+            id_salt: "cluster_brush",
+            kind: BrushKind::ClusterSize,
+            active_label: active_cl_brush.map(|(lo, hi)| {
+                format!(
+                    "{} {:.0}–{:.0}",
+                    lang.tr(Msg::Size),
+                    lo.ceil().max(1.0),
+                    hi.floor().max(1.0)
+                )
+            }),
+        },
+        &mut state.analytics.cluster_brush_draft,
         &mut state.analytics.active_brush,
     );
     let resp = Plot::new("cluster_hist_plot")
@@ -174,6 +182,8 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         } else {
             (lo, hi)
         };
+        state.analytics.cluster_brush_draft =
+            normalize_cluster_brush_range(min_s.ceil().max(1.0), max_s.floor().max(1.0));
         state.analytics.active_brush = Some(ActivePlotBrush::ClusterSize {
             min_size: min_s as f32,
             max_size: max_s as f32,

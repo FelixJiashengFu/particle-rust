@@ -7,15 +7,16 @@ use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, amber_dim, emerald, emerald_dim, labeled_selectable, labeled_slider, pill_badge,
-    strong, text_muted, text_secondary,
+    plot_series, strong, text_muted, text_secondary,
 };
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 use super::cache::AnalyticsCache;
 use super::{
     apply_distribution_slider_response, axis_selectable_label, heavy_analytics_paused,
     section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction, DistributionTarget,
-    PAIR_PALETTE,
 };
 
 /// `S(q)` from `g(r)`, with its main peak.
@@ -231,7 +232,12 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
     brush_status_row(
         ui,
         lang,
-        active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        BrushBarSpec {
+            id_salt: "density_brush",
+            kind: BrushKind::Density { axis: cur_axis },
+            active_label: active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        },
+        &mut state.analytics.density_brush_draft,
         &mut state.analytics.active_brush,
     );
     let bin_half_w = if d.centers.len() >= 2 {
@@ -252,10 +258,7 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             );
             if species.len() > 1 {
                 for (i, (name, pts)) in species.into_iter().enumerate() {
-                    plot_ui.line(
-                        Line::new(name, PlotPoints::new(pts))
-                            .color(PAIR_PALETTE[i % PAIR_PALETTE.len()]),
-                    );
+                    plot_ui.line(Line::new(name, PlotPoints::new(pts)).color(plot_series(i)));
                 }
             }
             if let Some((lo, hi)) = active_dens_brush {
@@ -265,6 +268,7 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
     if let Some((lo, hi)) =
         read_horizontal_brush(&resp, 2, &mut state.analytics.brush_drag_anchor, bin_half_w)
     {
+        state.analytics.density_brush_draft = (lo, hi);
         state.analytics.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
