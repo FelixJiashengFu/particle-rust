@@ -358,30 +358,7 @@ fn aggregate_caveats(runs: &[&RunCaveatRecord]) -> CaveatsSummary {
     }
 }
 
-/// Sum exact binomial tails relative to the modal term. All weights stay at
-/// most one, even when the central binomial coefficient overflows f64.
-fn sign_test(positive: usize, negative: usize) -> Option<f64> {
-    let n = positive + negative;
-    if n == 0 {
-        return None;
-    }
-    let cutoff = positive.min(negative);
-    let mode = n / 2;
-    if cutoff == mode {
-        return Some(1.0);
-    }
-    let mut weight = 1.0;
-    let mut total = if n.is_multiple_of(2) { 1.0 } else { 2.0 };
-    let mut tail = 0.0;
-    for k in (0..mode).rev() {
-        weight *= (k + 1) as f64 / (n - k) as f64;
-        total += 2.0 * weight;
-        if k <= cutoff {
-            tail += 2.0 * weight;
-        }
-    }
-    Some(tail / total)
-}
+use hive_analytics::sign_test;
 
 /// Holm-Bonferroni step-down adjusted p-values. `None` entries (all-tie comparisons)
 /// are excluded from the family size `m` and remain `None`.

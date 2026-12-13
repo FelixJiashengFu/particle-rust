@@ -358,7 +358,9 @@ impl Laboratory {
                                 .map_or_else(|| l.tr(Msg::LabSingle).to_owned(), |x| x.to_string());
                             ui.selectable_value(&mut self.case, index, label);
                             ui.monospace(uncertainty(c.stats(self.metric)));
-                            ui.monospace(uncertainty(c.paired(&study.conditions[0], self.metric)));
+                            ui.monospace(uncertainty(
+                                c.paired(study.baseline_condition(), self.metric),
+                            ));
                             for t in &c.trials {
                                 ui.monospace(num(t.mean(self.metric)));
                             }

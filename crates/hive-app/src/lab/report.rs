@@ -1,10 +1,11 @@
-//! Embed only inert JSON. User-supplied model names and YAML never become HTML.
+//! Embed only inert JSON. User-supplied model names, paths, and YAML never become HTML.
 use super::{reading::Metric, study::Study};
 use anyhow::Result;
 use serde_json::json;
 
 pub fn render(study: &Study) -> Result<String> {
     let metrics: Vec<_> = Metric::ALL.into_iter().map(|m| m.key()).collect();
+    let baseline = study.baseline_condition();
     let cases = study
         .conditions
         .iter()
@@ -12,34 +13,70 @@ pub fn render(study: &Study) -> Result<String> {
             let rows = Metric::ALL
                 .into_iter()
                 .map(|m| {
+                    let ms = c.metric_summary(m);
+                    let stats = ms.and_then(|x| x.stats).or_else(|| c.stats(m));
+                    let paired = ms
+                        .and_then(|x| x.paired.estimate)
+                        .or_else(|| c.paired(baseline, m));
+                    let (valid_frames, total_frames) =
+                        ms.map_or_else(|| c.frame_counts(m), |x| (x.valid_frames, x.total_frames));
+                    let valid_seeds = ms.map_or_else(|| c.valid_seed_count(m), |x| x.valid_seeds);
+                    let total_seeds = ms.map_or(c.trials.len(), |x| x.total_seeds);
                     json!({
-                        "stats":c.stats(m),
-                        "paired":c.paired(&study.conditions[0],m),
-                        "means":c.trials.iter().map(|trial|trial.mean(m)).collect::<Vec<_>>(),
+                        "stats": stats,
+                        "paired": paired,
+                        "ci95": ms.and_then(|x| x.paired.ci95),
+                        "signTestP": ms.and_then(|x| x.paired.sign_test_p),
+                        "holmP": ms.and_then(|x| x.paired.holm_p),
+                        "validSeeds": valid_seeds,
+                        "totalSeeds": total_seeds,
+                        "validFrames": valid_frames,
+                        "totalFrames": total_frames,
+                        "collapseReason": ms.and_then(|x| x.collapse_reason.as_deref()),
+                        "means": c.trials.iter().map(|trial| trial.mean(m)).collect::<Vec<_>>(),
                     })
                 })
                 .collect::<Vec<_>>();
-            json!({"value":c.value,"metrics":rows,"example":c.example,"yaml":c.yaml})
+            json!({
+                "value": c.value,
+                "metrics": rows,
+                "example": c.example,
+                "yaml": c.yaml,
+                "equilibration": c.equilibration,
+                "exampleOutlier": c.example_outlier,
+            })
         })
         .collect::<Vec<_>>();
     let data = json!({
-        "peakMismatch":study.peak_mismatch(),"version":study.version,"name":study.name,
-        "seeds":study.plan.seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
-        "steps":study.plan.steps,"discard":study.plan.discard,"samples":study.plan.samples,
-        "parameter":study.plan.parameter,"cases":cases,"metrics":metrics,
-        "scatterSpecies":study.plan.scatter_species,
+        "peakMismatch": study.peak_mismatch(),
+        "version": study.version,
+        "name": study.name,
+        "baseline": study.plan.baseline,
+        "provenance": study.provenance,
+        "power": study.power,
+        "seeds": study.plan.seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "steps": study.plan.steps,
+        "discard": study.plan.discard,
+        "samples": study.plan.samples,
+        "parameter": study.plan.parameter,
+        "cases": cases,
+        "metrics": metrics,
+        "scatterSpecies": study.plan.scatter_species,
     });
     let safe = serde_json::to_string(&data)?
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     Ok(include_str!("report.html").replacen("__HIVE_DATA__", &safe, 1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lab::study::{run, Plan};
+    use crate::lab::provenance::ProvenanceInput;
+    use crate::lab::study::{run, run_with_provenance, Plan};
     #[test]
     fn untrusted_names_cannot_terminate_the_embedded_data_or_inject_markup() {
         let mut cfg =
@@ -55,5 +92,34 @@ mod tests {
         assert!(!report.contains("<script>malicious"));
         assert!(report.contains("\\u003c/script\\u003e"));
         assert!(report.contains(&format!("\"{}\"", u64::MAX)));
+    }
+
+    #[test]
+    fn malicious_cli_provenance_strings_are_escaped_as_inert_json() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut p = Plan::new(&cfg);
+        p.steps = 2;
+        p.samples = 1;
+        p.discard = 0;
+        p.order = 5;
+        p.seeds = vec![17];
+        let prov = ProvenanceInput {
+            origin: "cli".to_owned(),
+            cli_args: Some(vec![
+                "particle-hive-rs".to_owned(),
+                "lab".to_owned(),
+                "--out".to_owned(),
+                "</script><script>alert('xss')</script>".to_owned(),
+            ]),
+            source_preset: None,
+            source_config_path: Some("<img src=x onerror=alert(1)>&foo.yml".to_owned()),
+            input_yaml: None,
+        };
+        let study = run_with_provenance(&cfg, p, prov, |_, _| true).unwrap();
+        let report = render(&study).unwrap();
+        assert!(!report.contains("<script>alert('xss')"));
+        assert!(!report.contains("<img src=x"));
+        assert!(report.contains("\\u003c/script\\u003e\\u003cscript\\u003ealert('xss')"));
+        assert!(report.contains("\\u003cimg src=x onerror=alert(1)\\u003e\\u0026foo.yml"));
     }
 }

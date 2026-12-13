@@ -44,8 +44,9 @@ pub use pipeline::{
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{
     blocked_sem, density_profile, diffusion_fit, diffusion_fit_with_origin, ensemble_stats,
-    linear_fit, number_density, rdf_shells, series_stats, structure_factor, thermo_summary,
-    DensityProfile, DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, StructureFactor,
+    holm_bonferroni, linear_fit, number_density, paired_t_ci95, rdf_shells, series_stats,
+    sign_test, split_rhat, structure_factor, t_critical_95, thermo_summary, DensityProfile,
+    DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, SplitRhat, StructureFactor,
     ThermoSummary,
 };
 pub use thermo::{compute_thermo, ThermoHistory, ThermoPoint};
