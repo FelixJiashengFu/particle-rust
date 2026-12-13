@@ -7,7 +7,7 @@ use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{accent, amber, compact_button, emerald, rose};
 
 use super::cache::{AnalyticsCache, PlotBufferCache, ThermoField};
-use super::{section_header_with_csv, AnalyticsAction};
+use super::{draw_playhead_vline, read_plot_seek_time, section_header_with_csv, AnalyticsAction};
 
 /// Series colours that stay apart whatever the accent (KE must not take the accent: on an
 /// amber-accented theme it would match PE).
@@ -85,7 +85,7 @@ pub(super) fn thermo_section(
         lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
     )
     .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
-    thermo_plot(ui, state, cache);
+    thermo_plot(ui, state, cache, action);
 }
 
 fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut AnalyticsAction) {
@@ -133,7 +133,12 @@ fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut Analyti
     });
 }
 
-fn thermo_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
+fn thermo_plot(
+    ui: &mut Ui,
+    state: &StudioState,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
     let lang = state.chrome.lang;
     let robust = state
         .analytics
@@ -184,8 +189,10 @@ fn thermo_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                 });
         }
     }
+    let has_points = !pts.is_empty();
+    let active_time = cache.active_sim_time;
     let buffers = &cache.plot_buffers;
-    Plot::new("thermo_plot")
+    let resp = Plot::new("thermo_plot")
         .height(150.0)
         .legend(Legend::default())
         .show(ui, |plot_ui| {
@@ -198,5 +205,11 @@ fn thermo_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     plot_ui.line(Line::new(label, series).color(color));
                 }
             }
+            if has_points {
+                draw_playhead_vline(plot_ui, lang, active_time);
+            }
         });
+    if let Some(t) = read_plot_seek_time(&resp) {
+        *action = AnalyticsAction::SeekTime(t);
+    }
 }

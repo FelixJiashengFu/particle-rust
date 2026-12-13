@@ -25,8 +25,18 @@ use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::Msg;
 use crate::ui::toasts::ToastKind;
 
-/// Replay advances one buffered frame per tick (about 30 frames per second).
+/// Replay advances one buffered frame per tick at 1x speed (about 30 frames per second).
 pub const REPLAY_TICK: Duration = Duration::from_millis(33);
+
+/// Effective interval between replay frames for a given speed multiplier.
+pub fn replay_tick_interval(speed: f32) -> Duration {
+    let clamped = if speed.is_finite() && speed > 0.0 {
+        speed.clamp(0.1, 16.0)
+    } else {
+        1.0
+    };
+    REPLAY_TICK.div_f32(clamped)
+}
 
 /// Largest trajectory file the studio will load into memory.
 pub const MAX_TRAJECTORY_BYTES: u64 = hive_analytics::MAX_TRAJECTORY_BYTES;
@@ -68,7 +78,12 @@ fn apply_historical_frame(
     if state.visuals.color_mode == ColorModeChoice::Cluster {
         targets = targets.merge(AnalyticsController::cluster_color_targets(n_particles));
     }
-    analytics.dispatch_targeted(state, sim, targets);
+    if !AnalyticsController::is_analytics_visible(state) {
+        analytics
+            .cache
+            .clear_stale_distributions(targets.order, targets.clusters);
+    }
+    analytics.dispatch_step_refresh(state, sim, targets);
     true
 }
 
@@ -143,6 +158,25 @@ pub fn seek_to_frame(
     }
 }
 
+/// Jumps to the buffered frame whose `sim_time` is closest to `target_time`, pausing and
+/// entering replay.
+pub fn seek_to_time(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+    target_time: f64,
+) {
+    if !target_time.is_finite() {
+        return;
+    }
+    if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
+        return;
+    }
+    if let Some(idx) = analytics.history.nearest_frame_for_time(target_time) {
+        seek_to_frame(state, sim, analytics, idx);
+    }
+}
+
 /// Space: play/pause. A replay that has reached its last frame restarts from the first one.
 pub fn toggle_play(
     state: &mut StudioState,
@@ -160,19 +194,25 @@ pub fn toggle_play(
     analytics.last_replay_tick = Instant::now();
 }
 
-/// Advances a playing replay by one buffered frame once per [`REPLAY_TICK`]; pauses at the end.
+/// Advances a playing replay by one buffered frame once per speed-scaled [`REPLAY_TICK`];
+/// wraps to frame 0 when `replay_loop` is enabled, or pauses at the end otherwise.
 pub fn tick_replay(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    if analytics.last_replay_tick.elapsed() < REPLAY_TICK {
+    if analytics.last_replay_tick.elapsed() < replay_tick_interval(state.sim.replay_speed) {
         return;
     }
     analytics.last_replay_tick = Instant::now();
     match analytics.history.step_forward().cloned() {
         Some(snap) => {
             apply_historical_frame(state, sim, analytics, snap);
+        }
+        None if state.sim.replay_loop && analytics.history.len() > 1 => {
+            if let Some(snap) = analytics.history.set_cursor(0).cloned() {
+                apply_historical_frame(state, sim, analytics, snap);
+            }
         }
         None => state.sim.paused = true,
     }
@@ -938,6 +978,83 @@ mod tests {
             analytics.cache.materials.as_ref().map(|m| m.step),
             Some(10),
             "scrubbing to historical frame 10 should refresh materials morphology to step 10"
+        );
+    }
+
+    #[test]
+    fn replay_speed_scales_tick_interval_and_loop_wraps_without_pausing() {
+        assert_eq!(replay_tick_interval(1.0), REPLAY_TICK);
+        assert_eq!(replay_tick_interval(2.0), REPLAY_TICK.div_f32(2.0));
+        assert_eq!(replay_tick_interval(0.5), REPLAY_TICK.div_f32(0.5));
+        assert_eq!(replay_tick_interval(0.0), REPLAY_TICK);
+        assert_eq!(replay_tick_interval(f32::NAN), REPLAY_TICK);
+
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 3);
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+        state.sim.paused = false;
+        state.sim.replay_speed = 0.5;
+        state.sim.replay_loop = true;
+
+        // At 0.5x speed, one base REPLAY_TICK is not enough to advance.
+        analytics.last_replay_tick = Instant::now() - REPLAY_TICK;
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 0);
+
+        // Waiting the scaled interval advances frames 0 -> 1 -> 2.
+        let slow_interval = replay_tick_interval(0.5);
+        for expected in [1, 2] {
+            analytics.last_replay_tick = Instant::now() - slow_interval;
+            tick_replay(&mut state, &sim, &mut analytics);
+            assert_eq!(analytics.history.cursor(), expected);
+            assert!(!state.sim.paused);
+        }
+
+        // At the last frame with loop enabled, the next tick wraps to frame 0 without pausing.
+        analytics.last_replay_tick = Instant::now() - slow_interval;
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 0);
+        assert!(!state.sim.paused);
+        assert_eq!(sim.step_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn seek_to_time_jumps_to_nearest_buffered_frame_and_updates_active_time() {
+        let (mut state, sim, mut analytics) = setup();
+        let cfg = state.sim.effective_config.clone();
+        for i in 1..=3u64 {
+            let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
+            snap.sim_time = i as f64 * 1.0;
+            analytics.history.push(snap);
+        }
+        sim.step(150).unwrap();
+
+        seek_to_time(&mut state, &sim, &mut analytics, 1.85);
+        assert!(state.sim.paused);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(analytics.history.cursor(), 2);
+        assert_eq!(sim.step_count().unwrap(), 100);
+        assert_eq!(analytics.cache.active_sim_time, Some(2.0));
+    }
+
+    #[test]
+    fn scrubbing_while_analytics_hidden_clears_stale_distributions() {
+        let (mut state, sim, mut analytics) = setup();
+        state.chrome.panels.inspector.open = false;
+        state.chrome.right_tab = crate::app_state::RightTab::Visuals;
+        push_frames(&state, &sim, &mut analytics, 3);
+        assert!(analytics.cache.velocity_hist.is_some());
+        assert!(analytics.cache.density.is_some());
+
+        seek_to_frame(&mut state, &sim, &mut analytics, 1);
+
+        assert!(analytics.cache.velocity_hist.is_none());
+        assert!(analytics.cache.rdf.is_none());
+        assert!(analytics.cache.density.is_none());
+        assert!(analytics.cache.materials.is_none());
+        assert!(
+            !analytics.cache.thermo_history.is_empty(),
+            "trajectory thermo series must remain intact"
         );
     }
 }
