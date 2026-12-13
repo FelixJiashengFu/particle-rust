@@ -6,6 +6,27 @@ use crate::compute::descriptors::{
     BindingSpec, ComputeStageDescriptor, PICK_PARAMS_SIZE, SIM_UNIFORM_SIZE, VIS_UNIFORM_SIZE,
 };
 
+pub const TRAIL_UPDATE_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
+    name: "trail_update",
+    shader_name: "trail_update.wgsl",
+    shader_label: "trail_update_wgsl",
+    bgl_label: "bgl_trail_update",
+    pl_label: "pl_trail_update",
+    bg_label: "bg_trail_update",
+    entry_points: &["cs_main"],
+    bindings: &[
+        BindingSpec::uniform(
+            0,
+            "trail",
+            false,
+            Some(std::mem::size_of::<crate::types::TrailUniformsGpu>() as u64),
+        ),
+        BindingSpec::storage(1, "particles", true),
+        BindingSpec::storage(2, "trail_meta", false),
+        BindingSpec::storage(3, "trail_positions", false),
+    ],
+};
+
 pub const COLOR_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
     name: "color",
     shader_name: "color_and_bonds.wgsl",

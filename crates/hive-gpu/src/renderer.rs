@@ -6,6 +6,7 @@ use hive_core::BoundaryMode;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera3D;
+use crate::compute::stages::visualization::TRAIL_UPDATE_STAGE;
 use crate::engine::GpuSimulation;
 use crate::readback::map_buffer_read_sync;
 use crate::types::{
@@ -434,32 +435,15 @@ impl SceneRenderer {
     fn create_trail_update_pipeline(
         device: &wgpu::Device,
     ) -> (wgpu::BindGroupLayout, wgpu::ComputePipeline) {
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_trail_update"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
-                storage_ro_entry(1, wgpu::ShaderStages::COMPUTE),
-                storage_rw_entry(2, wgpu::ShaderStages::COMPUTE),
-                storage_rw_entry(3, wgpu::ShaderStages::COMPUTE),
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("trail_update_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::TRAIL_UPDATE.into()),
-        });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_trail_update"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("trail_update_pipeline"),
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some("cs_main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let (module, bgl, pl) =
+            TRAIL_UPDATE_STAGE.create_shader_and_layout(device, crate::shaders::TRAIL_UPDATE);
+        let pipeline = TRAIL_UPDATE_STAGE.make_pipeline(
+            device,
+            "trail_update_pipeline",
+            &pl,
+            &module,
+            "cs_main",
+        );
         (bgl, pipeline)
     }
 
@@ -805,28 +789,16 @@ impl SceneRenderer {
         meta_buf: &wgpu::Buffer,
         positions_buf: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_trail_update"),
-            layout: &self.bgl_trail_update,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.trail_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sim.buffers.particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: meta_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: positions_buf.as_entire_binding(),
-                },
+        TRAIL_UPDATE_STAGE.create_bind_group(
+            device,
+            &self.bgl_trail_update,
+            &[
+                self.trail_uniform_buf.as_entire_binding(),
+                sim.buffers.particles_a.as_entire_binding(),
+                meta_buf.as_entire_binding(),
+                positions_buf.as_entire_binding(),
             ],
-        })
+        )
     }
 
     fn create_trail_render_bind_group(
@@ -1278,19 +1250,6 @@ fn storage_ro_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindG
         visibility,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-fn storage_rw_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
