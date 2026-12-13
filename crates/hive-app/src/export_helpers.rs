@@ -177,6 +177,9 @@ pub fn resolve_analytics_params(
         }
         let mut ids = Vec::with_capacity(species_list.len());
         for raw in species_list {
+            if raw.trim().is_empty() {
+                bail!("--dbscan-species contains an empty species entry");
+            }
             let idx = parse_species_index(cfg, raw, "--dbscan-species")? as u32;
             if !ids.contains(&idx) {
                 ids.push(idx);
@@ -971,6 +974,102 @@ mod tests {
                 resolve_analytics_params(&nacl_cfg, &analysis, bad, None).is_err(),
                 "expected invalid case {i} ({bad:?}) to be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn resolve_structural_options_validates_and_resolves_overrides() {
+        use crate::cli::AnalyticsCliArgs;
+        let resolve_structural_options =
+            |cfg: &hive_core::SimulationConfig, cli: &AnalyticsCliArgs| {
+                resolve_analytics_params(cfg, &Default::default(), cli, None)
+            };
+
+        let cfg_2d = parse_yaml_config(builtin_presets()[0].yaml).expect("parse 2d preset");
+        assert!(!cfg_2d.simulation.three_dimensions);
+        let cfg_3d = parse_yaml_config(
+            hive_core::find_preset("19_oled_bilayer_interface")
+                .expect("oled bilayer preset")
+                .yaml,
+        )
+        .expect("parse 3d preset");
+        assert!(cfg_3d.simulation.three_dimensions);
+
+        // Valid 3D overrides with case-insensitive species name + numeric index deduplication
+        let resolved = resolve_structural_options(
+            &cfg_3d,
+            &AnalyticsCliArgs {
+                density_axis: Some("Z".to_string()),
+                density_bins: Some(64),
+                dbscan_radius: Some(2.75),
+                dbscan_min_points: Some(5),
+                dbscan_species: Some(vec!["htl".to_string(), "0".to_string(), "ETL".to_string()]),
+                ..Default::default()
+            },
+        )
+        .expect("valid structural overrides");
+        assert_eq!(resolved.density_axis, 2);
+        assert_eq!(resolved.density_bins, 64);
+        assert_eq!(resolved.dbscan_radius, 2.75);
+        assert_eq!(resolved.dbscan_min_points, 5);
+        assert_eq!(resolved.dbscan_species_filter, Some(vec![0, 1]));
+
+        // Reject z / 2 axis on 2D config
+        for bad_axis in ["z", "2", "w"] {
+            let err = resolve_structural_options(
+                &cfg_2d,
+                &AnalyticsCliArgs {
+                    density_axis: Some(bad_axis.to_string()),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --density-axis {bad_axis}");
+        }
+
+        // Reject out-of-range density_bins
+        for bad_bins in [0, 3, 401] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &AnalyticsCliArgs {
+                    density_bins: Some(bad_bins),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --density-bins {bad_bins}");
+        }
+
+        // Reject non-positive or non-finite dbscan_radius
+        for bad_r in [0.0, -1.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &AnalyticsCliArgs {
+                    dbscan_radius: Some(bad_r),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err(), "expected error for --dbscan-radius {bad_r}");
+        }
+
+        // Reject dbscan_min_points < 1
+        assert!(resolve_structural_options(
+            &cfg_3d,
+            &AnalyticsCliArgs {
+                dbscan_min_points: Some(0),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+        // Reject unknown species name, out-of-range index, empty entry
+        for bad_species in [vec!["NoSuch"], vec!["99"], vec![""]] {
+            let err = resolve_structural_options(
+                &cfg_3d,
+                &AnalyticsCliArgs {
+                    dbscan_species: Some(bad_species.into_iter().map(str::to_string).collect()),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err());
         }
     }
 }

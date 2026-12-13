@@ -54,7 +54,7 @@ fn main() -> anyhow::Result<()> {
             StudioApp::launch(loaded, gui_args, lang)
         }
         Some(Command::Run(args)) => headless::cmd_run(*args),
-        Some(Command::Sweep(args)) => experiment::cmd_sweep(args),
+        Some(Command::Sweep(args)) => experiment::cmd_sweep(*args),
         Some(Command::PairedSweep(args)) => paired_sweep::run(args),
         Some(Command::Trajectory(args)) => trajectory::run(args),
         Some(Command::Compare(args)) => experiment::cmd_compare(args),

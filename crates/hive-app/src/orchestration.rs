@@ -1,7 +1,6 @@
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, dbscan_clusters,
-    default_cluster_radius as analytics_default_cluster_radius, number_density, rdf_shells,
+    compute_order_metrics, compute_rdf, dbscan_clusters, number_density, rdf_shells,
     AnalyticsParams, ClusterOptions, ClusterResult, OrderMetrics, RdfResult,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
@@ -40,10 +39,7 @@ pub fn step_chunked(total_steps: u64, mut step_fn: impl FnMut(u32)) {
     );
 }
 
-/// Default DBSCAN clustering cutoff radius derived from bond rules or grid spacing.
-pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
-    analytics_default_cluster_radius(cfg)
-}
+pub use hive_analytics::default_cluster_radius;
 
 /// Default DBSCAN clustering options for a simulation configuration.
 pub fn default_cluster_options(cfg: &SimulationConfig) -> ClusterOptions {

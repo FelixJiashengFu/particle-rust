@@ -204,7 +204,7 @@ pub enum Command {
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
     Run(Box<RunArgs>),
     /// Run a deterministic multi-seed parameter sweep and export aggregated statistics
-    Sweep(SweepArgs),
+    Sweep(Box<SweepArgs>),
     /// Compare sweep conditions by matched seed with caveat auditing and multiple-testing adjustment
     PairedSweep(crate::paired_sweep::Args),
     /// Analyze one or more periodic HIVE trajectories and write CSV or JSON summaries
@@ -1655,6 +1655,70 @@ mod tests {
                     Some(vec!["0".to_string(), "1".to_string()])
                 );
                 assert_eq!(s.analytics.max_heavy_particles, Some(10000));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_and_sweep_structural_flags() {
+        let cli_run = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "19_oled_bilayer_interface",
+            "--density-axis",
+            "y",
+            "--density-bins",
+            "24",
+            "--dbscan-radius",
+            "2.5",
+            "--dbscan-min-points",
+            "4",
+            "--dbscan-species",
+            "HTL,ETL",
+        ])
+        .expect("parse run with structural flags");
+        match cli_run.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.analytics.density_axis.as_deref(), Some("y"));
+                assert_eq!(r.analytics.density_bins, Some(24));
+                assert_eq!(r.analytics.dbscan_radius, Some(2.5));
+                assert_eq!(r.analytics.dbscan_min_points, Some(4));
+                assert_eq!(
+                    r.analytics.dbscan_species,
+                    Some(vec!["HTL".to_string(), "ETL".to_string()])
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "19_oled_bilayer_interface",
+            "--density-axis",
+            "2",
+            "--density-bins",
+            "16",
+            "--dbscan-radius",
+            "1.75",
+            "--dbscan-min-points",
+            "2",
+            "--dbscan-species",
+            "1",
+            "--out-dir",
+            "results/oled_structural_sweep",
+        ])
+        .expect("parse sweep with structural flags");
+        match cli_sweep.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.analytics.density_axis.as_deref(), Some("2"));
+                assert_eq!(s.analytics.density_bins, Some(16));
+                assert_eq!(s.analytics.dbscan_radius, Some(1.75));
+                assert_eq!(s.analytics.dbscan_min_points, Some(2));
+                assert_eq!(s.analytics.dbscan_species, Some(vec!["1".to_string()]));
             }
             other => panic!("unexpected command: {other:?}"),
         }

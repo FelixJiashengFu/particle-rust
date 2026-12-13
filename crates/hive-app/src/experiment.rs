@@ -5477,4 +5477,74 @@ particles:
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn cmd_sweep_applies_structural_overrides() {
+        let root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_structural_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let out_dir = root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            include_curves: false,
+            out_bundles: false,
+            config: None,
+            preset: Some("19_oled_bilayer_interface".to_string()),
+            params: Vec::new(),
+            linspace: Vec::new(),
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![7]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 10,
+            backend: BackendChoice::Cpu,
+            out_dir: out_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analytics: crate::cli::AnalyticsCliArgs {
+                density_axis: Some("z".to_string()),
+                density_bins: Some(16),
+                dbscan_radius: Some(2.4),
+                dbscan_min_points: Some(2),
+                dbscan_species: Some(vec!["ETL".to_string()]),
+                ..Default::default()
+            },
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("cmd_sweep with structural overrides should succeed");
+
+        let run_json: Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join("run_c000_s7.json")).expect("read sweep run json"),
+        )
+        .expect("parse sweep run json");
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["density_axis"],
+            2
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["density_bins"],
+            16
+        );
+        assert!(
+            (run_json["provenance"]["analytics_params"]["dbscan_radius"]
+                .as_f64()
+                .unwrap()
+                - 2.4)
+                .abs()
+                < 1e-5
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["dbscan_min_points"],
+            2
+        );
+        assert_eq!(
+            run_json["provenance"]["analytics_params"]["dbscan_species_filter"],
+            json!([1])
+        );
+        assert_eq!(run_json["density_profile"]["axis"], 2);
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }
