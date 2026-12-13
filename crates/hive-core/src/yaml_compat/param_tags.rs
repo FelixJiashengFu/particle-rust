@@ -2,6 +2,10 @@ use serde_yaml_ng::Value;
 
 use crate::config::LiveParamSpec;
 
+fn is_yaml_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
 /// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`
 /// always parses them cleanly into `Value::Tagged` regardless of flow/block syntax.
 pub(super) fn preprocess_param_tags(input: &str) -> String {
@@ -16,7 +20,7 @@ pub(super) fn preprocess_param_tags(input: &str) -> String {
 
     while let Some(ch) = input[i..].chars().next() {
         let ch_len = ch.len_utf8();
-        if ch == '\n' {
+        if is_yaml_line_break(ch) {
             in_comment = false;
             in_single = false;
             in_double = false;
@@ -270,5 +274,18 @@ mod tests {
         let dt_val = &root["simulation"]["dT"];
         assert!(!matches!(dt_val, Value::Tagged(_)));
         assert_eq!(value_as_f32(dt_val), Some(0.002));
+    }
+
+    #[test]
+    fn preprocess_param_tags_resets_comment_state_across_all_libyaml_line_breaks() {
+        for sep in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            let input =
+                format!("# comment{sep}simulation:{sep}  dT: !param;min=0.001;max=0.01 0.002{sep}");
+            let processed = preprocess_param_tags(&input);
+            assert!(
+                processed.contains("!param__SC__min__EQ__0.001__SC__max__EQ__0.01 0.002"),
+                "failed to preprocess !param tag after comment for sep {sep:?}: {processed:?}"
+            );
+        }
     }
 }

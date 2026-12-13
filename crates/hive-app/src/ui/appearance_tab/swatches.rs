@@ -5,7 +5,7 @@ use egui::{
 use hive_gpu::BackdropPattern;
 
 use crate::ui::glass;
-use crate::ui::theme::{accent, strong, text_secondary, wash};
+use crate::ui::theme::{accent, border, border_strong, strong, text_secondary};
 use crate::ui::themes::{color32, CustomBackdrop};
 
 /// A theme card: the backdrop painted in miniature (gradient, glow and a hint of its pattern),
@@ -79,9 +79,9 @@ fn paint_swatch_chrome(
     let rim = if selected {
         Stroke::new(2.0, accent())
     } else if hovered {
-        Stroke::new(1.2, wash(60))
+        Stroke::new(1.2, border_strong())
     } else {
-        Stroke::new(1.0, wash(26))
+        Stroke::new(1.0, border())
     };
     painter.rect_stroke(
         preview,
@@ -108,19 +108,8 @@ fn paint_swatch_chrome(
     }
     let label_y = preview.bottom() + 10.0;
     let dot = Pos2::new(rect.left() + 5.0, label_y);
-    painter.circle(
-        dot,
-        3.6,
-        color32(b.stops[1]),
-        Stroke::new(
-            1.0,
-            if dark {
-                wash(80)
-            } else {
-                Color32::from_black_alpha(90)
-            },
-        ),
-    );
+    let _ = dark;
+    painter.circle(dot, 3.6, color32(b.stops[1]), Stroke::new(1.0, border()));
     painter.text(
         Pos2::new(rect.left() + 12.0, label_y),
         egui::Align2::LEFT_CENTER,

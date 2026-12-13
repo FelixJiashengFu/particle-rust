@@ -51,8 +51,8 @@ struct BlockScalarState {
     content_indent: Option<usize>,
 }
 
-/// Zero-allocation iterator over YAML lines split by `\r\n`, `\n`, or bare `\r`
-/// (matching YAML 1.2 / libyaml line-break handling).
+/// Zero-allocation iterator over YAML lines split by all libyaml line breaks:
+/// `\r\n`, `\n`, bare `\r`, U+0085 (NEL), U+2028 (LS), and U+2029 (PS).
 struct YamlLines<'a> {
     rest: Option<&'a str>,
 }
@@ -85,6 +85,23 @@ impl<'a> Iterator for YamlLines<'a> {
                         i + 1
                     };
                     self.rest = Some(&s[next_start..]);
+                    return Some(line);
+                }
+                // UTF-8 encoding of U+0085 (NEXT LINE): 0xC2 0x85.
+                // 0xC2 is always a 2-byte UTF-8 lead byte, so `i` and `i + 2` are char boundaries.
+                0xC2 if bytes.get(i + 1) == Some(&0x85) => {
+                    let line = &s[..i];
+                    self.rest = Some(&s[i + 2..]);
+                    return Some(line);
+                }
+                // UTF-8 encodings of U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH SEPARATOR):
+                // 0xE2 0x80 0xA8 and 0xE2 0x80 0xA9.
+                // 0xE2 is always a 3-byte UTF-8 lead byte, so `i` and `i + 3` are char boundaries.
+                0xE2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+                {
+                    let line = &s[..i];
+                    self.rest = Some(&s[i + 3..]);
                     return Some(line);
                 }
                 _ => i += 1,
@@ -588,5 +605,57 @@ note: 'it''s &safe and *safe' # &comment_anchor *comment_alias
         let err = reject_yaml_anchors_and_aliases("items: [&a 1, *a]\n")
             .expect_err("flow anchor must fail");
         assert!(err.to_string().contains("YAML anchors"));
+    }
+
+    #[test]
+    fn rejects_anchors_and_aliases_after_comment_across_all_libyaml_line_breaks() {
+        let separators = ["\n", "\r", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"];
+        for sep in separators {
+            let anchor_payload = format!(
+                "# comment{sep}name: &a \"x\"{sep}description: *a{sep}simulation:{sep}  count: 1{sep}particles:{sep}  A:{sep}    mass: 1.0{sep}"
+            );
+            let err = parse_yaml_config(&anchor_payload)
+                .expect_err("anchor after comment must be rejected for all libyaml line breaks");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML anchors (`&...`) are not allowed (line 2)"),
+                "unexpected anchor error for sep {sep:?}: {msg}"
+            );
+
+            let alias_payload = format!(
+                "# comment{sep}description: *a{sep}simulation:{sep}  count: 1{sep}particles:{sep}  A:{sep}    mass: 1.0{sep}"
+            );
+            let err = parse_yaml_config(&alias_payload)
+                .expect_err("alias after comment must be rejected for all libyaml line breaks");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML aliases (`*...`) are not allowed (line 2)"),
+                "unexpected alias error for sep {sep:?}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_anchor_after_double_quoted_line_continuation_unicode_line_breaks() {
+        for sep in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+            let payload = format!("name: \"x\\{sep}\"{sep}a: &a [1, 1]{sep}b: [*a, *a]{sep}");
+            let err = parse_yaml_config(&payload)
+                .expect_err("anchor after unicode line-continuation escape must fail");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML anchors (`&...`) are not allowed (line 3)"),
+                "unexpected error for sep {sep:?}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_lines_preserves_nearby_multibyte_utf8_sequences() {
+        let input = "a\u{00A0}b\u{0085}c\u{2014}d\u{2028}e\u{2029}f\r\ng\rh\ni";
+        let lines: Vec<&str> = YamlLines::new(input).collect();
+        assert_eq!(
+            lines,
+            vec!["a\u{00A0}b", "c\u{2014}d", "e", "f", "g", "h", "i"]
+        );
     }
 }
