@@ -8,7 +8,7 @@ mod spatial;
 pub use bonds::{parse_hex_color, split_pair_name, BondRule, BondStyle, ResolvedBondRule};
 pub use cell::{CellSite, InitialCell};
 pub use reflection::{normalize_ident, LiveParamSpec, RuntimeOverrides, SimSettingsOverrides};
-pub(crate) use reflection::{parse_three_body_scope, ThreeBodyScopeMatch};
+pub(crate) use reflection::{parse_three_body_scope, CanonicalParamPath, ThreeBodyScopeMatch};
 pub use schema::{
     should_run_reactions, AnnealStage, ConversionDef, ForceKind, IndividualForceRule,
     IntegratorMode, PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig,
