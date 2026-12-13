@@ -680,6 +680,73 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
     Ok(specs)
 }
 
+fn estimate_species_metadata_bytes(species_names: &[String]) -> usize {
+    let count = species_names.len().max(1);
+    let name_bytes: usize = if species_names.is_empty() {
+        1 // default fallback species "A"
+    } else {
+        species_names.iter().map(|s| s.len()).sum()
+    };
+    count
+        .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<f32>() * 2)
+        .saturating_add(name_bytes)
+}
+
+fn estimate_frame_payload_bytes(
+    n_particles: usize,
+    has_cluster_id: bool,
+    has_psi4: bool,
+    has_psi6: bool,
+    has_q4: bool,
+    has_q6: bool,
+) -> Result<usize> {
+    let per_particle_base = std::mem::size_of::<[f32; 3]>() * 4 // positions, velocities, forces, unwrapped
+        + std::mem::size_of::<f32>() * 2 // potential_energies, local_counts
+        + std::mem::size_of::<u32>() * 2; // types, orig_ids
+    let cluster_per_particle = if has_cluster_id {
+        std::mem::size_of::<u32>()
+    } else {
+        0
+    };
+    let order_cols =
+        usize::from(has_psi4) + usize::from(has_psi6) + usize::from(has_q4) + usize::from(has_q6);
+    let order_per_particle = order_cols * std::mem::size_of::<f32>();
+    let per_particle = per_particle_base + cluster_per_particle + order_per_particle;
+    let particle_bytes = n_particles
+        .checked_mul(per_particle)
+        .ok_or_else(|| anyhow::anyhow!("estimated frame particle byte size overflows"))?;
+    std::mem::size_of::<ExtendedXyzFrame>()
+        .checked_add(particle_bytes)
+        .ok_or_else(|| anyhow::anyhow!("estimated frame byte size overflows"))
+}
+
+/// Estimates the in-memory footprint (in bytes) of a parsed [`ExtendedXyzFrame`],
+/// including the struct, particle arrays, optional [`OrderMetrics`], and per-frame species metadata.
+pub fn estimate_extended_xyz_frame_bytes(frame: &ExtendedXyzFrame) -> usize {
+    let snap = &frame.snapshot;
+    let n = snap.positions.len();
+    let per_particle = std::mem::size_of::<[f32; 3]>() * 4
+        + std::mem::size_of::<f32>() * 2
+        + std::mem::size_of::<u32>() * 2;
+    let cluster_bytes = snap
+        .cluster_ids
+        .as_ref()
+        .map_or(0, |c| c.len().saturating_mul(std::mem::size_of::<u32>()));
+    let order_bytes = frame.order.as_ref().map_or(0, |ord| {
+        (ord.per_particle_psi4.len()
+            + ord.per_particle_psi6.len()
+            + ord.per_particle_q4.len()
+            + ord.per_particle_q6.len())
+        .saturating_mul(std::mem::size_of::<f32>())
+    });
+    let species_bytes = estimate_species_metadata_bytes(&snap.species_names);
+    std::mem::size_of::<ExtendedXyzFrame>()
+        .saturating_add(n.saturating_mul(per_particle))
+        .saturating_add(cluster_bytes)
+        .saturating_add(order_bytes)
+        .saturating_add(species_bytes)
+}
+
 fn scalar_token<'a>(slice: &[&'a str], line_no: usize) -> Result<&'a str> {
     match slice {
         [tok] => Ok(*tok),
@@ -758,14 +825,27 @@ fn parse_species_metadata(
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
-/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present.
+/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present,
+/// with a default parsed memory budget of [`MAX_TRAJECTORY_BYTES`].
 pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
     reader: R,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_from_reader_with_budget(reader, default_budget)
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
+/// `Vec<ExtendedXyzFrame>`, aborting before allocating if the estimated parsed memory
+/// would exceed `max_bytes` or the frame count would exceed [`MAX_TRAJECTORY_FRAMES`].
+pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
+    reader: R,
+    max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
     read_extended_xyz_frames_from_reader_with_limits(
         reader,
         MAX_TRAJECTORY_FRAMES,
         MAX_TRAJECTORY_TOTAL_PARTICLES,
+        max_bytes,
     )
 }
 
@@ -773,9 +853,11 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
     mut reader: R,
     max_frames: usize,
     max_total_particles: usize,
+    max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
     let mut frames = Vec::new();
     let mut total_particles = 0usize;
+    let mut parsed_frame_bytes = 0usize;
     let mut species_map: HashMap<String, u32> = HashMap::new();
     let mut species_names: Vec<String> = Vec::new();
     let mut species_masses_by_name: HashMap<String, f32> = HashMap::new();
@@ -952,6 +1034,26 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
         let has_q4_col = prop_specs.iter().any(|s| s.kind == PropKind::Q4);
         let has_q6_col = prop_specs.iter().any(|s| s.kind == PropKind::Q6);
 
+        let frame_payload_bytes = estimate_frame_payload_bytes(
+            n_particles,
+            has_cluster_id_col,
+            has_psi4_col,
+            has_psi6_col,
+            has_q4_col,
+            has_q6_col,
+        )?;
+        let projected_frame_count = frames.len() + 1;
+        let projected_species_bytes =
+            projected_frame_count.saturating_mul(estimate_species_metadata_bytes(&species_names));
+        let projected_total_bytes = parsed_frame_bytes
+            .saturating_add(frame_payload_bytes)
+            .saturating_add(projected_species_bytes);
+        if projected_total_bytes > max_bytes {
+            bail!(
+                "frame {projected_frame_count}: estimated parsed trajectory memory ({projected_total_bytes} bytes) exceeds budget of {max_bytes} bytes"
+            );
+        }
+
         let mut positions = Vec::with_capacity(n_particles);
         let mut velocities = Vec::with_capacity(n_particles);
         let mut forces = Vec::with_capacity(n_particles);
@@ -1056,6 +1158,16 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
                             let new_id = species_names.len() as u32;
                             species_names.push(sp_name.to_string());
                             species_map.insert(sp_name.to_string(), new_id);
+                            let updated_species_bytes = projected_frame_count
+                                .saturating_mul(estimate_species_metadata_bytes(&species_names));
+                            let updated_total = parsed_frame_bytes
+                                .saturating_add(frame_payload_bytes)
+                                .saturating_add(updated_species_bytes);
+                            if updated_total > max_bytes {
+                                bail!(
+                                    "frame {projected_frame_count}: estimated parsed trajectory memory ({updated_total} bytes) exceeds budget of {max_bytes} bytes"
+                                );
+                            }
                             new_id
                         };
                     }
@@ -1334,6 +1446,7 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
             ord.qualified_fraction = scalars[9].unwrap_or(fallback.qualified_fraction);
             ord.mean_neighbors = scalars[10].unwrap_or(fallback.mean_neighbors);
         }
+        parsed_frame_bytes = parsed_frame_bytes.saturating_add(frame_payload_bytes);
         frames.push(frame);
     }
 
@@ -1343,6 +1456,15 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
 
     if species_names.is_empty() {
         species_names.push("A".to_string());
+    }
+    let final_species_bytes = frames
+        .len()
+        .saturating_mul(estimate_species_metadata_bytes(&species_names));
+    let final_total_bytes = parsed_frame_bytes.saturating_add(final_species_bytes);
+    if final_total_bytes > max_bytes {
+        bail!(
+            "estimated parsed trajectory memory ({final_total_bytes} bytes) exceeds budget of {max_bytes} bytes"
+        );
     }
     let masses: Vec<f32> = species_names
         .iter()
@@ -1419,17 +1541,20 @@ impl<R: Read> Read for CappedReader<R> {
     }
 }
 
-fn read_extended_xyz_frames_with_limit(
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
+/// aborting if the uncompressed stream exceeds [`MAX_TRAJECTORY_BYTES`], the frame count exceeds
+/// [`MAX_TRAJECTORY_FRAMES`], or the estimated parsed memory exceeds `max_bytes`.
+pub fn read_extended_xyz_frames_with_budget(
     path: &Path,
-    max_bytes: u64,
+    max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
-    let (reader, compressed) = trajectory_reader(path, max_bytes)?;
+    let (reader, compressed) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
     let kind = if compressed {
         "gzipped Extended XYZ"
     } else {
         "Extended XYZ"
     };
-    read_extended_xyz_frames_from_reader(reader)
+    read_extended_xyz_frames_from_reader_with_budget(reader, max_bytes)
         .with_context(|| format!("failed to parse {kind} file {}", path.display()))
 }
 
@@ -1458,7 +1583,8 @@ pub(crate) fn trajectory_reader(path: &Path, max_bytes: u64) -> Result<(Box<dyn 
 /// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
 /// returning both `ParticleSnapshot`s and any parsed per-frame `OrderMetrics`.
 pub fn read_extended_xyz_frames(path: &Path) -> Result<Vec<ExtendedXyzFrame>> {
-    read_extended_xyz_frames_with_limit(path, MAX_TRAJECTORY_BYTES)
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_with_budget(path, default_budget)
 }
 
 /// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`.
@@ -2291,15 +2417,23 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
     fn enforces_frame_and_cumulative_particle_limits() {
         // Exact frame limit with trailing blank lines succeeds; one more frame fails.
         let ok_frames = "0\nProperties=species:S:1:pos:R:3\n".repeat(3) + "\n\n";
-        let parsed =
-            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&ok_frames), 3, 10)
-                .expect("exact frame limit must succeed");
+        let parsed = read_extended_xyz_frames_from_reader_with_limits(
+            Cursor::new(&ok_frames),
+            3,
+            10,
+            usize::MAX,
+        )
+        .expect("exact frame limit must succeed");
         assert_eq!(parsed.len(), 3);
 
         let too_many_frames = "0\nProperties=species:S:1:pos:R:3\n".repeat(4);
-        let err =
-            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&too_many_frames), 3, 10)
-                .expect_err("exceeding max_frames must fail");
+        let err = read_extended_xyz_frames_from_reader_with_limits(
+            Cursor::new(&too_many_frames),
+            3,
+            10,
+            usize::MAX,
+        )
+        .expect_err("exceeding max_frames must fail");
         let msg = format!("{err:#}");
         assert!(msg.contains("line 7"), "expected line 7 context: {msg}");
         assert!(
@@ -2320,15 +2454,23 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         // before reading or allocating particle vectors.
         let frame_two = "2\nProperties=species:S:1:pos:R:3\nA 0 0 0\nA 1 0 0\n";
         let ok_particles = format!("{frame_two}{frame_two}");
-        let parsed =
-            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&ok_particles), 10, 4)
-                .expect("exact cumulative particle budget must succeed");
+        let parsed = read_extended_xyz_frames_from_reader_with_limits(
+            Cursor::new(&ok_particles),
+            10,
+            4,
+            usize::MAX,
+        )
+        .expect("exact cumulative particle budget must succeed");
         assert_eq!(parsed.len(), 2);
 
         let over_particles = format!("{frame_two}{frame_two}1\n");
-        let err =
-            read_extended_xyz_frames_from_reader_with_limits(Cursor::new(&over_particles), 10, 4)
-                .expect_err("exceeding cumulative particle budget must fail");
+        let err = read_extended_xyz_frames_from_reader_with_limits(
+            Cursor::new(&over_particles),
+            10,
+            4,
+            usize::MAX,
+        )
+        .expect_err("exceeding cumulative particle budget must fail");
         let msg = format!("{err:#}");
         assert!(msg.contains("line 9"), "expected line 9 context: {msg}");
         assert!(
@@ -2452,5 +2594,71 @@ Ne tagB 4.0 5.0 6.0 0.5 0.6 0.7 0.8 99
         assert_eq!(snap.species_names.as_ref(), &["Ar", "Ne"]);
         assert_eq!(snap.positions, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
         assert_eq!(snap.orig_ids, vec![42, 99]);
+    }
+
+    #[test]
+    fn aborts_repeated_zero_particle_frames_at_budget_and_frame_cap() {
+        // Byte budget check on repeated zero-particle frames.
+        let small_budget = 4096usize;
+        let zero_frames = "0\n\n".repeat(100);
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&zero_frames),
+            small_budget,
+        )
+        .expect_err("zero-particle frames exceeding byte budget must be rejected");
+        assert!(
+            format!("{err:#}").contains("exceeds budget"),
+            "unexpected error: {err:#}"
+        );
+
+        // Frame cap check on repeated zero-particle frames with a large byte budget.
+        let many_zero_frames = "0\n\n".repeat(MAX_TRAJECTORY_FRAMES + 1);
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&many_zero_frames),
+            usize::MAX,
+        )
+        .expect_err("zero-particle frames exceeding frame cap must be rejected");
+        assert!(
+            format!("{err:#}").contains("trajectory frame count exceeds the maximum allowed"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn enforces_parsed_byte_budget_for_dense_particle_frames() {
+        let mut frame = String::from("100\nProperties=species:S:1:pos:R:3\n");
+        for i in 0..100 {
+            frame.push_str(&format!("A {i}.0 0.0 0.0\n"));
+        }
+        let single_parsed = read_extended_xyz_frames_from_reader(Cursor::new(&frame))
+            .expect("single dense frame should parse");
+        let single_bytes = estimate_extended_xyz_frame_bytes(&single_parsed[0]);
+        assert!(single_bytes > 6000);
+
+        // Two frames fit comfortably within 2 * single_bytes + 128.
+        let two_frames = format!("{frame}{frame}");
+        let budget_for_two = single_bytes * 2 + 128;
+        let ok_frames = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&two_frames),
+            budget_for_two,
+        )
+        .expect("two dense frames within budget should parse");
+        let total_estimated: usize = ok_frames
+            .iter()
+            .map(estimate_extended_xyz_frame_bytes)
+            .sum();
+        assert!(total_estimated <= budget_for_two);
+
+        // Three frames exceed the budget for two and must be rejected.
+        let three_frames = format!("{frame}{frame}{frame}");
+        let err = read_extended_xyz_frames_from_reader_with_budget(
+            Cursor::new(&three_frames),
+            budget_for_two,
+        )
+        .expect_err("dense frames exceeding byte budget must be rejected");
+        assert!(
+            format!("{err:#}").contains("exceeds budget"),
+            "unexpected error: {err:#}"
+        );
     }
 }

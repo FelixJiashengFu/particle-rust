@@ -160,11 +160,15 @@ impl SnapshotHistory {
     }
 
     /// Replaces the buffer with frames parsed from an external trajectory file and positions the cursor at frame 0.
+    /// Stops adding frames once `self.max_bytes` would be exceeded so `bytes_used()` never exceeds `max_bytes()`.
     pub fn load_trajectory(&mut self, frames: Vec<ParticleSnapshot>) {
         self.clear();
         self.loaded_from_file = true;
         for snap in frames {
             let bytes = estimate_snapshot_bytes(&snap);
+            if self.current_bytes.saturating_add(bytes) > self.max_bytes {
+                break;
+            }
             self.frames.push_back(snap);
             self.frame_bytes.push_back(bytes);
             self.current_bytes = self.current_bytes.saturating_add(bytes);
@@ -455,5 +459,26 @@ mod tests {
         assert!(hist.len() <= 2);
         assert!(hist.bytes_used() <= smaller);
         assert_eq!(hist.max_bytes(), smaller);
+    }
+
+    #[test]
+    fn load_trajectory_enforces_max_bytes_budget() {
+        let single_bytes = estimate_snapshot_bytes(&make_snap(0, 100));
+        let budget = single_bytes * 2 + 64;
+        let mut hist = SnapshotHistory::new(budget, 10);
+
+        let frames: Vec<ParticleSnapshot> = (0..6).map(|s| make_snap(s * 10, 100)).collect();
+        hist.load_trajectory(frames);
+
+        assert_eq!(hist.len(), 2);
+        assert!(hist.bytes_used() <= hist.max_bytes());
+        assert_eq!(hist.cursor(), 0);
+        assert_eq!(hist.current().unwrap().step, 0);
+
+        // Even a single frame larger than max_bytes must not exceed the budget.
+        let mut tiny_hist = SnapshotHistory::new(1024, 10);
+        tiny_hist.load_trajectory(vec![make_snap(0, 100)]);
+        assert_eq!(tiny_hist.len(), 0);
+        assert!(tiny_hist.bytes_used() <= tiny_hist.max_bytes());
     }
 }
