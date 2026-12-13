@@ -295,3 +295,153 @@ fn a11y_name_preserves_slider_role_and_numeric_value() {
         .expect("text input node");
     assert_eq!(edit.label(), Some("Search presets"));
 }
+
+#[test]
+fn a11y_live_status_debounced_mounts_persistently_and_debounces_updates() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let status_id = Id::unique("debounced_status_test");
+
+    let run_at = |time: f64, msg: &str| {
+        let mut changed = false;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                changed = a11y_live_status_debounced(ui, status_id, msg, LIVE_STATUS_DEBOUNCE_SECS);
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let node = update
+            .nodes
+            .iter()
+            .find(|(nid, _)| *nid == status_id.accesskit_id())
+            .map(|(_, n)| n.clone())
+            .expect("persistent Status node must be mounted");
+        (changed, node)
+    };
+
+    // Frame 0: mounted empty before any status appears.
+    let (c0, n0) = run_at(0.0, "");
+    assert!(!c0);
+    assert_eq!(n0.role(), Role::Status);
+    assert_eq!(n0.live(), Some(egui::accesskit::Live::Polite));
+    assert!(n0.is_live_atomic());
+    assert_eq!(n0.label(), Some(""));
+
+    // Rapid edits within 250ms do not emit yet.
+    let (c1, n1) = run_at(0.05, "No matches");
+    assert!(!c1);
+    assert_eq!(n1.label(), Some(""));
+    let (c2, n2) = run_at(0.15, "  No   matches ");
+    assert!(!c2);
+    assert_eq!(n2.label(), Some(""));
+
+    // After 250ms settles, announces normalized text once.
+    let (c3, n3) = run_at(0.31, "No matches");
+    assert!(c3);
+    assert_eq!(n3.label(), Some("No matches"));
+
+    // Subsequent identical frames do not re-emit.
+    let (c4, n4) = run_at(0.40, "No matches");
+    assert!(!c4);
+    assert_eq!(n4.label(), Some("No matches"));
+}
+
+#[test]
+fn accessible_popover_opens_on_focus_or_hover_stays_open_over_popup_and_dismisses_on_escape() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let trigger_id = Id::unique("popover_trigger_test");
+
+    let run = |events: Vec<egui::Event>, focus_trigger: bool| {
+        let mut popup_rect = None;
+        let mut escape_leftover = false;
+        let mut trigger_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover());
+                let resp = ui.interact(rect, trigger_id, Sense::focusable_noninteractive());
+                trigger_rect = resp.rect;
+                if focus_trigger {
+                    resp.request_focus();
+                }
+                popup_rect = accessible_popover(ui, &resp, |ui| {
+                    ui.label("Scientific explanation");
+                });
+                escape_leftover = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            },
+        );
+        out.textures_delta.clear();
+        (out, trigger_rect, popup_rect, escape_leftover)
+    };
+
+    // Unfocused, unhovered -> closed.
+    let (unfocused_out, trigger_rect, rect0, _) = run(vec![], false);
+    assert!(rect0.is_none());
+    let unfocused_shapes = unfocused_out.shapes.len();
+
+    // Focus trigger -> focus ring painted & popover opens.
+    let _ = run(vec![], true);
+    let (focused_out, _, rect1, _) = run(vec![], false);
+    assert!(rect1.is_some(), "popover must open on keyboard focus");
+    assert_eq!(ctx.memory(|m| m.focused()), Some(trigger_id));
+    assert!(
+        focused_out.shapes.len() > unfocused_shapes,
+        "focused trigger must paint focus ring and popover"
+    );
+
+    // Press Escape -> popover dismisses, Escape is consumed, focus stays on trigger.
+    let escape_ev = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (_, _, rect_esc, leftover) = run(vec![escape_ev], false);
+    assert!(rect_esc.is_none(), "Escape must dismiss popover");
+    assert!(
+        !leftover,
+        "popover must consume Escape before parent modals"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(trigger_id),
+        "Escape must not move keyboard focus away from trigger"
+    );
+
+    // Surrender focus so dismissed state resets, then open via pointer hover.
+    ctx.memory_mut(|m| m.surrender_focus(trigger_id));
+    let _ = run(vec![], false);
+
+    let hover_trigger = vec![egui::Event::PointerMoved(trigger_rect.center())];
+    let _ = run(hover_trigger.clone(), false);
+    let (_, _, rect_hover, _) = run(hover_trigger, false);
+    let popup_rect = rect_hover.expect("popover must open on hover");
+
+    // Move pointer off trigger and onto the popup rect -> must stay open (SCR39 / F95).
+    let hover_popup = vec![egui::Event::PointerMoved(popup_rect.center())];
+    let (_, _, rect_on_popup, _) = run(hover_popup, false);
+    assert!(
+        rect_on_popup.is_some(),
+        "popover must remain open while pointer is over popup rect"
+    );
+
+    // Move pointer far away -> closes.
+    let away = vec![egui::Event::PointerMoved(Pos2::new(750.0, 550.0))];
+    let (_, _, rect_away, _) = run(away, false);
+    assert!(rect_away.is_none());
+}

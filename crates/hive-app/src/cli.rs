@@ -148,6 +148,14 @@ impl ColorModeChoice {
         Self::Order,
     ];
 
+    pub const SCALAR_MODES: [Self; 5] = [
+        Self::Speed,
+        Self::Force,
+        Self::Energy,
+        Self::Neighbors,
+        Self::Order,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Type => "Species Type",
@@ -1204,10 +1212,7 @@ mod tests {
         match cli.command {
             Some(Command::Render(r)) => {
                 assert!(r.config.is_none());
-                assert_eq!(
-                    r.preset.as_deref(),
-                    Some("19_oled_bilayer_interface")
-                );
+                assert_eq!(r.preset.as_deref(), Some("19_oled_bilayer_interface"));
                 assert_eq!(r.steps, 1500);
                 assert_eq!(r.width, 1440);
                 assert_eq!(r.height, 900);

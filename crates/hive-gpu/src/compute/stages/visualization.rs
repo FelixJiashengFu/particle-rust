@@ -52,6 +52,7 @@ pub const BONDS_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
         BindingSpec::storage(5, "cell_counts", true),
         BindingSpec::storage(6, "bond_instances", false),
         BindingSpec::storage(7, "bond_indirect", false),
+        BindingSpec::storage(8, "particle_colors", true),
     ],
 };
 
@@ -217,6 +218,7 @@ pub(crate) fn create_bonds_bg(
             grid.cell_counts.as_entire_binding(),
             bonds.bond_instances.as_entire_binding(),
             bonds.bond_indirect.as_entire_binding(),
+            particles.particle_colors.as_entire_binding(),
         ],
     )
 }

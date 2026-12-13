@@ -1,4 +1,4 @@
-use egui::{DragValue, RichText, ScrollArea, Ui};
+use egui::{DragValue, RichText, ScrollArea, Ui, Vec2};
 use hive_core::AnnealStage;
 
 use crate::app_state::StudioState;
@@ -6,7 +6,7 @@ use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge,
+    accent, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_compact_button, pill_badge,
     progress_bar, rose, section_header, text_muted, text_primary, text_secondary,
 };
 
@@ -168,72 +168,140 @@ fn annealing_stage_card(
                     .monospace()
                     .color(text_muted()),
             );
-            changed |= ui
-                .add(
-                    egui::TextEdit::singleline(&mut stage.name)
-                        .desired_width(140.0)
-                        .hint_text(lang.tr(Msg::StageName)),
-                )
-                .changed();
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut stage.name)
+                    .desired_width(140.0)
+                    .hint_text(lang.tr(Msg::StageName)),
+            );
+            glass::a11y_name(
+                &name_resp,
+                annealing_stage_field_label(lang, idx, lang.tr(Msg::StageName)),
+            );
+            changed |= name_resp.changed();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_button(ui, RichText::new(lang.tr(Msg::Delete)).color(rose())).clicked() {
+                let delete_label = annealing_stage_delete_label(lang, idx, &stage.name);
+                if labeled_compact_button(
+                    ui,
+                    RichText::new(lang.tr(Msg::Delete)).color(rose()),
+                    &delete_label,
+                    Vec2::splat(24.0),
+                )
+                .clicked()
+                {
                     delete = true;
                 }
             });
         });
 
-        egui::Grid::new(format!("anneal_grid_{idx}"))
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(lang.tr(Msg::DurationSteps));
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut stage.duration_steps)
-                            .speed(10.0)
-                            .range(1..=1_000_000),
-                    )
-                    .changed();
-                ui.end_row();
-
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Start));
-                    formula(ui, "⟨v^2⟩");
-                });
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut stage.start_target_v2)
-                            .speed(0.05)
-                            .range(0.0..=500.0),
-                    )
-                    .changed();
-                ui.end_row();
-
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::End));
-                    formula(ui, "⟨v^2⟩");
-                });
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut stage.end_target_v2)
-                            .speed(0.05)
-                            .range(0.0..=500.0),
-                    )
-                    .changed();
-                ui.end_row();
-
-                ui.label(lang.tr(Msg::Strength));
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut stage.strength)
-                            .speed(0.05)
-                            .range(0.0..=50.0),
-                    )
-                    .changed();
-                ui.end_row();
-            });
+        changed |= annealing_stage_grid(ui, lang, idx, stage);
     });
     (changed, delete)
+}
+
+fn annealing_stage_grid(ui: &mut Ui, lang: UiLang, idx: usize, stage: &mut AnnealStage) -> bool {
+    let mut changed = false;
+    egui::Grid::new(format!("anneal_grid_{idx}"))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            let dur_label = ui.label(lang.tr(Msg::DurationSteps));
+            let dur_resp = ui
+                .add(
+                    DragValue::new(&mut stage.duration_steps)
+                        .speed(10.0)
+                        .range(1..=1_000_000),
+                )
+                .labelled_by(dur_label.id);
+            glass::a11y_name(
+                &dur_resp,
+                annealing_stage_field_label(lang, idx, lang.tr(Msg::DurationSteps)),
+            );
+            changed |= dur_resp.changed();
+            ui.end_row();
+
+            let start_label = ui
+                .horizontal(|ui| {
+                    let resp = ui.label(lang.tr(Msg::Start));
+                    formula(ui, "⟨v^2⟩");
+                    resp
+                })
+                .inner;
+            let start_resp = ui
+                .add(
+                    DragValue::new(&mut stage.start_target_v2)
+                        .speed(0.05)
+                        .range(0.0..=500.0),
+                )
+                .labelled_by(start_label.id);
+            glass::a11y_name(
+                &start_resp,
+                annealing_stage_field_label(
+                    lang,
+                    idx,
+                    &format!(
+                        "{} {}",
+                        lang.tr(Msg::Start),
+                        lang.tr(Msg::TargetMeanSquaredSpeed)
+                    ),
+                ),
+            );
+            changed |= start_resp.changed();
+            ui.end_row();
+
+            let end_label = ui
+                .horizontal(|ui| {
+                    let resp = ui.label(lang.tr(Msg::End));
+                    formula(ui, "⟨v^2⟩");
+                    resp
+                })
+                .inner;
+            let end_resp = ui
+                .add(
+                    DragValue::new(&mut stage.end_target_v2)
+                        .speed(0.05)
+                        .range(0.0..=500.0),
+                )
+                .labelled_by(end_label.id);
+            glass::a11y_name(
+                &end_resp,
+                annealing_stage_field_label(
+                    lang,
+                    idx,
+                    &format!(
+                        "{} {}",
+                        lang.tr(Msg::End),
+                        lang.tr(Msg::TargetMeanSquaredSpeed)
+                    ),
+                ),
+            );
+            changed |= end_resp.changed();
+            ui.end_row();
+
+            let strength_label = ui.label(lang.tr(Msg::Strength));
+            let strength_resp = ui
+                .add(
+                    DragValue::new(&mut stage.strength)
+                        .speed(0.05)
+                        .range(0.0..=50.0),
+                )
+                .labelled_by(strength_label.id);
+            glass::a11y_name(
+                &strength_resp,
+                annealing_stage_field_label(lang, idx, lang.tr(Msg::Strength)),
+            );
+            changed |= strength_resp.changed();
+            ui.end_row();
+        });
+    changed
+}
+
+fn annealing_stage_field_label(lang: UiLang, idx: usize, field: &str) -> String {
+    let n = idx + 1;
+    match lang {
+        UiLang::Zh => format!("退火阶段 #{n}: {field}"),
+        UiLang::En => format!("Stage #{n}: {field}"),
+        UiLang::Uk => format!("Етап відпалу №{n}: {field}"),
+    }
 }
 
 fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> String {
@@ -259,6 +327,35 @@ fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> Strin
                 format!("Увімкнути етап відпалу №{n}")
             } else {
                 format!("Увімкнути етап відпалу №{n}: {trimmed}")
+            }
+        }
+    }
+}
+
+fn annealing_stage_delete_label(lang: UiLang, idx: usize, name: &str) -> String {
+    let n = idx + 1;
+    let trimmed = name.trim();
+    let delete = lang.tr(Msg::Delete);
+    match lang {
+        UiLang::Zh => {
+            if trimmed.is_empty() {
+                format!("{delete}退火阶段 #{n}")
+            } else {
+                format!("{delete}退火阶段 #{n}: {trimmed}")
+            }
+        }
+        UiLang::En => {
+            if trimmed.is_empty() {
+                format!("{delete} annealing stage #{n}")
+            } else {
+                format!("{delete} annealing stage #{n}: {trimmed}")
+            }
+        }
+        UiLang::Uk => {
+            if trimmed.is_empty() {
+                format!("{delete} етап відпалу №{n}")
+            } else {
+                format!("{delete} етап відпалу №{n}: {trimmed}")
             }
         }
     }
@@ -340,5 +437,188 @@ mod tests {
                 && n.label() == Some("启用退火阶段 #1: Cool down")
                 && n.toggled() == Some(egui::accesskit::Toggled::True)
         }));
+    }
+
+    #[test]
+    fn annealing_stage_fields_expose_localized_accesskit_names_in_all_locales() {
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let preset = &builtin_presets()[0];
+            let mut state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            state.sim.base_config.annealing = vec![AnnealStage {
+                name: "Equilibrate".into(),
+                duration_steps: 500,
+                start_target_v2: 4.0,
+                end_target_v2: 1.0,
+                strength: 2.0,
+                enabled: true,
+            }];
+            state.recompute_effective();
+
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_annealing_tab(ui, &mut state, 0);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let text_inputs: Vec<Option<String>> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::TextInput)
+                .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update, n))
+                .collect();
+            let expected_name = annealing_stage_field_label(lang, 0, lang.tr(Msg::StageName));
+            assert!(
+                text_inputs.contains(&Some(expected_name.clone())),
+                "{lang:?}: missing stage name TextEdit `{expected_name}` in {text_inputs:?}"
+            );
+            assert!(
+                text_inputs.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled TextInput in annealing_tab: {text_inputs:?}"
+            );
+
+            let spin_nodes: Vec<&egui::accesskit::Node> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::SpinButton)
+                .map(|(_, n)| n)
+                .collect();
+            assert_eq!(
+                spin_nodes.len(),
+                4,
+                "{lang:?}: expected 4 grid DragValues in annealing stage, got {}",
+                spin_nodes.len()
+            );
+
+            let spin_labels: Vec<&str> = spin_nodes.iter().filter_map(|n| n.label()).collect();
+            let expected_spins = [
+                annealing_stage_field_label(lang, 0, lang.tr(Msg::DurationSteps)),
+                annealing_stage_field_label(
+                    lang,
+                    0,
+                    &format!(
+                        "{} {}",
+                        lang.tr(Msg::Start),
+                        lang.tr(Msg::TargetMeanSquaredSpeed)
+                    ),
+                ),
+                annealing_stage_field_label(
+                    lang,
+                    0,
+                    &format!(
+                        "{} {}",
+                        lang.tr(Msg::End),
+                        lang.tr(Msg::TargetMeanSquaredSpeed)
+                    ),
+                ),
+                annealing_stage_field_label(lang, 0, lang.tr(Msg::Strength)),
+            ];
+            for expected in &expected_spins {
+                assert!(
+                    spin_labels.contains(&expected.as_str()),
+                    "{lang:?}: missing annealing DragValue label `{expected}` in {spin_labels:?}"
+                );
+            }
+            for node in &spin_nodes {
+                let resolved_labelled_by = node.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .filter(|s| !s.trim().is_empty())
+                });
+                assert!(
+                    resolved_labelled_by.is_some(),
+                    "{lang:?}: annealing DragValue {:?} missing valid labelled_by target",
+                    node.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn annealing_stage_delete_buttons_emit_localized_accesskit_labels() {
+        let preset = &builtin_presets()[0];
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let mut state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            state.sim.base_config.annealing = vec![
+                AnnealStage {
+                    name: "Cool down".into(),
+                    duration_steps: 500,
+                    start_target_v2: 4.0,
+                    end_target_v2: 1.0,
+                    strength: 2.0,
+                    enabled: true,
+                },
+                AnnealStage {
+                    name: String::new(),
+                    duration_steps: 200,
+                    start_target_v2: 1.0,
+                    end_target_v2: 0.5,
+                    strength: 1.0,
+                    enabled: false,
+                },
+            ];
+            state.recompute_effective();
+
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_annealing_tab(ui, &mut state, 0);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let delete_word = lang.tr(Msg::Delete);
+            for (_, n) in &update.nodes {
+                if n.role() == egui::Role::Button {
+                    assert_ne!(
+                        n.label(),
+                        Some(delete_word),
+                        "{lang:?}: bare Delete button found"
+                    );
+                }
+            }
+
+            let expected = [
+                annealing_stage_delete_label(lang, 0, "Cool down"),
+                annealing_stage_delete_label(lang, 1, ""),
+            ];
+            for label in &expected {
+                assert!(
+                    label.contains(delete_word),
+                    "{lang:?}: Label in Name violated for {label:?}"
+                );
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| {
+                        n.role() == egui::Role::Button && n.label() == Some(label.as_str())
+                    })
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}: expected exactly one Delete button labeled {label:?}, found {}",
+                    matches.len()
+                );
+                let b = matches[0].1.bounds().expect("delete button bounds");
+                assert!(
+                    b.x1 - b.x0 >= 24.0 && b.y1 - b.y0 >= 24.0,
+                    "{lang:?}: Delete button {label:?} too small: {b:?}"
+                );
+            }
+        }
     }
 }

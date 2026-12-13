@@ -5,13 +5,17 @@ use hive_analytics::VelocityHistogram;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::math::{formula, formula_styled};
-use crate::ui::theme::{accent, amber, compact_button, strong, text_muted, text_secondary};
+use crate::ui::theme::{
+    accent, amber, compact_button, labeled_slider, plot_series, strong, text_muted, text_secondary,
+};
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 use super::cache::{AnalyticsCache, PlotBufferCache};
 use super::{
-    apply_distribution_slider_response, heavy_analytics_paused, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
+    apply_distribution_slider_response, heavy_analytics_notice_slot, heavy_analytics_paused,
+    section_header_with_csv, AnalyticsAction, DistributionTarget,
 };
 
 pub(super) fn velocity_section(
@@ -32,8 +36,7 @@ pub(super) fn velocity_section(
     }
     ui.horizontal_wrapped(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
-        ui.label(lang.tr(Msg::Bins));
-        let resp = ui.add(Slider::new(&mut bins, 12..=64));
+        let resp = labeled_slider(ui, lang.tr(Msg::Bins), Slider::new(&mut bins, 12..=64));
         if resp.changed() {
             state.analytics.velocity_bins = bins as usize;
         }
@@ -91,16 +94,21 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
         .map(|(&x, &y)| [x as f64, y as f64])
         .collect();
 
-    let active_vel_brush = match state.analytics.active_brush {
+    let active_vel_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Velocity { min, max }) => Some((min as f64, max as f64)),
         _ => None,
     };
     brush_status_row(
         ui,
         lang,
-        active_vel_brush
-            .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
-        &mut state.analytics.active_brush,
+        BrushBarSpec {
+            id_salt: "velocity_brush",
+            kind: BrushKind::Velocity,
+            active_label: active_vel_brush
+                .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
+        },
+        &mut state.analytics_sim.velocity_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let resp = Plot::new("velocity_plot")
         .height(140.0)
@@ -123,10 +131,13 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
     if let Some((lo, hi)) = read_horizontal_brush(
         &resp,
         0,
-        &mut state.analytics.brush_drag_anchor,
+        &mut state.analytics_sim.brush_drag_anchor,
         width * 0.5,
     ) {
-        state.analytics.active_brush = Some(ActivePlotBrush::Velocity {
+        let lo = lo.max(0.0);
+        let hi = hi.max(lo);
+        state.analytics_sim.velocity_brush_draft = (lo, hi);
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Velocity {
             min: lo as f32,
             max: hi as f32,
         });
@@ -162,20 +173,24 @@ fn rdf_controls(
 ) {
     let lang = state.chrome.lang;
     ui.vertical(|ui| {
-        ui.label(lang.tr(Msg::CutoffRadius));
+        let cutoff_label = ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
-        let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+        let resp = ui
+            .add(Slider::new(&mut state.analytics_sim.rdf_r_max, 4.0..=40.0))
+            .labelled_by(cutoff_label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
     ui.vertical(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
-        ui.label(lang.tr(Msg::Bins));
-        let resp = ui.add(Slider::new(&mut bins, 24..=160));
+        let resp = labeled_slider(ui, lang.tr(Msg::Bins), Slider::new(&mut bins, 24..=160));
         if resp.changed() {
             state.analytics.rdf_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
-        ui.checkbox(&mut state.analytics.rdf_show_pairs, lang.tr(Msg::PerPair));
+        ui.checkbox(
+            &mut state.analytics_sim.rdf_show_pairs,
+            lang.tr(Msg::PerPair),
+        );
     });
     ui.vertical(|ui| {
         if compact_button(ui, lang.tr(Msg::ComputeRdf))
@@ -188,14 +203,13 @@ fn rdf_controls(
             };
         }
     });
-    if heavy_analytics_paused(n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::RdfAndStructureFactor,
-            Msg::ClickComputeRdfToRefreshManually,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(n_particles),
+        lang,
+        Msg::RdfAndStructureFactor,
+        Msg::ClickComputeRdfToRefreshManually,
+    );
 }
 
 fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
@@ -205,27 +219,37 @@ fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
     };
     let minimum = sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}"));
     let coordination = sh.coordination.map_or("—".into(), |v| format!("{v:.2}"));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr(Msg::FirstCoordinationShell));
-        for expression in [
-            format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
-            format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
-            format!(r"r_{{\mathrm{{min}}}} = {minimum}"),
-            format!(r"n = {coordination}"),
-        ] {
-            formula_styled(ui, &expression, 13.0, text_secondary());
-        }
-    })
-    .response
-    .on_hover_ui(|ui| {
-        ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
-        let integral = if state.sim.effective_config.simulation.three_dimensions {
-            r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
-        } else {
-            r"n = 2πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r\,\mathrm{d}r"
-        };
-        formula(ui, integral);
-    });
+    let shell_label = format!(
+        "{} r_peak = {:.3}, g_peak = {:.2}, r_min = {minimum}, n = {coordination}",
+        lang.tr(Msg::FirstCoordinationShell),
+        sh.first_peak_r,
+        sh.first_peak_g
+    );
+    crate::ui::glass::focusable_popover_group(
+        ui,
+        "rdf_shell_summary",
+        &shell_label,
+        |ui| {
+            ui.label(lang.tr(Msg::FirstCoordinationShell));
+            for expression in [
+                format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
+                format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
+                format!(r"r_{{\mathrm{{min}}}} = {minimum}"),
+                format!(r"n = {coordination}"),
+            ] {
+                formula_styled(ui, &expression, 13.0, text_secondary());
+            }
+        },
+        |ui| {
+            ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
+            let integral = if state.sim.effective_config.simulation.three_dimensions {
+                r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
+            } else {
+                r"n = 2πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r\,\mathrm{d}r"
+            };
+            formula(ui, integral);
+        },
+    );
 }
 
 fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
@@ -240,7 +264,7 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     .map(|(&r, &g)| PlotPoint::new(r as f64, g as f64)),
             );
         });
-        if state.analytics.rdf_show_pairs {
+        if state.analytics_sim.rdf_show_pairs {
             for (idx, (_, vals)) in rdf.pair_gr.iter().enumerate() {
                 cache.plot_buffers.ensure(("rdf_pair", idx), key, |buf| {
                     buf.extend(
@@ -279,9 +303,9 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     .color(strong())
                     .width(2.0),
                 );
-                if state.analytics.rdf_show_pairs {
+                if state.analytics_sim.rdf_show_pairs {
                     for (idx, (pair_name, _)) in rdf.pair_gr.iter().enumerate() {
-                        let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
+                        let col = plot_series(idx);
                         let pts = PlotPoints::Borrowed(buffers.get(("rdf_pair", idx)));
                         plot_ui.line(Line::new(pair_name, pts).color(col));
                     }

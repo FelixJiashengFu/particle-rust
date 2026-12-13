@@ -19,6 +19,11 @@ pub fn help_rows(mode: SingleKeyShortcutMode, lang: UiLang) -> Vec<(String, Msg)
 }
 
 fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
+    let alt = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
     let help_key = match mode {
         SingleKeyShortcutMode::Enabled => "F1  ?".to_string(),
         SingleKeyShortcutMode::RequireAlt => "F1  Alt+?".to_string(),
@@ -37,12 +42,15 @@ fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
         ),
         (mode.format_hint("R"), Msg::ResetSimulation),
         (mode.format_pair_hint("1", "8", " – "), Msg::SwitchTool),
+        ("← → ↑ ↓".to_string(), Msg::HelpBrushReticleMove),
+        ("Enter  /  ⇧ Enter".to_string(), Msg::HelpBrushApplyOrHold),
         ("Esc".to_string(), Msg::ClearSelectionClose),
         ("Ctrl/⌘ K".to_string(), Msg::CommandPalette),
         (help_key, Msg::ThisSheet),
         (mode.format_hint("F"), Msg::FitCamera),
         ("← → ↑ ↓".to_string(), Msg::OrbitCameraPanIn2d),
         ("⇧ ← → ↑ ↓".to_string(), Msg::PanCamera),
+        (format!("⇧ {alt} ← →"), Msg::RollCameraIn3d),
         (mode.format_pair_hint("+", "-", "   "), Msg::ZoomCamera),
         (
             mode.format_pair_hint("N", "⇧ N", "  /  "),

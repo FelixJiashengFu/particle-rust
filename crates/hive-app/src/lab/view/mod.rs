@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 use anyhow::{ensure, Context, Result};
 use egui::{Color32, RichText, Ui};
 use hive_core::{
@@ -258,117 +260,31 @@ fn num(v: Option<f64>) -> String {
     }
 }
 
+pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
+    crate::ui::themes::color32(p.panel_tint)
+}
+
 impl Laboratory {
     pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
         self.poll(*l);
         let busy = self.job.is_some();
         let mut action = Action::Stay;
-        let fg = if ui.visuals().dark_mode {
-            Color32::from_rgb(17, 22, 36)
-        } else {
-            Color32::from_rgb(240, 244, 249)
-        };
+        let fg = surface_fill(&crate::ui::themes::pal());
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(fg).inner_margin(18))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("HIVE")
-                            .size(20.)
-                            .strong()
-                            .color(accent())
-                            .extra_letter_spacing(2.0),
-                    );
-                    ui.heading(l.tr(Msg::LabName));
-                    ui.add_space(18.);
-                    ui.selectable_value(&mut self.scan, false, l.tr(Msg::LabMap));
-                    ui.selectable_value(&mut self.scan, true, l.tr(Msg::LabScan));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!busy, egui::Button::new(l.tr(Msg::LabBack)))
-                            .clicked()
-                        {
-                            action = Action::Return;
-                        }
-                        if ui.button(l.toggle_label()).clicked() {
-                            *l = l.toggle();
-                        }
-                        ui.weak(l.tr(Msg::LabUnits));
-                    });
-                });
+                let header_action = self.show_header(ui, l, busy);
+                if !matches!(header_action, Action::Stay) {
+                    action = header_action;
+                }
                 ui.add_space(6.);
                 ui.separator();
-                if let Some((kind, job)) = &self.job {
-                    ui.horizontal(|ui| {
-                        if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
-                            job.cancel();
-                        }
-                        ui.add(
-                            egui::ProgressBar::new(job.fraction())
-                                .text(l.tr(if *kind == Work::Save {
-                                    Msg::LabArchive
-                                } else {
-                                    Msg::LabBusy
-                                }))
-                                .animate(true),
-                        );
-                    });
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(35));
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(rose(), e);
-                }
-                if !self.status.is_empty() {
-                    ui.colored_label(emerald(), &self.status);
-                }
+                self.show_banners(ui, *l);
                 ui.add_space(6.);
-                let height = ui.available_height();
-                ui.horizontal_top(|ui| {
-                    let w = (ui.available_width() * 0.235).clamp(264., 322.);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(w, height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(w);
-                            egui::ScrollArea::vertical()
-                                .id_salt("lab-controls")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    card_frame(false).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.add_enabled_ui(!busy, |ui| {
-                                            let a = self.controls(ui, *l, dirty);
-                                            if !matches!(a, Action::Stay) {
-                                                action = a;
-                                            }
-                                        });
-                                    });
-                                });
-                        },
-                    );
-                    ui.add_space(10.);
-                    ui.allocate_ui_with_layout(
-                        ui.available_size(),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(ui.available_width());
-                            egui::ScrollArea::vertical()
-                                .id_salt(("lab-results-pane", self.scan))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    if self.scan {
-                                        let a = self.results(ui, *l, dirty);
-                                        if !matches!(a, Action::Stay) {
-                                            action = a;
-                                        }
-                                    } else {
-                                        self.structure(ui, *l);
-                                    }
-                                });
-                        },
-                    );
-                });
+                let pane_action = self.show_panes(ui, *l, dirty, busy);
+                if !matches!(pane_action, Action::Stay) {
+                    action = pane_action;
+                }
             });
         if !busy
             && !ui.ctx().egui_wants_keyboard_input()
@@ -376,6 +292,114 @@ impl Laboratory {
         {
             action = Action::Return;
         }
+        action
+    }
+
+    fn show_header(&mut self, ui: &mut Ui, l: &mut UiLang, busy: bool) -> Action {
+        let mut action = Action::Stay;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("HIVE")
+                    .size(20.)
+                    .strong()
+                    .color(accent())
+                    .extra_letter_spacing(2.0),
+            );
+            ui.heading(l.tr(Msg::LabName));
+            ui.add_space(18.);
+            ui.selectable_value(&mut self.scan, false, l.tr(Msg::LabMap));
+            ui.selectable_value(&mut self.scan, true, l.tr(Msg::LabScan));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(l.tr(Msg::LabBack)))
+                    .clicked()
+                {
+                    action = Action::Return;
+                }
+                if ui.button(l.toggle_label()).clicked() {
+                    *l = l.toggle();
+                }
+                ui.weak(l.tr(Msg::LabUnits));
+            });
+        });
+        action
+    }
+
+    fn show_banners(&self, ui: &mut Ui, l: UiLang) {
+        if let Some((kind, job)) = &self.job {
+            ui.horizontal(|ui| {
+                if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
+                    job.cancel();
+                }
+                ui.add(
+                    egui::ProgressBar::new(job.fraction())
+                        .text(l.tr(if *kind == Work::Save {
+                            Msg::LabArchive
+                        } else {
+                            Msg::LabBusy
+                        }))
+                        .animate(true),
+                );
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(35));
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(rose(), e);
+        }
+        if !self.status.is_empty() {
+            ui.colored_label(emerald(), &self.status);
+        }
+    }
+
+    fn show_panes(&mut self, ui: &mut Ui, l: UiLang, dirty: bool, busy: bool) -> Action {
+        let mut action = Action::Stay;
+        let height = ui.available_height();
+        ui.horizontal_top(|ui| {
+            let w = (ui.available_width() * 0.235).clamp(264., 322.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(w, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(w);
+                    egui::ScrollArea::vertical()
+                        .id_salt("lab-controls")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            card_frame(false).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    let a = self.controls(ui, l, dirty);
+                                    if !matches!(a, Action::Stay) {
+                                        action = a;
+                                    }
+                                });
+                            });
+                        });
+                },
+            );
+            ui.add_space(10.);
+            ui.allocate_ui_with_layout(
+                ui.available_size(),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt(("lab-results-pane", self.scan))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if self.scan {
+                                let a = self.results(ui, l, dirty);
+                                if !matches!(a, Action::Stay) {
+                                    action = a;
+                                }
+                            } else {
+                                self.structure(ui, l);
+                            }
+                        });
+                },
+            );
+        });
         action
     }
 }

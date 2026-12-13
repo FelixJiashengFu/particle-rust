@@ -14,11 +14,10 @@ use crate::export_helpers::{
 };
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::camera_controller::CameraController;
 use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
+use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
-use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
@@ -141,7 +140,8 @@ impl IoWorker {
     /// Stops an active recording, drains pending background PNG writes and emits a summary
     /// toast; returns `true` if a recording was active.
     pub fn stop_recording(&mut self, state: &mut StudioState) -> bool {
-        let was_active = state.chrome.recording.take().is_some() || self.recording_worker.is_some();
+        let was_active =
+            state.runtime.recording.take().is_some() || self.recording_worker.is_some();
         self.finalize_recording(state);
         was_active
     }
@@ -149,7 +149,7 @@ impl IoWorker {
     /// Drains the PNG worker once the recording state is gone (stopped, reloaded or reset)
     /// and reports the outcome. A no-op while a recording is active or no worker exists.
     pub fn finalize_recording(&mut self, state: &mut StudioState) {
-        if state.chrome.recording.is_some() {
+        if state.runtime.recording.is_some() {
             return;
         }
         let Some(worker) = self.recording_worker.take() else {
@@ -176,7 +176,7 @@ impl IoWorker {
 
     /// Aborts the recording after a failure: drops state and drains the worker, keeping the error.
     fn abort_recording(&mut self, state: &mut StudioState, err: String) {
-        state.chrome.recording = None;
+        state.runtime.recording = None;
         self.recording_dir = None;
         if let Some(worker) = self.recording_worker.take() {
             let _ = worker.finish();
@@ -221,83 +221,92 @@ impl IoWorker {
     }
 
     /// Applies a single completed dialog outcome on the UI thread.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_dialog_outcome(
-        &mut self,
+    pub fn apply_dialog_outcome<B: SimulationBackend>(
         outcome: DialogOutcome,
         ctx: &egui::Context,
-        state: &mut StudioState,
-        sim: &dyn SimulationBackend,
-        camera: &mut CameraController,
-        analytics: &mut AnalyticsController,
-        layout: Option<&StudioLayout>,
-        render_png: impl FnOnce(&StudioState, &Path, [u32; 2]) -> Result<()>,
+        session: &mut StudioSession<B>,
+        render_png: impl FnOnce(&StudioState, &B, &Path, [u32; 2]) -> Result<()>,
     ) {
         let DialogOutcome::Selected { kind, path } = outcome else {
             if outcome.kind() == DialogKind::ExportMaterialsCsv {
-                self.materials_to_export = None;
+                session.io.materials_to_export = None;
             }
             return;
         };
-        let lang = state.chrome.lang;
+        let lang = session.state.chrome.lang;
         match kind {
             DialogKind::OpenTrajectory => {
                 // Reports its own success / failure toast.
-                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+                replay::load_trajectory_from_path(
+                    &mut session.state,
+                    &session.sim,
+                    &mut session.camera,
+                    &mut session.analytics,
+                    session.panels.layout.as_ref(),
+                    &path,
+                );
             }
             DialogKind::OpenYaml if replay::is_trajectory_path(&path) => {
-                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+                replay::load_trajectory_from_path(
+                    &mut session.state,
+                    &session.sim,
+                    &mut session.camera,
+                    &mut session.analytics,
+                    session.panels.layout.as_ref(),
+                    &path,
+                );
             }
             DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
                 Ok(text) => {
-                    if reload_simulation_from_yaml(
-                        state,
-                        sim,
-                        camera,
-                        analytics,
-                        layout,
-                        &text,
-                        None,
-                        Some(path.clone()),
-                        true,
-                    ) {
-                        state.notify(
+                    if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
+                        session.state.notify(
                             format!("{}: {}", lang.tr(Msg::Opened), path.display()),
                             ToastKind::Success,
                         );
                     }
                 }
-                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
+                Err(e) => session
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
             },
             DialogKind::SaveYaml => {
-                let text = if state.yaml.dirty {
-                    state.yaml.text.clone()
+                let text = if session.state.yaml.dirty {
+                    session.state.yaml.text.clone()
                 } else {
-                    serialize_yaml_config(&state.sim.effective_config)
-                        .unwrap_or_else(|_| state.yaml.text.clone())
+                    serialize_yaml_config(&session.state.sim.effective_config)
+                        .unwrap_or_else(|_| session.state.yaml.text.clone())
                 };
                 match std::fs::write(&path, text) {
                     Ok(()) => {
-                        state.sim.active_file_path = Some(path.clone());
-                        state.notify(
+                        session.state.sim.active_file_path = Some(path.clone());
+                        session.state.notify(
                             format!("{}: {}", lang.tr(Msg::Saved), path.display()),
                             ToastKind::Success,
                         );
                     }
-                    Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
+                    Err(e) => session
+                        .state
+                        .set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
                 }
             }
-            DialogKind::SavePng => match render_png(state, &path, [1920, 1080]) {
-                Ok(()) => state.notify(
-                    format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
-                    ToastKind::Success,
-                ),
-                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
-            },
+            DialogKind::SavePng => {
+                match render_png(&session.state, &session.sim, &path, [1920, 1080]) {
+                    Ok(()) => session.state.notify(
+                        format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
+                        ToastKind::Success,
+                    ),
+                    Err(e) => session
+                        .state
+                        .set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
+                }
+            }
             DialogKind::SaveStudioScreenshot => {
-                self.request_studio_screenshot(ctx, path);
+                session.io.request_studio_screenshot(ctx, path);
             }
             DialogKind::ExportXyz => {
+                let state = &mut session.state;
+                let sim = &session.sim;
+                let analytics = &session.analytics;
                 if let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) {
                     // A native dialog may stay open while the simulation advances. Compute
                     // optional per-particle annotations on the exact snapshot being written.
@@ -310,11 +319,11 @@ impl IoWorker {
                                 &snap,
                                 &hive_analytics::ClusterOptions {
                                     species_filter: state
-                                        .analytics
+                                        .analytics_sim
                                         .dbscan_species
                                         .map(|s| vec![s as u32]),
-                                    radius: state.analytics.dbscan_radius,
-                                    min_points: state.analytics.dbscan_min_points,
+                                    radius: state.analytics_sim.dbscan_radius,
+                                    min_points: state.analytics_sim.dbscan_min_points,
                                 },
                             )
                         });
@@ -336,6 +345,9 @@ impl IoWorker {
                 }
             }
             DialogKind::ExportTrajectoryXyz => {
+                let state = &mut session.state;
+                let sim = &session.sim;
+                let analytics = &session.analytics;
                 let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics)
                 else {
                     return;
@@ -358,18 +370,25 @@ impl IoWorker {
                 }
             }
             DialogKind::ExportCsv => {
-                let species_names = state.sim.effective_config.species_names();
-                match save_thermo_csv(&path, &analytics.cache.thermo_history, &species_names) {
-                    Ok(()) => state.notify(
+                let species_names = session.state.sim.effective_config.species_names();
+                match save_thermo_csv(
+                    &path,
+                    &session.analytics.cache.thermo_history,
+                    &species_names,
+                ) {
+                    Ok(()) => session.state.notify(
                         format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
-                    Err(e) => {
-                        state.set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true)
-                    }
+                    Err(e) => session
+                        .state
+                        .set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true),
                 }
             }
             DialogKind::ExportJson => {
+                let state = &mut session.state;
+                let sim = &session.sim;
+                let analytics = &mut session.analytics;
                 if let Some((snap, stats)) =
                     readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
                 {
@@ -388,6 +407,9 @@ impl IoWorker {
                 }
             }
             DialogKind::ExportBundle => {
+                let state = &mut session.state;
+                let sim = &session.sim;
+                let analytics = &mut session.analytics;
                 if let Some((snap, stats)) =
                     readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
                 {
@@ -412,17 +434,17 @@ impl IoWorker {
                 }
             }
             DialogKind::ExportClustersCsv => {
-                let Some(cl) = &analytics.cache.clusters else {
+                let Some(cl) = &session.analytics.cache.clusters else {
                     return;
                 };
                 match save_clusters_csv(&path, cl) {
-                    Ok(()) => state.notify(
+                    Ok(()) => session.state.notify(
                         format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
-                    Err(e) => {
-                        state.set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true)
-                    }
+                    Err(e) => session
+                        .state
+                        .set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true),
                 }
             }
             DialogKind::ExportSpeedsCsv
@@ -432,8 +454,13 @@ impl IoWorker {
             | DialogKind::ExportStructureFactorCsv
             | DialogKind::ExportDensityProfileCsv
             | DialogKind::ExportMaterialsCsv => {
-                let is_3d = state.sim.effective_config.simulation.three_dimensions;
-                let cache = &analytics.cache;
+                let is_3d = session
+                    .state
+                    .sim
+                    .effective_config
+                    .simulation
+                    .three_dimensions;
+                let cache = &session.analytics.cache;
                 let (result, failed) = match kind {
                     DialogKind::ExportSpeedsCsv => (
                         cache
@@ -450,7 +477,7 @@ impl IoWorker {
                         Some(save_msd_csv(
                             &path,
                             cache.msd_tracker.history(),
-                            &state.sim.effective_config.species_names(),
+                            &session.state.sim.effective_config.species_names(),
                         )),
                         lang.tr(Msg::MsdCsvFailed),
                     ),
@@ -466,7 +493,9 @@ impl IoWorker {
                         lang.tr(Msg::SQCsvFailed),
                     ),
                     DialogKind::ExportMaterialsCsv => (
-                        self.materials_to_export
+                        session
+                            .io
+                            .materials_to_export
                             .take()
                             .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
                         lang.tr(Msg::MaterialsCsvFailed),
@@ -480,32 +509,32 @@ impl IoWorker {
                     ),
                 };
                 match result {
-                    Some(Ok(())) => state.notify(
+                    Some(Ok(())) => session.state.notify(
                         format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
-                    Some(Err(e)) => state.set_status(format!("{failed}: {e}"), true),
+                    Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
                     None => {}
                 }
             }
             DialogKind::PickRecordingDir => match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
                 Ok(worker) => {
-                    self.recording_worker = Some(worker);
-                    self.recording_dir = Some(path.clone());
-                    state.chrome.recording = Some(RecordingState {
+                    session.io.recording_worker = Some(worker);
+                    session.io.recording_dir = Some(path.clone());
+                    session.state.runtime.recording = Some(RecordingState {
                         dir: path.clone(),
                         every: 2,
                         frames_written: 0,
                         frame_counter: 0,
                         max_frames: DEFAULT_MAX_RECORDING_FRAMES,
                     });
-                    state.sim.paused = false;
-                    state.notify(
+                    session.state.sim.paused = false;
+                    session.state.notify(
                         format!("{}: {}", lang.tr(Msg::RecordingTo), path.display()),
                         ToastKind::Info,
                     );
                 }
-                Err(e) => state.set_status(
+                Err(e) => session.state.set_status(
                     format!("{}: {e}", lang.tr(Msg::FailedToStartRecording)),
                     true,
                 ),
@@ -521,7 +550,7 @@ impl IoWorker {
         size: [u32; 2],
         render_rgba: impl FnOnce(&StudioState, [u32; 2]) -> Result<Vec<u8>>,
     ) {
-        if state.chrome.recording.is_none() {
+        if state.runtime.recording.is_none() {
             return;
         }
         if let Some(err) = self
@@ -543,7 +572,7 @@ impl IoWorker {
             return;
         }
         let path = {
-            let Some(rec) = state.chrome.recording.as_mut() else {
+            let Some(rec) = state.runtime.recording.as_mut() else {
                 return;
             };
             rec.frame_counter += 1;
@@ -571,7 +600,7 @@ impl IoWorker {
         };
         match enqueued {
             Ok(EnqueueOutcome::Enqueued) => {
-                let reached_cap = state.chrome.recording.as_mut().is_some_and(|rec| {
+                let reached_cap = state.runtime.recording.as_mut().is_some_and(|rec| {
                     rec.frames_written += 1;
                     rec.max_frames > 0 && rec.frames_written >= rec.max_frames
                 });
@@ -764,93 +793,101 @@ fn build_and_sync_export_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::camera_controller::CameraController;
+    use crate::studio::panel_controller::PanelController;
     use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::palette::{ModalFocusState, PaletteState};
     use hive_core::builtin_presets;
     use hive_gpu::GpuStatsOut;
+
+    fn make_session(
+        state: StudioState,
+        sim: MockSimBackend,
+        analytics: AnalyticsController,
+    ) -> StudioSession<MockSimBackend> {
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        StudioSession {
+            sim,
+            state,
+            camera: CameraController::new(box_arr, is_3d),
+            panels: PanelController::default(),
+            analytics,
+            io: IoWorker::new(),
+            palette: PaletteState::default(),
+            help_focus: ModalFocusState::default(),
+        }
+    }
 
     #[test]
     fn dialog_deduplication_and_outcome_handling() {
         let preset = &builtin_presets()[0];
-        let mut state =
-            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
         let sim = MockSimBackend::new(snap.clone());
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
-        let mut camera = CameraController::new(box_arr, is_3d);
-        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
-        let mut worker = IoWorker::new();
+        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut session = make_session(state, sim, analytics);
         let ctx = egui::Context::default();
 
         // Duplicate dialog kind is rejected while active.
-        worker.active_dialogs.insert(DialogKind::SaveYaml);
-        assert!(worker.is_dialog_active(DialogKind::SaveYaml));
-        assert!(!worker.open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
+        session.io.active_dialogs.insert(DialogKind::SaveYaml);
+        assert!(session.io.is_dialog_active(DialogKind::SaveYaml));
+        assert!(!session
+            .io
+            .open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
 
         // Sending an outcome clears the active flag and executes the save.
         let tmp = std::env::temp_dir().join("hive_io_worker_save_test.yml");
-        worker
+        session
+            .io
             .tx
             .send(DialogOutcome::Selected {
                 kind: DialogKind::SaveYaml,
                 path: tmp.clone(),
             })
             .unwrap();
-        let outcomes = worker.poll_dialog_outcomes();
+        let outcomes = session.io.poll_dialog_outcomes();
         assert_eq!(outcomes.len(), 1);
-        assert!(!worker.is_dialog_active(DialogKind::SaveYaml));
+        assert!(!session.io.is_dialog_active(DialogKind::SaveYaml));
 
-        worker.apply_dialog_outcome(
+        IoWorker::apply_dialog_outcome(
             outcomes.into_iter().next().unwrap(),
             &ctx,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            |_, _, _| Ok(()),
+            &mut session,
+            |_, _, _, _| Ok(()),
         );
         assert!(tmp.exists());
-        assert_eq!(state.sim.active_file_path.as_ref(), Some(&tmp));
+        assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
         let _ = std::fs::remove_file(&tmp);
 
         // Recording dir outcome starts recording and unpauses simulation.
-        state.sim.paused = true;
+        session.state.sim.paused = true;
         let rec_dir = std::env::temp_dir().join("hive_io_worker_rec_dir");
-        worker.apply_dialog_outcome(
+        IoWorker::apply_dialog_outcome(
             DialogOutcome::Selected {
                 kind: DialogKind::PickRecordingDir,
                 path: rec_dir.clone(),
             },
             &ctx,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            |_, _, _| Ok(()),
+            &mut session,
+            |_, _, _, _| Ok(()),
         );
-        assert!(!state.sim.paused);
+        assert!(!session.state.sim.paused);
         assert_eq!(
-            state.chrome.recording.as_ref().map(|r| &r.dir),
+            session.state.runtime.recording.as_ref().map(|r| &r.dir),
             Some(&rec_dir)
         );
-        assert!(worker.stop_recording(&mut state));
-        assert!(state.chrome.recording.is_none());
+        assert!(session.io.stop_recording(&mut session.state));
+        assert!(session.state.runtime.recording.is_none());
     }
 
     #[test]
     fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
         let preset = &builtin_presets()[0];
-        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
         let initial = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
         let current = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 10);
         let sim = MockSimBackend::new(current);
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let mut camera = CameraController::new(
-            state.sim.effective_config.simulation.size.as_array(is_3d),
-            is_3d,
-        );
         let mut analytics =
             AnalyticsController::new(&state, initial.clone(), GpuStatsOut::default());
         let mut stale_order = hive_analytics::compute_order_metrics(&initial, None);
@@ -859,22 +896,19 @@ mod tests {
         let mut stale_clusters = hive_analytics::dbscan_clusters(&initial, &Default::default());
         stale_clusters.assignments_by_orig_id.fill(12345);
         analytics.cache.set_clusters(Some(stale_clusters));
+        let mut session = make_session(state, sim, analytics);
         let path = std::env::temp_dir().join(format!(
             "hive_xyz_annotation_test_{}.xyz",
             std::process::id()
         ));
-        IoWorker::new().apply_dialog_outcome(
+        IoWorker::apply_dialog_outcome(
             DialogOutcome::Selected {
                 kind: DialogKind::ExportXyz,
                 path: path.clone(),
             },
             &egui::Context::default(),
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            |_, _, _| Ok(()),
+            &mut session,
+            |_, _, _, _| Ok(()),
         );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Step=10"));

@@ -12,15 +12,14 @@ use crate::app_state::{InteractiveTool, RightTab, SingleKeyShortcutMode, StudioS
 use crate::config_io::read_yaml_file_bounded;
 use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::camera_controller::CameraController;
-use crate::studio::io_worker::{DialogKind, IoWorker};
-use crate::studio::panel_controller::{PanelController, PanelEvents};
+use crate::studio::io_worker::DialogKind;
+use crate::studio::panel_controller::PanelEvents;
 use crate::studio::replay;
+use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
+use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
-use crate::ui::dock::StudioLayout;
-use crate::ui::i18n::{preset_text, studio_window_title, Msg};
-use crate::ui::palette::{ModalFocusState, PaletteState};
+use crate::ui::i18n::{preset_text, studio_window_title, tool_label, Msg};
 use crate::ui::panels::PanelId;
 use crate::ui::themes::UiTone;
 use crate::ui::toasts::ToastKind;
@@ -71,18 +70,18 @@ pub fn sync_overrides_to_gpu(state: &mut StudioState, sim: &dyn SimulationBacken
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn reload_simulation_from_yaml(
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    analytics: &mut AnalyticsController,
-    layout: Option<&StudioLayout>,
+pub fn reload_simulation_from_yaml<B: SimulationBackend>(
+    session: &mut StudioSession<B>,
     yaml: &str,
     preset_id: Option<String>,
     file_path: Option<PathBuf>,
     reset_camera: bool,
 ) -> bool {
+    let state = &mut session.state;
+    let sim = &session.sim;
+    let camera = &mut session.camera;
+    let analytics = &mut session.analytics;
+    let layout = session.panels.layout.as_ref();
     let lang = state.chrome.lang;
     match StudioState::from_yaml(yaml, preset_id, file_path, state.sim.seed, lang) {
         Ok(mut new_state) => {
@@ -170,20 +169,12 @@ fn restart_after_reload(
     analytics.restart_analytics(state, Arc::new(snap), stats, generation);
 }
 
-pub fn load_preset(
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    analytics: &mut AnalyticsController,
-    layout: Option<&StudioLayout>,
+pub fn load_preset<B: SimulationBackend>(
+    session: &mut StudioSession<B>,
     preset: &'static PresetInfo,
 ) {
     if !reload_simulation_from_yaml(
-        state,
-        sim,
-        camera,
-        analytics,
-        layout,
+        session,
         preset.yaml,
         Some(preset.id.to_string()),
         None,
@@ -191,9 +182,9 @@ pub fn load_preset(
     ) {
         return;
     }
-    let lang = state.chrome.lang;
+    let lang = session.state.chrome.lang;
     let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
-    state.notify(
+    session.state.notify(
         format!("{}: {title}", lang.tr(Msg::Loaded)),
         ToastKind::Success,
     );
@@ -216,8 +207,8 @@ pub fn reset_simulation(
         }
         Ok(Ok((snap, stats))) => {
             state.sim.accepted_overrides = state.sim.overrides.clone();
-            state.chrome.recording = None;
-            state.chrome.gpu_fault = false;
+            state.runtime.recording = None;
+            state.runtime.gpu_fault = false;
             let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
             restart_after_reload(state, sim, analytics, snap, stats);
             if need_order {
@@ -238,7 +229,8 @@ pub fn reset_simulation(
     }
     state.sim.annealing_stages_dirty = false;
     state.tool.selected_orig_id = None;
-    state.chrome.follow_selected = false;
+    state.tool.clear_brush_actuation();
+    state.runtime.follow_selected = false;
     let msg = state.chrome.lang.tr(Msg::SimulationReset).to_string();
     state.set_status(msg, false);
 }
@@ -288,12 +280,32 @@ pub fn cycle_particle(
             analytics.set_cached_snapshot(Arc::new(snap));
         }
     }
-    let next = analytics
-        .cached_snapshot
-        .as_ref()
-        .and_then(|snap| cycle_particle_id(&snap.orig_ids, state.tool.selected_orig_id, delta));
+    let vis = ViewportController::build_visual_options_for_state(
+        state,
+        1.0,
+        None,
+        analytics.cache.clusters.as_ref(),
+    );
+    let next = analytics.cached_snapshot.as_ref().and_then(|snap| {
+        let clusters = analytics
+            .cache
+            .clusters
+            .as_ref()
+            .map(|c| c.assignments_by_orig_id.as_slice());
+        let visible_ids: Vec<u32> = snap
+            .orig_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &oid)| {
+                let order_val = analytics.cache.order_value_for(oid);
+                vis.is_particle_visible_with_clusters(snap, i, order_val, clusters)
+                    .then_some(oid)
+            })
+            .collect();
+        cycle_particle_id(&visible_ids, state.tool.selected_orig_id, delta)
+    });
     if next != state.tool.selected_orig_id {
-        state.chrome.follow_selected = false;
+        state.runtime.follow_selected = false;
         analytics.inspected_particle = None;
     }
     state.tool.selected_orig_id = next;
@@ -333,18 +345,11 @@ fn cycle_particle_id(orig_ids: &[u32], current: Option<u32>, delta: i8) -> Optio
 }
 
 /// Drag-and-drop and keyboard shortcuts.
-#[allow(clippy::too_many_arguments)]
-pub fn process_global_inputs(
+pub fn process_global_inputs<B: SimulationBackend>(
     ctx: &egui::Context,
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    analytics: &mut AnalyticsController,
-    layout: Option<&StudioLayout>,
-    palette_open: bool,
-    front_panel: PanelId,
+    session: &mut StudioSession<B>,
 ) -> StudioAction {
-    let lang = state.chrome.lang;
+    let lang = session.state.chrome.lang;
     let dropped: Vec<PathBuf> = ctx.input(|i| {
         i.raw
             .dropped_files
@@ -360,28 +365,27 @@ pub fn process_global_inputs(
     }) {
         if replay::is_trajectory_path(&path) {
             // Reports its own success / failure toast.
-            replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+            replay::load_trajectory_from_path(
+                &mut session.state,
+                &session.sim,
+                &mut session.camera,
+                &mut session.analytics,
+                session.panels.layout.as_ref(),
+                &path,
+            );
         } else {
             match read_yaml_file_bounded(&path) {
                 Ok(text) => {
-                    if reload_simulation_from_yaml(
-                        state,
-                        sim,
-                        camera,
-                        analytics,
-                        layout,
-                        &text,
-                        None,
-                        Some(path.clone()),
-                        true,
-                    ) {
-                        state.notify(
+                    if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
+                        session.state.notify(
                             format!("{}: {}", lang.tr(Msg::LoadedDropped), path.display()),
                             ToastKind::Success,
                         );
                     }
                 }
-                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::DropReadFailed)), true),
+                Err(e) => session
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr(Msg::DropReadFailed)), true),
             }
         }
     }
@@ -391,11 +395,11 @@ pub fn process_global_inputs(
     if !cmd.is_none() {
         return cmd;
     }
-    if ctx.text_edit_focused() || palette_open {
+    if ctx.text_edit_focused() || session.palette.open {
         return StudioAction::None;
     }
-    if state.chrome.help_open {
-        let mode = state.chrome.single_key_shortcuts;
+    if session.state.runtime.help_open {
+        let mode = session.state.chrome.single_key_shortcuts;
         let close_help = ctx.input(|i| matches_help_toggle(i, mode));
         return if close_help {
             StudioAction::ToggleHelp
@@ -403,11 +407,17 @@ pub fn process_global_inputs(
             StudioAction::None
         };
     }
-    // A focused widget owns Space (buttons/toggles) and unmodified/Shift arrows (sliders).
+    // A focused widget owns Space/Enter (buttons/toggles) and unmodified/Shift arrows (sliders).
     let widget_focused = ctx.memory(|m| m.focused().is_some());
-    let mode = state.chrome.single_key_shortcuts;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
-    let resize_target = active_resize_panel(state, front_panel);
+    let mode = session.state.chrome.single_key_shortcuts;
+    let is_3d = session
+        .state
+        .sim
+        .effective_config
+        .simulation
+        .three_dimensions;
+    let active_tool = session.state.tool.active_tool;
+    let resize_target = active_resize_panel(&session.state, session.panels.front_panel);
     ctx.input(|i| {
         // Character keys go through the mode-aware matcher (WCAG 2.1.4) first, so in
         // `RequireAlt` mode Alt+<key> means the single-key shortcut.
@@ -415,7 +425,7 @@ pub fn process_global_inputs(
         if !single.is_none() {
             return single;
         }
-        match_navigation_shortcut(i, is_3d, resize_target, widget_focused)
+        match_navigation_shortcut(i, is_3d, active_tool, widget_focused, resize_target)
     })
 }
 
@@ -438,14 +448,24 @@ fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
     }
 }
 
-/// Arrow-key camera steps and Alt-based panel resizing: not character keys, so they stay
-/// active in every single-key shortcut mode.
+/// Arrow-key camera/reticle steps, roll, Enter brush actuation, and Alt-based panel resizing:
+/// not character keys, so they stay active in every single-key shortcut mode.
 fn match_navigation_shortcut(
     i: &egui::InputState,
     is_3d: bool,
-    resize_target: Option<PanelId>,
+    active_tool: InteractiveTool,
     widget_focused: bool,
+    resize_target: Option<PanelId>,
 ) -> StudioAction {
+    let shift_alt_only =
+        i.modifiers.shift && i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.mac_cmd;
+    if shift_alt_only {
+        if i.key_pressed(Key::ArrowLeft) {
+            return StudioAction::Camera(CameraAction::RollStep(-1));
+        } else if i.key_pressed(Key::ArrowRight) {
+            return StudioAction::Camera(CameraAction::RollStep(1));
+        }
+    }
     let alt_only =
         i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.mac_cmd;
     if alt_only {
@@ -472,6 +492,13 @@ fn match_navigation_shortcut(
     if widget_focused {
         return StudioAction::None;
     }
+    if active_tool.is_brush() && i.key_pressed(Key::Enter) {
+        if i.modifiers.shift_only() {
+            return StudioAction::ToggleBrushLatch;
+        } else if i.modifiers.is_none() {
+            return StudioAction::ApplyBrushOnce;
+        }
+    }
     let arrow = if i.key_pressed(Key::ArrowLeft) {
         Some((-1, 0))
     } else if i.key_pressed(Key::ArrowRight) {
@@ -487,11 +514,17 @@ fn match_navigation_shortcut(
         Some((dx, dy)) if i.modifiers.shift_only() => {
             StudioAction::Camera(CameraAction::PanStep(dx, dy))
         }
-        Some((dx, dy)) if i.modifiers.is_none() => StudioAction::Camera(if is_3d {
-            CameraAction::OrbitStep(dx, dy)
-        } else {
-            CameraAction::PanStep(dx, dy)
-        }),
+        Some((dx, dy)) if i.modifiers.is_none() => {
+            if active_tool.is_brush() {
+                StudioAction::MoveBrushReticle(dx, dy)
+            } else {
+                StudioAction::Camera(if is_3d {
+                    CameraAction::OrbitStep(dx, dy)
+                } else {
+                    CameraAction::PanStep(dx, dy)
+                })
+            }
+        }
         _ => StudioAction::None,
     }
 }
@@ -597,257 +630,357 @@ fn match_single_key_shortcut(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn apply_action(
+pub fn apply_action<B: SimulationBackend>(
     ctx: &egui::Context,
     action: StudioAction,
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    panels: &mut PanelController,
-    analytics: &mut AnalyticsController,
-    io: &mut IoWorker,
-    palette: &mut PaletteState,
-    help_focus: &mut ModalFocusState,
+    session: &mut StudioSession<B>,
 ) {
-    let lang = state.chrome.lang;
-    let layout = panels.layout;
+    let lang = session.state.chrome.lang;
+    let layout = session.panels.layout;
     match action {
         StudioAction::None => {}
-        StudioAction::TogglePlay => replay::toggle_play(state, sim, analytics),
-        StudioAction::StepOnce => step_once(state, sim, analytics),
-        StudioAction::StepBack => replay::step_back(state, sim, analytics),
-        StudioAction::SeekFrame(idx) => replay::seek_to_frame(state, sim, analytics, idx),
-        StudioAction::ReturnToLive => replay::return_to_live(state, sim, analytics),
         StudioAction::SetReplaySpeed(speed) => {
             if speed.is_finite() && speed > 0.0 {
-                state.sim.replay_speed = speed.clamp(0.1, 16.0);
+                session.state.sim.replay_speed = speed.clamp(0.1, 16.0);
             }
         }
         StudioAction::ToggleReplayLoop => {
-            state.sim.replay_loop = !state.sim.replay_loop;
+            session.state.sim.replay_loop = !session.state.sim.replay_loop;
         }
         StudioAction::SetCaptureStride(stride) => {
-            analytics.history.set_stride(stride);
+            session.analytics.history.set_stride(stride);
         }
         StudioAction::SetHistoryMaxBytes(max_bytes) => {
-            analytics.history.set_max_bytes(max_bytes);
+            session.analytics.history.set_max_bytes(max_bytes);
         }
-        StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
-        StudioAction::ResetSim => reset_simulation(state, sim, analytics),
-        StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
-        StudioAction::SelectPreset(p) => {
-            load_preset(state, sim, camera, analytics, layout.as_ref(), p)
+        StudioAction::TogglePlay => {
+            replay::toggle_play(&mut session.state, &session.sim, &mut session.analytics)
         }
+        StudioAction::StepOnce => {
+            step_once(&mut session.state, &session.sim, &mut session.analytics)
+        }
+        StudioAction::StepBack => {
+            replay::step_back(&mut session.state, &session.sim, &mut session.analytics)
+        }
+        StudioAction::SeekFrame(idx) => replay::seek_to_frame(
+            &mut session.state,
+            &session.sim,
+            &mut session.analytics,
+            idx,
+        ),
+        StudioAction::ReturnToLive => {
+            replay::return_to_live(&mut session.state, &session.sim, &mut session.analytics)
+        }
+        StudioAction::CycleParticle(delta) => cycle_particle(
+            &mut session.state,
+            &session.sim,
+            &mut session.analytics,
+            delta,
+        ),
+        StudioAction::ResetSim => {
+            reset_simulation(&mut session.state, &session.sim, &mut session.analytics)
+        }
+        StudioAction::PassesChanged => sync_overrides_to_gpu(&mut session.state, &session.sim),
+        StudioAction::SelectPreset(p) => load_preset(session, p),
         StudioAction::OpenYaml => {
-            io.open_dialog(DialogKind::OpenYaml, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::OpenYaml, ctx, lang);
         }
         StudioAction::OpenTrajectory => {
-            io.open_dialog(DialogKind::OpenTrajectory, ctx, state.chrome.lang);
+            session
+                .io
+                .open_dialog(DialogKind::OpenTrajectory, ctx, lang);
         }
         StudioAction::SaveYaml => {
-            io.open_dialog(DialogKind::SaveYaml, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::SaveYaml, ctx, lang);
         }
         StudioAction::SavePng => {
-            io.open_dialog(DialogKind::SavePng, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::SavePng, ctx, lang);
         }
         StudioAction::SaveStudioScreenshot => {
-            io.open_dialog(DialogKind::SaveStudioScreenshot, ctx, state.chrome.lang);
+            session
+                .io
+                .open_dialog(DialogKind::SaveStudioScreenshot, ctx, lang);
         }
         StudioAction::ExportXyz => {
-            io.open_dialog(DialogKind::ExportXyz, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::ExportXyz, ctx, lang);
         }
         StudioAction::ExportCsv => {
-            io.open_dialog(DialogKind::ExportCsv, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::ExportCsv, ctx, lang);
         }
         StudioAction::ExportJson => {
-            io.open_dialog(DialogKind::ExportJson, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::ExportJson, ctx, lang);
         }
         StudioAction::ExportBundle => {
-            io.open_dialog(DialogKind::ExportBundle, ctx, state.chrome.lang);
+            session.io.open_dialog(DialogKind::ExportBundle, ctx, lang);
         }
         StudioAction::ExportTrajectoryXyz => {
-            io.open_dialog(DialogKind::ExportTrajectoryXyz, ctx, state.chrome.lang);
+            session
+                .io
+                .open_dialog(DialogKind::ExportTrajectoryXyz, ctx, lang);
         }
-        StudioAction::Camera(cam) => camera.handle_camera_action(state, layout.as_ref(), cam),
+        StudioAction::Camera(cam) => {
+            session
+                .camera
+                .handle_camera_action(&mut session.state, layout.as_ref(), cam)
+        }
         StudioAction::ToggleLanguage => {
-            state.chrome.lang = state.chrome.lang.toggle();
+            session.state.chrome.lang = session.state.chrome.lang.toggle();
             ctx.send_viewport_cmd(ViewportCommand::Title(
-                studio_window_title(state.chrome.lang).to_string(),
+                studio_window_title(session.state.chrome.lang).to_string(),
             ));
         }
-        StudioAction::ToggleLeft => state.chrome.panels.toggle(PanelId::Workbench),
+        StudioAction::ToggleLeft => session.state.chrome.panels.toggle(PanelId::Workbench),
         StudioAction::ToggleRight => {
-            state.chrome.panels.toggle(PanelId::Inspector);
-            analytics.refresh_if_stale(state, sim);
+            session.state.chrome.panels.toggle(PanelId::Inspector);
+            session
+                .analytics
+                .refresh_if_stale(&mut session.state, &session.sim);
         }
-        StudioAction::SetTool(t) => state.tool.active_tool = t,
+        StudioAction::SetTool(t) => {
+            if t != session.state.tool.active_tool {
+                session.state.tool.clear_brush_actuation();
+            }
+            session.state.tool.active_tool = t;
+        }
+        StudioAction::MoveBrushReticle(dx, dy) => {
+            const BRUSH_RETICLE_STEP_UV: f32 = 0.05;
+            session.state.tool.brush_cursor_uv[0] = (session.state.tool.brush_cursor_uv[0]
+                + f32::from(dx) * BRUSH_RETICLE_STEP_UV)
+                .clamp(0.0, 1.0);
+            session.state.tool.brush_cursor_uv[1] = (session.state.tool.brush_cursor_uv[1]
+                - f32::from(dy) * BRUSH_RETICLE_STEP_UV)
+                .clamp(0.0, 1.0);
+            ctx.request_repaint();
+        }
+        StudioAction::CenterBrushReticle => {
+            session.state.tool.brush_cursor_uv = [0.5, 0.5];
+            ctx.request_repaint();
+        }
+        StudioAction::ApplyBrushOnce => {
+            const FORCE_BRUSH_PULSE_FRAMES: u8 = 6;
+            if session.state.tool.active_tool.is_brush() {
+                if session.state.tool.active_tool == InteractiveTool::Spawn {
+                    session.state.tool.brush_pulse_frames = 1;
+                } else {
+                    session.state.tool.brush_pulse_frames = session
+                        .state
+                        .tool
+                        .brush_pulse_frames
+                        .max(FORCE_BRUSH_PULSE_FRAMES);
+                }
+                ctx.request_repaint();
+            }
+        }
+        StudioAction::ToggleBrushLatch => {
+            if session.state.tool.active_tool.is_brush()
+                && session.state.tool.active_tool != InteractiveTool::Spawn
+            {
+                session.state.tool.brush_latched = !session.state.tool.brush_latched;
+                let status = if session.state.tool.brush_latched {
+                    lang.tr(Msg::BrushHeld)
+                } else {
+                    lang.tr(Msg::BrushReleased)
+                };
+                session.state.notify(
+                    format!(
+                        "{}: {status}",
+                        tool_label(lang, session.state.tool.active_tool)
+                    ),
+                    ToastKind::Info,
+                );
+                ctx.request_repaint();
+            } else {
+                session.state.tool.brush_latched = false;
+            }
+        }
         StudioAction::ToggleAutoRotate => {
-            state.chrome.auto_rotate = !state.chrome.auto_rotate;
-            if state.chrome.auto_rotate && !state.sim.effective_config.simulation.three_dimensions {
-                state.notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
+            session.state.chrome.auto_rotate = !session.state.chrome.auto_rotate;
+            if session.state.chrome.auto_rotate
+                && !session
+                    .state
+                    .sim
+                    .effective_config
+                    .simulation
+                    .three_dimensions
+            {
+                session
+                    .state
+                    .notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
             }
         }
         StudioAction::ToggleFollow => {
-            if state.tool.selected_orig_id.is_some() {
-                state.chrome.follow_selected = !state.chrome.follow_selected;
+            if session.state.tool.selected_orig_id.is_some() {
+                session.state.runtime.follow_selected = !session.state.runtime.follow_selected;
             } else {
-                state.chrome.follow_selected = false;
-                state.notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
+                session.state.runtime.follow_selected = false;
+                session
+                    .state
+                    .notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
             }
         }
-        StudioAction::ToggleRecording => io.toggle_recording(state, ctx),
+        StudioAction::ToggleRecording => session.io.toggle_recording(&mut session.state, ctx),
         StudioAction::OpenPalette => {
-            if palette.open {
-                palette.close(ctx);
+            if session.palette.open {
+                session.palette.close(ctx);
             } else {
-                if state.chrome.help_open {
-                    state.chrome.help_open = false;
-                    help_focus.on_close(ctx);
+                session.state.tool.clear_brush_actuation();
+                if session.state.runtime.help_open {
+                    session.state.runtime.help_open = false;
+                    session.help_focus.on_close(ctx);
                 }
-                palette.open(ctx);
+                session.palette.open(ctx);
             }
         }
         StudioAction::ToggleHelp => {
-            if state.chrome.help_open {
-                state.chrome.help_open = false;
-                help_focus.on_close(ctx);
+            if session.state.runtime.help_open {
+                session.state.runtime.help_open = false;
+                session.help_focus.on_close(ctx);
             } else {
-                if palette.open {
-                    palette.close(ctx);
+                session.state.tool.clear_brush_actuation();
+                if session.palette.open {
+                    session.palette.close(ctx);
                 }
-                state.chrome.help_open = true;
-                help_focus.on_open(ctx);
+                session.state.runtime.help_open = true;
+                session.help_focus.on_open(ctx);
             }
         }
         StudioAction::ToggleTransparency => {
-            state.chrome.glass.transparency = !state.chrome.glass.transparency;
+            session.state.chrome.glass.transparency = !session.state.chrome.glass.transparency;
         }
         StudioAction::SetColorMode(mode) => {
-            state.visuals.color_mode = mode;
-            analytics.on_color_mode_changed(state, sim);
+            session.state.visuals.color_mode = mode;
+            session
+                .analytics
+                .on_color_mode_changed(&mut session.state, &session.sim);
         }
         StudioAction::OpenLab => {
-            state.chrome.lab_open = true;
+            session.state.tool.clear_brush_actuation();
+            session.state.runtime.lab_open = true;
             ctx.request_repaint();
         }
         StudioAction::OpenAppearance => {
-            let p = state.chrome.panels.get_mut(PanelId::Inspector);
+            let p = session.state.chrome.panels.get_mut(PanelId::Inspector);
             let was_open = p.open;
             p.open = true;
-            panels.front_panel = PanelId::Inspector;
-            if was_open && state.chrome.right_tab == RightTab::Appearance {
-                state.chrome.right_tab = RightTab::Visuals;
+            session.panels.front_panel = PanelId::Inspector;
+            if was_open && session.state.chrome.right_tab == RightTab::Appearance {
+                session.state.chrome.right_tab = RightTab::Visuals;
             } else {
-                state.chrome.right_tab = RightTab::Appearance;
+                session.state.chrome.right_tab = RightTab::Appearance;
             }
         }
         StudioAction::SetTheme(t) => {
-            state.appearance.theme_id = t.id.to_string();
-            state.notify(
+            session.state.appearance.theme_id = t.id.to_string();
+            session.state.notify(
                 format!("{}: {}", lang.tr(Msg::Theme), t.name(lang)),
                 ToastKind::Info,
             );
         }
         StudioAction::ToggleTone => {
-            state.appearance.tone = if state.appearance.is_dark() {
+            session.state.appearance.tone = if session.state.appearance.is_dark() {
                 UiTone::Light
             } else {
                 UiTone::Dark
             };
         }
         StudioAction::ApplyLayout(preset) => {
-            state.chrome.panels.apply_preset(preset);
-            panels.clear_drag();
-            analytics.refresh_if_stale(state, sim);
+            session.state.chrome.panels.apply_preset(preset);
+            session.panels.clear_drag();
+            session
+                .analytics
+                .refresh_if_stale(&mut session.state, &session.sim);
         }
         StudioAction::DockPanel(id, side) => {
             if let Some(layout) = layout {
-                panels.dock_panel(state, id, side, &layout);
+                session
+                    .panels
+                    .dock_panel(&mut session.state, id, side, &layout);
             } else {
-                state.chrome.panels.dock(id, side, None);
+                session.state.chrome.panels.dock(id, side, None);
             }
-            panels.front_panel = id;
+            session.panels.front_panel = id;
         }
         StudioAction::ResizePanel(id, dw, dh) => {
-            state.chrome.panels.resize_step(id, dw, dh);
+            session.state.chrome.panels.resize_step(id, dw, dh);
         }
         StudioAction::ResetPanelSize(id) => {
-            state.chrome.panels.reset_panel_size(id);
+            session.state.chrome.panels.reset_panel_size(id);
         }
         StudioAction::AdjustSplit(delta) => {
-            state.chrome.panels.adjust_split(delta);
+            session.state.chrome.panels.adjust_split(delta);
         }
         StudioAction::SetSingleKeyShortcutMode(mode) => {
-            state.chrome.single_key_shortcuts = mode;
-            state.notify(
+            session.state.chrome.single_key_shortcuts = mode;
+            session.state.notify(
                 format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), mode.label(lang)),
                 ToastKind::Info,
             );
         }
         StudioAction::CycleSingleKeyShortcutMode => {
-            let next = state.chrome.single_key_shortcuts.cycle();
-            state.chrome.single_key_shortcuts = next;
-            state.notify(
+            let next = session.state.chrome.single_key_shortcuts.cycle();
+            session.state.chrome.single_key_shortcuts = next;
+            session.state.notify(
                 format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), next.label(lang)),
                 ToastKind::Info,
             );
         }
         StudioAction::ResetSplit => {
-            state.chrome.panels.reset_split();
+            session.state.chrome.panels.reset_split();
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn apply_panel_events(
+pub fn apply_panel_events<B: SimulationBackend>(
     ctx: &egui::Context,
     events: PanelEvents,
-    state: &mut StudioState,
-    sim: &dyn SimulationBackend,
-    camera: &mut CameraController,
-    panels: &PanelController,
-    analytics: &mut AnalyticsController,
-    io: &mut IoWorker,
+    session: &mut StudioSession<B>,
 ) {
-    let layout = panels.layout;
     if let Some(p) = events.load_preset {
-        load_preset(state, sim, camera, analytics, layout.as_ref(), p);
+        load_preset(session, p);
     }
     if events.sync_overrides {
-        sync_overrides_to_gpu(state, sim);
+        sync_overrides_to_gpu(&mut session.state, &session.sim);
     }
-    if events.hot_reload_yaml && state.yaml_can_apply() {
-        let yaml = state.yaml.text.clone();
-        let file = state.sim.active_file_path.clone();
-        let reloaded = reload_simulation_from_yaml(
-            state,
-            sim,
-            camera,
-            analytics,
-            layout.as_ref(),
-            &yaml,
-            None,
-            file,
-            false,
-        );
+    if events.hot_reload_yaml && session.state.yaml_can_apply() {
+        let yaml = session.state.yaml.text.clone();
+        let file = session.state.sim.active_file_path.clone();
+        let reloaded = reload_simulation_from_yaml(session, &yaml, None, file, false);
         if reloaded {
-            let msg = state
+            let msg = session
+                .state
                 .chrome
                 .lang
                 .tr(Msg::HotReloadedYamlConfiguration)
                 .to_string();
-            state.notify(msg, ToastKind::Success);
+            session.state.notify(msg, ToastKind::Success);
         }
     }
     if events.open_yaml_dialog {
-        io.open_dialog(DialogKind::OpenYaml, ctx, state.chrome.lang);
+        session
+            .io
+            .open_dialog(DialogKind::OpenYaml, ctx, session.state.chrome.lang);
     }
     if events.save_yaml_dialog {
-        io.open_dialog(DialogKind::SaveYaml, ctx, state.chrome.lang);
+        session
+            .io
+            .open_dialog(DialogKind::SaveYaml, ctx, session.state.chrome.lang);
     }
     if events.color_mode_changed {
-        analytics.on_color_mode_changed(state, sim);
+        session
+            .analytics
+            .on_color_mode_changed(&mut session.state, &session.sim);
+    }
+    let state = &mut session.state;
+    let sim = &session.sim;
+    let analytics = &mut session.analytics;
+    let io = &mut session.io;
+    if events.filter_needs_clusters || events.filter_needs_order {
+        analytics.on_filter_analytics_needed(
+            state,
+            sim,
+            events.filter_needs_clusters,
+            events.filter_needs_order,
+        );
     }
     if events.analytics_became_visible {
         analytics.refresh_if_stale(state, sim);
@@ -870,22 +1003,16 @@ pub fn apply_panel_events(
 mod tests {
     use super::*;
     use crate::cli::ColorModeChoice;
+    use crate::studio::camera_controller::CameraController;
+    use crate::studio::io_worker::IoWorker;
+    use crate::studio::panel_controller::PanelController;
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
+    use crate::ui::palette::{ModalFocusState, PaletteState};
     use hive_core::builtin_presets;
     use hive_gpu::GpuStatsOut;
 
-    fn make_harness() -> (
-        egui::Context,
-        StudioState,
-        MockSimBackend,
-        CameraController,
-        PanelController,
-        AnalyticsController,
-        IoWorker,
-        PaletteState,
-        ModalFocusState,
-    ) {
+    fn make_harness() -> StudioSession<MockSimBackend> {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(
             preset.yaml,
@@ -905,17 +1032,16 @@ mod tests {
         let io = IoWorker::new();
         let palette = PaletteState::default();
         let help_focus = ModalFocusState::default();
-        (
-            egui::Context::default(),
-            state,
+        StudioSession {
             sim,
+            state,
             camera,
             panels,
             analytics,
             io,
             palette,
             help_focus,
-        )
+        }
     }
 
     #[test]
@@ -933,169 +1059,143 @@ mod tests {
     }
 
     #[test]
-    fn apply_action_dispatches_play_step_tool_and_color_mode() {
-        let (
-            ctx,
+    fn cycle_particle_visits_only_visible_particles_and_returns_none_when_all_filtered() {
+        let StudioSession {
             mut state,
             sim,
-            mut camera,
-            mut panels,
             mut analytics,
-            mut io,
-            mut palette,
-            mut help_focus,
-        ) = make_harness();
+            ..
+        } = make_harness();
+        let snap = ParticleSnapshot {
+            step: 0,
+            sim_time: 0.0,
+            box_size: [100.0, 100.0, 100.0],
+            is_3d: true,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[10.0, 10.0, 10.0], [20.0, 10.0, 10.0], [80.0, 10.0, 10.0]],
+            unwrapped_positions: vec![[10.0, 10.0, 10.0], [20.0, 10.0, 10.0], [80.0, 10.0, 10.0]],
+            velocities: vec![[1.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            forces: vec![[0.0; 3]; 3],
+            potential_energies: vec![0.0; 3],
+            local_counts: vec![0.0; 3],
+            types: vec![0, 0, 1],
+            orig_ids: vec![100, 200, 300],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_radii: vec![1.0, 1.0].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            cluster_ids: Some(vec![0, 1, u32::MAX]),
+        };
+        analytics.set_cached_snapshot(Arc::new(snap));
 
-        assert!(!state.sim.paused);
-        apply_action(
-            &ctx,
-            StudioAction::TogglePlay,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut panels,
-            &mut analytics,
-            &mut io,
-            &mut palette,
-            &mut help_focus,
-        );
-        assert!(state.sim.paused);
+        // Hide species 1 (300) and filter speed to [3.0, 7.0] (hides 100) -> only 200 is visible.
+        state.filters.species_visibility_mask &= !(1u64 << 1);
+        state.filters.scalar_filter_mode = hive_gpu::ScalarFilterMode::Hide;
+        state.filters.scalar_filter_metric = ColorModeChoice::Speed;
+        state.filters.scalar_filter_min = 3.0;
+        state.filters.scalar_filter_max = 7.0;
 
-        apply_action(
-            &ctx,
-            StudioAction::StepOnce,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut panels,
-            &mut analytics,
-            &mut io,
-            &mut palette,
-            &mut help_focus,
-        );
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, Some(200));
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, Some(200));
+
+        // Filter out all particles -> returns None.
+        state.filters.isolate_cluster_id = Some(99);
+        cycle_particle(&mut state, &sim, &mut analytics, 1);
+        assert_eq!(state.tool.selected_orig_id, None);
+    }
+
+    #[test]
+    fn apply_action_dispatches_play_step_tool_and_color_mode() {
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
+
+        assert!(!session.state.sim.paused);
+        apply_action(&ctx, StudioAction::TogglePlay, &mut session);
+        assert!(session.state.sim.paused);
+
+        apply_action(&ctx, StudioAction::StepOnce, &mut session);
         apply_action(
             &ctx,
             StudioAction::SetTool(InteractiveTool::Vortex),
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut panels,
-            &mut analytics,
-            &mut io,
-            &mut palette,
-            &mut help_focus,
+            &mut session,
         );
         apply_action(
             &ctx,
             StudioAction::SetColorMode(ColorModeChoice::Order),
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut panels,
-            &mut analytics,
-            &mut io,
-            &mut palette,
-            &mut help_focus,
+            &mut session,
         );
 
-        assert_eq!(state.tool.active_tool, InteractiveTool::Vortex);
-        assert_eq!(state.visuals.color_mode, ColorModeChoice::Order);
+        assert_eq!(session.state.tool.active_tool, InteractiveTool::Vortex);
+        assert_eq!(session.state.visuals.color_mode, ColorModeChoice::Order);
         // Order colouring is computed on the background worker and uploaded once it lands.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while sim.log_snapshot().2 == 0 && std::time::Instant::now() < deadline {
-            analytics.poll_async_readbacks_and_worker(&mut state, &sim);
+        while session.sim.log_snapshot().2 == 0 && std::time::Instant::now() < deadline {
+            session
+                .analytics
+                .poll_async_readbacks_and_worker(&mut session.state, &session.sim);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let (steps, _, order_uploads, _, _) = sim.log_snapshot();
+        let (steps, _, order_uploads, _, _) = session.sim.log_snapshot();
         assert_eq!(steps, vec![1]);
         assert_eq!(order_uploads, 1);
     }
 
     #[test]
     fn reload_yaml_and_reset_simulation_work_without_gpu() {
-        let (
-            ctx,
-            mut state,
-            sim,
-            mut camera,
-            mut panels,
-            mut analytics,
-            mut io,
-            mut palette,
-            mut help_focus,
-        ) = make_harness();
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
 
         // Reload valid preset YAML carries interface state and reloads backend.
-        state.chrome.panels.workbench.width = 333.0;
+        session.state.chrome.panels.workbench.width = 333.0;
+        session.state.filters.range_lock = true;
+        session.state.filters.species_visibility_mask = 1;
         let next_preset = &builtin_presets()[1];
         reload_simulation_from_yaml(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
+            &mut session,
             next_preset.yaml,
             Some(next_preset.id.to_string()),
             None,
             true,
         );
-        assert_eq!(state.sim.active_preset_id.as_deref(), Some(next_preset.id));
-        assert_eq!(state.chrome.panels.workbench.width, 333.0);
-        assert!(camera.pending_fit);
+        assert_eq!(
+            session.state.sim.active_preset_id.as_deref(),
+            Some(next_preset.id)
+        );
+        assert_eq!(session.state.chrome.panels.workbench.width, 333.0);
+        assert!(!session.state.filters.range_lock);
+        assert_eq!(session.state.filters.species_visibility_mask, u64::MAX);
+        assert!(session.camera.pending_fit);
 
         // Reload invalid YAML leaves state intact and reports error toast.
-        let toasts_before = state.chrome.toasts.len();
-        reload_simulation_from_yaml(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            "not: [valid: yaml",
-            None,
-            None,
-            false,
+        let toasts_before = session.state.chrome.toasts.len();
+        reload_simulation_from_yaml(&mut session, "not: [valid: yaml", None, None, false);
+        assert_eq!(session.state.chrome.toasts.len(), toasts_before + 1);
+        assert_eq!(
+            session.state.sim.active_preset_id.as_deref(),
+            Some(next_preset.id)
         );
-        assert_eq!(state.chrome.toasts.len(), toasts_before + 1);
-        assert_eq!(state.sim.active_preset_id.as_deref(), Some(next_preset.id));
 
         // Reset clears selection and reloads backend.
-        state.tool.selected_orig_id = Some(3);
-        state.chrome.follow_selected = true;
-        apply_action(
-            &ctx,
-            StudioAction::ResetSim,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut panels,
-            &mut analytics,
-            &mut io,
-            &mut palette,
-            &mut help_focus,
-        );
-        assert!(state.tool.selected_orig_id.is_none());
-        assert!(!state.chrome.follow_selected);
-        let (_, reloads, _, _, _) = sim.log_snapshot();
+        session.state.tool.selected_orig_id = Some(3);
+        session.state.runtime.follow_selected = true;
+        apply_action(&ctx, StudioAction::ResetSim, &mut session);
+        assert!(session.state.tool.selected_orig_id.is_none());
+        assert!(!session.state.runtime.follow_selected);
+        let (_, reloads, _, _, _) = session.sim.log_snapshot();
         assert_eq!(reloads, 2);
     }
 
     #[test]
     fn failed_preset_reload_preserves_the_displayed_simulation() {
-        let (_, mut state, sim, mut camera, _, mut analytics, ..) = make_harness();
-        let sim = sim.with_poisoned(true);
-        let previous = state.sim.active_preset_id.clone();
-        load_preset(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            &builtin_presets()[1],
-        );
-        assert_eq!(state.sim.active_preset_id, previous);
-        assert!(state.chrome.gpu_fault);
-        assert!(state
+        let mut session = make_harness();
+        session.sim = session.sim.with_poisoned(true);
+        let previous = session.state.sim.active_preset_id.clone();
+        load_preset(&mut session, &builtin_presets()[1]);
+        assert_eq!(session.state.sim.active_preset_id, previous);
+        assert!(session.state.runtime.gpu_fault);
+        assert!(session
+            .state
             .chrome
             .toasts
             .iter()
@@ -1120,11 +1220,11 @@ mod tests {
                 .any(|t| t.kind == ToastKind::Error),
             "expected an error toast when backend reports lock poison"
         );
-        assert!(state.chrome.gpu_fault);
+        assert!(state.runtime.gpu_fault);
 
         // Reset is the recovery path: it clears the poison and reinitialises the engine.
         reset_simulation(&mut state, &sim, &mut analytics);
-        assert!(!state.chrome.gpu_fault);
+        assert!(!state.runtime.gpu_fault);
         assert!(sim.step_count().is_ok());
     }
 
@@ -1507,7 +1607,8 @@ mod tests {
 
     #[test]
     fn focused_slider_consumes_arrows_without_moving_camera_while_alt_arrows_resize_panel() {
-        let (ctx, mut state, sim, mut camera, panels, mut analytics, ..) = make_harness();
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280.0, 800.0));
         let mut slider_val = 5.0_f32;
         let mut slider_id = None;
@@ -1534,7 +1635,12 @@ mod tests {
         // in both 3D and 2D modes, while the slider itself still receives the arrow keys.
         let initial_val = slider_val;
         for is_3d in [true, false] {
-            state.sim.effective_config.simulation.three_dimensions = is_3d;
+            session
+                .state
+                .sim
+                .effective_config
+                .simulation
+                .three_dimensions = is_3d;
             for (key, mods) in [
                 (Key::ArrowRight, Modifiers::NONE),
                 (Key::ArrowLeft, Modifiers::NONE),
@@ -1547,16 +1653,7 @@ mod tests {
                 let mut action = StudioAction::None;
                 let mut out = ctx.run_ui(raw, |ui| {
                     ui.ctx().input_mut(|i| i.modifiers = modifiers);
-                    action = process_global_inputs(
-                        ui.ctx(),
-                        &mut state,
-                        &sim,
-                        &mut camera,
-                        &mut analytics,
-                        None,
-                        false,
-                        panels.front_panel,
-                    );
+                    action = process_global_inputs(ui.ctx(), &mut session);
                     egui::CentralPanel::default().show(ui, |ui| {
                         let _ = ui.add(egui::Slider::new(&mut slider_val, 0.0..=10.0));
                     });
@@ -1579,16 +1676,7 @@ mod tests {
         raw.screen_rect = Some(screen);
         ctx.begin_pass(raw);
         ctx.input_mut(|i| i.modifiers = modifiers);
-        let resize_action = process_global_inputs(
-            &ctx,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            false,
-            panels.front_panel,
-        );
+        let resize_action = process_global_inputs(&ctx, &mut session);
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
         assert!(
@@ -1602,21 +1690,17 @@ mod tests {
 
         // Once focus leaves the slider, arrow keys resume camera orbit/pan.
         ctx.memory_mut(|m| m.surrender_focus(slider_id));
-        state.sim.effective_config.simulation.three_dimensions = true;
+        session
+            .state
+            .sim
+            .effective_config
+            .simulation
+            .three_dimensions = true;
         let (mut raw, modifiers) = key_raw_input(Key::ArrowRight, Modifiers::NONE);
         raw.screen_rect = Some(screen);
         ctx.begin_pass(raw);
         ctx.input_mut(|i| i.modifiers = modifiers);
-        let orbit_action = process_global_inputs(
-            &ctx,
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
-            false,
-            panels.front_panel,
-        );
+        let orbit_action = process_global_inputs(&ctx, &mut session);
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
         assert!(
@@ -1631,27 +1715,21 @@ mod tests {
 
     #[test]
     fn help_open_question_mark_respects_single_key_shortcut_mode() {
-        let (ctx, mut state, sim, mut camera, panels, mut analytics, ..) = make_harness();
-        state.chrome.help_open = true;
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
+        session.state.runtime.help_open = true;
 
-        let mut run_help_input =
-            |state: &mut StudioState, raw: egui::RawInput, modifiers: Modifiers| -> StudioAction {
-                ctx.begin_pass(raw);
-                ctx.input_mut(|i| i.modifiers = modifiers);
-                let action = process_global_inputs(
-                    &ctx,
-                    state,
-                    &sim,
-                    &mut camera,
-                    &mut analytics,
-                    None,
-                    false,
-                    panels.front_panel,
-                );
-                let mut out = ctx.end_pass();
-                out.textures_delta.clear();
-                action
-            };
+        let run_help_input = |session: &mut StudioSession<MockSimBackend>,
+                              raw: egui::RawInput,
+                              modifiers: Modifiers|
+         -> StudioAction {
+            ctx.begin_pass(raw);
+            ctx.input_mut(|i| i.modifiers = modifiers);
+            let action = process_global_inputs(&ctx, session);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            action
+        };
 
         let bare_question = || {
             (
@@ -1664,51 +1742,51 @@ mod tests {
         };
 
         // Enabled: bare `?` closes help, `Alt+?` does not.
-        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Enabled;
+        session.state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Enabled;
         let (raw, mods) = bare_question();
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "ToggleHelp"
         );
         let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "None"
         );
 
         // RequireAlt: bare `?` does not close help; `Alt+?` and `F1` do.
-        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
+        session.state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
         let (raw, mods) = bare_question();
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "None"
         );
         let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "ToggleHelp"
         );
         let (raw, mods) = key_raw_input(Key::F1, Modifiers::NONE);
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "ToggleHelp"
         );
 
         // Disabled: neither bare `?` nor `Alt+?` closes help; `F1` still does.
-        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        session.state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
         let (raw, mods) = bare_question();
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "None"
         );
         let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "None"
         );
         let (raw, mods) = key_raw_input(Key::F1, Modifiers::NONE);
         assert_eq!(
-            action_discriminant(run_help_input(&mut state, raw, mods)),
+            action_discriminant(run_help_input(&mut session, raw, mods)),
             "ToggleHelp"
         );
     }
@@ -1766,7 +1844,7 @@ mod tests {
             .contains("prefix-sum cell limit exceeded"));
 
         // Exported provenance and YAML match the active engine configuration.
-        let export_cfg = export_config_from_ui(&state.analytics, false);
+        let export_cfg = export_config_from_ui(&state, false);
         let prov = provenance_from_studio(&state, &export_cfg, "gpu", None);
         assert_eq!(prov.overrides, state.sim.accepted_overrides);
         assert!((prov.dt - 0.005).abs() < 1e-6);
@@ -1805,8 +1883,8 @@ mod tests {
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
-        let mut camera = CameraController::new(box_arr, is_3d);
-        let mut analytics = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
+        let camera = CameraController::new(box_arr, is_3d);
+        let analytics = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
         let sim = MockSimBackend::new(snap);
 
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.007)));
@@ -1841,19 +1919,261 @@ mod tests {
         sync_overrides_to_gpu(&mut state, &sim);
         assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.008));
 
+        let mut session = StudioSession {
+            sim,
+            state,
+            camera,
+            analytics,
+            panels: Default::default(),
+            io: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
         let reloaded = reload_simulation_from_yaml(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
+            &mut session,
             preset.yaml,
             Some(preset.id.to_string()),
             None,
             false,
         );
         assert!(reloaded);
+        let state = &session.state;
         assert!(state.sim.overrides.is_empty());
         assert!(state.sim.accepted_overrides.is_empty());
+    }
+
+    fn run_nav_key(
+        (raw, modifiers): (egui::RawInput, Modifiers),
+        is_3d: bool,
+        active_tool: InteractiveTool,
+        widget_focused: bool,
+    ) -> StudioAction {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let action = ctx.input(|i| {
+            match_navigation_shortcut(
+                i,
+                is_3d,
+                active_tool,
+                widget_focused,
+                Some(PanelId::Workbench),
+            )
+        });
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        action
+    }
+
+    #[test]
+    fn navigation_shortcuts_bind_roll_and_brush_reticle_across_modes() {
+        // Shift+Alt+ArrowLeft/Right roll the camera regardless of active tool or focus.
+        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowLeft, shift_alt),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::RollStep(-1))
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, shift_alt),
+                true,
+                InteractiveTool::Attract,
+                true
+            ),
+            StudioAction::Camera(CameraAction::RollStep(1))
+        ));
+
+        // With a brush tool active, unmodified arrows move the reticle; Shift+arrows still pan.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowLeft, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::MoveBrushReticle(-1, 0)
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowUp, Modifiers::NONE),
+                true,
+                InteractiveTool::Spawn,
+                false
+            ),
+            StudioAction::MoveBrushReticle(0, 1)
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::SHIFT),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::Camera(CameraAction::PanStep(1, 0))
+        ));
+
+        // With Orbit active, unmodified arrows still orbit in 3D and pan in 2D.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::NONE),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::OrbitStep(1, 0))
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::NONE),
+                false,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::PanStep(1, 0))
+        ));
+
+        // Enter / Shift+Enter fire only when a brush tool is active and no widget has focus.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::ApplyBrushOnce
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::SHIFT),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::ToggleBrushLatch
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                true
+            ),
+            StudioAction::None
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::None
+        ));
+
+        // Shift+Alt+Arrows and Enter remain active in all SingleKeyShortcutMode settings.
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
+        session.state.tool.active_tool = InteractiveTool::Attract;
+        for mode in SingleKeyShortcutMode::ALL {
+            session.state.chrome.single_key_shortcuts = mode;
+            let (raw, mods) = key_raw_input(Key::ArrowRight, shift_alt);
+            ctx.begin_pass(raw);
+            ctx.input_mut(|i| i.modifiers = mods);
+            let act = process_global_inputs(&ctx, &mut session);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            assert!(
+                matches!(act, StudioAction::Camera(CameraAction::RollStep(1))),
+                "Shift+Alt+ArrowRight must roll in mode {mode:?}"
+            );
+
+            let (raw, mods) = key_raw_input(Key::Enter, Modifiers::NONE);
+            ctx.begin_pass(raw);
+            ctx.input_mut(|i| i.modifiers = mods);
+            let act = process_global_inputs(&ctx, &mut session);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            assert!(
+                matches!(act, StudioAction::ApplyBrushOnce),
+                "Enter must apply brush in mode {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn brush_reticle_actions_and_state_safety_clears_latch() {
+        let ctx = egui::Context::default();
+        let mut session = make_harness();
+        assert_eq!(session.state.tool.brush_cursor_uv, [0.5, 0.5]);
+        apply_action(
+            &ctx,
+            StudioAction::SetTool(InteractiveTool::Attract),
+            &mut session,
+        );
+        apply_action(&ctx, StudioAction::MoveBrushReticle(2, 1), &mut session);
+        assert!((session.state.tool.brush_cursor_uv[0] - 0.60).abs() < 1e-5);
+        assert!((session.state.tool.brush_cursor_uv[1] - 0.45).abs() < 1e-5);
+
+        apply_action(&ctx, StudioAction::CenterBrushReticle, &mut session);
+        assert_eq!(session.state.tool.brush_cursor_uv, [0.5, 0.5]);
+
+        // Pulse and latch on force brush.
+        apply_action(&ctx, StudioAction::ApplyBrushOnce, &mut session);
+        assert!(session.state.tool.brush_pulse_frames > 0);
+
+        let toasts_before = session.state.chrome.toasts.len();
+        apply_action(&ctx, StudioAction::ToggleBrushLatch, &mut session);
+        assert!(session.state.tool.brush_latched);
+        assert_eq!(session.state.chrome.toasts.len(), toasts_before + 1);
+
+        // Switching to Orbit clears latch and pulse.
+        apply_action(
+            &ctx,
+            StudioAction::SetTool(InteractiveTool::Orbit),
+            &mut session,
+        );
+        assert!(!session.state.tool.brush_latched);
+        assert_eq!(session.state.tool.brush_pulse_frames, 0);
+
+        // Opening command palette clears latch and pulse.
+        apply_action(
+            &ctx,
+            StudioAction::SetTool(InteractiveTool::Vortex),
+            &mut session,
+        );
+        apply_action(&ctx, StudioAction::ToggleBrushLatch, &mut session);
+        apply_action(&ctx, StudioAction::ApplyBrushOnce, &mut session);
+        assert!(session.state.tool.brush_latched);
+        apply_action(&ctx, StudioAction::OpenPalette, &mut session);
+        assert!(session.palette.open);
+        assert!(!session.state.tool.brush_latched);
+        assert_eq!(session.state.tool.brush_pulse_frames, 0);
+        // Close palette again.
+        apply_action(&ctx, StudioAction::OpenPalette, &mut session);
+        assert!(!session.palette.open);
+
+        // Resetting simulation clears latch and pulse.
+        apply_action(&ctx, StudioAction::ToggleBrushLatch, &mut session);
+        apply_action(&ctx, StudioAction::ApplyBrushOnce, &mut session);
+        assert!(session.state.tool.brush_latched);
+        apply_action(&ctx, StudioAction::ResetSim, &mut session);
+        assert!(!session.state.tool.brush_latched);
+        assert_eq!(session.state.tool.brush_pulse_frames, 0);
+
+        // Spawn tool pulses for 1 frame and cannot latch.
+        apply_action(
+            &ctx,
+            StudioAction::SetTool(InteractiveTool::Spawn),
+            &mut session,
+        );
+        apply_action(&ctx, StudioAction::ApplyBrushOnce, &mut session);
+        assert_eq!(session.state.tool.brush_pulse_frames, 1);
+        apply_action(&ctx, StudioAction::ToggleBrushLatch, &mut session);
+        assert!(!session.state.tool.brush_latched);
     }
 }

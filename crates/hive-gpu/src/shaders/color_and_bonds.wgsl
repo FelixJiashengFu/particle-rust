@@ -125,6 +125,20 @@ fn write_colors(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var col = vec4<f32>(1.0, 1.0, 1.0, 1.0);
     var should_dim = false;
+    let scalar_mode = visual.filter_meta.z & 3u;
+    if (scalar_mode != 0u) {
+        let filter_metric = (visual.filter_meta.z >> 12u) & 15u;
+        let filter_val = scalar_metric(id, filter_metric);
+        if (filter_val < visual.filter_bounds.x || filter_val > visual.filter_bounds.y) {
+            if (scalar_mode == 1u) {
+                particle_colors[id] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                return;
+            } else if (scalar_mode == 2u) {
+                should_dim = true;
+            }
+        }
+    }
+
     if (p.pos_radius.w <= 0.0 && show_hidden) {
         col = vec4<f32>(0.25, 0.85, 1.0, 0.45);
     } else if (mode == 0u) {
@@ -153,15 +167,6 @@ fn write_colors(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let span = max(max_v - min_v, 1e-5);
         let val = scalar_metric(id, mode);
-        let scalar_mode = visual.filter_meta.z & 3u;
-        if (scalar_mode != 0u && (val < visual.filter_bounds.x || val > visual.filter_bounds.y)) {
-            if (scalar_mode == 1u) {
-                particle_colors[id] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-                return;
-            } else if (scalar_mode == 2u) {
-                should_dim = true;
-            }
-        }
         let t = clamp((val - min_v) / span, 0.0, 1.0);
         col = vec4<f32>(eval_colormap(cmap, t), 1.0);
     }

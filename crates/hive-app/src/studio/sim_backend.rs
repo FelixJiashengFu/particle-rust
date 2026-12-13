@@ -213,7 +213,7 @@ pub trait SimulationBackend {
 /// A poisoned lock pauses stepping and raises the persistent fault indicator.
 pub fn mark_gpu_fault(state: &mut StudioState) {
     state.sim.paused = true;
-    state.chrome.gpu_fault = true;
+    state.runtime.gpu_fault = true;
 }
 
 impl SimulationBackend for GpuSimHandle {
@@ -385,6 +385,7 @@ pub mod mock {
         pub cluster_uploads: usize,
         pub snapshot_uploads: usize,
         pub spawns: usize,
+        pub spawn_positions: Vec<[f32; 3]>,
         pub poison_reports: usize,
     }
 
@@ -513,6 +514,10 @@ pub mod mock {
 
         pub fn log_snapshot_uploads(&self) -> usize {
             self.inner.lock().unwrap().log.snapshot_uploads
+        }
+
+        pub fn spawn_positions(&self) -> Vec<[f32; 3]> {
+            self.inner.lock().unwrap().log.spawn_positions.clone()
         }
 
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
@@ -658,7 +663,7 @@ pub mod mock {
         fn spawn_particle(
             &self,
             _species_idx: usize,
-            _pos: [f32; 3],
+            pos: [f32; 3],
             _vel: [f32; 3],
         ) -> Result<u32, SimLockError> {
             let mut g = self.inner.lock().unwrap();
@@ -668,6 +673,7 @@ pub mod mock {
                 });
             }
             g.log.spawns += 1;
+            g.log.spawn_positions.push(pos);
             Ok(g.snapshot.len() as u32)
         }
 
@@ -854,25 +860,33 @@ mod tests {
 
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 5);
         let sim = MockSimBackend::new(snap.clone()).with_failing_reloads(true);
-        let mut analytics = AnalyticsController::new(&state, snap, Default::default());
-        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        let camera = CameraController::new([20.0, 20.0, 1.0], false);
 
         let before_preset_id = state.sim.active_preset_id.clone();
         let before_overrides = state.sim.overrides.clone();
         let before_step = sim.step_count().unwrap();
 
+        let mut session = crate::studio::session::StudioSession {
+            sim,
+            state,
+            camera,
+            analytics,
+            panels: Default::default(),
+            io: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
         let ok = reload_simulation_from_yaml(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
+            &mut session,
             preset_b.yaml,
             Some(preset_b.id.into()),
             None,
             true,
         );
 
+        let state = &session.state;
+        let sim = &session.sim;
         assert!(!ok, "failed GPU reload must return false");
         assert_eq!(state.sim.active_preset_id, before_preset_id);
         assert_eq!(state.sim.overrides, before_overrides);

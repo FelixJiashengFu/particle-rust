@@ -2,6 +2,7 @@ use egui::{RichText, Slider, Ui};
 use hive_gpu::BackdropPattern;
 
 use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{compact_button, labeled_row, text_muted};
 use crate::ui::themes::AppearanceState;
@@ -9,6 +10,38 @@ use crate::ui::toasts::{ToastPrefs, MAX_TIMEOUT_SCALE, MIN_TIMEOUT_SCALE};
 use crate::ui::visuals_tab::srgb_edit;
 
 use super::pattern_label;
+
+fn glow_color_a11y_name(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::En => "Glow colour",
+        UiLang::Zh => "光晕颜色",
+        UiLang::Uk => "Колір сяйва",
+    }
+}
+
+fn glow_opacity_a11y_name(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::En => "Glow opacity",
+        UiLang::Zh => "光晕不透明度",
+        UiLang::Uk => "Непрозорість сяйва",
+    }
+}
+
+fn pattern_color_a11y_name(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::En => "Pattern colour",
+        UiLang::Zh => "图案颜色",
+        UiLang::Uk => "Колір візерунка",
+    }
+}
+
+fn pattern_opacity_a11y_name(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::En => "Pattern opacity",
+        UiLang::Zh => "图案不透明度",
+        UiLang::Uk => "Непрозорість візерунка",
+    }
+}
 
 pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
     let mut b = a.backdrop();
@@ -26,8 +59,10 @@ pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) 
     .into_iter()
     .enumerate()
     {
-        labeled_row(ui, label, |ui, _label_id| {
-            changed |= srgb_edit(ui, &mut b.stops[i]);
+        labeled_row(ui, label, |ui, label_id| {
+            changed |= srgb_edit(ui, &mut b.stops[i])
+                .labelled_by(label_id)
+                .changed();
             if i == 0
                 && compact_button(ui, lang.tr(Msg::Flat))
                     .on_hover_text(lang.tr(Msg::UseTheMiddleColourEverywhere))
@@ -38,16 +73,17 @@ pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) 
             }
         });
     }
-    labeled_row(ui, lang.tr(Msg::GlowLabel), |ui, label_id| {
+    labeled_row(ui, lang.tr(Msg::GlowLabel), |ui, _label_id| {
         let mut rgb = [b.glow[0], b.glow[1], b.glow[2]];
-        if srgb_edit(ui, &mut rgb) {
+        let color_resp = srgb_edit(ui, &mut rgb);
+        glass::a11y_name(&color_resp, glow_color_a11y_name(lang));
+        if color_resp.changed() {
             b.glow[..3].copy_from_slice(&rgb);
             changed = true;
         }
-        changed |= ui
-            .add(Slider::new(&mut b.glow[3], 0.0..=0.6).show_value(false))
-            .labelled_by(label_id)
-            .changed();
+        let slider_resp = ui.add(Slider::new(&mut b.glow[3], 0.0..=0.6).show_value(false));
+        glass::a11y_name(&slider_resp, glow_opacity_a11y_name(lang));
+        changed |= slider_resp.changed();
     });
     labeled_row(ui, lang.tr(Msg::Pattern), |ui, label_id| {
         let mut kind = b.pattern_kind();
@@ -71,16 +107,18 @@ pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) 
         }
     });
     if b.pattern_kind() != BackdropPattern::None {
-        labeled_row(ui, lang.tr(Msg::PatternColour), |ui, label_id| {
+        labeled_row(ui, lang.tr(Msg::PatternColour), |ui, _label_id| {
             let mut rgb = [b.pattern_color[0], b.pattern_color[1], b.pattern_color[2]];
-            if srgb_edit(ui, &mut rgb) {
+            let color_resp = srgb_edit(ui, &mut rgb);
+            glass::a11y_name(&color_resp, pattern_color_a11y_name(lang));
+            if color_resp.changed() {
                 b.pattern_color[..3].copy_from_slice(&rgb);
                 changed = true;
             }
-            changed |= ui
-                .add(Slider::new(&mut b.pattern_color[3], 0.0..=1.0).show_value(false))
-                .labelled_by(label_id)
-                .changed();
+            let slider_resp =
+                ui.add(Slider::new(&mut b.pattern_color[3], 0.0..=1.0).show_value(false));
+            glass::a11y_name(&slider_resp, pattern_opacity_a11y_name(lang));
+            changed |= slider_resp.changed();
         });
     }
     if changed {

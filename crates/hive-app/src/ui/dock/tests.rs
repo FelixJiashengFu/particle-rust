@@ -458,3 +458,126 @@ fn status_bar_timeline_settings_popover_opens_and_emits_actions() {
         StudioAction::SetHistoryMaxBytes(b) if b == 128 * 1024 * 1024
     ));
 }
+
+#[test]
+fn camera_nav_popup_dispatches_roll_steps_and_reset_in_3d() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
+    let state = StudioState::from_yaml(
+        preset_3d.yaml,
+        Some(preset_3d.id.into()),
+        None,
+        1,
+        UiLang::En,
+    )
+    .unwrap();
+    let layout = test_layout(&state, screen);
+
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+
+    // Open the camera navigation popup.
+    let nav_pos = button_center(&out, "Navigate").expect("Navigate button bounds");
+    let _ = run_frame(&ctx, screen, click_events(nav_pos), |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+    let popup_out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+
+    let ccw_pos =
+        button_center(&popup_out, "Roll counter-clockwise").expect("Roll CCW button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(ccw_pos), |c| {
+        action = show_camera_pill(c, &state, &layout, true);
+    });
+    assert!(matches!(
+        action,
+        StudioAction::Camera(CameraAction::RollStep(-1))
+    ));
+
+    let cw_pos = button_center(&popup_out, "Roll clockwise").expect("Roll CW button bounds");
+    let _ = run_frame(&ctx, screen, click_events(cw_pos), |c| {
+        action = show_camera_pill(c, &state, &layout, true);
+    });
+    assert!(matches!(
+        action,
+        StudioAction::Camera(CameraAction::RollStep(1))
+    ));
+
+    let reset_pos = button_center(&popup_out, "Reset camera roll").expect("Reset roll button");
+    let _ = run_frame(&ctx, screen, click_events(reset_pos), |c| {
+        action = show_camera_pill(c, &state, &layout, true);
+    });
+    assert!(matches!(
+        action,
+        StudioAction::Camera(CameraAction::ResetRoll)
+    ));
+}
+
+#[test]
+fn brush_popover_dispatches_reticle_nudge_center_apply_hold_and_spawn() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let mut state = test_state(UiLang::En);
+    state.tool.active_tool = InteractiveTool::Attract;
+    let layout = test_layout(&state, screen);
+
+    // Advance several frames so the brush popover spring opens fully.
+    let mut out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_tool_rail(c, &mut state, &layout);
+    });
+    for _ in 0..8 {
+        out = run_frame(&ctx, screen, vec![], |c| {
+            let _ = show_tool_rail(c, &mut state, &layout);
+        });
+    }
+
+    let left_pos = button_center(&out, "Move brush reticle left").expect("reticle left button");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(left_pos), |c| {
+        action = show_tool_rail(c, &mut state, &layout).0;
+    });
+    assert!(matches!(action, StudioAction::MoveBrushReticle(-1, 0)));
+
+    let apply_pos = button_center(&out, "Apply brush pulse").expect("apply brush button");
+    let _ = run_frame(&ctx, screen, click_events(apply_pos), |c| {
+        action = show_tool_rail(c, &mut state, &layout).0;
+    });
+    assert!(matches!(action, StudioAction::ApplyBrushOnce));
+
+    let hold_pos = button_center(&out, "Hold brush").expect("hold brush button");
+    let _ = run_frame(&ctx, screen, click_events(hold_pos), |c| {
+        action = show_tool_rail(c, &mut state, &layout).0;
+    });
+    assert!(matches!(action, StudioAction::ToggleBrushLatch));
+
+    let center_pos = button_center(&out, "Center brush reticle").expect("center reticle button");
+    let _ = run_frame(&ctx, screen, click_events(center_pos), |c| {
+        action = show_tool_rail(c, &mut state, &layout).0;
+    });
+    assert!(matches!(action, StudioAction::CenterBrushReticle));
+
+    // Switch to Spawn: Spawn button dispatches ApplyBrushOnce and Hold brush is omitted.
+    state.tool.active_tool = InteractiveTool::Spawn;
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_tool_rail(c, &mut state, &layout);
+    });
+    let spawn_out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_tool_rail(c, &mut state, &layout);
+    });
+    assert!(button_center(&spawn_out, "Hold brush").is_none());
+    let spawn_pos =
+        button_center(&spawn_out, "Spawn particle at reticle").expect("spawn reticle button");
+    let _ = run_frame(&ctx, screen, click_events(spawn_pos), |c| {
+        action = show_tool_rail(c, &mut state, &layout).0;
+    });
+    assert!(matches!(action, StudioAction::ApplyBrushOnce));
+}

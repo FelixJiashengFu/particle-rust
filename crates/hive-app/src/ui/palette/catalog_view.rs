@@ -35,7 +35,7 @@ pub(super) fn push_camera_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) 
 fn push_camera_step_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) {
     let group_view = cx.lang.tr(Msg::View);
     let m = cx.shortcut_mode;
-    let steps: [(CameraAction, Msg, String); 10] = [
+    let steps: [(CameraAction, Msg, String); 13] = [
         (
             CameraAction::OrbitStep(-1, 0),
             Msg::CameraOrbitLeft,
@@ -73,6 +73,17 @@ fn push_camera_step_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) {
             "⇧ ↓".into(),
         ),
         (
+            CameraAction::RollStep(-1),
+            Msg::CameraRollCcw,
+            "⇧ Alt ←".into(),
+        ),
+        (
+            CameraAction::RollStep(1),
+            Msg::CameraRollCw,
+            "⇧ Alt →".into(),
+        ),
+        (CameraAction::ResetRoll, Msg::CameraResetRoll, String::new()),
+        (
             CameraAction::ZoomStep(1),
             Msg::CameraZoomIn,
             m.format_hint("+"),
@@ -86,6 +97,58 @@ fn push_camera_step_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) {
     for (cam, msg, keys) in steps {
         let e = cx.both(msg);
         out.push(entry(StudioAction::Camera(cam), e.0, group_view, keys, e.1));
+    }
+}
+
+pub(super) fn push_brush_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) {
+    let group_tool = cx.lang.tr(Msg::Tool);
+    let items: [(StudioAction, Msg, &str, &str); 7] = [
+        (
+            StudioAction::MoveBrushReticle(-1, 0),
+            Msg::PaletteBrushReticleLeft,
+            "←",
+            " reticle cursor aim 准星",
+        ),
+        (
+            StudioAction::MoveBrushReticle(1, 0),
+            Msg::PaletteBrushReticleRight,
+            "→",
+            " reticle cursor aim 准星",
+        ),
+        (
+            StudioAction::MoveBrushReticle(0, 1),
+            Msg::PaletteBrushReticleUp,
+            "↑",
+            " reticle cursor aim 准星",
+        ),
+        (
+            StudioAction::MoveBrushReticle(0, -1),
+            Msg::PaletteBrushReticleDown,
+            "↓",
+            " reticle cursor aim 准星",
+        ),
+        (
+            StudioAction::CenterBrushReticle,
+            Msg::PaletteBrushReticleCenter,
+            "",
+            " reticle cursor reset 准星 居中",
+        ),
+        (
+            StudioAction::ApplyBrushOnce,
+            Msg::PaletteBrushApplyOnce,
+            "Enter",
+            " reticle spawn pulse trigger 准星 生成 应用",
+        ),
+        (
+            StudioAction::ToggleBrushLatch,
+            Msg::PaletteBrushToggleHold,
+            "⇧ Enter",
+            " reticle latch hold continuous 准星 保持",
+        ),
+    ];
+    for (act, msg, keys, suffix) in items {
+        let e = cx.both(msg);
+        out.push(entry(act, e.0, group_tool, keys, e.1 + suffix));
     }
 }
 

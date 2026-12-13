@@ -119,7 +119,8 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     }
     glass::hairline_v(ui, 26.0);
     let ortho_active = state.visuals.orthographic;
-    let ortho_btn = egui::Button::new(RichText::new(lang.tr(Msg::Ortho)).size(12.0).color(
+    let ortho_label = lang.tr(Msg::Ortho);
+    let ortho_btn = egui::Button::new(RichText::new(ortho_label).size(12.0).color(
         if ortho_active {
             accent()
         } else {
@@ -133,11 +134,11 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     })
     .corner_radius(CornerRadius::same(10))
     .min_size(Vec2::new(42.0, 28.0));
-    if ui
+    let ortho_resp = ui
         .add(ortho_btn)
-        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO))
-        .clicked()
-    {
+        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO));
+    glass::a11y_selected(&ortho_resp, egui::Role::Button, ortho_active, ortho_label);
+    if ortho_resp.clicked() {
         *action = StudioAction::Camera(CameraAction::ToggleOrthographic);
     }
 }
@@ -171,7 +172,7 @@ fn camera_action_buttons(
         lang.tr(Msg::ClickAParticleFirst).to_string()
     };
     let follow = ui.add_enabled_ui(has_selection, |ui| {
-        small(ui, Icon::Follow, state.chrome.follow_selected, &follow_tip)
+        small(ui, Icon::Follow, state.runtime.follow_selected, &follow_tip)
     });
     if follow.inner {
         *action = StudioAction::ToggleFollow;
@@ -196,6 +197,8 @@ fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction)
             ui.set_min_width(196.0);
             if is_3d {
                 nav_orbit_row(ui, lang, action);
+                ui.add_space(4.0);
+                nav_roll_row(ui, lang, action);
                 ui.add_space(4.0);
             }
             nav_pan_row(ui, lang, is_3d, action);
@@ -223,6 +226,26 @@ fn nav_orbit_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
         }
         if step_btn(ui, "↓", lang.tr(Msg::OrbitDownDown)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(0, -1));
+        }
+    });
+}
+
+fn nav_roll_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
+    ui.label(
+        RichText::new(lang.tr(Msg::RollShiftAltArrows))
+            .size(11.5)
+            .color(text_muted()),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if step_btn(ui, "↺", lang.tr(Msg::RollCcwTooltip)) {
+            *action = StudioAction::Camera(CameraAction::RollStep(-1));
+        }
+        if step_btn(ui, "↻", lang.tr(Msg::RollCwTooltip)) {
+            *action = StudioAction::Camera(CameraAction::RollStep(1));
+        }
+        if step_btn(ui, "0°", lang.tr(Msg::ResetCameraRoll)) {
+            *action = StudioAction::Camera(CameraAction::ResetRoll);
         }
     });
 }

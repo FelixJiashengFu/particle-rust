@@ -11,7 +11,7 @@ use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::math::formula_styled;
-use crate::ui::theme::{accent, emerald, strong, text_muted, text_primary};
+use crate::ui::theme::{accent, compact_button, emerald, strong, text_muted, text_primary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectAction {
@@ -20,6 +20,7 @@ pub enum InspectAction {
     ToggleFollow,
     PrevParticle,
     NextParticle,
+    IsolateCluster(u32),
 }
 
 /// The order parameter of particle `orig_id`, looked up by id: the metrics were computed on an
@@ -53,6 +54,7 @@ struct InspectorData<'a> {
     fmag: f32,
     pe: f32,
     local_n: f32,
+    cluster_id: Option<u32>,
     cluster_str: String,
     order_str: String,
 }
@@ -106,13 +108,13 @@ fn resolve_inspector_data<'a>(
         .unwrap_or("?");
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
     let fmag = (frc[0] * frc[0] + frc[1] * frc[1] + frc[2] * frc[2]).sqrt();
-    let cluster_str = if let Some(cl) = clusters {
+    let (cluster_id, cluster_str) = if let Some(cl) = clusters {
         match cl.assignments_by_orig_id.get(sel_oid as usize).copied() {
-            Some(c) if c >= 0 => format!("#{c}"),
-            _ => lang.tr(Msg::Noise).to_string(),
+            Some(c) if c >= 0 => (Some(c as u32), format!("#{c}")),
+            _ => (None, lang.tr(Msg::Noise).to_string()),
         }
     } else {
-        "–".to_string()
+        (None, "–".to_string())
     };
     let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, is_3d)) {
         Some((a, b)) if is_3d => format!(r"q_4 = {a:.3}\quad q_6 = {b:.3}"),
@@ -139,6 +141,7 @@ fn resolve_inspector_data<'a>(
         fmag,
         pe,
         local_n,
+        cluster_id,
         cluster_str,
         order_str,
     })
@@ -179,16 +182,29 @@ pub fn show_inspector(
         1.0,
         |ui| {
             ui.set_width(292.0);
-            action = inspector_header(ui, lang, state.chrome.follow_selected, &data);
+            action = inspector_header(ui, lang, state.runtime.follow_selected, &data);
             ui.add_space(4.0);
-            inspector_grid(ui, lang, &data);
-            if state.chrome.follow_selected {
+            let grid_action = inspector_grid(ui, lang, &data);
+            if grid_action != InspectAction::None {
+                action = grid_action;
+            }
+            if state.runtime.follow_selected {
                 ui.label(
                     RichText::new(lang.tr(Msg::CameraIsFollowing))
                         .size(11.0)
                         .color(accent()),
                 );
             }
+            let follow_status = if state.runtime.follow_selected {
+                lang.tr(Msg::CameraIsFollowing)
+            } else {
+                ""
+            };
+            glass::a11y_live_status(
+                ui,
+                Id::unique("particle_inspector_follow_status"),
+                follow_status,
+            );
         },
     );
     action
@@ -252,7 +268,8 @@ fn inspector_header(
     action
 }
 
-fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) {
+fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) -> InspectAction {
+    let mut action = InspectAction::None;
     let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(text_muted());
     let val = |s: String| {
         RichText::new(s)
@@ -288,12 +305,25 @@ fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) {
             ui.label(val(format!("{:.2}", data.local_n)));
             ui.end_row();
             ui.label(key(lang.tr(Msg::Cluster)));
-            ui.label(val(data.cluster_str.clone()));
+            if let Some(cid) = data.cluster_id {
+                ui.horizontal(|ui| {
+                    ui.label(val(data.cluster_str.clone()));
+                    if compact_button(ui, lang.tr(Msg::IsolateClusterShort))
+                        .on_hover_text(lang.tr(Msg::IsolateCluster))
+                        .clicked()
+                    {
+                        action = InspectAction::IsolateCluster(cid);
+                    }
+                });
+            } else {
+                ui.label(val(data.cluster_str.clone()));
+            }
             ui.end_row();
             ui.label(key(lang.tr(Msg::Order)));
             formula_styled(ui, &data.order_str, 13.0, emerald());
             ui.end_row();
         });
+    action
 }
 
 #[cfg(test)]
@@ -311,5 +341,154 @@ mod tests {
         let ids = [0, 1, 5];
         assert_eq!(order_for(&order, &ids, 5, false), Some((0.3, 0.6)));
         assert_eq!(order_for(&order, &ids, 2, false), None);
+    }
+
+    #[test]
+    fn inspector_follow_status_emits_polite_accesskit_live_region() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let sim = hive_core::CpuSimulation::new(&state.sim.effective_config, 1);
+        let snap = sim.snapshot();
+        state.tool.selected_orig_id = Some(snap.orig_ids[0]);
+        state.runtime.follow_selected = false;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_frame = |state: &StudioState| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_inspector(
+                    ui.ctx(),
+                    Pos2::new(20.0, 20.0),
+                    state,
+                    None,
+                    Some(&snap),
+                    None,
+                    &[],
+                    None,
+                );
+            });
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accesskit update")
+        };
+
+        // Warm up Area sizing pass + verify persistent Status node is mounted empty first.
+        let _ = run_frame(&state);
+        let up_idle = run_frame(&state);
+        let idle_status = up_idle
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .map(|(_, n)| n)
+            .expect("persistent Status node when follow is off");
+        assert_eq!(idle_status.live(), Some(egui::accesskit::Live::Polite));
+        assert!(idle_status.is_live_atomic());
+        assert_eq!(idle_status.label(), Some(""));
+
+        // Enable camera follow -> updates polite live region without stealing focus.
+        state.runtime.follow_selected = true;
+        let up_follow = run_frame(&state);
+        let follow_status = up_follow
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .map(|(_, n)| n)
+            .expect("Status node when follow is on");
+        assert_eq!(follow_status.live(), Some(egui::accesskit::Live::Polite));
+        assert!(follow_status.is_live_atomic());
+        assert_eq!(
+            follow_status.label(),
+            Some(UiLang::En.tr(Msg::CameraIsFollowing))
+        );
+    }
+
+    #[test]
+    fn clicking_cluster_isolate_button_returns_isolate_action() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        state.tool.selected_orig_id = Some(0);
+        state.visuals.color_mode = crate::cli::ColorModeChoice::Speed;
+        let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            4,
+            0,
+        );
+        let clusters = ClusterResult {
+            assignments_by_orig_id: vec![2, 0, -1, 1],
+            sizes: vec![1, 1, 1],
+            num_clusters: 3,
+            noise_count: 1,
+            size_histogram: vec![(1, 3)],
+            mean_size: 1.0,
+            largest_cluster: 1,
+        };
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let run = |events: Vec<egui::Event>| -> (egui::FullOutput, InspectAction) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(640.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut act = InspectAction::None;
+            let mut out = ctx.run_ui(input, |_ui| {
+                act = show_inspector(
+                    &ctx,
+                    Pos2::new(16.0, 16.0),
+                    &state,
+                    None,
+                    Some(&snap),
+                    None,
+                    &[],
+                    Some(&clusters),
+                );
+            });
+            out.textures_delta.clear();
+            (out, act)
+        };
+
+        // Warmup frames so floating Area settles and populates AccessKit nodes.
+        let _ = run(vec![]);
+        let (out, _) = run(vec![]);
+        let ppp = out.pixels_per_point;
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let (_, btn) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("Isolate"))
+            .expect("missing Isolate button");
+        let b = btn.bounds().expect("Isolate button bounds");
+        let pos = Pos2::new(
+            ((b.x0 + b.x1) * 0.5) as f32 / ppp,
+            ((b.y0 + b.y1) * 0.5) as f32 / ppp,
+        );
+        let (_, act) = run(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(act, InspectAction::IsolateCluster(2));
+        assert_eq!(state.visuals.color_mode, crate::cli::ColorModeChoice::Speed);
     }
 }

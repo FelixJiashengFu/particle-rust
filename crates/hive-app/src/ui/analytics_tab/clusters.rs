@@ -1,4 +1,4 @@
-use egui::{RichText, Slider, Ui};
+use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
@@ -6,12 +6,15 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
-    pill_badge, section_header, text_primary,
+    labeled_compact_button_enabled, labeled_slider, pill_badge, section_header, text_primary,
 };
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, normalize_cluster_brush_range, read_horizontal_brush,
+    BrushBarSpec, BrushKind,
+};
 use super::cache::AnalyticsCache;
-use super::AnalyticsAction;
+use super::{csv_export_label, AnalyticsAction};
 
 pub(super) fn clusters_section(
     ui: &mut Ui,
@@ -21,7 +24,7 @@ pub(super) fn clusters_section(
 ) {
     let lang = state.chrome.lang;
     section_header(ui, lang.tr(Msg::N5UniversalDbscanClustering));
-    let selected_label = match state.analytics.dbscan_species {
+    let selected_label = match state.analytics_sim.dbscan_species {
         None => lang.tr(Msg::AllSpecies).to_string(),
         Some(idx) => state
             .sim
@@ -40,28 +43,32 @@ pub(super) fn clusters_section(
             Some(100.0),
             |ui| {
                 ui.selectable_value(
-                    &mut state.analytics.dbscan_species,
+                    &mut state.analytics_sim.dbscan_species,
                     None,
                     lang.tr(Msg::AllSpecies),
                 );
                 for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
-                    ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
+                    ui.selectable_value(
+                        &mut state.analytics_sim.dbscan_species,
+                        Some(idx),
+                        &sp.name,
+                    );
                 }
             },
         );
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr(Msg::ClusterRadius));
-        ui.add(
-            Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
+        labeled_slider(
+            ui,
+            lang.tr(Msg::ClusterRadius),
+            Slider::new(&mut state.analytics_sim.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
         );
     });
     ui.horizontal_wrapped(|ui| {
-        let mut mp = state.analytics.dbscan_min_points as u32;
-        ui.label(lang.tr(Msg::MinPoints));
-        if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
-            state.analytics.dbscan_min_points = mp as usize;
+        let mut mp = state.analytics_sim.dbscan_min_points as u32;
+        if labeled_slider(ui, lang.tr(Msg::MinPoints), Slider::new(&mut mp, 2..=20)).changed() {
+            state.analytics_sim.dbscan_min_points = mp as usize;
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -71,13 +78,20 @@ pub(super) fn clusters_section(
         {
             *action = AnalyticsAction::ComputeClusters;
         }
-        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr(Msg::Auto));
-        if ui
-            .add_enabled(
-                cache.clusters.is_some(),
-                egui::Button::new(lang.tr(Msg::SaveCsv)),
-            )
-            .clicked()
+        ui.checkbox(&mut state.analytics_sim.dbscan_auto, lang.tr(Msg::Auto));
+        let clusters_csv_label = csv_export_label(
+            lang,
+            Msg::SaveCsv,
+            lang.tr(Msg::N5UniversalDbscanClustering),
+        );
+        if labeled_compact_button_enabled(
+            ui,
+            cache.clusters.is_some(),
+            lang.tr(Msg::SaveCsv),
+            &clusters_csv_label,
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = AnalyticsAction::SaveClustersCsv;
         }
@@ -130,7 +144,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         .iter()
         .map(|&(size, count)| Bar::new(size as f64, count as f64).width(0.75))
         .collect();
-    let active_cl_brush = match state.analytics.active_brush {
+    let active_cl_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::ClusterSize { min_size, max_size }) => {
             Some((min_size as f64, max_size as f64))
         }
@@ -139,15 +153,20 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
     brush_status_row(
         ui,
         lang,
-        active_cl_brush.map(|(lo, hi)| {
-            format!(
-                "{} {:.0}–{:.0}",
-                lang.tr(Msg::Size),
-                lo.ceil().max(1.0),
-                hi.floor().max(1.0)
-            )
-        }),
-        &mut state.analytics.active_brush,
+        BrushBarSpec {
+            id_salt: "cluster_brush",
+            kind: BrushKind::ClusterSize,
+            active_label: active_cl_brush.map(|(lo, hi)| {
+                format!(
+                    "{} {:.0}–{:.0}",
+                    lang.tr(Msg::Size),
+                    lo.ceil().max(1.0),
+                    hi.floor().max(1.0)
+                )
+            }),
+        },
+        &mut state.analytics_sim.cluster_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let resp = Plot::new("cluster_hist_plot")
         .height(125.0)
@@ -159,7 +178,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
             }
         });
     if let Some((lo, hi)) =
-        read_horizontal_brush(&resp, 1, &mut state.analytics.brush_drag_anchor, 0.45)
+        read_horizontal_brush(&resp, 1, &mut state.analytics_sim.brush_drag_anchor, 0.45)
     {
         let (min_s, max_s) = if (hi - lo) <= 1.0 {
             let center = ((lo + hi) * 0.5).round().max(1.0);
@@ -167,7 +186,9 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         } else {
             (lo, hi)
         };
-        state.analytics.active_brush = Some(ActivePlotBrush::ClusterSize {
+        state.analytics_sim.cluster_brush_draft =
+            normalize_cluster_brush_range(min_s.ceil().max(1.0), max_s.floor().max(1.0));
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::ClusterSize {
             min_size: min_s as f32,
             max_size: max_s as f32,
         });

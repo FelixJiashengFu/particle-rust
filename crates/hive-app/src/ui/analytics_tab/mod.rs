@@ -1,5 +1,7 @@
 mod brush;
-pub(super) use brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+pub(super) use brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 mod cache;
 mod clusters;
 mod distributions;
@@ -10,12 +12,14 @@ mod structure_density;
 mod tests;
 mod thermo;
 
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui, Vec2};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
-use crate::ui::theme::{scientific_notation, text_muted, text_secondary, wash};
+use crate::ui::theme::{
+    labeled_compact_button_enabled, scientific_notation, text_muted, text_secondary, wash,
+};
 
 #[allow(unused_imports)]
 pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
@@ -50,10 +54,33 @@ pub(super) fn heavy_analytics_notice_text(lang: UiLang, metric: Msg, hint: Msg) 
 pub(super) fn show_heavy_analytics_notice(ui: &mut Ui, lang: UiLang, metric: Msg, hint: Msg) {
     let text = heavy_analytics_notice_text(lang, metric, hint);
     ui.label(
-        RichText::new(text)
+        RichText::new(&text)
             .size(10.5)
             .color(crate::ui::theme::amber()),
     );
+    crate::ui::glass::a11y_live_status(
+        ui,
+        ui.make_persistent_id(("heavy_analytics_notice", metric)),
+        &text,
+    );
+}
+
+pub(super) fn heavy_analytics_notice_slot(
+    ui: &mut Ui,
+    paused: bool,
+    lang: UiLang,
+    metric: Msg,
+    hint: Msg,
+) {
+    if paused {
+        show_heavy_analytics_notice(ui, lang, metric, hint);
+    } else {
+        crate::ui::glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id(("heavy_analytics_notice", metric)),
+            "",
+        );
+    }
 }
 
 /// `value ± error` with as many digits as the error deserves.
@@ -185,6 +212,23 @@ pub enum AnalyticsAction {
     SaveDensityProfileCsv,
 }
 
+/// Formats a localized contextual AccessKit label for a CSV export button that begins with the
+/// visible button text (WCAG 2.2 SC 2.4.6 / SC 2.5.3 / SC 4.1.2).
+pub(super) fn csv_export_label(lang: UiLang, button_msg: Msg, section_title: &str) -> String {
+    format!("{}: {section_title}", lang.tr(button_msg))
+}
+
+/// Formats a localized contextual AccessKit label for a selectable axis control (`x`/`y`/`z`)
+/// that includes both the owning section and the visible axis letter (WCAG 2.2 SC 2.5.3 / 4.1.2).
+pub(super) fn axis_selectable_label(
+    lang: UiLang,
+    section_msg: Msg,
+    axis_msg: Msg,
+    axis: &str,
+) -> String {
+    format!("{}: {} {axis}", lang.tr(section_msg), lang.tr(axis_msg))
+}
+
 /// Section header with a right-aligned `Save CSV` button (disabled until data is available).
 pub(super) fn section_header_with_csv(
     ui: &mut Ui,
@@ -194,16 +238,19 @@ pub(super) fn section_header_with_csv(
     lang: UiLang,
 ) -> bool {
     let mut clicked = false;
+    let csv_label = csv_export_label(lang, Msg::SaveCsv, title);
     ui.add_space(8.0);
     // Reserve the action first; long translated titles wrap in the remaining width.
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            clicked = ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(RichText::new(lang.tr(Msg::SaveCsv)).size(11.0)).small(),
-                )
-                .clicked();
+            clicked = labeled_compact_button_enabled(
+                ui,
+                enabled,
+                RichText::new(lang.tr(Msg::SaveCsv)).size(11.0),
+                &csv_label,
+                Vec2::splat(24.0),
+            )
+            .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
@@ -273,15 +320,6 @@ pub(super) fn read_plot_seek_time<R>(resp: &egui_plot::PlotResponse<R>) -> Optio
     None
 }
 
-pub(super) const PAIR_PALETTE: [Color32; 6] = [
-    Color32::from_rgb(56, 189, 248),
-    Color32::from_rgb(245, 158, 11),
-    Color32::from_rgb(16, 185, 129),
-    Color32::from_rgb(244, 63, 94),
-    Color32::from_rgb(168, 85, 247),
-    Color32::from_rgb(251, 146, 60),
-];
-
 /// The sections of the tab, for the quick-jump chips.
 const SECTIONS: [Msg; 9] = [
     Msg::Thermo,
@@ -298,8 +336,8 @@ const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
 
 /// Scrolls this section to the top when its chip was clicked.
 fn jump_anchor(ui: &mut Ui, state: &mut StudioState, k: u8) {
-    if state.analytics.jump_to == Some(k) {
-        state.analytics.jump_to = None;
+    if state.analytics_sim.jump_to == Some(k) {
+        state.analytics_sim.jump_to = None;
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
 }
@@ -325,17 +363,17 @@ pub fn show_analytics_tab(
                 )
                 .clicked()
             {
-                state.analytics.jump_to = Some(k as u8);
+                state.analytics_sim.jump_to = Some(k as u8);
             }
         }
     });
     ui.add_space(2.0);
     if matches!(
-        state.analytics.active_brush,
+        state.analytics_sim.active_brush,
         Some(ActivePlotBrush::Density { axis, .. })
-            if axis != state.analytics.density_axis && axis != state.analytics.materials.axis
+            if axis != state.analytics_sim.density_axis && axis != state.analytics_sim.materials.axis
     ) {
-        state.analytics.active_brush = None;
+        state.analytics_sim.active_brush = None;
     }
     ScrollArea::vertical()
         .id_salt("analytics_scroll")

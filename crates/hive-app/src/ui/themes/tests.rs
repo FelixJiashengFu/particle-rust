@@ -96,6 +96,35 @@ fn text_keeps_contrast_on_its_panels() {
             assert!(cr >= 4.5, "{}: {name} {:.2} < 4.5", t.id, cr);
         }
 
+        // 1b. Polarity-aware brush & plot series tokens:
+        // brush_fg >= 4.5:1 on panel_tint and on composited brush_fill (also >= 3.0:1 stroke),
+        // and all 6 plot_series entries >= 3.0:1 on panel_tint.
+        let brush_on_panel = ratio(lum(p.brush_fg), panel);
+        assert!(
+            brush_on_panel >= 4.5,
+            "{}: brush_fg on panel_tint {:.2} < 4.5",
+            t.id,
+            brush_on_panel
+        );
+        assert!(
+            brush_on_panel >= 3.0,
+            "{}: brush_fg stroke on panel_tint {:.2} < 3.0",
+            t.id,
+            brush_on_panel
+        );
+        let brush_fill_surface = luminance(composite_over(p.brush_fill, p.panel_tint));
+        let brush_on_fill = ratio(lum(p.brush_fg), brush_fill_surface);
+        assert!(
+            brush_on_fill >= 4.5,
+            "{}: brush_fg on composited brush_fill {:.2} < 4.5",
+            t.id,
+            brush_on_fill
+        );
+        for (idx, series_color) in p.plot_series.iter().copied().enumerate() {
+            let cr = ratio(lum(series_color), panel);
+            assert!(cr >= 3.0, "{}: plot_series[{idx}] {:.2} < 3.0", t.id, cr);
+        }
+
         // 2. Interactive widget strokes, border(), border_strong(), and progress_bar track >= 3.0:1.
         apply_palette(&ctx, &p);
         let egui_theme = if p.dark {

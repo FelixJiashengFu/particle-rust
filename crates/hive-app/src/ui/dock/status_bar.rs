@@ -86,10 +86,10 @@ pub fn show_status_bar(
 
 fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
     let lang = state.chrome.lang;
-    let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
+    let (dot, label, live_summary, is_alert) = if state.runtime.gpu_fault {
         let text = lang.tr(Msg::GpuFaultResetToRecover).to_string();
         (rose(), text.clone(), text, true)
-    } else if let Some(rec) = &state.chrome.recording {
+    } else if let Some(rec) = &state.runtime.recording {
         (
             rose(),
             format!("REC {}", rec.frames_written),

@@ -21,34 +21,13 @@ struct DrawIndirectArgsAtomic {
 @group(0) @binding(5) var<storage, read> cell_counts: array<u32>;
 @group(0) @binding(6) var<storage, read_write> bond_instances: array<BondInstanceGpu>;
 @group(0) @binding(7) var<storage, read_write> bond_indirect: DrawIndirectArgsAtomic;
+@group(0) @binding(8) var<storage, read> particle_colors: array<vec4<f32>>;
 
-fn particle_culled(p: ParticleGpu) -> bool {
+fn particle_culled(idx: u32, p: ParticleGpu) -> bool {
     if (p.pos_radius.w <= 0.0 && visual.modes.w == 0u) {
         return true;
     }
-    if (!species_visible(visual, p.p_meta.x)
-        || !in_slab(visual, p.pos_radius.xyz)
-        || !cluster_visible(visual, p.p_meta.z))
-    {
-        return true;
-    }
-    let flags = visual.filter_meta.z;
-    // Scalar Hide mode for particle-resident metrics (Speed=1, Force=2, PotentialEnergy=3).
-    if ((flags & 3u) == 1u) {
-        let mode = visual.modes.x;
-        if (mode == 1u || mode == 2u || mode == 3u) {
-            var val = p.force_pot.w;
-            if (mode == 1u) {
-                val = length(p.vel_inv_mass.xyz);
-            } else if (mode == 2u) {
-                val = length(p.force_pot.xyz);
-            }
-            if (val < visual.filter_bounds.x || val > visual.filter_bounds.y) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return particle_colors[idx].a <= 0.0;
 }
 
 @compute @workgroup_size(1, 1, 1)
@@ -70,7 +49,7 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let pi = particles[id];
-    if (particle_culled(pi)) {
+    if (particle_culled(id, pi)) {
         return;
     }
     let is_3d = uniforms.counts.z != 0u;
@@ -109,7 +88,7 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                         continue;
                     }
                     let pj = particles[j];
-                    if (particle_culled(pj)) {
+                    if (particle_culled(j, pj)) {
                         continue;
                     }
                     let type_j = pj.p_meta.x;

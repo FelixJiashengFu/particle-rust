@@ -342,13 +342,40 @@ impl Camera3D {
     }
 
     /// Exact ray-sphere particle picking returning `orig_id` of the nearest visible hit particle.
-    /// Skips particles culled by species visibility, slab slice bounds, hidden sites, or cluster filters.
+    /// Skips particles culled by species visibility, slab slice bounds, hidden sites, cluster
+    /// filters, or `ScalarFilterMode::Hide`.
     pub fn pick_particle(
         &self,
         uv: [f32; 2],
         aspect: f32,
         snapshot: &ParticleSnapshot,
         visual: &crate::types::VisualOptions,
+    ) -> Option<u32> {
+        self.pick_particle_with_order(uv, aspect, snapshot, visual, None)
+    }
+
+    /// Exact ray-sphere particle picking with optional per-`orig_id` order-parameter lookup
+    /// (used when `ScalarFilterMode::Hide` filters by `ColorMode::OrderParam`).
+    pub fn pick_particle_with_order(
+        &self,
+        uv: [f32; 2],
+        aspect: f32,
+        snapshot: &ParticleSnapshot,
+        visual: &crate::types::VisualOptions,
+        order_by_orig_id: Option<&[f32]>,
+    ) -> Option<u32> {
+        self.pick_particle_with_filters(uv, aspect, snapshot, visual, order_by_orig_id, None)
+    }
+
+    /// As for order, use the latest assignments uploaded to the GPU for cluster filtering.
+    pub fn pick_particle_with_filters(
+        &self,
+        uv: [f32; 2],
+        aspect: f32,
+        snapshot: &ParticleSnapshot,
+        visual: &crate::types::VisualOptions,
+        order_by_orig_id: Option<&[f32]>,
+        clusters_by_orig_id: Option<&[i32]>,
     ) -> Option<u32> {
         let ray = self.screen_ray(uv, aspect);
         let mut best_t = f32::INFINITY;
@@ -357,26 +384,18 @@ impl Camera3D {
         let show_hidden_sites = visual.show_hidden_sites;
 
         for i in 0..snapshot.positions.len() {
+            let oid = snapshot.orig_ids[i];
+            let order_val = order_by_orig_id.and_then(|arr| arr.get(oid as usize).copied());
+            if !visual.is_particle_visible_with_clusters(
+                snapshot,
+                i,
+                order_val,
+                clusters_by_orig_id,
+            ) {
+                continue;
+            }
             let tid = snapshot.types[i] as usize;
-            if !visual.is_species_visible(tid) {
-                continue;
-            }
             let pos = snapshot.positions[i];
-            if !visual.is_in_slab(pos) {
-                continue;
-            }
-            if let Some(cids) = &snapshot.cluster_ids {
-                if let Some(&cid) = cids.get(i) {
-                    if visual.hide_cluster_noise && cid == u32::MAX {
-                        continue;
-                    }
-                    if let Some(iso) = visual.isolate_cluster_id {
-                        if cid != iso {
-                            continue;
-                        }
-                    }
-                }
-            }
             let raw_r = snapshot.species_radii.get(tid).copied().unwrap_or(1.0);
             let r = if raw_r <= 0.0 {
                 if show_hidden_sites {
@@ -387,9 +406,6 @@ impl Camera3D {
             } else {
                 raw_r * sphere_scale
             };
-            if r <= 1e-5 {
-                continue;
-            }
             let p = Vec3::from_array(pos);
             let oc = ray.origin - p;
             let b = oc.dot(ray.dir);
@@ -399,7 +415,7 @@ impl Camera3D {
                 let t = -b - disc.sqrt();
                 if t >= 0.0 && t < best_t {
                     best_t = t;
-                    best_id = Some(snapshot.orig_ids[i]);
+                    best_id = Some(oid);
                 }
             }
         }
@@ -616,6 +632,68 @@ mod tests {
             vis.slab_axis_mask = 0;
             vis.hide_cluster_noise = true;
             assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), Some(20));
+        }
+    }
+
+    #[test]
+    fn pick_particle_skips_particles_hidden_by_scalar_hide_across_all_five_metrics() {
+        use crate::types::{ColorMode, ScalarFilterMode, VisualOptions};
+
+        let mut snap = make_two_particle_snapshot();
+        // Front particle (orig_id=10) has low metric values; back particle (orig_id=20) has high values.
+        snap.velocities = vec![[1.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        snap.forces = vec![[0.0, 2.0, 0.0], [0.0, 10.0, 0.0]];
+        snap.potential_energies = vec![-5.0, 2.0];
+        snap.local_counts = vec![1.0, 8.0];
+        let mut order_by_orig_id = vec![0.0; 21];
+        order_by_orig_id[10] = 0.1;
+        order_by_orig_id[20] = 0.85;
+
+        let cam = Camera3D {
+            target: Vec3::new(50.0, 50.0, 50.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 60.0,
+            ..Default::default()
+        };
+
+        for (metric, lo, hi) in [
+            (ColorMode::Speed, 3.0, 6.0),
+            (ColorMode::Force, 6.0, 12.0),
+            (ColorMode::PotentialEnergy, 0.0, 4.0),
+            (ColorMode::Neighbors, 5.0, 10.0),
+            (ColorMode::OrderParam, 0.5, 1.0),
+        ] {
+            let vis = VisualOptions {
+                color_mode: ColorMode::Type,
+                scalar_filter_mode: ScalarFilterMode::Hide,
+                scalar_filter_metric: metric,
+                scalar_filter_min: lo,
+                scalar_filter_max: hi,
+                ..Default::default()
+            };
+            if metric == ColorMode::OrderParam {
+                // Without order array, both default to 0.0 (outside [0.5, 1.0]) -> None.
+                assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), None);
+                // With order array, front particle (0.1) is hidden -> picks back particle (20, 0.85).
+                assert_eq!(
+                    cam.pick_particle_with_order(
+                        [0.5, 0.5],
+                        1.0,
+                        &snap,
+                        &vis,
+                        Some(&order_by_orig_id)
+                    ),
+                    Some(20),
+                    "metric={metric:?}"
+                );
+            } else {
+                assert_eq!(
+                    cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis),
+                    Some(20),
+                    "metric={metric:?}"
+                );
+            }
         }
     }
 }

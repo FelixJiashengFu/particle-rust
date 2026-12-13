@@ -239,8 +239,6 @@ pub fn build_visual_options(
         background,
         selected_orig_id,
         brush_preview,
-        color_range_min: settings.range_lock.then_some(settings.range_min),
-        color_range_max: settings.range_lock.then_some(settings.range_max),
         ..VisualOptions::default()
     }
 }
