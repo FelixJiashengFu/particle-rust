@@ -611,17 +611,17 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     let mut bundle_materials = None;
     if need_bundle {
-        let provenance = RunProvenance::new(
-            APP_VERSION,
-            args.seed,
-            loaded.preset_id.clone(),
-            loaded.file_path.as_ref().map(|p| p.display().to_string()),
-            cfg.simulation.dt,
-            sim.backend_label(),
-            !cfg.annealing.is_empty(),
-            overrides.clone(),
-            export_cfg.params.clone(),
-        );
+        let provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+            app_version: APP_VERSION.to_string(),
+            seed: args.seed,
+            preset_id: loaded.preset_id.clone(),
+            config_path: loaded.file_path.as_ref().map(|p| p.display().to_string()),
+            dt: cfg.simulation.dt,
+            backend: sim.backend_label().to_string(),
+            annealing: !cfg.annealing.is_empty(),
+            overrides: overrides.clone(),
+            analytics_params: export_cfg.params.clone(),
+        });
         let cached = CachedObservables {
             step: Some(final_snap.step),
             rdf: computed_rdf.as_ref(),
@@ -920,17 +920,17 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
     let mut bundle_materials = None;
     if need_bundle {
-        let mut provenance = RunProvenance::new(
-            APP_VERSION,
-            0,
-            resolved.preset_id,
-            resolved.config_path,
-            cfg.simulation.dt,
-            "trajectory",
-            !cfg.annealing.is_empty(),
-            RuntimeOverrides::default(),
-            export_cfg.params.clone(),
-        );
+        let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+            app_version: APP_VERSION.to_string(),
+            seed: 0,
+            preset_id: resolved.preset_id,
+            config_path: resolved.config_path,
+            dt: cfg.simulation.dt,
+            backend: "trajectory".to_string(),
+            annealing: !cfg.annealing.is_empty(),
+            overrides: RuntimeOverrides::default(),
+            analytics_params: export_cfg.params.clone(),
+        });
         provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
 
         let cached = CachedObservables {

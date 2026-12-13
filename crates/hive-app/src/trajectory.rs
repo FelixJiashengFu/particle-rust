@@ -1424,20 +1424,21 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
 
-    let mut provenance = RunProvenance::new(
-        APP_VERSION,
-        0,
-        None,
-        args.config
+    let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+        app_version: APP_VERSION.to_string(),
+        seed: 0,
+        preset_id: None,
+        config_path: args
+            .config
             .as_ref()
             .map(|p| p.display().to_string())
             .or_else(|| Some(args.trajectory.display().to_string())),
-        cfg.simulation.dt,
-        "trajectory",
-        !cfg.annealing.is_empty(),
-        RuntimeOverrides::default(),
-        export_cfg.params.clone(),
-    );
+        dt: cfg.simulation.dt,
+        backend: "trajectory".to_string(),
+        annealing: !cfg.annealing.is_empty(),
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
     provenance.kinetic_only_pressure_through_step = hydrated.kinetic_only_pressure_through_step;
 
     let final_snap = hydrated

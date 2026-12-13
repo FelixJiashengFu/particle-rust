@@ -12,9 +12,9 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
     benjamini_hochberg_fdr, ensemble_stats, format_csv_field, student_t_two_sided_p_value,
-    welch_satterthwaite_df, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, EnsembleStats, ExportCaveats, MaterialsOptions, RunProvenance,
-    ANALYTICS_SCHEMA_VERSION,
+    to_finite_json_value, welch_satterthwaite_df, write_finite_json_pretty, AnalyticsExportConfig,
+    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, EnsembleStats, ExportCaveats,
+    MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;
@@ -26,7 +26,7 @@ use crate::cli::{
 };
 use crate::export_helpers::{
     resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
-    save_summary_json, save_thermo_csv, APP_VERSION,
+    save_thermo_csv, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 use crate::study_bundle::{
@@ -48,7 +48,7 @@ pub const MAX_SWEEP_JOBS: usize = 100_000;
 pub const MAX_SUMMARY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SweepAxis {
     pub path: String,
     pub values: Vec<f32>,
@@ -596,17 +596,17 @@ fn execute_sweep_job(
         },
     )?;
 
-    let provenance = RunProvenance::new(
-        APP_VERSION,
-        job.seed,
-        ctx.preset_id.map(str::to_string),
-        ctx.config_path.map(str::to_string),
-        cfg.simulation.dt,
-        backend_label,
-        !cfg.annealing.is_empty(),
+    let provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+        app_version: APP_VERSION.to_string(),
+        seed: job.seed,
+        preset_id: ctx.preset_id.map(str::to_string),
+        config_path: ctx.config_path.map(str::to_string),
+        dt: cfg.simulation.dt,
+        backend: backend_label.to_string(),
+        annealing: !cfg.annealing.is_empty(),
         overrides,
-        export_cfg.params.clone(),
-    );
+        analytics_params: export_cfg.params.clone(),
+    });
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &run.final_snap,
@@ -954,7 +954,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "app_version": first_prov.map(|p| p.app_version.as_str()).unwrap_or(APP_VERSION),
         "preset_id": preset_id,
         "config_path": config_path,
-        "dt": base_cfg.simulation.dt,
+        "dt": to_finite_json_value(&base_cfg.simulation.dt)?,
         "dt_varies": unique_dts.len() > 1,
         "backend": first_prov.map(|p| p.backend.as_str()).unwrap_or(backend_str),
         "annealing": !base_cfg.annealing.is_empty(),
@@ -964,66 +964,85 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "runs_with_drift": overall_caveats.runs_with_drift,
         "omitted_observables": overall_caveats.omitted_observables,
     });
-    let analytics_params_json = first_prov
-        .map(|p| serde_json::to_value(&p.analytics_params))
-        .transpose()?
-        .unwrap_or(Value::Null);
+    #[derive(serde::Serialize)]
+    struct SweepConditionSummary<'a> {
+        condition_index: usize,
+        params: &'a BTreeMap<String, f32>,
+        n_seeds: usize,
+        run_files: &'a [String],
+        caveats: &'a CaveatsSummary,
+        observables: &'a BTreeMap<String, EnsembleStats>,
+    }
 
-    let conditions_json: Vec<Value> = conditions
-        .iter()
-        .enumerate()
-        .map(|(idx, params)| {
-            json!({
-                "condition_index": idx,
-                "params": params,
-                "n_seeds": seed_counts[idx],
-                "run_files": condition_files[idx],
-                "caveats": condition_caveats[idx],
-                "observables": condition_stats[idx],
+    #[derive(serde::Serialize)]
+    struct SweepRunSummary<'a> {
+        condition_index: usize,
+        seed: u64,
+        file: &'a str,
+        thermo_file: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bundle_dir: Option<&'a str>,
+        wall_seconds: f64,
+    }
+
+    #[derive(serde::Serialize)]
+    struct SweepSummary<'a> {
+        name: &'a str,
+        preset: Option<&'a str>,
+        config: Option<&'a str>,
+        backend: &'static str,
+        steps: u64,
+        seeds: &'a [u64],
+        fixed_overrides: &'a BTreeMap<String, f32>,
+        axes: &'a [SweepAxis],
+        total_runs: usize,
+        wall_seconds: f64,
+        provenance_summary: Value,
+        analytics_params: Option<&'a hive_analytics::AnalyticsParams>,
+        conditions: Vec<SweepConditionSummary<'a>>,
+        runs: Vec<SweepRunSummary<'a>>,
+    }
+
+    let sweep_summary = SweepSummary {
+        name: &base_cfg.name,
+        preset: preset_id,
+        config: config_path,
+        backend: backend_str,
+        steps: args.steps,
+        seeds: &seeds,
+        fixed_overrides: &fixed_overrides.params,
+        axes: &axes,
+        total_runs: outcomes.len(),
+        wall_seconds: total_wall_secs,
+        provenance_summary,
+        analytics_params: first_prov.map(|p| &p.analytics_params),
+        conditions: conditions
+            .iter()
+            .enumerate()
+            .map(|(idx, params)| SweepConditionSummary {
+                condition_index: idx,
+                params,
+                n_seeds: seed_counts[idx],
+                run_files: &condition_files[idx],
+                caveats: &condition_caveats[idx],
+                observables: &condition_stats[idx],
             })
-        })
-        .collect();
-
-    let runs_json: Vec<Value> = outcomes
-        .iter()
-        .map(|o| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("condition_index".to_string(), json!(o.condition_index));
-            obj.insert("seed".to_string(), json!(o.seed));
-            obj.insert("file".to_string(), json!(o.file_name));
-            obj.insert("thermo_file".to_string(), json!(o.thermo_file_name));
-            if let Some(ref bundle_dir) = o.bundle_dir {
-                obj.insert("bundle_dir".to_string(), json!(bundle_dir));
-            }
-            obj.insert("wall_seconds".to_string(), json!(o.wall_secs));
-            Value::Object(obj)
-        })
-        .collect();
-
-    let axes_json: Vec<Value> = axes
-        .iter()
-        .map(|a| json!({ "path": a.path, "values": a.values }))
-        .collect();
-
-    let sweep_summary = json!({
-        "name": base_cfg.name,
-        "preset": preset_id,
-        "config": config_path,
-        "backend": backend_str,
-        "steps": args.steps,
-        "seeds": seeds,
-        "fixed_overrides": fixed_overrides.params,
-        "axes": axes_json,
-        "total_runs": outcomes.len(),
-        "wall_seconds": total_wall_secs,
-        "provenance_summary": provenance_summary,
-        "analytics_params": analytics_params_json,
-        "conditions": conditions_json,
-        "runs": runs_json,
-    });
+            .collect(),
+        runs: outcomes
+            .iter()
+            .map(|o| SweepRunSummary {
+                condition_index: o.condition_index,
+                seed: o.seed,
+                file: &o.file_name,
+                thermo_file: &o.thermo_file_name,
+                bundle_dir: o.bundle_dir.as_deref(),
+                wall_seconds: o.wall_secs,
+            })
+            .collect(),
+    };
 
     let summary_path = stage_dir.join(SWEEP_SUMMARY_FILENAME);
-    save_summary_json(&summary_path, &sweep_summary)?;
+    write_finite_json_pretty(&summary_path, &sweep_summary)?;
 
     let table_path = stage_dir.join("sweep_table.csv");
     write_sweep_table_csv(
@@ -2050,7 +2069,7 @@ impl ComparisonStats {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 struct ObservableComparison {
     observable: String,
     baseline: ComparisonStats,
@@ -2413,25 +2432,12 @@ fn compute_pairwise_comparison(
     Ok(rows)
 }
 
-fn comparison_rows_to_json(rows: &[ObservableComparison]) -> Vec<Value> {
+fn comparison_rows_to_json(rows: &[ObservableComparison]) -> Result<Vec<Value>> {
     rows.iter()
-        .map(|r| {
-            json!({
-                    "observable": r.observable,
-                    "observable_tier": r.observable_tier,
-                    "baseline": r.baseline,
-                    "candidate": r.candidate,
-                    "delta": r.delta,
-                    "rel_delta": r.rel_delta,
-                    "combined_sem": r.combined_sem,
-                    "z_score": r.z_score,
-                    "welch_df": r.welch_df,
-                    "p_value": r.p_value,
-                    "fdr_q_value": r.fdr_q_value,
-                    "sem_source": r.sem_source(),
-                    "baseline_sem_source": r.baseline_sem_source,
-                    "candidate_sem_source": r.candidate_sem_source,
-            })
+        .map(|row| {
+            let mut value = to_finite_json_value(row)?;
+            value["sem_source"] = Value::from(row.sem_source());
+            Ok(value)
         })
         .collect()
 }
@@ -2879,7 +2885,7 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         let comparisons_json: Vec<Value> = comparisons
             .iter()
             .map(|c| {
-                json!({
+                Ok(json!({
                     "condition_index": c.condition_index,
                     "compatibility_warnings": c.diagnostics.compatibility_warnings,
                     "baseline_caveats": c.diagnostics.baseline_caveats,
@@ -2889,10 +2895,10 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
                     "candidate_count": c.candidate_files.len(),
                     "total_shared": c.total_shared,
                     "matched_count": c.matched_count,
-                    "observables": comparison_rows_to_json(&c.rows),
-                })
+                    "observables": comparison_rows_to_json(&c.rows)?,
+                }))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let mut report = serde_json::Map::new();
         report.insert(
             "sweep_dir".to_string(),
@@ -2921,7 +2927,7 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             report.insert("top".to_string(), json!(top));
         }
         report.insert("comparisons".to_string(), Value::Array(comparisons_json));
-        save_summary_json(json_path, &Value::Object(report))?;
+        write_finite_json_pretty(json_path, &Value::Object(report))?;
         println!("Wrote Comparison JSON: {}", json_path.display());
     }
 
@@ -2991,7 +2997,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     print_compare_table(&rows, matched_count, total_shared, args.top.is_some());
 
     if let Some(json_path) = &args.out_json {
-        let obs_json = comparison_rows_to_json(&rows);
+        let obs_json = comparison_rows_to_json(&rows)?;
         let report = json!({
             "baseline_files": base_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "candidate_files": cand_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
@@ -3002,7 +3008,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             "candidate_caveats": diagnostics.candidate_caveats,
             "observables": obs_json,
         });
-        save_summary_json(json_path, &report)?;
+        write_finite_json_pretty(json_path, &report)?;
         println!("Wrote Comparison JSON: {}", json_path.display());
     }
 
@@ -3034,6 +3040,40 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comparison_json_keeps_missing_uncertainties_and_rejects_nonfinite_means() {
+        let single = ComparisonStats {
+            n: 1,
+            mean: 1.0,
+            std: None,
+            sem: None,
+            min: 1.0,
+            max: 1.0,
+        };
+        let mut row = ObservableComparison {
+            observable: "thermodynamics.temperature".into(),
+            baseline: single.clone(),
+            candidate: single,
+            delta: 0.0,
+            rel_delta: Some(0.0),
+            combined_sem: None,
+            z_score: None,
+            welch_df: None,
+            p_value: None,
+            fdr_q_value: None,
+            observable_tier: ObservableTier::InstantaneousFinalFrame,
+            baseline_sem_source: SemSource::Unavailable,
+            candidate_sem_source: SemSource::Unavailable,
+        };
+        let rows = comparison_rows_to_json(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(rows[0]["baseline"].get("sem"), Some(&Value::Null));
+        assert_eq!(rows[0]["sem_source"], "unavailable");
+        row.baseline.mean = f64::NAN;
+        let err = comparison_rows_to_json(&[row])
+            .expect_err("a non-finite mean must not silently become null");
+        assert!(err.to_string().contains("baseline.mean"), "{err}");
+    }
+
     #[test]
     fn seed_sequences_are_unique_and_do_not_overflow() {
         assert!(super::resolve_seeds(Some(&[7, 7]), None, 1).is_err());
