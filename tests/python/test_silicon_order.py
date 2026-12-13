@@ -1,19 +1,18 @@
 import argparse
 import csv
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 import numpy as np
 
+import _paths  # noqa: F401
 from hive_xyz import Frame, frames
 from silicon_order import analyze, sites
 
 
 def sample(t=0):
-    pos = np.array([[0., 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1],
-                    [3, 0, 0]]) % 10
-    return Frame(t, float(t), np.full(3, 10.), np.arange(6), np.array(["Si"] * 6),
-                 {"pos": pos})
+    pos = np.array([[0.0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1], [3, 0, 0]]) % 10
+    return Frame(t, float(t), np.full(3, 10.0), np.arange(6), np.array(["Si"] * 6), {"pos": pos})
 
 
 class SiliconTests(unittest.TestCase):
@@ -47,7 +46,7 @@ class SiliconTests(unittest.TestCase):
             list(sites(frame, "Si", 2.8))
 
     def test_gallery_all_stages(self):
-        gallery = Path(__file__).resolve().parents[1] / "docs/phase-gallery"
+        gallery = Path(__file__).resolve().parents[2] / "docs/phase-gallery"
         trajectory = frames(gallery / "frames/silicon-cycle.xyz.gz", ("pos",))
         args = argparse.Namespace(species="Si", cutoff=2.8, per_site=False)
         rows = list(analyze(trajectory, args))
@@ -60,8 +59,9 @@ class SiliconTests(unittest.TestCase):
                 self.assertAlmostEqual(actual[key], float(reference[key]), places=10)
             self.assertAlmostEqual(sum(actual[k] for k in actual if k.endswith("_fraction")), 1)
         for a, b in zip(rows, rows[1:]):
-            self.assertAlmostEqual(b["mean_gained"] - b["mean_lost"],
-                                   b["mean_coordination"] - a["mean_coordination"])
+            self.assertAlmostEqual(
+                b["mean_gained"] - b["mean_lost"], b["mean_coordination"] - a["mean_coordination"]
+            )
 
 
 if __name__ == "__main__":

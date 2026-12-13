@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
-
+from molecular_qm import geometry, metadata, nuclear_gradient, parser, reference, run_cli, solve
 
 # Convert Debye^2 / (angstrom^2 u) to km/mol for integrated IR intensities.
 IR_FACTOR = 42.25606154
@@ -44,9 +43,7 @@ def normal_modes(args):
 
     mf = solve(reference(args, symbols, xyz))
     masses = masses_for(ids, mf.mol.atom_mass_list(isotope_avg=True), args.mass)
-    grad = mf.nuc_grad_method()
-    if args.method != "hf":
-        grad.grid_response = True
+    grad = nuclear_gradient(mf, args.method)
     maximum = float(np.linalg.norm(grad.kernel(), axis=1).max())
     if not np.isfinite(maximum) or maximum > 3e-4:
         raise ValueError("optimize at this level before vibrational analysis")
@@ -63,22 +60,32 @@ def calculate(args):
     lines = []
     for n, (frequency, mode) in enumerate(zip(frequencies, modes["norm_mode"], strict=True), 1):
         slope = derivative(args, symbols, xyz, mode)
-        lines.append(dict(mode=n, wavenumber_cm_inverse=float(frequency),
-                          intensity_km_mol=float(IR_FACTOR * (slope @ slope)),
-                          dipole_derivative_debye_per_angstrom_sqrt_u=slope.tolist(),
-                          displacement_per_sqrt_u=mode.tolist()))
+        lines.append(
+            dict(
+                mode=n,
+                wavenumber_cm_inverse=float(frequency),
+                intensity_km_mol=float(IR_FACTOR * (slope @ slope)),
+                dipole_derivative_debye_per_angstrom_sqrt_u=slope.tolist(),
+                displacement_per_sqrt_u=mode.tolist(),
+            )
+        )
     result = metadata(args, ids, mf)
-    result.update(masses_u=masses.tolist(), dq_angstrom_sqrt_u=args.dq,
-                  max_force_eh_per_bohr=maximum, lines=lines)
+    result.update(
+        masses_u=masses.tolist(), dq_angstrom_sqrt_u=args.dq, max_force_eh_per_bohr=maximum, lines=lines
+    )
     return result
 
 
 def command():
     cli = parser(__doc__, modes=False)
-    cli.add_argument("--mass", action="append", default=[], metavar="ID=amu",
-                     help="replace the mass of one site, repeat for multiple atoms")
-    cli.add_argument("--dq", type=float, default=0.002,
-                     help="central-difference step in angstrom sqrt(u)")
+    cli.add_argument(
+        "--mass",
+        action="append",
+        default=[],
+        metavar="ID=amu",
+        help="replace the mass of one site, repeat for multiple atoms",
+    )
+    cli.add_argument("--dq", type=float, default=0.002, help="central-difference step in angstrom sqrt(u)")
     return cli
 
 

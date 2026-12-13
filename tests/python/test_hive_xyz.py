@@ -1,10 +1,11 @@
 import gzip
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
+import _paths  # noqa: F401
 import hive_xyz
 from hive_xyz import (
     MAX_LINE_BYTES,
@@ -16,10 +17,10 @@ from hive_xyz import (
 
 def _sample_frame(step=0, time=0.0, count=1):
     header = (
-        f'{count}\n'
+        f"{count}\n"
         f'Lattice="10 0 0 0 10 0 0 0 10" pbc="T T T" '
-        f'Step={step} Time={time:.8f} '
-        f'Properties=id:I:1:species:S:1:unwrapped_pos:R:3:velo:R:3\n'
+        f"Step={step} Time={time:.8f} "
+        f"Properties=id:I:1:species:S:1:unwrapped_pos:R:3:velo:R:3\n"
     )
     rows = "".join(f"{i} A 1.0 2.0 3.0 0.1 0.2 0.3\n" for i in range(count))
     return header + rows
@@ -97,8 +98,7 @@ class HiveXyzLimitTests(unittest.TestCase):
             oversized_row = root / "oversized_row.xyz"
             oversized_row.write_text(
                 '1\nLattice="10 0 0 0 10 0 0 0 10" pbc="T T T" '
-                'Step=0 Time=0.0 Properties=id:I:1:species:S:1:unwrapped_pos:R:3\n'
-                + ("1 " * 120) + "\n",
+                "Step=0 Time=0.0 Properties=id:I:1:species:S:1:unwrapped_pos:R:3\n" + ("1 " * 120) + "\n",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "line exceeds maximum length"):

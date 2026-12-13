@@ -92,7 +92,7 @@ The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the s
 particle-hive-rs trajectory charge-transport electrolyte-runs/15_electrolyte_dilute-42.xyz \
   --charge Cation=1 --charge Anion=-1 --charge Solvent=0 --kbt 0.5 \
   --start-step 3000 --max-lag 6 > dilute-charge.csv
-python3 -m unittest discover -s tools -p 'test_charge_transport.py'
+python3 -m unittest discover -s tests/python -p 'test_charge_transport.py'
 ```
 
 Supply each species charge explicitly, including zero. The model charge convention

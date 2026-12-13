@@ -9,7 +9,7 @@ python3 -m pip install pyscf==2.15.1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/qm_embedding.py tests/fixtures/qm-water.xyz \
   --charges tests/fixtures/qm-field.csv --method pbe > field.json
-python3 -m unittest discover -s tools -p 'test_qm_embedding.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_embedding.py'
 ```
 
 The [molecular table](../tests/fixtures/qm-field.csv) uses the XYZ coordinate

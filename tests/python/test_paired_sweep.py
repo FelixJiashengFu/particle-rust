@@ -1,9 +1,10 @@
 import json
 import os
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
+import _paths  # noqa: F401
 from paired_sweep import MAX_JSON_BYTES, compare, sign_test, summarize
 
 
@@ -12,8 +13,7 @@ class PairedSweepTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
-        self.manifest = dict(steps=30, seeds=[17, 42, 73], conditions=[], runs=[],
-                             fixed_overrides={"a": 1})
+        self.manifest = dict(steps=30, seeds=[17, 42, 73], conditions=[], runs=[], fixed_overrides={"a": 1})
         for index, values in enumerate(([100, 5, 60], [101, 7, 63])):
             params = {"b": index}
             self.manifest["conditions"].append(dict(condition_index=index, params=params))
@@ -21,8 +21,11 @@ class PairedSweepTests(unittest.TestCase):
             for seed, value in zip(self.manifest["seeds"], values):
                 filename = f"run_c{index:03}_s{seed}.json"
                 entries.append(dict(condition_index=index, seed=seed, file=filename))
-                data = dict(step=30, provenance=dict(seed=seed, overrides={
-                    "params": {"a": 1, **params}}), materials=dict(pair_count=value))
+                data = dict(
+                    step=30,
+                    provenance=dict(seed=seed, overrides={"params": {"a": 1, **params}}),
+                    materials=dict(pair_count=value),
+                )
                 (self.path / filename).write_text(json.dumps(data), encoding="utf-8")
             self.manifest["runs"].extend(entries[::-1] if index else entries)
 
@@ -35,7 +38,7 @@ class PairedSweepTests(unittest.TestCase):
         self.assertEqual([p["delta"] for p in result["pairs"]], [1, 2, 3])
         summary = result["summary"]
         self.assertEqual(summary["mean_delta"], 2)
-        self.assertAlmostEqual(summary["sem_delta"], 1 / 3 ** 0.5)
+        self.assertAlmostEqual(summary["sem_delta"], 1 / 3**0.5)
         self.assertEqual(summary["sign_test_p"], 0.25)
 
     def test_exact_signs_and_ties(self):

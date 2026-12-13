@@ -2,14 +2,13 @@
 
 import argparse
 import csv
-from importlib.metadata import version
-from itertools import combinations
 import json
 import math
+from importlib.metadata import version
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
-
 
 MIN_SAMPLES = 8
 THERMO_COLUMNS = ("potential_energy", "temperature", "pressure", "kinetic_energy")
@@ -45,9 +44,11 @@ def _read(path, column, start, stop):
     stride = steps[1] - steps[0]
     dt = (times[-1] - times[0]) / (len(times) - 1)
     # HIVE prints time to eight decimal places and may append a short final step.
-    if (any(b - a != stride for a, b in zip(steps, steps[1:]))
-            or not np.all(np.diff(times) > 0)
-            or not np.allclose(np.diff(times), dt, rtol=1e-6, atol=2e-8)):
+    if (
+        any(b - a != stride for a, b in zip(steps, steps[1:]))
+        or not np.all(np.diff(times) > 0)
+        or not np.allclose(np.diff(times), dt, rtol=1e-6, atol=2e-8)
+    ):
         raise ValueError(f"{path.name}: uneven sampling, use --stop-step to omit a short last step")
     return steps, times, np.asarray(values)
 
@@ -66,16 +67,30 @@ def _run(path, steps, times, values, detect):
         t0 = int(timeseries.detect_equilibration(values, fast=True, nskip=nskip)[0])
     tail = values[t0:]
     m = len(tail)
-    result = dict(file=path.name, n=n, first_step=steps[0], last_step=steps[-1],
-                  step_stride=steps[1] - steps[0], time_stride=(times[-1] - times[0]) / (n - 1),
-                  nskip=nskip if detect else None, t0_index=t0, t0_step=steps[t0],
-                  retained=m, mean=float(tail.mean()), fast_g=m > 4096,
-                  g=None, n_eff=None, sem=None, naive_sem=None, warnings=[])
+    result = dict(
+        file=path.name,
+        n=n,
+        first_step=steps[0],
+        last_step=steps[-1],
+        step_stride=steps[1] - steps[0],
+        time_stride=(times[-1] - times[0]) / (n - 1),
+        nskip=nskip if detect else None,
+        t0_index=t0,
+        t0_step=steps[t0],
+        retained=m,
+        mean=float(tail.mean()),
+        fast_g=m > 4096,
+        g=None,
+        n_eff=None,
+        sem=None,
+        naive_sem=None,
+        warnings=[],
+    )
     if m < MIN_SAMPLES:
         result["warnings"].append("short_tail")
     if np.all(tail == tail[0]):
         result["warnings"].append("constant")
-    elif m >= 2 * MIN_SAMPLES and np.all(tail[m // 2:] == tail[-1]):
+    elif m >= 2 * MIN_SAMPLES and np.all(tail[m // 2 :] == tail[-1]):
         result["warnings"].append("flat_second_half")
     if result["warnings"]:
         return result
@@ -116,8 +131,15 @@ def _replicas(runs, series):
         return None
     m = min(row["retained"] for row in runs)
     common = np.stack([x[-m:] for x in series])
-    result = dict(count=len(runs), common_start_step=max(row["t0_step"] for row in runs),
-                  common_n=m, rhat_bulk=None, rhat_folded=None, rhat=None, warnings=[])
+    result = dict(
+        count=len(runs),
+        common_start_step=max(row["t0_step"] for row in runs),
+        common_n=m,
+        rhat_bulk=None,
+        rhat_folded=None,
+        rhat=None,
+        warnings=[],
+    )
     if m < MIN_SAMPLES:
         result["warnings"].append("short_tail")
     if np.any(common.max(axis=1) == common.min(axis=1)):
@@ -159,8 +181,13 @@ def diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, 
                 raise ValueError("replicas need matching step and time grids")
             series.append(values)
             runs.append(_run(path, steps, times, values, detect))
-        return dict(column=column, detect=detect, pymbar_version=version("pymbar"),
-                    runs=runs, replicas=_replicas(runs, series))
+        return dict(
+            column=column,
+            detect=detect,
+            pymbar_version=version("pymbar"),
+            runs=runs,
+            replicas=_replicas(runs, series),
+        )
 
 
 def _read_order(path, column, start, stop):
@@ -171,7 +198,9 @@ def _read_order(path, column, start, stop):
         header = next(rows, [])
         needed = {"step", "time", "dimensions", "qualified_fraction", column}
         if not needed.issubset(header) or len(set(header)) != len(header):
-            raise ValueError(f"{path.name}: need unique step, time, dimensions, qualified_fraction and {column} columns")
+            raise ValueError(
+                f"{path.name}: need unique step, time, dimensions, qualified_fraction and {column} columns"
+            )
         i_step = header.index("step")
         i_time = header.index("time")
         i_dim = header.index("dimensions")
@@ -211,9 +240,11 @@ def _read_order(path, column, start, stop):
     if len(steps) >= 2:
         stride = steps[1] - steps[0]
         dt = (times[-1] - times[0]) / (len(times) - 1)
-        if (any(b - a != stride for a, b in zip(steps, steps[1:]))
-                or not np.all(np.diff(times) > 0)
-                or not np.allclose(np.diff(times), dt, rtol=1e-6, atol=2e-8)):
+        if (
+            any(b - a != stride for a, b in zip(steps, steps[1:]))
+            or not np.all(np.diff(times) > 0)
+            or not np.allclose(np.diff(times), dt, rtol=1e-6, atol=2e-8)
+        ):
             raise ValueError(f"{path.name}: uneven sampling in order CSV")
     return dim, steps, times, values, qfracs
 
@@ -335,8 +366,15 @@ def _order_columns_for(path):
     raise ValueError(f"{Path(path).name}: unrecognized bond-order columns")
 
 
-def diagnose_bundle(thermo_paths, order_paths=None, *, thermo_columns=THERMO_COLUMNS,
-                    start_step=0, stop_step=None, detect=True):
+def diagnose_bundle(
+    thermo_paths,
+    order_paths=None,
+    *,
+    thermo_columns=THERMO_COLUMNS,
+    start_step=0,
+    stop_step=None,
+    detect=True,
+):
     """Diagnose thermo and optional bond-order observables while keeping top-level potential_energy fields."""
     thermo_paths = [Path(p) for p in thermo_paths]
     if "potential_energy" not in thermo_columns:
@@ -353,7 +391,9 @@ def diagnose_bundle(thermo_paths, order_paths=None, *, thermo_columns=THERMO_COL
         )
     if order_paths is not None:
         order_paths = [Path(p) for p in order_paths]
-        if len(order_paths) != len(thermo_paths) or len({p.resolve() for p in order_paths}) != len(order_paths):
+        if len(order_paths) != len(thermo_paths) or len({p.resolve() for p in order_paths}) != len(
+            order_paths
+        ):
             raise ValueError("provide one unique order CSV per thermo CSV")
         for col in _order_columns_for(order_paths[0]):
             observables[col] = _diagnose_order(
@@ -376,8 +416,12 @@ if __name__ == "__main__":
     cli.add_argument("--column", default="potential_energy")
     cli.add_argument("--start-step", type=int, default=0, help="first step to include")
     cli.add_argument("--stop-step", type=int, help="last step to include")
-    cli.add_argument("--no-detect", action="store_false", dest="detect",
-                     help="use the entire selected window without automatic burn-in detection")
+    cli.add_argument(
+        "--no-detect",
+        action="store_false",
+        dest="detect",
+        help="use the entire selected window without automatic burn-in detection",
+    )
     try:
         print(json.dumps(diagnose(**vars(cli.parse_args())), indent=2, allow_nan=False))
     except (ImportError, ValueError, OSError, ArithmeticError, csv.Error) as exc:

@@ -9,7 +9,7 @@ python3 -m pip install pyscf==2.15.1 matplotlib
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/qm_uvvis.py tests/fixtures/qm-water.xyz --method pbe0 --states 6 \
   --spectrum-csv water.csv --fwhm-ev 0.2 --plot-svg water.svg > water.json
-python3 -m unittest discover -s tools -p 'test_qm_uvvis.py'
+python3 -m unittest discover -s tests/python -p 'test_qm_uvvis.py'
 ```
 
 The default HF reference uses TDHF. A DFT reference requests TDDFT.

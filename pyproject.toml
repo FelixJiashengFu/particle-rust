@@ -1,0 +1,122 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "particle-hive-tools"
+version = "0.10.0"
+description = "Python analysis, quantum chemistry, and reproducible research tools for Particle HIVE"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+]
+
+[project.optional-dependencies]
+qm = [
+    # The 2.15.1 sdist lacks pyscf/lib/libxcfun.patch, and PyPI has no arm64 Mac wheel.
+    # Use the exact upstream v2.15.1 commit on Apple Silicon.
+    'pyscf==2.15.1 ; sys_platform != "darwin" or platform_machine != "arm64"',
+    'pyscf @ git+https://github.com/pyscf/pyscf.git@643c127ea6f86811de060a7845184bf51235e5be ; sys_platform == "darwin" and platform_machine == "arm64"',
+    "pyscf-properties @ git+https://github.com/pyscf/properties.git@4eee5a430fb47eca5962f36fdcaf75c2b87e7ede",
+    "geometric==1.1.1",
+    "ase==3.30.0",
+    "tblite==0.8.0",
+    "plotly==7.2.0",
+    "scikit-image==0.26.0",
+    "matplotlib==3.11.2",
+]
+research = [
+    "freud-analysis==3.6.1",
+    "gsd==5.0.1",
+    "pymbar==4.0.3",
+    "rocrate==0.17.0",
+    "openmm==8.6.1",
+    "mcp==1.30.0",
+    "physical-validation==1.0.5",
+    "PyYAML>=6.0,<7",
+]
+dev = [
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[tool.setuptools]
+package-dir = { "" = "tools" }
+py-modules = [
+    "charge_transport",
+    "contact_survival",
+    "hive_xyz",
+    "local_order",
+    "molecular_qm",
+    "openmm_check",
+    "paired_sweep",
+    "periodic_xtb",
+    "qm_aimd",
+    "qm_embedding",
+    "qm_engine",
+    "qm_ir",
+    "qm_neb",
+    "qm_nmr",
+    "qm_orbitals",
+    "qm_raman",
+    "qm_relax",
+    "qm_ts",
+    "qm_uvvis",
+    "quantum_morse",
+    "research",
+    "research_mcp",
+    "research_report",
+    "sampling",
+    "silicon_order",
+    "timestep_check",
+    "tracer_dynamics",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B905"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "_paths",
+    "charge_transport",
+    "contact_survival",
+    "hive_xyz",
+    "local_order",
+    "molecular_qm",
+    "openmm_check",
+    "paired_sweep",
+    "periodic_xtb",
+    "qm_aimd",
+    "qm_embedding",
+    "qm_engine",
+    "qm_ir",
+    "qm_neb",
+    "qm_nmr",
+    "qm_orbitals",
+    "qm_raman",
+    "qm_relax",
+    "qm_ts",
+    "qm_uvvis",
+    "quantum_morse",
+    "research",
+    "research_mcp",
+    "research_report",
+    "sampling",
+    "silicon_order",
+    "timestep_check",
+    "tracer_dynamics",
+]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "tools"
+ignore_missing_imports = true
+warn_unused_ignores = true

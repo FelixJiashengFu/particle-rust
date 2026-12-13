@@ -1,19 +1,19 @@
+import unittest
 from importlib.util import find_spec
 from pathlib import Path
-import unittest
 
 import numpy as np
 
+import _paths  # noqa: F401
 from qm_nmr import calculate, command, reference_values, summarize
 
-
-WATER = Path(__file__).resolve().parents[1] / "tests/fixtures/qm-water.xyz"
+WATER = Path(__file__).resolve().parents[2] / "tests/fixtures/qm-water.xyz"
 HAS_NMR = find_spec("pyscf") and find_spec("pyscf.prop")
 
 
 class ShieldingTests(unittest.TestCase):
     def test_tensor_and_shift(self):
-        tensor = np.array([[10., 2, 0], [-2, 20, 0], [0, 0, 30]])
+        tensor = np.array([[10.0, 2, 0], [-2, 20, 0], [0, 0, 30]])
         site = summarize(8, "H", tensor, {"H": 30})
         self.assertEqual(site["principal_ppm"], [10, 20, 30])
         self.assertEqual(site["isotropic_ppm"], 20)
@@ -22,9 +22,15 @@ class ShieldingTests(unittest.TestCase):
         self.assertIsNone(summarize(8, "H", tensor, {"C": 30})["shift_ppm"])
 
     def test_reference_by_element_and_id(self):
-        ref = dict(method="hf", basis="sto-3g", gauge="GIAO",
-                   sites=[dict(id=i, element=s, isotropic_ppm=v)
-                          for i, s, v in [(7, "H", 31), (4, "C", 190), (9, "H", 33)]])
+        ref = dict(
+            method="hf",
+            basis="sto-3g",
+            gauge="GIAO",
+            sites=[
+                dict(id=i, element=s, isotropic_ppm=v)
+                for i, s, v in [(7, "H", 31), (4, "C", 190), (9, "H", 33)]
+            ],
+        )
         self.assertEqual(reference_values(ref, [9, 4, 7], "hf", "sto-3g"), {"H": 32, "C": 190})
         for ids in [[7, 7], [2], []]:
             with self.assertRaises(ValueError):
@@ -49,8 +55,11 @@ class ShieldingTests(unittest.TestCase):
         self.assertAlmostEqual(refs["C"], 244.65, delta=0.03)
         self.assertAlmostEqual(refs["H"], 33.39, delta=0.03)
         for element in refs:
-            shifts = [summarize(s["id"], element, np.array(s["shielding_ppm"]), refs)["shift_ppm"]
-                      for s in tms["sites"] if s["element"] == element]
+            shifts = [
+                summarize(s["id"], element, np.array(s["shielding_ppm"]), refs)["shift_ppm"]
+                for s in tms["sites"]
+                if s["element"] == element
+            ]
             self.assertAlmostEqual(np.mean(shifts), 0, places=9)
 
 

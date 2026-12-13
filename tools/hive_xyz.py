@@ -2,12 +2,12 @@
 
 import argparse
 import csv
-from dataclasses import dataclass
 import gzip
 import io
-from pathlib import Path
 import shlex
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -31,17 +31,13 @@ class _CappedReader(io.BufferedIOBase):
 
     def _read_chunk(self, size, reader):
         if self._bytes_read > self._max_bytes:
-            raise ValueError(
-                f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes"
-            )
+            raise ValueError(f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes")
         remaining = self._max_bytes - self._bytes_read
         to_read = min(size, remaining + 1)
         chunk = reader(to_read)
         self._bytes_read += len(chunk)
         if self._bytes_read > self._max_bytes:
-            raise ValueError(
-                f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes"
-            )
+            raise ValueError(f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes")
         return chunk
 
     def read1(self, size=-1):
@@ -142,8 +138,7 @@ def _read_frame(
     dim = flags.count("T")
     lattice = np.array(header["Lattice"].split(), dtype=float).reshape(3, 3)
     box = lattice.diagonal()[:dim]
-    if (not np.isfinite(lattice).all() or np.any(box <= 0)
-            or np.any(lattice != np.diag(lattice.diagonal()))):
+    if not np.isfinite(lattice).all() or np.any(box <= 0) or np.any(lattice != np.diag(lattice.diagonal())):
         raise ValueError("expected a positive orthorhombic cell")
     width, at = _columns(header["Properties"], required)
     rows = []
@@ -161,7 +156,7 @@ def _read_frame(
     vectors = {}
     for key in required:
         start = at[key]
-        data = np.array([r[start:start + 3] for r in rows], dtype=float)
+        data = np.array([r[start : start + 3] for r in rows], dtype=float)
         if not np.isfinite(data).all() or (dim == 2 and np.any(data[:, 2] != 0)):
             raise ValueError(f"invalid {key} for {dim}D frame")
         vectors[key] = data[order, :dim]
@@ -209,8 +204,9 @@ def frames(
                                 raise ValueError("non-increasing Step or Time")
                             if not np.array_equal(frame.box, previous.box):
                                 raise ValueError("box changed")
-                            if (not np.array_equal(frame.ids, previous.ids)
-                                    or not np.array_equal(frame.species, previous.species)):
+                            if not np.array_equal(frame.ids, previous.ids) or not np.array_equal(
+                                frame.species, previous.species
+                            ):
                                 raise ValueError("particle ids or species changed")
                     except (ValueError, OverflowError) as exc:
                         raise ValueError(f"frame {number}: {exc}") from exc
@@ -228,8 +224,7 @@ def lag_grid(steps, times, maximum):
     stride = np.diff(steps)
     dt = (times[-1] - times[0]) / (len(times) - 1)
     # HIVE writes Time to eight decimal places. Require uniform steps too.
-    if np.any(stride != stride[0]) or not np.allclose(
-            np.diff(times), dt, rtol=1e-5, atol=2e-8):
+    if np.any(stride != stride[0]) or not np.allclose(np.diff(times), dt, rtol=1e-5, atol=2e-8):
         raise ValueError("uneven sampling, use --stop-step to omit a short final interval")
     if maximum is None:
         maximum = len(times) // 2

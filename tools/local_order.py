@@ -28,16 +28,23 @@ def _measure(frame, selection, cutoff, min_neighbors):
     box = freud.box.Box(*lengths, is2D=dim == 2)
     query = freud.locality.AABBQuery(box, positions)
     # https://freud.readthedocs.io/en/stable/topics/querying.html
-    neighbors = query.query(positions, dict(mode="ball", r_max=cutoff,
-                                            exclude_ii=True)).toNeighborList()
+    neighbors = query.query(positions, dict(mode="ball", r_max=cutoff, exclude_ii=True)).toNeighborList()
     if np.any(neighbors.distances == 0):
         raise ValueError(f"step {frame.step}: coincident particles at freud precision")
     counts = neighbors.neighbor_counts
     valid = counts >= min_neighbors
     n = int(valid.sum())
-    summary = dict(step=frame.step, time=frame.time, dimensions=dim, particles=len(coords),
-                   cutoff=cutoff, min_neighbors=min_neighbors, qualified_sites=n,
-                   qualified_fraction=n / len(coords), mean_coordination=float(counts.mean()))
+    summary = dict(
+        step=frame.step,
+        time=frame.time,
+        dimensions=dim,
+        particles=len(coords),
+        cutoff=cutoff,
+        min_neighbors=min_neighbors,
+        qualified_sites=n,
+        qualified_fraction=n / len(coords),
+        mean_coordination=float(counts.mean()),
+    )
     props = dict(coordination=counts, order_qualified=valid.astype(np.uint8))
 
     # Average the complex components before taking the norm for global order.
@@ -50,13 +57,14 @@ def _measure(frame, selection, cutoff, min_neighbors):
         values = psi[valid].astype(np.complex128)
         summary["mean_abs_psi6"] = float(np.abs(values).mean()) if n else None
         summary["global_psi6"] = float(abs(values.mean())) if n else None
-        props.update(abs_psi6=np.where(valid, np.abs(psi), np.nan),
-                     psi6_real=np.where(valid, psi.real, np.nan),
-                     psi6_imag=np.where(valid, psi.imag, np.nan))
+        props.update(
+            abs_psi6=np.where(valid, np.abs(psi), np.nan),
+            psi6_real=np.where(valid, psi.real, np.nan),
+            psi6_imag=np.where(valid, psi.imag, np.nan),
+        )
     else:
         op = freud.order.Steinhardt([4, 6]).compute(query, neighbors=neighbors)
-        for degree, local, harmonics in zip((4, 6), op.particle_order.T,
-                                           op.particle_harmonics, strict=True):
+        for degree, local, harmonics in zip((4, 6), op.particle_order.T, op.particle_harmonics, strict=True):
             if not np.isfinite(local[valid]).all() or not np.isfinite(harmonics[valid]).all():
                 raise ValueError(f"step {frame.step}: invalid Steinhardt order")
             props[f"q{degree}"] = np.where(valid, local, np.nan)
@@ -128,8 +136,7 @@ def _analyze(selected, cutoff, species, min_neighbors, gsd):
         raise ValueError(f"local-order analysis failed: {exc}") from exc
 
 
-def iter_order(trajectory, cutoff, *, species=None, start_step=0, stop_step=None,
-               gsd=None, min_neighbors=3):
+def iter_order(trajectory, cutoff, *, species=None, start_step=0, stop_step=None, gsd=None, min_neighbors=3):
     """Yield one summary per frame. Exhaust the iterator to finish the GSD file."""
     selected = frames(trajectory, ("pos",), start_step, stop_step)
     yield from _analyze(selected, cutoff, species, min_neighbors, gsd)
@@ -141,5 +148,4 @@ if __name__ == "__main__":
     cli.add_argument("--species", help="restrict centers and neighbors to this species")
     cli.add_argument("--min-neighbors", type=int, default=3, help="qualifying count (default 3)")
     cli.add_argument("--gsd", type=Path, help="create a new GSD with per-particle properties")
-    run(cli, ("pos",), lambda selected, a: _analyze(
-        selected, a.cutoff, a.species, a.min_neighbors, a.gsd))
+    run(cli, ("pos",), lambda selected, a: _analyze(selected, a.cutoff, a.species, a.min_neighbors, a.gsd))
