@@ -528,6 +528,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: None,
             xyz_stride: None,
+            xyz_clusters: None,
         },
     )?;
 
@@ -3486,6 +3487,7 @@ mod tests {
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: vec!["simulation.count=48".to_string()],
             analysis: analysis.clone(),
             materials: Default::default(),
@@ -4358,6 +4360,7 @@ particles:
         };
 
         cmd_run(RunArgs {
+            xyz_include_analytics: Default::default(),
             analytics: Default::default(),
             config: None,
             preset: Some("01_morse_liquids".to_string()),

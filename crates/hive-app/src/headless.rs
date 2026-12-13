@@ -4,9 +4,10 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, density_profile, number_density, structure_factor,
-    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-    ClusterOptions, DensityProfile, MsdTracker, RunProvenance, StructureFactor, ThermoHistory,
+    compute_velocity_histogram, dbscan_clusters, density_profile, number_density,
+    read_extended_xyz_frames, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, ClusterOptions, DensityProfile, MsdTracker,
+    RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
     ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
@@ -15,8 +16,8 @@ use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
 use crate::app_state::VisualSettingsState;
 use crate::cli::{
-    BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs,
-    RunArgs,
+    AnalyzeArgs, BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice,
+    FrameSelector, RenderArgs, RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
@@ -25,6 +26,7 @@ use crate::export_helpers::{
     save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
     save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
 };
+use crate::history::config_from_trajectory_frame;
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
     resolve_theme_backdrop, step_chunked, sync_color_mode_analytics,
@@ -101,6 +103,7 @@ pub(crate) struct HeadlessDriverOptions<'a> {
     pub max_heavy_particles: usize,
     pub out_xyz: Option<&'a Path>,
     pub xyz_stride: Option<u64>,
+    pub xyz_clusters: Option<&'a ClusterOptions>,
 }
 
 /// Time-series histories and final state collected by [`drive_headless_simulation`].
@@ -214,6 +217,23 @@ impl OrderCutoffCache {
     }
 }
 
+fn save_xyz_frame(
+    path: &Path,
+    snap: &ParticleSnapshot,
+    cfg: &SimulationConfig,
+    clusters: Option<&ClusterOptions>,
+    append: bool,
+) -> Result<()> {
+    if let Some(opts) = clusters {
+        let cutoff = rdf_first_shell_cutoff(snap, cfg, None);
+        let ord = compute_order_metrics(snap, cutoff);
+        let cl = dbscan_clusters(snap, opts);
+        save_xyz(path, snap, cfg, Some(&ord), Some(&cl), append)
+    } else {
+        save_xyz(path, snap, cfg, None, None, append)
+    }
+}
+
 /// Drives a headless CPU or GPU simulation while recording thermodynamics, MSD, order history,
 /// and optional periodic Extended XYZ frames.
 pub(crate) fn drive_headless_simulation(
@@ -247,7 +267,7 @@ pub(crate) fn drive_headless_simulation(
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = opts.out_xyz {
-                save_xyz(xyz_path, &snap0, cfg, None, None, false)?;
+                save_xyz_frame(xyz_path, &snap0, cfg, opts.xyz_clusters, false)?;
                 last_xyz_step = Some(0);
             }
         }
@@ -283,7 +303,13 @@ pub(crate) fn drive_headless_simulation(
             }
             if take_xyz {
                 if let Some(xyz_path) = opts.out_xyz {
-                    save_xyz(xyz_path, &snap, cfg, None, None, last_xyz_step.is_some())?;
+                    save_xyz_frame(
+                        xyz_path,
+                        &snap,
+                        cfg,
+                        opts.xyz_clusters,
+                        last_xyz_step.is_some(),
+                    )?;
                     last_xyz_step = Some(done_steps);
                 }
             }
@@ -354,6 +380,11 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         .then(|| args.xyz_every.filter(|&k| k > 0))
         .flatten();
 
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let run = drive_headless_simulation(
         &mut sim,
         &cfg,
@@ -366,6 +397,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: args.out_xyz.as_deref(),
             xyz_stride,
+            xyz_clusters: args.xyz_include_analytics.then_some(&cluster_opts),
         },
     )?;
 
@@ -377,7 +409,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let wall_secs = run.wall_secs;
     let last_xyz_step = run.last_xyz_step;
 
-    let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
+    let write_final_xyz_analytics =
+        args.out_xyz.is_some() && (xyz_stride.is_none() || args.xyz_include_analytics);
+    let need_order = write_final_xyz_analytics;
     let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
     let computed_rdf = need_rdf.then(|| {
         compute_rdf(
@@ -393,18 +427,12 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         compute_order_metrics(&final_snap, cutoff)
     });
 
-    let need_clusters =
-        args.out_clusters.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
-    let cluster_opts = ClusterOptions {
-        species_filter: export_cfg.params.dbscan_species_filter.clone(),
-        radius: export_cfg.params.dbscan_radius,
-        min_points: export_cfg.params.dbscan_min_points,
-    };
+    let need_clusters = args.out_clusters.is_some() || write_final_xyz_analytics;
     let computed_clusters = need_clusters.then(|| dbscan_clusters(&final_snap, &cluster_opts));
 
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
-            let (ord_ref, cl_ref) = if xyz_stride.is_none() {
+            let (ord_ref, cl_ref) = if xyz_stride.is_none() || args.xyz_include_analytics {
                 (computed_order.as_ref(), computed_clusters.as_ref())
             } else {
                 (None, None)
@@ -597,6 +625,294 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
+struct ResolvedTrajectoryConfig {
+    config: SimulationConfig,
+    preset_id: Option<String>,
+    config_path: Option<String>,
+}
+
+fn resolve_trajectory_config(
+    config: Option<&Path>,
+    preset: Option<&str>,
+    trajectory_path: &Path,
+    snapshot: &ParticleSnapshot,
+) -> Result<ResolvedTrajectoryConfig> {
+    if config.is_some() || preset.is_some() {
+        let loaded = load_config_source(config, preset, "01_morse_liquids")?;
+        let mut cfg = loaded.config;
+        let is_3d = snapshot.is_3d;
+        let width = snapshot.box_size[0].max(1.0);
+        let height = snapshot.box_size[1].max(1.0);
+        let depth = if is_3d {
+            snapshot.box_size[2].max(1.0)
+        } else {
+            1.0
+        };
+        cfg.simulation.count = snapshot.len() as u32;
+        cfg.simulation.three_dimensions = is_3d;
+        cfg.simulation.boundary = snapshot.boundary;
+        cfg.simulation.size.width = width;
+        cfg.simulation.size.height = height;
+        cfg.simulation.size.depth = depth;
+        let max_dim = if is_3d {
+            width.max(height).max(depth)
+        } else {
+            width.max(height)
+        };
+        if ensure_valid_config(&cfg).is_err() {
+            cfg.simulation.min_grid_size =
+                cfg.simulation.min_grid_size.max((max_dim / 32.0).max(2.0));
+        }
+        ensure_valid_config(&cfg)?;
+        return Ok(ResolvedTrajectoryConfig {
+            config: cfg,
+            preset_id: loaded.preset_id,
+            config_path: loaded.file_path.map(|p| p.display().to_string()),
+        });
+    }
+
+    let name = trajectory_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz")
+        .to_string();
+    let cfg = config_from_trajectory_frame(snapshot, name);
+    ensure_valid_config(&cfg)?;
+    Ok(ResolvedTrajectoryConfig {
+        config: cfg,
+        preset_id: None,
+        config_path: Some(trajectory_path.display().to_string()),
+    })
+}
+
+/// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
+pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let frame_idx = args.frame.resolve(parsed_frames.len())?;
+    let target_frame = &parsed_frames[frame_idx];
+    let target_snap = &target_frame.snapshot;
+
+    let resolved = resolve_trajectory_config(
+        args.config.as_deref(),
+        args.preset.as_deref(),
+        &args.trajectory,
+        target_snap,
+    )?;
+    let cfg = resolved.config;
+    let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
+
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+
+    // Hydrate thermodynamic time series with zero virial across all loaded frames.
+    let mut history = ThermoHistory::new(parsed_frames.len().max(1));
+    for frame in &parsed_frames {
+        history.push(compute_thermo(&frame.snapshot, &cfg, 0.0));
+    }
+    let kinetic_only_pressure_through_step = history.latest().map(|p| p.step);
+
+    // Hydrate MSD time series from frame 0 as the reference origin across all loaded frames.
+    let mut msd = MsdTracker::new();
+    for frame in &parsed_frames {
+        msd.sample(&frame.snapshot);
+    }
+
+    // Build order_history from embedded per-frame order metrics or recompute when absent.
+    let mut order_history: Vec<[f64; 2]> = Vec::with_capacity(parsed_frames.len());
+    let mut order_cache = OrderCutoffCache::new();
+    for frame in &parsed_frames {
+        if let Some(ref ord) = frame.order {
+            let value = if frame.snapshot.is_3d {
+                ord.q6_global
+            } else {
+                ord.psi6_global
+            } as f64;
+            if value.is_finite()
+                && order_history
+                    .last()
+                    .is_none_or(|p| frame.snapshot.sim_time > p[0] + 1e-12)
+            {
+                order_history.push([frame.snapshot.sim_time, value]);
+            }
+        } else {
+            order_cache.record_sample(
+                &mut order_history,
+                &frame.snapshot,
+                &cfg,
+                export_cfg.params.max_heavy_particles,
+            );
+        }
+    }
+
+    let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
+    let computed_rdf = need_rdf.then(|| {
+        compute_rdf(
+            target_snap,
+            &cfg,
+            export_cfg.params.rdf_r_max,
+            export_cfg.params.rdf_bins,
+        )
+    });
+    let computed_clusters = args
+        .out_clusters
+        .is_some()
+        .then(|| dbscan_clusters(target_snap, &default_cluster_options(&cfg)));
+
+    if let Some(csv_path) = &args.out_csv {
+        save_thermo_csv(csv_path, &history, &cfg.species_names())?;
+        println!("Wrote Thermodynamics CSV: {}", csv_path.display());
+    }
+
+    if let Some(speeds_path) = &args.out_speeds {
+        let vh = compute_velocity_histogram(target_snap, export_cfg.params.velocity_bins);
+        save_velocity_csv(speeds_path, &vh)?;
+        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+    }
+
+    if let Some(rdf_path) = &args.out_rdf {
+        if let Some(rdf) = &computed_rdf {
+            save_rdf_csv(rdf_path, rdf)?;
+            println!("Wrote RDF CSV: {}", rdf_path.display());
+        }
+    }
+
+    if let Some(msd_path) = &args.out_msd {
+        save_msd_csv(msd_path, msd.history())?;
+        println!("Wrote MSD CSV: {}", msd_path.display());
+    }
+
+    if let Some(clusters_path) = &args.out_clusters {
+        if let Some(cl) = &computed_clusters {
+            save_clusters_csv(clusters_path, cl)?;
+            println!("Wrote Clusters CSV: {}", clusters_path.display());
+        }
+    }
+
+    if let Some(sq_path) = &args.out_sq {
+        let rho = number_density(target_snap);
+        let sq = computed_rdf
+            .as_ref()
+            .and_then(|rdf| {
+                structure_factor(
+                    &rdf.r_bins,
+                    &rdf.total_gr,
+                    rho,
+                    target_snap.is_3d,
+                    export_cfg.params.sq_q_points,
+                )
+            })
+            .unwrap_or(StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            });
+        save_structure_factor_csv(sq_path, &sq)?;
+        println!("Wrote Structure Factor CSV: {}", sq_path.display());
+    }
+
+    if let Some(density_path) = &args.out_density {
+        let prof = density_profile(
+            target_snap,
+            export_cfg.params.density_axis,
+            export_cfg.params.density_bins,
+        )
+        .unwrap_or(DensityProfile {
+            axis: export_cfg.params.density_axis,
+            centers: Vec::new(),
+            total: Vec::new(),
+            per_species: Vec::new(),
+            segregation: 0.0,
+        });
+        save_density_profile_csv(density_path, &prof)?;
+        println!("Wrote Density Profile CSV: {}", density_path.display());
+    }
+
+    let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
+    let mut bundle_materials = None;
+    if need_bundle {
+        let mut provenance = RunProvenance::new(
+            APP_VERSION,
+            0,
+            resolved.preset_id,
+            resolved.config_path,
+            cfg.simulation.dt,
+            "trajectory",
+            !cfg.annealing.is_empty(),
+            RuntimeOverrides::default(),
+            export_cfg.params.clone(),
+        );
+        provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+
+        let cached = CachedObservables {
+            step: Some(target_snap.step),
+            rdf: computed_rdf.as_ref(),
+            order: target_frame
+                .order_complete
+                .then_some(target_frame.order.as_ref())
+                .flatten(),
+            clusters: computed_clusters.as_ref(),
+            ..Default::default()
+        };
+
+        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: &cfg,
+            snapshot: target_snap,
+            thermo_history: &history,
+            virial: 0.0,
+            msd_history: Some(msd.history()),
+            msd_origin_time: Some(msd.origin_time()),
+            order_history: Some(&order_history),
+            wall_secs: None,
+            export_config: export_cfg.clone(),
+            provenance,
+            cached,
+            force_recompute: false,
+        });
+        if let Some(json_path) = &args.out_json {
+            bundle.write_summary_json(json_path)?;
+            println!("Wrote Summary JSON: {}", json_path.display());
+        }
+        if let Some(out_dir) = &args.out_dir {
+            let manifest = bundle.write_bundle_dir(out_dir)?;
+            println!(
+                "Wrote Analytics Bundle ({} files): {}",
+                manifest.files.len(),
+                out_dir.display()
+            );
+        }
+        bundle_materials = bundle.materials;
+    }
+
+    if let Some(materials_path) = &args.out_materials {
+        resolve_and_save_materials_csv(
+            materials_path,
+            bundle_materials.as_ref(),
+            target_snap,
+            materials_opts,
+        )?;
+        println!("Wrote Materials CSV: {}", materials_path.display());
+    }
+
+    let target_thermo = compute_thermo(target_snap, &cfg, 0.0);
+    println!(
+        "Analyzed `{}` ({} frames, target frame {} at step {}, N={}) | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
+        cfg.name,
+        parsed_frames.len(),
+        frame_idx,
+        target_snap.step,
+        target_snap.len(),
+        target_thermo.temperature,
+        target_thermo.kinetic_energy,
+        target_thermo.potential_energy,
+        target_thermo.total_energy
+    );
+    Ok(())
+}
+
 /// Executes the `bench` subcommand across one or more particle counts.
 pub fn cmd_bench(args: BenchArgs) -> Result<()> {
     let loaded = load_config_source(None, args.preset.as_deref(), "10_benchmark_100k")?;
@@ -662,42 +978,67 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 
 /// Executes the `render` subcommand producing a high-resolution offscreen PNG.
 pub fn cmd_render(args: RenderArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
-        bail!("`render` requires either <CONFIG_YML> or --preset <id>.");
-    }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "18_oled_host_guest",
-    )?;
-    let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
-    let cfg = loaded.config.apply_overrides(&overrides);
-    ensure_valid_config(&cfg)?;
+    let config_path = args.config.as_deref().or(args.config_file.as_deref());
+    let (cfg, mut sim, t0) = if let Some(xyz_path) = &args.from_xyz {
+        let parsed_frames = read_extended_xyz_frames(xyz_path)?;
+        let frame_idx = args
+            .frame
+            .unwrap_or(FrameSelector::Last)
+            .resolve(parsed_frames.len())?;
+        let snap = &parsed_frames[frame_idx].snapshot;
+        let resolved =
+            resolve_trajectory_config(config_path, args.preset.as_deref(), xyz_path, snap)?;
+        let cfg = resolved.config;
+
+        let t0 = Instant::now();
+        let mut sim = GpuSimulation::new_headless_from_snapshot(&cfg, snap)?;
+        if matches!(
+            args.color_mode,
+            ColorModeChoice::Cluster | ColorModeChoice::Order
+        ) {
+            let cluster_opts = default_cluster_options(&cfg);
+            let order_cutoff = (args.color_mode == ColorModeChoice::Order)
+                .then(|| rdf_first_shell_cutoff(snap, &cfg, None))
+                .flatten();
+            sync_color_mode_analytics(&mut sim, snap, args.color_mode, &cluster_opts, order_cutoff);
+        }
+        (cfg, sim, t0)
+    } else {
+        if config_path.is_none() && args.preset.is_none() {
+            bail!("`render` requires <CONFIG_YML>, --preset <id>, or --from-xyz <path>.");
+        }
+        let loaded = load_config_source(config_path, args.preset.as_deref(), "18_oled_host_guest")?;
+        let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+        let cfg = loaded.config.apply_overrides(&overrides);
+        ensure_valid_config(&cfg)?;
+
+        let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
+        sim.update_overrides(&overrides);
+        let t0 = Instant::now();
+        step_chunked(args.steps, |c| sim.step(c));
+
+        if matches!(
+            args.color_mode,
+            ColorModeChoice::Cluster | ColorModeChoice::Order
+        ) {
+            let snap = sim.readback_snapshot()?;
+            let cluster_opts = default_cluster_options(&cfg);
+            let order_cutoff = (args.color_mode == ColorModeChoice::Order)
+                .then(|| rdf_first_shell_cutoff(&snap, &cfg, None))
+                .flatten();
+            sync_color_mode_analytics(
+                &mut sim,
+                &snap,
+                args.color_mode,
+                &cluster_opts,
+                order_cutoff,
+            );
+        }
+        (cfg, sim, t0)
+    };
+
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
-
-    let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
-    sim.update_overrides(&overrides);
-    let t0 = Instant::now();
-    step_chunked(args.steps, |c| sim.step(c));
-
-    if matches!(
-        args.color_mode,
-        ColorModeChoice::Cluster | ColorModeChoice::Order
-    ) {
-        let snap = sim.readback_snapshot()?;
-        let cluster_opts = default_cluster_options(&cfg);
-        let order_cutoff = (args.color_mode == ColorModeChoice::Order)
-            .then(|| rdf_first_shell_cutoff(&snap, &cfg, None))
-            .flatten();
-        sync_color_mode_analytics(
-            &mut sim,
-            &snap,
-            args.color_mode,
-            &cluster_opts,
-            order_cutoff,
-        );
-    }
 
     let mut cam = Camera3D::for_box(box_arr, is_3d);
     if let Some(cp) = args.camera {
@@ -869,6 +1210,7 @@ interactions:
             width: 640,
             height: 480,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -964,6 +1306,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: Some(500),
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -1029,6 +1372,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs {
                 thermo_every: Some(1),
@@ -1082,6 +1426,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs {
                 thermo_every: Some(0),
@@ -1122,6 +1467,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -1244,6 +1590,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -1291,6 +1638,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: Some(5),
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -1404,6 +1752,7 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: vec!["simulation.count=64".to_string()],
             analysis: crate::cli::AnalysisWindowArgs::default(),
             materials: Default::default(),
@@ -1611,6 +1960,7 @@ annealing:
             &mut sim,
             &cfg,
             &HeadlessDriverOptions {
+                xyz_clusters: None,
                 steps: 400,
                 thermo_every: None,
                 order_every: None,
@@ -1672,6 +2022,7 @@ annealing:
             width: 320,
             height: 240,
             xyz_every: None,
+            xyz_include_analytics: false,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs {
                 thermo_every: Some(10),
@@ -1757,6 +2108,7 @@ annealing:
         let bundle_dir = dir.path("bundle");
 
         cmd_run(RunArgs {
+            xyz_include_analytics: Default::default(),
             config: None,
             preset: Some("07_ionic_nacl_crystal".to_string()),
             steps: 50,
@@ -1847,6 +2199,7 @@ annealing:
         let custom_dir = dir.path("custom_bundle");
         let custom_json = dir.path("custom_summary.json");
         cmd_run(RunArgs {
+            xyz_include_analytics: Default::default(),
             config: None,
             preset: Some("07_ionic_nacl_crystal".to_string()),
             steps: 5,
@@ -2097,5 +2450,338 @@ annealing:
             ovr_summary["clusters"]["num_clusters"].as_u64(),
             Some(ovr_unique.len() as u64)
         );
+    }
+    fn gzip_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() + 32);
+        // Standard GZIP header: ID1, ID2, CM=DEFLATE, FLG=0, MTIME=0, XFL=0, OS=255
+        out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+
+        let mut offset = 0usize;
+        loop {
+            let remaining = data.len() - offset;
+            let chunk_len = remaining.min(u16::MAX as usize);
+            let is_final = offset + chunk_len >= data.len();
+            out.push(if is_final { 0x01 } else { 0x00 });
+            let len_u16 = chunk_len as u16;
+            out.extend_from_slice(&len_u16.to_le_bytes());
+            out.extend_from_slice(&(!len_u16).to_le_bytes());
+            out.extend_from_slice(&data[offset..offset + chunk_len]);
+            offset += chunk_len;
+            if is_final {
+                break;
+            }
+        }
+
+        // IEEE 802.3 CRC32
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0xedb8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        crc ^= 0xffff_ffff;
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn cmd_run_xyz_include_analytics_roundtrip() {
+        let dir = TempTestDir::new("xyz_include_analytics");
+        let cfg_path = dir.path("small.yml");
+        fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
+
+        let xyz_with = dir.path("with_analytics.xyz");
+        let mut args_with = cpu_run_args(cfg_path.clone(), 15, dir.path("unused1.json"));
+        args_with.out_json = None;
+        args_with.out_xyz = Some(xyz_with.clone());
+        args_with.xyz_every = Some(5);
+        args_with.xyz_include_analytics = true;
+        cmd_run(args_with).expect("cmd_run with --xyz-include-analytics");
+
+        let frames_with = read_extended_xyz_frames(&xyz_with).expect("read xyz with analytics");
+        assert_eq!(
+            frames_with.len(),
+            4,
+            "expected frames at steps 0, 5, 10, 15"
+        );
+        for (idx, frame) in frames_with.iter().enumerate() {
+            assert!(
+                frame.order_complete,
+                "frame {idx} should have order_complete == true"
+            );
+            assert!(frame.order.is_some(), "frame {idx} should have order data");
+        }
+        let raw_with = fs::read_to_string(&xyz_with).expect("read raw xyz");
+        assert_eq!(
+            raw_with.matches("cluster_id:I:1").count(),
+            4,
+            "every exported frame should include cluster_id column"
+        );
+
+        // Default (xyz_include_analytics = false) omits order and cluster columns on periodic frames
+        let xyz_without = dir.path("without_analytics.xyz");
+        let mut args_without = cpu_run_args(cfg_path, 15, dir.path("unused2.json"));
+        args_without.out_json = None;
+        args_without.out_xyz = Some(xyz_without.clone());
+        args_without.xyz_every = Some(5);
+        args_without.xyz_include_analytics = false;
+        cmd_run(args_without).expect("cmd_run without --xyz-include-analytics");
+
+        let frames_without =
+            read_extended_xyz_frames(&xyz_without).expect("read xyz without analytics");
+        assert_eq!(frames_without.len(), 4);
+        assert!(frames_without.iter().all(|f| !f.order_complete));
+    }
+
+    #[test]
+    fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
+        let dir = TempTestDir::new("cmd_analyze");
+        let cfg_path = dir.path("small.yml");
+        fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
+
+        let xyz_path = dir.path("traj.xyz");
+        let mut run_args = cpu_run_args(cfg_path.clone(), 20, dir.path("unused.json"));
+        run_args.out_json = None;
+        run_args.out_xyz = Some(xyz_path.clone());
+        run_args.xyz_every = Some(5);
+        run_args.xyz_include_analytics = true;
+        cmd_run(run_args).expect("generate multi-frame trajectory");
+
+        // Write gzipped copy (.xyz.gz)
+        let gz_path = dir.path("traj.xyz.gz");
+        let xyz_bytes = fs::read(&xyz_path).expect("read xyz bytes");
+        fs::write(&gz_path, gzip_stored(&xyz_bytes)).expect("write xyz.gz");
+
+        // 1. Analyze plain .xyz with inferred config and full bundle directory
+        let bundle_dir = dir.path("bundle_xyz");
+        cmd_analyze(AnalyzeArgs {
+            trajectory: xyz_path.clone(),
+            config: None,
+            preset: None,
+            frame: FrameSelector::Last,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: true,
+            analysis: crate::cli::AnalysisWindowArgs {
+                order_every: Default::default(),
+                thermo_every: None,
+                equilibration_discard: 0.25,
+                msd_fit_skip: 0.3,
+            },
+            materials: Default::default(),
+        })
+        .expect("analyze plain .xyz");
+
+        let summary_xyz: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(bundle_dir.join("summary.json")).expect("read bundle summary"),
+        )
+        .expect("parse bundle summary");
+        assert_eq!(summary_xyz["schema_version"], "2.0.0");
+        assert_eq!(summary_xyz["step"], 20);
+        assert_eq!(
+            summary_xyz["provenance"]["kinetic_only_pressure_through_step"],
+            20
+        );
+        assert_eq!(summary_xyz["thermodynamics"]["samples_recorded"], 5);
+        assert_eq!(summary_xyz["msd"]["samples_recorded"], 5);
+        assert_eq!(summary_xyz["order_history"]["samples_recorded"], 5);
+        for file in [
+            "manifest.json",
+            "summary.json",
+            "thermodynamics.csv",
+            "velocity_histogram.csv",
+            "rdf.csv",
+            "structure_factor.csv",
+            "msd.csv",
+            "order_history.csv",
+            "density_profile.csv",
+            "clusters.csv",
+        ] {
+            assert!(
+                bundle_dir.join(file).is_file(),
+                "expected bundle file {file}"
+            );
+        }
+
+        // 2. Analyze .xyz.gz at --frame 1 with explicit --config and individual CSV outputs
+        let json_gz = dir.path("frame1_summary.json");
+        let csv_gz = dir.path("frame1_thermo.csv");
+        let speeds_gz = dir.path("frame1_speeds.csv");
+        let rdf_gz = dir.path("frame1_rdf.csv");
+        let msd_gz = dir.path("frame1_msd.csv");
+        let clusters_gz = dir.path("frame1_clusters.csv");
+        let sq_gz = dir.path("frame1_sq.csv");
+        let density_gz = dir.path("frame1_density.csv");
+        let materials_gz = dir.path("frame1_materials.csv");
+
+        cmd_analyze(AnalyzeArgs {
+            trajectory: gz_path.clone(),
+            config: Some(cfg_path),
+            preset: None,
+            frame: FrameSelector::Index(1),
+            out_csv: Some(csv_gz.clone()),
+            out_json: Some(json_gz.clone()),
+            out_speeds: Some(speeds_gz.clone()),
+            out_rdf: Some(rdf_gz.clone()),
+            out_msd: Some(msd_gz.clone()),
+            out_clusters: Some(clusters_gz.clone()),
+            out_sq: Some(sq_gz.clone()),
+            out_density: Some(density_gz.clone()),
+            out_materials: Some(materials_gz.clone()),
+            out_dir: None,
+            include_curves: false,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
+        })
+        .expect("analyze .xyz.gz at frame 1");
+
+        let summary_gz: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json_gz).expect("read frame1 summary"))
+                .expect("parse frame1 summary");
+        assert_eq!(summary_gz["schema_version"], "2.0.0");
+        assert_eq!(
+            summary_gz["step"], 5,
+            "static observables must come from frame 1 (step 5)"
+        );
+        assert_eq!(
+            summary_gz["provenance"]["kinetic_only_pressure_through_step"],
+            20
+        );
+        assert_eq!(summary_gz["thermodynamics"]["samples_recorded"], 5);
+        assert_eq!(summary_gz["msd"]["samples_recorded"], 5);
+        assert_eq!(summary_gz["order_history"]["samples_recorded"], 5);
+        for p in [
+            &csv_gz,
+            &speeds_gz,
+            &rdf_gz,
+            &msd_gz,
+            &clusters_gz,
+            &sq_gz,
+            &density_gz,
+            &materials_gz,
+        ] {
+            let meta = fs::metadata(p).expect("csv metadata");
+            assert!(meta.len() > 0, "expected non-empty CSV {}", p.display());
+        }
+
+        // 3. Out-of-range --frame must fail with an error mentioning the frame count (5)
+        let err = cmd_analyze(AnalyzeArgs {
+            trajectory: gz_path,
+            config: None,
+            preset: None,
+            frame: FrameSelector::Index(99),
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_dir: None,
+            include_curves: false,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("5"),
+            "expected out-of-range frame error to print frame count 5, got: {err}"
+        );
+    }
+
+    #[test]
+    fn cmd_render_from_xyz_snapshot_and_frame_error() {
+        let dir = TempTestDir::new("cmd_render_from_xyz");
+        let cfg_path = dir.path("small.yml");
+        fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
+
+        let xyz_path = dir.path("traj.xyz");
+        let mut run_args = cpu_run_args(cfg_path, 10, dir.path("unused.json"));
+        run_args.out_json = None;
+        run_args.out_xyz = Some(xyz_path.clone());
+        run_args.xyz_every = Some(5);
+        cmd_run(run_args).expect("generate trajectory for render");
+
+        // Out-of-range --frame must fail before GPU init and print frame count (3)
+        let out_err = cmd_render(RenderArgs {
+            config: None,
+            config_file: None,
+            preset: None,
+            from_xyz: Some(xyz_path.clone()),
+            frame: Some(FrameSelector::Index(10)),
+            steps: 500,
+            out: dir.path("never.png"),
+            width: 160,
+            height: 120,
+            color_mode: ColorModeChoice::Cluster,
+            colormap: ColormapChoice::Viridis,
+            bonds: false,
+            seed: 42,
+            camera: None,
+            backdrop: BackdropChoice::Solid,
+            theme: Some("nebula".to_string()),
+            set: Vec::new(),
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            out_err.contains("3"),
+            "expected out-of-range frame error to print frame count 3, got: {out_err}"
+        );
+
+        // Render frame 1 to PNG (skips cleanly if no GPU/software adapter is present)
+        let png_path = dir.path("frame1.png");
+        let res = cmd_render(RenderArgs {
+            config: None,
+            config_file: None,
+            preset: None,
+            from_xyz: Some(xyz_path),
+            frame: Some(FrameSelector::Index(1)),
+            steps: 500,
+            out: png_path.clone(),
+            width: 160,
+            height: 120,
+            color_mode: ColorModeChoice::Cluster,
+            colormap: ColormapChoice::Viridis,
+            bonds: false,
+            seed: 42,
+            camera: Some(CameraPresetChoice::Xy),
+            backdrop: BackdropChoice::Solid,
+            theme: Some("nebula".to_string()),
+            set: Vec::new(),
+        });
+        match res {
+            Ok(()) => {
+                let bytes = fs::read(&png_path).expect("read rendered png");
+                assert!(
+                    bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                    "rendered file should be a valid PNG"
+                );
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                assert!(
+                    msg.contains("No suitable GPU") || msg.contains("adapter"),
+                    "unexpected cmd_render --from-xyz error: {msg}"
+                );
+            }
+        }
     }
 }
