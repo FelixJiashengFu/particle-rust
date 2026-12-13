@@ -34,7 +34,7 @@ fn declared_polarity_matches_the_colours() {
 #[test]
 fn text_keeps_contrast_on_its_panels() {
     use crate::ui::glass::{GlassKind, GlassPrefs};
-    use crate::ui::theme::{apply_palette, card_frame};
+    use crate::ui::theme::{apply_palette, border, border_strong, card_frame};
 
     let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
     let lum = |c: Color32| {
@@ -125,7 +125,7 @@ fn text_keeps_contrast_on_its_panels() {
             assert!(cr >= 3.0, "{}: plot_series[{idx}] {:.2} < 3.0", t.id, cr);
         }
 
-        // 2. Interactive widget strokes in apply_palette and card_frame >= 3.0:1 against panel_tint.
+        // 2. Interactive widget strokes, border(), border_strong(), and progress_bar track >= 3.0:1.
         apply_palette(&ctx, &p);
         let egui_theme = if p.dark {
             egui::Theme::Dark
@@ -135,6 +135,8 @@ fn text_keeps_contrast_on_its_panels() {
         let style = ctx.style_of(egui_theme);
         let widgets = &style.visuals.widgets;
         for (name, stroke_color) in [
+            ("border()", border()),
+            ("border_strong()", border_strong()),
             (
                 "widgets.inactive.bg_stroke",
                 widgets.inactive.bg_stroke.color,
@@ -150,7 +152,88 @@ fn text_keeps_contrast_on_its_panels() {
             assert!(cr >= 3.0, "{}: {name} {:.2} < 3.0", t.id, cr);
         }
 
-        // 3. Default translucent glass composited over pure white and pure black scenes >= 4.5:1.
+        // 3. Derived card_frame(false)/(true) surfaces: muted, progress_bar readout & track,
+        //    and semantic pill_badge pairs >= 4.5:1 (track/accent >= 3.0:1).
+        let card_resting = composite_over(card_frame(false).fill, p.panel_tint);
+        let card_selected = composite_over(card_frame(true).fill, p.panel_tint);
+        for (surface_name, surface) in [
+            ("panel_tint", p.panel_tint),
+            ("card_frame(false)", card_resting),
+            ("card_frame(true)", card_selected),
+        ] {
+            let surface_lum = luminance(surface);
+            let muted_cr = ratio(lum(p.muted), surface_lum);
+            assert!(
+                muted_cr >= 4.5,
+                "{}: muted on {surface_name} {:.2} < 4.5",
+                t.id,
+                muted_cr
+            );
+            let progress_text_cr = ratio(lum(p.text), surface_lum);
+            assert!(
+                progress_text_cr >= 4.5,
+                "{}: progress_bar text on {surface_name} {:.2} < 4.5",
+                t.id,
+                progress_text_cr
+            );
+            let track_stroke_lum = luminance(composite_over(border(), surface));
+            let track_cr = ratio(track_stroke_lum, surface_lum);
+            assert!(
+                track_cr >= 3.0,
+                "{}: progress_bar track border on {surface_name} {:.2} < 3.0",
+                t.id,
+                track_cr
+            );
+
+            for (badge_name, fg, bg) in [
+                ("amber_dim", p.amber, p.amber_dim),
+                ("emerald_dim", p.emerald, p.emerald_dim),
+                ("rose_dim", p.rose, p.rose_dim),
+            ] {
+                let badge_bg = luminance(composite_over(bg, surface));
+                let cr = ratio(lum(fg), badge_bg);
+                assert!(
+                    cr >= 4.5,
+                    "{}: pill_badge {badge_name} on {surface_name} {:.2} < 4.5",
+                    t.id,
+                    cr
+                );
+            }
+
+            // All 7 explicit accents: accent_dim pill_badge, preset metadata, and progress fill.
+            for (acc_name, acc) in explicit_accents {
+                let pa = AppearanceState {
+                    theme_id: t.id.into(),
+                    accent: acc,
+                    ..Default::default()
+                }
+                .palette();
+                let badge_bg = luminance(composite_over(pa.accent_dim, surface));
+                let badge_cr = ratio(lum(pa.accent), badge_bg);
+                assert!(
+                    badge_cr >= 4.5,
+                    "{}/{acc_name}: pill_badge accent_dim on {surface_name} {:.2} < 4.5",
+                    t.id,
+                    badge_cr
+                );
+                let meta_cr = ratio(lum(pa.accent), surface_lum);
+                assert!(
+                    meta_cr >= 4.5,
+                    "{}/{acc_name}: preset metadata on {surface_name} {:.2} < 4.5",
+                    t.id,
+                    meta_cr
+                );
+                let fill_cr = ratio(lum(pa.accent), surface_lum);
+                assert!(
+                    fill_cr >= 3.0,
+                    "{}/{acc_name}: progress_bar accent fill on {surface_name} {:.2} < 3.0",
+                    t.id,
+                    fill_cr
+                );
+            }
+        }
+
+        // 4. Default translucent glass composited over pure white and pure black scenes >= 4.5:1.
         for (kind_name, kind) in [
             ("panel", GlassKind::Panel),
             ("dock", GlassKind::Dock),
@@ -160,22 +243,18 @@ fn text_keeps_contrast_on_its_panels() {
             for (scene_name, scene) in [("white", [1.0, 1.0, 1.0]), ("black", [0.0, 0.0, 0.0])] {
                 let surface = mix3(scene, mat.tint, mat.tint_cover.clamp(0.0, 1.0));
                 let surface_lum = luminance(surface);
-                let text_cr = ratio(lum(p.text), surface_lum);
-                let text2_cr = ratio(lum(p.text2), surface_lum);
-                assert!(
-                    text_cr >= 4.5,
-                    "{}: {kind_name} over {scene_name} text {:.2} < 4.5 (cover={:.2})",
-                    t.id,
-                    text_cr,
-                    mat.tint_cover
-                );
-                assert!(
-                    text2_cr >= 4.5,
-                    "{}: {kind_name} over {scene_name} text2 {:.2} < 4.5 (cover={:.2})",
-                    t.id,
-                    text2_cr,
-                    mat.tint_cover
-                );
+                for (tok_name, tok_col) in
+                    [("text", p.text), ("text2", p.text2), ("muted", p.muted)]
+                {
+                    let cr = ratio(lum(tok_col), surface_lum);
+                    assert!(
+                        cr >= 4.5,
+                        "{}: {kind_name} over {scene_name} {tok_name} {:.2} < 4.5 (cover={:.2})",
+                        t.id,
+                        cr,
+                        mat.tint_cover
+                    );
+                }
             }
         }
     }

@@ -673,3 +673,115 @@ fn headless_brush_status_row_applies_and_clears_without_dragging() {
     let _ = run_frame(click_at(clear_pos), &mut draft, &mut active_brush);
     assert_eq!(active_brush, None);
 }
+
+#[test]
+fn thermo_plot_click_emits_seek_time_and_drag_is_ignored() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state =
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
+    let mut cache = populated_analytics_cache();
+    cache.active_sim_time = Some(2.5);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 900.0));
+
+    let run = |events: Vec<egui::Event>,
+               state: &mut StudioState,
+               cache: &mut AnalyticsCache|
+     -> (AnalyticsAction, egui::Rect) {
+        let mut action = AnalyticsAction::None;
+        let mut plot_rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let start_y = ui.cursor().top();
+                action = show_analytics_tab(ui, state, cache);
+                // The thermo plot sits near the top of the Analytics tab.
+                plot_rect = egui::Rect::from_min_max(
+                    egui::pos2(20.0, start_y + 150.0),
+                    egui::pos2(380.0, start_y + 260.0),
+                );
+            },
+        );
+        out.textures_delta.clear();
+        (action, plot_rect)
+    };
+
+    // Warm up plot layout bounds.
+    let (_, plot_rect) = run(vec![], &mut state, &mut cache);
+    let _ = run(vec![], &mut state, &mut cache);
+
+    // Primary click inside thermo_plot emits SeekTime with a finite time.
+    let click_pos = plot_rect.center();
+    let _ = run(
+        vec![egui::Event::PointerMoved(click_pos)],
+        &mut state,
+        &mut cache,
+    );
+    let _ = run(
+        vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut cache,
+    );
+    let (click_action, _) = run(
+        vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut cache,
+    );
+    assert!(
+        matches!(click_action, AnalyticsAction::SeekTime(t) if t.is_finite()),
+        "expected SeekTime on plot primary click, got {click_action:?}"
+    );
+
+    // Dragging across thermo_plot (pan gesture) must not emit SeekTime.
+    let drag_start = plot_rect.center() - egui::vec2(40.0, 0.0);
+    let drag_end = plot_rect.center() + egui::vec2(40.0, 0.0);
+    let _ = run(
+        vec![egui::Event::PointerMoved(drag_start)],
+        &mut state,
+        &mut cache,
+    );
+    let _ = run(
+        vec![egui::Event::PointerButton {
+            pos: drag_start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut cache,
+    );
+    let _ = run(
+        vec![egui::Event::PointerMoved(drag_end)],
+        &mut state,
+        &mut cache,
+    );
+    let (drag_action, _) = run(
+        vec![egui::Event::PointerButton {
+            pos: drag_end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut cache,
+    );
+    assert_eq!(
+        drag_action,
+        AnalyticsAction::None,
+        "dragging to pan must not trigger SeekTime"
+    );
+}

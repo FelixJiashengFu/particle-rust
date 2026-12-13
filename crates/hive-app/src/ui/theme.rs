@@ -60,6 +60,10 @@ pub fn wash(alpha: u8) -> Color32 {
 pub fn border() -> Color32 {
     pal().border
 }
+/// Calibrated hovered/open control border (>= 3.0:1 against `panel_tint`).
+pub fn border_strong() -> Color32 {
+    pal().border_strong
+}
 /// Calibrated foreground/stroke color for active plot brushes.
 pub fn brush_fg() -> Color32 {
     pal().brush_fg
@@ -384,6 +388,44 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
         });
 }
 
+/// A progress bar whose percentage readout sits outside the filled track on the card surface
+/// (`text_primary()`), with a calibrated `border()` track stroke (WCAG 2.2 SC 1.4.3 / SC 1.4.11).
+pub fn progress_bar(ui: &mut Ui, fraction: f32) {
+    let frac = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct = format!("{:.0}%", frac * 100.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(
+            egui::RichText::new(&pct)
+                .size(11.5)
+                .strong()
+                .monospace()
+                .color(text_primary()),
+        );
+        let desired = Vec2::new(ui.available_width().max(48.0), 12.0);
+        let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+        let radius = CornerRadius::same(6);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, radius, wash(14));
+        if frac > 0.0 {
+            let fill_rect =
+                egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
+            painter
+                .with_clip_rect(fill_rect)
+                .rect_filled(rect, radius, accent());
+        }
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, border()),
+            egui::StrokeKind::Inside,
+        );
+    });
+}
+
 /// Mantissa and superscript exponent are laid out by the math widget.
 pub(super) fn scientific_notation(value: f64, precision: usize) -> String {
     let number = format!("{value:.precision$e}");
@@ -649,6 +691,39 @@ mod tests {
         let combo_labels: Vec<_> = combos.iter().filter_map(|(_, n)| label_for(n)).collect();
         assert!(combo_labels.contains(&"Color mode".to_string()));
         assert!(combo_labels.contains(&"Boundary".to_string()));
+    }
+
+    #[test]
+    fn progress_bar_renders_external_percentage_label_across_bounds() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::default();
+        apply_palette(&ctx, &p);
+
+        for (frac, expected) in [
+            (-0.2, "0%"),
+            (0.0, "0%"),
+            (0.42, "42%"),
+            (1.0, "100%"),
+            (1.5, "100%"),
+            (f32::NAN, "0%"),
+        ] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                progress_bar(ui, frac);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == egui::Role::Label && n.value() == Some(expected)),
+                "progress_bar({frac}) should emit external label {expected:?}"
+            );
+        }
     }
 }
 
