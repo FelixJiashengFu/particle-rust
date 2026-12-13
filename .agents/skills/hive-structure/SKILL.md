@@ -1,6 +1,6 @@
 ---
 name: hive-structure
-description: Analyze Particle HIVE trajectories for scattering, local and global bond order, and phase evidence. Use for 周期轨迹、结构因子、相变、晶化、GSD and comparisons across length scales.
+description: Analyze Particle/Dance trajectories for scattering, local and global bond order, and phase evidence. Use for 周期轨迹、结构因子、相变、晶化、GSD and comparisons across length scales.
 ---
 
 From the project root, inspect the frame headers, stable IDs, dimensions, species, time spacing and thermal schedule before comparing HIVE XYZ or XYZ.gz files. Select a fixed-condition step window. For example, to reproduce the supplied colloid gallery across its three stages for descriptive comparison, run

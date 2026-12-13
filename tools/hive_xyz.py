@@ -1,4 +1,4 @@
-"""Strict reader for Particle HIVE periodic, fixed-composition trajectory analysis."""
+"""Strict reader for Particle/Dance periodic, fixed-composition trajectory analysis."""
 
 import argparse
 import csv

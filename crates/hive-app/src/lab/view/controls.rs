@@ -328,7 +328,7 @@ impl Laboratory {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?
                     .as_millis();
-                let dir = parent.join(format!("HIVE-lab-{now}"));
+                let dir = parent.join(format!("Particle-Dance-lab-{now}"));
                 super::super::export::write_study(&study, &dir)?;
                 Ok(Output::Saved(Some(dir)))
             } else {

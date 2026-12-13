@@ -1,14 +1,16 @@
-# Particle HIVE v0.10.1 完整使用指南
+# Particle/Dance v0.11.0 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 
-本指南对应 `crates/hive-app` 中实现的原生程序 `particle-hive-rs`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-hive-rs` 换为 `.\particle-hive-rs.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
+本指南对应 `crates/hive-app` 中实现的原生程序 `particle-dance`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-dance` 换为 `.\particle-dance.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
+
+发行包同时提供 `particle-dance` 和旧命令 `particle-hive-rs`，两者运行同一版本。源码构建的二进制名仍为 `particle-hive-rs`，已有的 YAML、HIVE 轨迹、`HIVE_BIN` 和偏好设置继续可用。
 
 ## 安装与启动
 
 从项目的 [Releases](https://github.com/FelixJiashengFu/particle-rust/releases) 下载与你的操作系统和处理器架构匹配的压缩包，完整解压，保留预设与文档。运行前，将下载文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 核对。macOS 使用 Metal，Windows 使用 DirectX 12 或 Vulkan，Linux 使用 Vulkan。GUI 与离屏绘图需要兼容的显卡和驱动；只进行数值计算的 CPU 命令不需要 GPU，但同时要求导出渲染图片时仍需要 GPU。
 
-macOS/Linux 运行 `./particle-hive-rs`；Windows 运行 `particle-hive-rs.exe`。若 macOS 拦截未签名下载，请核实来源与校验和，再使用系统的“打开”或“隐私与安全性”明确放行流程。成功下载并不代表应用经过了签名认证。
+macOS/Linux 运行 `./particle-dance`；Windows 运行 `particle-dance.exe`。若 macOS 拦截未签名下载，请核实来源与校验和，再使用系统的“打开”或“隐私与安全性”明确放行流程。成功下载并不代表应用经过了签名认证。
 
 从源码构建，需要安装与工作区依赖兼容的 Rust 工具链；仓库 README 记录的最低要求为 Rust 1.95+：
 
@@ -25,14 +27,14 @@ sudo apt-get update
 sudo apt-get install -y libxkbcommon-x11-0
 ```
 
-macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
+macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
 
 ## 第一次完整操作
 
 ```sh
-./particle-hive-rs presets
-./particle-hive-rs validate presets/01_morse_liquids.yml
-./particle-hive-rs gui --preset 01_morse_liquids --lang zh --fresh
+./particle-dance presets
+./particle-dance validate presets/01_morse_liquids.yml
+./particle-dance gui --preset 01_morse_liquids --lang zh --fresh
 ```
 
 选择预设，暂停模拟，调节实时参数，单步前进，并点击检查一个粒子。打开“分析”查看采样的热力学与结构指标。需要数值结果和来源信息时导出分析包；需要重建模拟设置时另存 YAML。
@@ -40,19 +42,51 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 无需 GPU 的数值冒烟测试：
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+./particle-dance run --preset 01_morse_liquids --backend cpu \
   --set simulation.count=64 --steps 20 --thermo-every 2 \
   --out-dir results/smoke --out-xyz results/smoke.xyz
 ```
 
 这个短算例用于确认运行与导出流程，不足以判断平衡态或物相。
 
+## 分子工作台与 ZAO
+
+在「预设」点击 **ZAO Workbench · 分子工作台**，或运行 `./particle-dance gui --zao --lang zh`。进入时暂停原模拟，点击「返回工作室」即可继续。内置的阿司匹林示例可离线旋转。点击构象编号切换，悬停在原子上读坐标。左上标尺以 Å 为单位。
+
+1. 打开本机 [ZAO Workbench](https://github.com/FelixJiashengFu/zao-workbench)（已验证 v0.9.0）。安装在 macOS 应用程序目录时可直接点击面板里的启动按钮。默认地址为 `127.0.0.1:8765`，只连接本机。自定义端口可用 `gui --zao --zao-port N` 或 `zao --port N`。
+2. 输入一个单组分 SMILES，选择 1 到 8 个候选，点击「生成 3D 构象」。也可用 `gui --zao --zao-smiles CCCC` 直接请求。Workbench 用 RDKit 生成构象，去除相似候选并用 MMFF94s 或 UFF 优化。返回个数可能少于请求数。比较能量前检查是否收敛，并留意未指定的手性中心。ΔE 以本组最低值为基准。
+3. 按需点击「编码此分子」。工作台会记录本地任务和 SMILES，使用独立采样的构象生成整分子的 2048 维向量。编码需要单独取得 ZAO 模型访问权限，首次运行可能下载权重。模型会过滤部分结构，例如丁烷可以生成三维坐标，但不满足当前模型的分子量要求。编码失败仍可导出已有结构。
+4. 「复制 XYZ」复制当前构象。「导出数据包」在所选目录下新建子目录，包含逐构象 XYZ、保留键的 SDF、能量表、元数据和 SHA-256 校验文件。完成编码后还会写入 `embedding.csv`。分子坐标以 Å 表示，可供 [分子量化计算](MOLECULAR-QM.md) 使用。请先确认电荷和自旋多重度。模拟的约化长度需要另行标定，向量也不能当作力场。
+
+```sh
+./particle-dance zao --smiles CCO --out ethanol
+./particle-dance zao --smiles 'CC(=O)Oc1ccccc1C(=O)O' --count 6 \
+  --encode --out aspirin
+```
+
+命令行的 `--out` 要求新目录。指定 `--encode` 时必须获得完整且有限的向量才会发布数据包。只需要结构时省略该选项。
+
+## 多组分接触与混合度
+
+打开「分析 → 材料形貌」，设置接触半径并计算。在多组分体系中可查看全部物种的异类接触占比、随机参考、最大同类畴和指定物种对的富集倍数。点击「复制所有物种对 CSV」可得到同类和异类接触的完整表格。修改条件后重新计算。
+
+周期轨迹使用最小镜像。严格小于截断半径的无序粒子对各计一次，截断半径最多为最短周期边长的一半。随机参考固定粒子位置和各物种数目，再随机分配标签。若有 N 个粒子，物种 i 和 j 的异类接触期望占比为 `2 nᵢ nⱼ / [N (N−1)]`。实测占比除以期望值即富集倍数。横线表示无接触或分母为零。同类畴只连接同物种邻居，孤立粒子单独成畴。
+
+```sh
+./particle-dance trajectory mixing docs/phase-gallery/frames/colloid-demixing.xyz.gz \
+  --cutoff 3.6 --format html --out mixing.html
+```
+
+在浏览器中离线打开报告，拖动滑杆或点击曲线，切换统计指标和语言。示例在第 0、2000、12000 步的异类接触占比分别为 49.155%、12.669%、0.927%。接触减少本身不能证明相分离。改变截断半径、初始种子并结合空间分布复核。
+
+默认输出逐帧 CSV，`--pairs` 输出逐物种对 CSV，`--format json` 含完整结果。`--start-step` 和 `--stop-step` 均含端点，`--every K` 从筛选后的第一帧起每隔 K 帧取一次样。`--out` 仅写新文件。
+
 ## 材料实验室
 
 按 ⌘ L（Windows / Linux 用 Ctrl L），或在「预设」中点击「材料实验室」。工作室原有的模拟停在进入时的画面。「返回工作室」可继续原模拟。退出实验室或换模型前，请先导出要保留的结果。
 
 ```sh
-./particle-hive-rs gui --lab --preset 21 --lang zh
+./particle-dance gui --lab --preset 21 --lang zh
 ```
 
 ### 结构探针与量尺
@@ -66,10 +100,10 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 ### 空位、替换和应变
 
 ```sh
-./particle-hive-rs crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
+./particle-dance crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
   --from S --edits 10 --seed 73 --out mos2-vac.yml
-./particle-hive-rs gui mos2-vac.yml --lab --lang zh
-./particle-hive-rs crystal --preset 24 --from Cr --to Ni --edits 12 \
+./particle-dance gui mos2-vac.yml --lab --lang zh
+./particle-dance crystal --preset 24 --from Cr --to Ni --edits 12 \
   --out substituted.yml
 ```
 
@@ -80,7 +114,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 ### 对照实验与报告
 
 ```sh
-./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
+./particle-dance lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
   --steps 3000 --discard 1000 --samples 8 --out graphene-lab
 ```
 
@@ -110,10 +144,10 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | `--screenshot PATH` | 自动退出前保存窗口截图；需要与 `--exit-after-frames` 一起使用。 |
 
 ```sh
-./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang zh
-./particle-hive-rs gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
-./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
-./particle-hive-rs gui --lang uk
+./particle-dance presets/07_ionic_nacl_crystal.yml --lang zh
+./particle-dance gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
+./particle-dance gui --fresh --exit-after-frames 30 --screenshot results/studio.png
+./particle-dance gui --lang uk
 ```
 
 自动退出会话不保存界面偏好。若原生窗口截图不可用，自动检查流程在宽限帧后可能退回仅场景的 PNG；应检查实际图片，确认它是否包含完整界面。隐藏的 `--ui-demo` 参数供检查使用，可打开 `palette`、`help`、`analytics`、`brush`、`inspect`、`appearance`、`stats`，普通用户无需使用。
@@ -147,7 +181,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | `--width W`、`--height H` | 最终图片尺寸，默认 `1280 × 720`；每维 `1..=16384`，还受适配器限制。 |
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+./particle-dance run --preset 01_morse_liquids --backend cpu \
   --set simulation.count=128 --set simulation.targetVelocity=1.5 \
   --steps 1000 --seed 7 --thermo-every 10 --xyz-every 100 \
   --out-xyz results/liquid.xyz --out-dir results/liquid --include-curves
@@ -165,7 +199,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | `--materials-slabs N` | 分层数，范围为 2 到 400。别名为 `--materials-bins`。 |
 
 ```sh
-./particle-hive-rs run --preset 18_oled_host_guest --backend cpu \
+./particle-dance run --preset 18_oled_host_guest --backend cpu \
   --steps 100 --materials-species-a Host --materials-species-b Guest \
   --materials-axis y --materials-slabs 32 --out-dir results/host-guest
 ```
@@ -188,7 +222,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | `--out-materials` | 为每个具有形貌结果的运行写入 `*_materials.csv`。整个扫描使用相同的形貌设置。 |
 
 ```sh
-./particle-hive-rs sweep --preset 01_morse_liquids --backend cpu \
+./particle-dance sweep --preset 01_morse_liquids --backend cpu \
   --set simulation.count=64 --param simulation.targetVelocity=1,2 \
   --seed-count 3 --seed-start 1 --steps 100 --out-dir results/sweep
 ```
@@ -200,7 +234,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 每侧可指定运行摘要 JSON 文件或目录。扫描目录中的 `sweep_summary.json` 列出了各条件对应的运行文件。若目录含多个条件，用 `--baseline-condition INDEX` 或 `--against-condition INDEX` 分别选择基线组和候选组。只有需要合并多个条件时才使用 `--pool-conditions`。编号对应清单中的 `condition_index`。可用下列命令比较上例扫描的两组条件。
 
 ```sh
-./particle-hive-rs compare results/sweep --baseline-condition 0 \
+./particle-dance compare results/sweep --baseline-condition 0 \
   --against results/sweep --against-condition 1 \
   --out-json results/comparison.json --out-csv results/comparison.csv
 ```
@@ -212,7 +246,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 `--backend gpu|cpu` 默认为 GPU。`--counts N1,N2,...` 默认为 `1000,10000,50000,100000`；`--steps` 默认 `300`；`--seed` 默认 `42`；`--preset ID` 默认 `10_benchmark_100k`。盒子尺寸随粒子数缩放以大致保持密度，但受最小盒子尺寸约束。计时前先预热，输出总毫秒数、每步毫秒数和每秒百万粒子步。GPU 计时会等待计算完成。小系统也会计入任务派发开销。
 
 ```sh
-./particle-hive-rs bench --backend cpu --counts 64,128 --steps 10
+./particle-dance bench --backend cpu --counts 64,128 --steps 10
 ```
 
 ### `render [CONFIG_YML]`：离屏图片
@@ -232,7 +266,7 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | `--set PATH=VALUE` | 数值参数覆盖，可重复。 |
 
 ```sh
-./particle-hive-rs render --preset 20_oled_emitter_aggregation --steps 100 \
+./particle-dance render --preset 20_oled_emitter_aggregation --steps 100 \
   --bonds --camera xy --theme nebula \
   --width 1280 --height 800 --out results/oled-emitters.png
 ```
@@ -243,16 +277,16 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 
 ### `trajectory` 和 `paired-sweep`
 
-`trajectory` 读取一个或多个带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ（支持 gzip）。提供 `contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。添加 `--with-provenance` 可在 CSV 表头前写入 `# ` 溯源注释；传入 `--format json --out summary.json` 和多个重复轨迹文件可输出完整溯源、派生标量以及跨种子均值、标准差和标准误。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
+`trajectory` 读取一个或多个带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ（支持 gzip）。提供 `mixing`、`contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。添加 `--with-provenance` 可在 CSV 表头前写入 `# ` 溯源注释；传入 `--format json --out summary.json` 和多个重复轨迹文件可输出完整溯源、派生标量以及跨种子均值、标准差和标准误。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
 
 `paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。支持可重复的 `--metric` 和 `--candidate`（或 `--all-conditions`）进行批量比较与 Holm-Bonferroni / Benjamini-Hochberg 多重检验校正，支持 `--out report.json` 写盘与 `--fail-on-caveats` 在存在非正则涨落、显著漂移、省略观测量或 `analytics_params` 不一致时返回非零退出码。实验室导出的 `summary.csv` 已包含同种子差异。
 
 ```sh
-./particle-hive-rs trajectory structure-factor \
+./particle-dance trajectory structure-factor \
   docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
-./particle-hive-rs trajectory silicon-order \
+./particle-dance trajectory silicon-order \
   seed1.xyz.gz seed2.xyz.gz --format json --out silicon-summary.json
-./particle-hive-rs paired-sweep --help
+./particle-dance paired-sweep --help
 ```
 
 ## 27 个内置预设
@@ -287,9 +321,9 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 | [`29_fluorite`](../presets/29_fluorite.yml) | 切换中心物种，比较 Ca 的八配位和 F 的四配位。 |
 | [`30_nial_b2`](../presets/30_nial_b2.yml) | 比较镍子晶格和全部位点的倒空间截面。 |
 
-在「预设 → 前沿材料」中选择 21–30，再打开「参数」调节滑块。也可以运行 `particle-hive-rs gui --lang zh --preset 21`。这些模型依赖 `simulation.initialCell`。v0.9.0 发布包不支持该字段，请使用包含新预设的构建。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
+在「预设 → 前沿材料」中选择 21–30，再打开「参数」调节滑块。也可以运行 `particle-dance gui --lang zh --preset 21`。这些模型依赖 `simulation.initialCell`。v0.9.0 发布包不支持该字段，请使用包含新预设的构建。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
 
-打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-hive-rs gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
+打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-dance gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
 
 预设名描述模型意图。看到有序图像或使用某个预设，不足以证明热力学物相或复现某篇论文。同一种子下 CPU 与 GPU 轨迹也可能由于数值差异逐渐分离。
 
@@ -415,7 +449,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 数值 CLI 覆盖使用规范点分路径，例如：
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu --steps 10 \
+./particle-dance run --preset 01_morse_liquids --backend cpu --steps 10 \
   --set simulation.count=32 --set simulation.dT=0.002 \
   --set particles.ligand.mass=2 \
   --set interactions.morse.ligand-monomer.De=8
@@ -435,4 +469,4 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 - 历史过短或大系统指标被省略时，不能据此作误差或扩散结论。延长运行，检查平衡化、漂移与拟合诊断。
 - 相对输出路径以工作目录为基准。使用可写目录，每次实验单独保存。CLI 可能覆盖已有文件，失败可能留下部分结果；请核对状态、清单与文件内容。
 - 后台分析失败时，工作室会清除对应的等待状态并报告错误。若分析线程已断开，可以重置模拟后重试。
-- macOS/Linux 可用 `RUST_LOG=info ./particle-hive-rs ...` 开启日志；PowerShell 先设置 `$env:RUST_LOG='info'`。报告问题时附命令、YAML、后端、适配器、种子和完整错误信息。
+- macOS/Linux 可用 `RUST_LOG=info ./particle-dance ...` 开启日志；PowerShell 先设置 `$env:RUST_LOG='info'`。报告问题时附命令、YAML、后端、适配器、种子和完整错误信息。

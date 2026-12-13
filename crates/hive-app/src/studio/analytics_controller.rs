@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    materials_morphology,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
 use hive_gpu::{GpuStatsOut, InspectedParticle};
@@ -530,11 +529,13 @@ impl AnalyticsController {
                         self.cache.materials_pending = None;
                         match materials {
                             Ok(result) => {
-                                self.cache.materials = Some(result);
+                                self.cache.materials = Some(result.morphology);
+                                self.cache.mixing = result.mixing;
                                 self.cache.materials_error = None;
                             }
                             Err(error) => {
                                 self.cache.materials = None;
+                                self.cache.mixing = None;
                                 self.cache.materials_error = Some(error);
                             }
                         }
@@ -953,8 +954,11 @@ fn populate_initial_analytics(
             let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
             cache.set_order(ord, snap);
         }
-        if let Ok(mat) = materials_morphology(snap, state.analytics_sim.materials) {
-            cache.materials = Some(mat);
+        if let Ok(mat) =
+            crate::analytics_worker::analyze_materials(snap, state.analytics_sim.materials)
+        {
+            cache.materials = Some(mat.morphology);
+            cache.mixing = mat.mixing;
             cache.materials_error = None;
         }
     }

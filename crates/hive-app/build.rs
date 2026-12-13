@@ -36,7 +36,7 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "Particle HIVE RS");
+        res.set("ProductName", "Particle/Dance");
         res.set(
             "FileDescription",
             "GPU Force-Field & Molecular Dynamics Studio",

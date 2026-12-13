@@ -310,7 +310,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
             throw "RUNNER_TEMP environment variable is missing."
           }
-          $pkgName = "particle-hive-rs-$tag-${{ matrix.platform }}"
+          $pkgName = "Particle-Dance-$tag-${{ matrix.platform }}"
           $runnerTempFull = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
           $runnerTempPrefix = $runnerTempFull.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
           $stage = [System.IO.Path]::GetFullPath((Join-Path $runnerTempFull $pkgName))
@@ -320,6 +320,7 @@ jobs:
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
+          Copy-Item "$stage\particle-hive-rs.exe" "$stage\particle-dance.exe"
           Copy-Item -Recurse "presets" "$stage\presets"
           Copy-Item -Recurse "docs" "$stage\docs"
           Copy-Item -Recurse "tools" "$stage\tools"
@@ -354,7 +355,7 @@ jobs:
           if (-not $expectedScripts.Count -or (Compare-Object $expectedScripts $toolScripts)) {
             throw "Archive tools differ from the production scripts"
           }
-          foreach ($required in @("$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
+          foreach ($required in @("$pkgName/particle-dance.exe", "$pkgName/particle-hive-rs.exe", "$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
             if ($entries -notcontains $required) {
               throw "Release archive is missing required entry: $required"
             }
@@ -373,7 +374,7 @@ jobs:
             echo "::error::RUNNER_TEMP environment variable is missing."
             exit 1
           fi
-          PKG_NAME="particle-hive-rs-${TAG}-${{ matrix.platform }}"
+          PKG_NAME="Particle-Dance-${TAG}-${{ matrix.platform }}"
           STAGE="$(python3 -c '
           import os, sys
           base = os.path.realpath(sys.argv[1])
@@ -386,6 +387,7 @@ jobs:
           mkdir -p "$STAGE" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
+          ln "$STAGE/particle-hive-rs" "$STAGE/particle-dance"
           cp -R presets docs tools .agents "${STAGE}/"
           rm -f "${STAGE}/tools/.gitignore"
           find "${STAGE}/tools" -name "__pycache__" -type d -exec rm -rf {} +
@@ -418,7 +420,7 @@ jobs:
           expected = [f"{pkg}/tools/{p.name}" for p in Path("tools").glob("*.py") if not p.name.startswith("test_")]
           if not expected or sorted(tool_scripts) != sorted(expected):
               raise SystemExit("Archive tools differ from the production scripts")
-          for required in (f"{pkg}/pyproject.toml", f"{pkg}/tools/examples/shifted-lj.yml"):
+          for required in (f"{pkg}/particle-dance", f"{pkg}/particle-hive-rs", f"{pkg}/pyproject.toml", f"{pkg}/tools/examples/shifted-lj.yml"):
               if required not in names:
                   raise SystemExit(f"Release archive is missing required entry: {required}")
           PY
@@ -477,8 +479,8 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          cp ../docs/Particle-HIVE-User-Guide.pdf .
-          sha256sum particle-hive-rs-* Particle-HIVE-User-Guide.pdf > SHA256SUMS.txt
+          cp ../docs/Particle-Dance-User-Guide.pdf .
+          sha256sum Particle-Dance-v* Particle-Dance-User-Guide.pdf > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write bilingual release notes
@@ -503,7 +505,7 @@ jobs:
             exit 0
           fi
           cat > release-notes.md <<EOF
-          ## Particle HIVE ${TAG}
+          ## Particle/Dance ${TAG}
 
           Download the archive for your platform and check its SHA-256 digest against SHA256SUMS.txt. The archive contains the executable, presets, bilingual user guide and license notices.
 
@@ -537,7 +539,7 @@ jobs:
             "$TAG"
             --verify-tag
             release-assets/*
-            --title "particle-hive-rs ${TAG}"
+            --title "Particle/Dance ${TAG}"
             --notes-file release-notes.md
           )
           if [ "${INPUT_DRAFT:-false}" = "true" ]; then

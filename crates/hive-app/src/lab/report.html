@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Particle HIVE · Materials lab</title>
+<title>Particle/Dance · Materials lab</title>
 <style>
 *{box-sizing:border-box} :root{color-scheme:dark;--bg:#0b1120;--card:#121d32;--muted:#adbed4;--line:#2c405a;--aqua:#68dfd3;--lav:#bdacff}
 body{margin:0;background:var(--bg);color:#f6f8ff;font:15px/1.55 system-ui,"PingFang SC",sans-serif}
@@ -321,7 +321,7 @@ function renderProvenance(){
 function render(){
  const c=D.cases[selected],m=c.example.map,row=c.metrics[metric];
  document.documentElement.lang=en?'en':'zh-CN';
- text('brand','PARTICLE HIVE   /   '+D.version+'   ·   '+T('材料实验室','MATERIALS LAB'));
+ text('brand','Particle/Dance   /   '+D.version+'   ·   '+T('材料实验室','MATERIALS LAB'));
  text('language',T('English','简体中文'));text('title',D.name);
  text('protocol',D.cases.length+T(' 组条件',' conditions')+'   ×   '+D.seeds.length+T(' 个种子',' seeds')+'   ×   '+D.samples+T(' 采样帧',' samples')+'   ·   CPU   ·   '+D.steps+T(' 步，舍弃前 ',' steps, discard first ')+D.discard+'   ·   '+T('基线 #','baseline #')+baseIdx);
  $('cases').replaceChildren(...D.cases.map((_,i)=>button(i)));

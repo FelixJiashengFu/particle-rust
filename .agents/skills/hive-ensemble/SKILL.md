@@ -1,9 +1,9 @@
 ---
 name: hive-ensemble
-description: Run or audit Particle HIVE fixed-condition replicate experiments. Use for 势能采样、误差、独立种子、收敛、OpenMM 对照 and reproducible research bundles.
+description: Run or audit Particle/Dance fixed-condition replicate experiments. Use for 势能采样、误差、独立种子、收敛、OpenMM 对照 and reproducible research bundles.
 ---
 
-Work from the Particle HIVE repository or release root. Use the trusted local executable and the optional Python 3.12 environment in docs/RESEARCH.md. A run creates new data. When asked only to review existing results, start with verification.
+Work from the Particle/Dance repository or release root. Use the trusted local executable and the optional Python 3.12 environment in docs/RESEARCH.md. A run creates new data. When asked only to review existing results, start with verification.
 
 1. Inspect the YAML. The ensemble needs a fixed orthorhombic periodic cell, fixed species and no annealing schedule. Choose independent seeds at a single condition. Use a neighbor radius justified by the relevant first shell. The example below is a short software check. Replace both the parameters and output location for a new investigation.
 2. Set HIVE_BIN to the executable. For the included single-species example run

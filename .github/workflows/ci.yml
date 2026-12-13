@@ -146,15 +146,17 @@ jobs:
           cargo build --locked -p hive-app
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/hive-xdg"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-          for scenario in zh-appearance uk-appearance zh-materials zh-stats zh-lab-scan; do
+          for scenario in zh-appearance uk-appearance zh-materials zh-stats zh-lab-scan zh-zao; do
             lang="${scenario%%-*}"
             panel="${scenario#*-}"
             preset=18_oled_host_guest
             if [ "$panel" = lab-scan ]; then preset=21_graphene; fi
+            demo=(--ui-demo "$panel")
+            if [ "$panel" = zao ]; then demo=(--zao); fi
             png="$RUNNER_TEMP/studio-$scenario.png"
             log="$RUNNER_TEMP/studio-$scenario.log"
             timeout 120s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/particle-hive-rs gui \
-              --fresh --lang "$lang" --preset "$preset" --ui-demo "$panel" \
+              --fresh --lang "$lang" --preset "$preset" "${demo[@]}" \
               --exit-after-frames 8 --screenshot "$png" 2>&1 | tee "$log"
             grep -F "Saved GUI screenshot" "$log"
             test -s "$png"

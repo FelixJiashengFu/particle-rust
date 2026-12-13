@@ -599,6 +599,16 @@ impl PanelController {
                     state.runtime.lab_open = true;
                     ui.ctx().request_repaint();
                 }
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 30.],
+                        egui::Button::new(lang.tr(Msg::ZaoOpen)).corner_radius(9.),
+                    )
+                    .clicked()
+                {
+                    state.runtime.zao_open = true;
+                    ui.ctx().request_repaint();
+                }
                 if let Some(p) = show_presets_tab(ui, lang, state.sim.active_preset_id.as_deref()) {
                     out.load_preset = Some(p);
                 }

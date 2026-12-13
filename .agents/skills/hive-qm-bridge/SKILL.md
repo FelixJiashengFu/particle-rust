@@ -1,6 +1,6 @@
 ---
 name: hive-qm-bridge
-description: Connect Particle HIVE reduced-unit simulations to defensible electronic-structure checks. Use for QM 片段、周期 xTB、势能拟合、分子光谱 and choice of quantum reference.
+description: Connect Particle/Dance reduced-unit simulations to defensible electronic-structure checks. Use for QM 片段、周期 xTB、势能拟合、分子光谱 and choice of quantum reference.
 ---
 
 First identify the physical mapping. Check atom versus bead, charge, multiplicity, periodicity, ID mapping and length and energy calibration. Do not convert an OLED host, solvent bead or trap to a nucleus based on its name. If calibration is absent, restrict conclusions to model units and offer a separate reference molecule or the synthetic test below.

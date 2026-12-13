@@ -504,6 +504,7 @@ pub struct RuntimeStatusState {
     pub follow_selected: bool,
     pub help_open: bool,
     pub lab_open: bool,
+    pub zao_open: bool,
     pub recording: Option<RecordingState>,
     /// The GPU simulation lock was poisoned (a panic mid-update): stepping is paused until
     /// "Reset simulation" clears the poison and reinitialises the engine.

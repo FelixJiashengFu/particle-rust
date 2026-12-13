@@ -8,7 +8,9 @@ use anyhow::{ensure, Context, Result};
 use glam::DVec3;
 use hive_core::MAX_PARTICLE_COUNT;
 
-use crate::export::{parse_extxyz_header_kv, trajectory_reader, MAX_TRAJECTORY_BYTES};
+use crate::export::{
+    parse_extxyz_header_kv, trajectory_reader, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
+};
 
 #[derive(Clone, Copy)]
 pub enum Fields {
@@ -43,7 +45,14 @@ impl Columns {
     fn parse(properties: &str, fields: Fields) -> Result<Self> {
         let mut columns = HashMap::new();
         let mut width = 0usize;
-        let parts: Vec<_> = properties.split(':').collect();
+        let parts: Vec<_> = properties
+            .split(':')
+            .take(MAX_EXTXYZ_COLUMNS * 3 + 1)
+            .collect();
+        ensure!(
+            parts.len() <= MAX_EXTXYZ_COLUMNS * 3,
+            "too many trajectory properties"
+        );
         let (triples, remainder) = parts.as_chunks::<3>();
         ensure!(remainder.is_empty(), "incomplete Properties descriptor");
         for &[key, kind, size] in triples {
@@ -54,6 +63,7 @@ impl Columns {
             );
             columns.insert(key, (kind, size, width));
             width = width.checked_add(size).context("column count overflow")?;
+            ensure!(width <= MAX_EXTXYZ_COLUMNS, "too many trajectory columns");
         }
         let column = |name: &str, kind: &str, size: usize| {
             columns
@@ -187,7 +197,7 @@ impl Trajectory {
             let mut rows = Vec::new();
             for _ in 0..count {
                 let line = lines.next().context("truncated frame")??;
-                let tokens: Vec<_> = line.split_whitespace().collect();
+                let tokens: Vec<_> = line.split_whitespace().take(columns.width + 1).collect();
                 ensure!(
                     tokens.len() == columns.width,
                     "wrong row width at step {step}"

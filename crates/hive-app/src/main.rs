@@ -17,6 +17,7 @@ mod studio_app;
 mod study_bundle;
 mod trajectory;
 mod ui;
+mod zao;
 
 use clap::Parser;
 
@@ -64,6 +65,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
+        Some(Command::Zao(args)) => zao::run(args),
         Some(Command::Lab(args)) => lab::cli::lab(args),
         Some(Command::Crystal(args)) => lab::cli::crystal(args),
         Some(Command::Presets) => config_io::cmd_presets(),

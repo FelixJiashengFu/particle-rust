@@ -49,6 +49,7 @@ pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
     lab_demo: bool,
+    zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
     automation: AutomationController,
     /// The palette egui was last styled with (restyled only when the theme changes).
@@ -208,6 +209,7 @@ impl StudioApp {
         }
 
         state.runtime.lab_open |= gui_args.lab;
+        state.runtime.zao_open = gui_args.zao;
         Ok(Self {
             session: StudioSession {
                 sim,
@@ -220,6 +222,9 @@ impl StudioApp {
                 help_focus,
             },
             laboratory: None,
+            zao: gui_args.zao.then(|| {
+                crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
+            }),
             lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
             automation: AutomationController::new(gui_args),
@@ -519,6 +524,32 @@ impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme_and_frame(&ctx);
+        if self.session.state.runtime.zao_open {
+            let panel = self
+                .zao
+                .get_or_insert_with(|| crate::zao::view::Panel::new(None, None));
+            let state = &mut self.session.state;
+            let lang = state.chrome.lang;
+            if panel.show(ui, &mut state.chrome.lang) {
+                state.runtime.zao_open = false;
+                state.timing.last_frame_time = None;
+                ctx.request_repaint();
+            }
+            if lang != state.chrome.lang {
+                ctx.send_viewport_cmd(ViewportCommand::Title(
+                    studio_window_title(state.chrome.lang).into(),
+                ));
+            }
+            if !panel.busy() {
+                state.timing.frame_count = state.timing.frame_count.saturating_add(1);
+                self.automation.handle_automated_exit_and_screenshot(
+                    &ctx,
+                    state.timing.frame_count,
+                    |_, _| anyhow::bail!("ZAO panel screenshot unavailable"),
+                );
+            }
+            return;
+        }
         if self.session.state.runtime.lab_open {
             self.show_laboratory(ui);
             return;

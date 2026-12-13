@@ -5,7 +5,7 @@ stage="${1:?release staging directory required}"
 version="${2:?version required}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 [[ "$(uname -s)" == Darwin && -x "$stage/particle-hive-rs" ]] || exit 2
-app="$stage/Particle HIVE.app"
+app="$stage/Particle-Dance.app"
 [[ ! -e "$app" ]] || exit 2
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -24,15 +24,15 @@ iconutil -c icns "$tmp/Studio.iconset" -o "$resources/Studio.icns"
 cp LICENSE THIRD_PARTY_NOTICES.md "$resources/"
 cp -R docs/licenses "$resources/"
 cp crates/hive-app/assets/fonts/OFL.txt "$resources/licenses/LXGW-WenKai-OFL.txt"
-cp "$stage/particle-hive-rs" "$app/Contents/MacOS/"
+cp "$stage/particle-hive-rs" "$app/Contents/MacOS/particle-dance"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>particle-hive-rs</string>
-    <key>CFBundleName</key><string>Particle HIVE</string>
-    <key>CFBundleDisplayName</key><string>Particle HIVE</string>
+    <key>CFBundleExecutable</key><string>particle-dance</string>
+    <key>CFBundleName</key><string>Particle/Dance</string>
+    <key>CFBundleDisplayName</key><string>Particle/Dance</string>
     <key>CFBundleIconFile</key><string>Studio.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.felixjiashengfu.particle-hive-rs</string>
     <key>CFBundleVersion</key><string>$version</string>

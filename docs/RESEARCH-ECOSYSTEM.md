@@ -1,4 +1,4 @@
-# Particle HIVE 科研工具选型 · Research ecosystem
+# Particle/Dance 科研工具选型 · Research ecosystem
 
 [局部与全局有序](LOCAL-ORDER.md) · [直接散射](SCATTERING.md) · [采样诊断](SAMPLING.md) · [分子计算](MOLECULAR-QM.md) · [周期紧束缚](PERIODIC-XTB.md)
 
