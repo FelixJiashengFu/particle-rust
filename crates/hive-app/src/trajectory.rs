@@ -1,26 +1,72 @@
-use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
-use hive_analytics::scattering::direct_structure_factor;
+use hive_analytics::scattering::{direct_structure_factor, primary_peak_shell};
 use hive_analytics::trajectory::{Fields, Frame, Trajectory};
 use rayon::prelude::*;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Csv,
+    Json,
+}
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
-    /// Periodic HIVE Extended XYZ file, optionally gzip compressed
-    trajectory: PathBuf,
+    /// One or more periodic HIVE Extended XYZ files, optionally gzip compressed
+    #[arg(required = true)]
+    trajectories: Vec<PathBuf>,
     #[arg(long, default_value_t = 0)]
     start_step: u64,
     #[arg(long)]
     stop_step: Option<u64>,
+    /// Write output to a file instead of stdout
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Output format: csv (default) or json
+    #[arg(long, value_enum, default_value_t = OutputFormat::Csv)]
+    format: OutputFormat,
+    /// Prepend `# ` provenance comment lines before the CSV header
+    #[arg(long)]
+    with_provenance: bool,
+    /// Omit per-replicate curve arrays from JSON output
+    #[arg(long)]
+    omit_curves: bool,
 }
 
 impl Window {
-    fn read(&self, fields: Fields) -> Result<Trajectory> {
-        Trajectory::read(&self.trajectory, fields, self.start_step, self.stop_step)
+    fn read_single(&self, fields: Fields) -> Result<Trajectory> {
+        ensure!(
+            self.trajectories.len() == 1,
+            "CSV output requires a single trajectory file; pass --format json for multiple replicates"
+        );
+        Trajectory::read(
+            &self.trajectories[0],
+            fields,
+            self.start_step,
+            self.stop_step,
+        )
+    }
+
+    fn read_all(&self, fields: Fields) -> Result<Vec<(PathBuf, Trajectory)>> {
+        ensure!(
+            !self.trajectories.is_empty(),
+            "provide at least one trajectory path"
+        );
+        let mut loaded = Vec::with_capacity(self.trajectories.len());
+        for path in &self.trajectories {
+            let traj = Trajectory::read(path, fields, self.start_step, self.stop_step)
+                .with_context(|| format!("failed to read trajectory {}", path.display()))?;
+            loaded.push((path.clone(), traj));
+        }
+        Ok(loaded)
     }
 }
 
@@ -91,8 +137,248 @@ pub enum Analysis {
     },
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ScalarAggregate {
+    n: usize,
+    mean: Option<f64>,
+    sd: Option<f64>,
+    sem: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PlateauWindow {
+    rule: &'static str,
+    lag_frames_min: usize,
+    lag_frames_max: usize,
+    lag_time_min: f64,
+    lag_time_max: f64,
+    points: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReplicateOutput {
+    path: String,
+    frames: usize,
+    scalars: BTreeMap<String, Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curve: Option<Vec<Value>>,
+}
+
+fn open_writer(out: Option<&PathBuf>) -> Result<Box<dyn Write>> {
+    if let Some(path) = out {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        Ok(Box::new(BufWriter::new(File::create(path)?)))
+    } else {
+        Ok(Box::new(BufWriter::new(io::stdout().lock())))
+    }
+}
+
+fn write_csv_provenance(
+    out: &mut impl Write,
+    subcommand: &str,
+    window: &Window,
+    params: &str,
+) -> Result<()> {
+    if !window.with_provenance {
+        return Ok(());
+    }
+    let inputs: Vec<String> = window
+        .trajectories
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let stop = window
+        .stop_step
+        .map_or_else(|| "none".to_string(), |s| s.to_string());
+    writeln!(out, "# command: particle-hive-rs trajectory {subcommand}")?;
+    writeln!(out, "# version: {}", env!("CARGO_PKG_VERSION"))?;
+    writeln!(out, "# inputs: {}", inputs.join(", "))?;
+    writeln!(
+        out,
+        "# step_window: start_step={} stop_step={stop}",
+        window.start_step
+    )?;
+    writeln!(out, "# params: {params}")?;
+    Ok(())
+}
+
+fn species_set(traj: &Trajectory) -> BTreeSet<String> {
+    traj.identities.iter().map(|(_, s)| s.clone()).collect()
+}
+
+struct ValidatedReplicates {
+    dimensions: usize,
+    species: Vec<String>,
+    lag_grid: Option<(usize, f64)>,
+}
+
+fn validate_replicates(
+    replicates: &[(PathBuf, Trajectory)],
+    require_lag_grid: bool,
+    max_lag: Option<usize>,
+) -> Result<ValidatedReplicates> {
+    let (_, first) = replicates
+        .first()
+        .context("at least one trajectory is required")?;
+    let ref_dim = first.dimensions;
+    let ref_species = species_set(first);
+    let ref_grid = if require_lag_grid {
+        Some(first.lag_grid(max_lag)?)
+    } else {
+        None
+    };
+
+    for (path, traj) in &replicates[1..] {
+        ensure!(
+            traj.dimensions == ref_dim,
+            "dimension mismatch in {}: expected {ref_dim}, found {}",
+            path.display(),
+            traj.dimensions
+        );
+        let sp = species_set(traj);
+        ensure!(
+            sp == ref_species,
+            "species set mismatch in {}: expected {:?}, found {:?}",
+            path.display(),
+            ref_species,
+            sp
+        );
+        if let Some((ref_max, ref_dt)) = ref_grid {
+            let (m, dt) = traj
+                .lag_grid(max_lag)
+                .with_context(|| format!("invalid lag grid in {}", path.display()))?;
+            ensure!(
+                m == ref_max && (dt - ref_dt).abs() <= 2e-8 + 1e-5 * ref_dt,
+                "lag grid mismatch in {}: expected (max_lag={ref_max}, dt={ref_dt}), found (max_lag={m}, dt={dt})",
+                path.display()
+            );
+        }
+    }
+
+    Ok(ValidatedReplicates {
+        dimensions: ref_dim,
+        species: ref_species.into_iter().collect(),
+        lag_grid: ref_grid,
+    })
+}
+
+/// Default plateau fit window: upper half of the positive lag grid (`len / 2 .. len`).
+fn plateau_range(len: usize) -> Range<usize> {
+    if len == 0 {
+        0..0
+    } else {
+        (len / 2)..len
+    }
+}
+
+fn plateau_window_info(max_lag: usize, dt: f64) -> Option<PlateauWindow> {
+    if max_lag == 0 {
+        return None;
+    }
+    let range = plateau_range(max_lag);
+    let lag_frames_min = range.start + 1;
+    let lag_frames_max = range.end;
+    Some(PlateauWindow {
+        rule: "upper_half_of_lag_grid",
+        lag_frames_min,
+        lag_frames_max,
+        lag_time_min: lag_frames_min as f64 * dt,
+        lag_time_max: lag_frames_max as f64 * dt,
+        points: range.len(),
+    })
+}
+
+fn mean_finite(values: &[Option<f64>]) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for v in values.iter().flatten().copied() {
+        if v.is_finite() {
+            sum += v;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f64)
+}
+
+fn aggregate_scalars(
+    keys: &[&str],
+    replicates: &[ReplicateOutput],
+) -> BTreeMap<String, ScalarAggregate> {
+    let mut summary = BTreeMap::new();
+    for &key in keys {
+        let vals: Vec<f64> = replicates
+            .iter()
+            .filter_map(|r| r.scalars.get(key).copied().flatten())
+            .filter(|v| v.is_finite())
+            .collect();
+        let n = vals.len();
+        let mean = (n >= 1).then(|| vals.iter().sum::<f64>() / n as f64);
+        let (sd, sem) = if let (Some(m), true) = (mean, n >= 2) {
+            let var = vals.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1) as f64;
+            let s = var.sqrt();
+            (Some(s), Some(s / (n as f64).sqrt()))
+        } else {
+            (None, None)
+        };
+        summary.insert(key.to_string(), ScalarAggregate { n, mean, sd, sem });
+    }
+    summary
+}
+
+struct JsonSummaryMeta<'a> {
+    analysis: &'a str,
+    window: &'a Window,
+    validated: ValidatedReplicates,
+    params: Value,
+    plateau_window: Option<PlateauWindow>,
+    scalar_keys: &'a [&'a str],
+}
+
+fn write_json_summary(
+    out: &mut impl Write,
+    meta: JsonSummaryMeta<'_>,
+    replicates: Vec<ReplicateOutput>,
+) -> Result<()> {
+    let summary = aggregate_scalars(meta.scalar_keys, &replicates);
+    let inputs: Vec<String> = meta
+        .window
+        .trajectories
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let mut provenance = json!({
+        "tool": "particle-hive-rs",
+        "version": env!("CARGO_PKG_VERSION"),
+        "subcommand": format!("trajectory {}", meta.analysis),
+        "inputs": inputs,
+        "replicate_count": replicates.len(),
+        "start_step": meta.window.start_step,
+        "stop_step": meta.window.stop_step,
+        "dimensions": meta.validated.dimensions,
+        "species": meta.validated.species,
+        "params": meta.params,
+    });
+    if let Some(pw) = meta.plateau_window {
+        provenance
+            .as_object_mut()
+            .expect("provenance is object")
+            .insert("plateau_window".into(), serde_json::to_value(pw)?);
+    }
+    let payload = json!({
+        "analysis": meta.analysis,
+        "provenance": provenance,
+        "summary": summary,
+        "replicates": replicates,
+    });
+    writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
+    Ok(())
+}
+
 pub fn run(analysis: Analysis) -> Result<()> {
-    let mut out = io::BufWriter::new(io::stdout().lock());
     match analysis {
         Analysis::ContactSurvival {
             window,
@@ -100,91 +386,400 @@ pub fn run(analysis: Analysis) -> Result<()> {
             site,
             cutoff,
             max_lag,
-        } => contacts(
-            &window.read(Fields::Positions)?,
-            &tracer,
-            &site,
-            cutoff,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let mut out = open_writer(window.out.as_ref())?;
+            match window.format {
+                OutputFormat::Csv => {
+                    let data = window.read_single(Fields::Positions)?;
+                    let params = format!(
+                        "tracer={tracer} site={site} cutoff={cutoff} max_lag={}",
+                        max_lag.map_or_else(|| "auto".into(), |v| v.to_string())
+                    );
+                    write_csv_provenance(&mut out, "contact-survival", &window, &params)?;
+                    let rows = compute_contacts(&data, &tracer, &site, cutoff, max_lag)?;
+                    write_contacts_csv(&rows, &mut out)?;
+                }
+                OutputFormat::Json => {
+                    let loaded = window.read_all(Fields::Positions)?;
+                    let validated = validate_replicates(&loaded, true, max_lag)?;
+                    let (resolved_max_lag, dt) = validated.lag_grid.expect("lag grid validated");
+                    let mut replicates = Vec::with_capacity(loaded.len());
+                    for (path, data) in &loaded {
+                        let rows = compute_contacts(data, &tracer, &site, cutoff, max_lag)?;
+                        let scalars = contact_scalars(&rows, dt);
+                        let curve = (!window.omit_curves).then(|| {
+                            rows.iter()
+                                .map(|r| serde_json::to_value(r).expect("serializable row"))
+                                .collect()
+                        });
+                        replicates.push(ReplicateOutput {
+                            path: path.display().to_string(),
+                            frames: data.frames.len(),
+                            scalars,
+                            curve,
+                        });
+                    }
+                    write_json_summary(
+                        &mut out,
+                        JsonSummaryMeta {
+                            analysis: "contact-survival",
+                            window: &window,
+                            validated,
+                            params: json!({
+                                "tracer": tracer,
+                                "site": site,
+                                "cutoff": cutoff,
+                                "max_lag": resolved_max_lag,
+                                "dt": dt,
+                            }),
+                            plateau_window: None,
+                            scalar_keys: &["continuous_residence_time", "endpoint_retention"],
+                        },
+                        replicates,
+                    )?;
+                }
+            }
+            out.flush()?;
+            Ok(())
+        }
         Analysis::ChargeTransport {
             window,
             charge,
             kbt,
             max_lag,
-        } => transport(
-            &window.read(Fields::Unwrapped)?,
-            &charge,
-            kbt,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let mut out = open_writer(window.out.as_ref())?;
+            match window.format {
+                OutputFormat::Csv => {
+                    let data = window.read_single(Fields::Unwrapped)?;
+                    let params = format!(
+                        "charge=[{}] kbt={kbt} max_lag={}",
+                        charge.join(","),
+                        max_lag.map_or_else(|| "auto".into(), |v| v.to_string())
+                    );
+                    write_csv_provenance(&mut out, "charge-transport", &window, &params)?;
+                    let rows = compute_transport(&data, &charge, kbt, max_lag)?;
+                    write_transport_csv(&rows, &mut out)?;
+                }
+                OutputFormat::Json => {
+                    let loaded = window.read_all(Fields::Unwrapped)?;
+                    let validated = validate_replicates(&loaded, true, max_lag)?;
+                    let (resolved_max_lag, dt) = validated.lag_grid.expect("lag grid validated");
+                    let pw = plateau_window_info(resolved_max_lag, dt);
+                    let mut replicates = Vec::with_capacity(loaded.len());
+                    for (path, data) in &loaded {
+                        let rows = compute_transport(data, &charge, kbt, max_lag)?;
+                        let scalars = transport_scalars(&rows);
+                        let curve = (!window.omit_curves).then(|| {
+                            rows.iter()
+                                .map(|r| serde_json::to_value(r).expect("serializable row"))
+                                .collect()
+                        });
+                        replicates.push(ReplicateOutput {
+                            path: path.display().to_string(),
+                            frames: data.frames.len(),
+                            scalars,
+                            curve,
+                        });
+                    }
+                    write_json_summary(
+                        &mut out,
+                        JsonSummaryMeta {
+                            analysis: "charge-transport",
+                            window: &window,
+                            validated,
+                            params: json!({
+                                "charge": charge,
+                                "kbt": kbt,
+                                "max_lag": resolved_max_lag,
+                                "dt": dt,
+                                "haven_ratio_definition": "plateau_sigma_self / plateau_sigma_collective",
+                            }),
+                            plateau_window: pw,
+                            scalar_keys: &[
+                                "plateau_sigma_collective",
+                                "plateau_sigma_self",
+                                "haven_ratio",
+                            ],
+                        },
+                        replicates,
+                    )?;
+                }
+            }
+            out.flush()?;
+            Ok(())
+        }
         Analysis::TracerDynamics {
             window,
-            species,
+            species: target_species,
             max_lag,
-        } => dynamics(
-            &window.read(Fields::UnwrappedAndVelocity)?,
-            &species,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let mut out = open_writer(window.out.as_ref())?;
+            match window.format {
+                OutputFormat::Csv => {
+                    let data = window.read_single(Fields::UnwrappedAndVelocity)?;
+                    let params = format!(
+                        "species={target_species} max_lag={}",
+                        max_lag.map_or_else(|| "auto".into(), |v| v.to_string())
+                    );
+                    write_csv_provenance(&mut out, "tracer-dynamics", &window, &params)?;
+                    let rows = compute_dynamics(&data, &target_species, max_lag)?;
+                    write_dynamics_csv(&rows, &mut out)?;
+                }
+                OutputFormat::Json => {
+                    let loaded = window.read_all(Fields::UnwrappedAndVelocity)?;
+                    let validated = validate_replicates(&loaded, true, max_lag)?;
+                    let (resolved_max_lag, dt) = validated.lag_grid.expect("lag grid validated");
+                    let pw = plateau_window_info(resolved_max_lag, dt);
+                    let mut replicates = Vec::with_capacity(loaded.len());
+                    for (path, data) in &loaded {
+                        let rows = compute_dynamics(data, &target_species, max_lag)?;
+                        let scalars = dynamics_scalars(&rows);
+                        let curve = (!window.omit_curves).then(|| {
+                            rows.iter()
+                                .map(|r| serde_json::to_value(r).expect("serializable row"))
+                                .collect()
+                        });
+                        replicates.push(ReplicateOutput {
+                            path: path.display().to_string(),
+                            frames: data.frames.len(),
+                            scalars,
+                            curve,
+                        });
+                    }
+                    write_json_summary(
+                        &mut out,
+                        JsonSummaryMeta {
+                            analysis: "tracer-dynamics",
+                            window: &window,
+                            validated,
+                            params: json!({
+                                "species": target_species,
+                                "max_lag": resolved_max_lag,
+                                "dt": dt,
+                            }),
+                            plateau_window: pw,
+                            scalar_keys: &[
+                                "plateau_diffusion_msd",
+                                "vacf_running_diffusion",
+                                "peak_alpha2",
+                            ],
+                        },
+                        replicates,
+                    )?;
+                }
+            }
+            out.flush()?;
+            Ok(())
+        }
         Analysis::StructureFactor {
             window,
-            species,
+            species: target_species,
             k_max,
             bins,
             per_mode,
         } => {
-            let data = window.read(Fields::Positions)?;
-            let spectrum = direct_structure_factor(&data, species.as_deref(), k_max)?;
-            let frames = data.frames.len();
-            let particles = spectrum.particles;
-            let dimensions = data.dimensions;
-            if per_mode {
-                writeln!(
-                    out,
-                    "h,k,l,kx,ky,kz,k_magnitude,frames,particles,dimensions,s_k"
-                )?;
-                for mode in spectrum.modes {
-                    let [h, k, l] = mode.indices;
-                    let [x, y, z] = mode.wavevector.to_array();
-                    writeln!(
-                        out,
-                        "{h},{k},{l},{x},{y},{z},{},{frames},{particles},{dimensions},{}",
-                        mode.magnitude, mode.s_k
-                    )?;
+            let mut out = open_writer(window.out.as_ref())?;
+            match window.format {
+                OutputFormat::Csv => {
+                    let data = window.read_single(Fields::Positions)?;
+                    let params = format!(
+                        "species={} k_max={} bins={bins} per_mode={per_mode}",
+                        target_species.as_deref().unwrap_or("all"),
+                        k_max.map_or_else(|| "auto".into(), |v| v.to_string())
+                    );
+                    write_csv_provenance(&mut out, "structure-factor", &window, &params)?;
+                    let spectrum =
+                        direct_structure_factor(&data, target_species.as_deref(), k_max)?;
+                    let frames = data.frames.len();
+                    let particles = spectrum.particles;
+                    let dimensions = data.dimensions;
+                    if per_mode {
+                        writeln!(
+                            out,
+                            "h,k,l,kx,ky,kz,k_magnitude,frames,particles,dimensions,s_k"
+                        )?;
+                        for mode in spectrum.modes {
+                            let [h, k, l] = mode.indices;
+                            let [x, y, z] = mode.wavevector.to_array();
+                            writeln!(
+                                out,
+                                "{h},{k},{l},{x},{y},{z},{},{frames},{particles},{dimensions},{}",
+                                mode.magnitude, mode.s_k
+                            )?;
+                        }
+                    } else {
+                        writeln!(
+                            out,
+                            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k"
+                        )?;
+                        for shell in spectrum.radial_average(bins as usize)? {
+                            writeln!(
+                                out,
+                                "{},{},{},{},{frames},{particles},{dimensions},{}",
+                                shell.k_min, shell.k_max, shell.k_mean, shell.modes, shell.s_k
+                            )?;
+                        }
+                    }
                 }
-            } else {
-                writeln!(
-                    out,
-                    "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k"
-                )?;
-                for shell in spectrum.radial_average(bins as usize)? {
-                    writeln!(
-                        out,
-                        "{},{},{},{},{frames},{particles},{dimensions},{}",
-                        shell.k_min, shell.k_max, shell.k_mean, shell.modes, shell.s_k
+                OutputFormat::Json => {
+                    let loaded = window.read_all(Fields::Positions)?;
+                    let validated = validate_replicates(&loaded, false, None)?;
+                    let mut replicates = Vec::with_capacity(loaded.len());
+                    for (path, data) in &loaded {
+                        let spectrum =
+                            direct_structure_factor(data, target_species.as_deref(), k_max)?;
+                        let frames = data.frames.len();
+                        let particles = spectrum.particles;
+                        let dimensions = data.dimensions;
+                        let (peak, curve) = if per_mode {
+                            let peak = spectrum.primary_peak_mode();
+                            let curve = (!window.omit_curves).then(|| {
+                                spectrum
+                                    .modes
+                                    .iter()
+                                    .map(|m| {
+                                        let [h, k, l] = m.indices;
+                                        let [kx, ky, kz] = m.wavevector.to_array();
+                                        json!({
+                                            "h": h, "k": k, "l": l,
+                                            "kx": kx, "ky": ky, "kz": kz,
+                                            "k_magnitude": m.magnitude,
+                                            "frames": frames,
+                                            "particles": particles,
+                                            "dimensions": dimensions,
+                                            "s_k": m.s_k,
+                                        })
+                                    })
+                                    .collect()
+                            });
+                            (peak, curve)
+                        } else {
+                            let shells = spectrum.radial_average(bins as usize)?;
+                            let peak = primary_peak_shell(&shells);
+                            let curve = (!window.omit_curves).then(|| {
+                                shells
+                                    .iter()
+                                    .map(|s| {
+                                        json!({
+                                            "k_min": s.k_min,
+                                            "k_max": s.k_max,
+                                            "k_mean": s.k_mean,
+                                            "modes": s.modes,
+                                            "frames": frames,
+                                            "particles": particles,
+                                            "dimensions": dimensions,
+                                            "s_k": s.s_k,
+                                        })
+                                    })
+                                    .collect()
+                            });
+                            (peak, curve)
+                        };
+                        let mut scalars = BTreeMap::new();
+                        scalars.insert("peak_k".into(), peak.map(|(k, _)| k));
+                        scalars.insert("peak_s_k".into(), peak.map(|(_, s)| s));
+                        replicates.push(ReplicateOutput {
+                            path: path.display().to_string(),
+                            frames,
+                            scalars,
+                            curve,
+                        });
+                    }
+                    write_json_summary(
+                        &mut out,
+                        JsonSummaryMeta {
+                            analysis: "structure-factor",
+                            window: &window,
+                            validated,
+                            params: json!({
+                                "species": target_species,
+                                "k_max": k_max,
+                                "bins": (!per_mode).then_some(bins),
+                                "per_mode": per_mode,
+                            }),
+                            plateau_window: None,
+                            scalar_keys: &["peak_k", "peak_s_k"],
+                        },
+                        replicates,
                     )?;
                 }
             }
+            out.flush()?;
+            Ok(())
         }
         Analysis::SiliconOrder {
             window,
-            species,
+            species: target_species,
             cutoff,
             per_site,
-        } => silicon(
-            &window.read(Fields::Positions)?,
-            &species,
-            cutoff,
-            per_site,
-            &mut out,
-        )?,
+        } => {
+            let mut out = open_writer(window.out.as_ref())?;
+            match window.format {
+                OutputFormat::Csv => {
+                    let data = window.read_single(Fields::Positions)?;
+                    let params =
+                        format!("species={target_species} cutoff={cutoff} per_site={per_site}");
+                    write_csv_provenance(&mut out, "silicon-order", &window, &params)?;
+                    let result = compute_silicon(&data, &target_species, cutoff, per_site)?;
+                    write_silicon_csv(&result, per_site, &mut out)?;
+                }
+                OutputFormat::Json => {
+                    let loaded = window.read_all(Fields::Positions)?;
+                    let validated = validate_replicates(&loaded, false, None)?;
+                    let mut replicates = Vec::with_capacity(loaded.len());
+                    for (path, data) in &loaded {
+                        let result = compute_silicon(data, &target_species, cutoff, per_site)?;
+                        let scalars = silicon_scalars(&result.frames);
+                        let curve = (!window.omit_curves).then(|| {
+                            if per_site {
+                                result
+                                    .sites
+                                    .iter()
+                                    .map(|r| serde_json::to_value(r).expect("serializable row"))
+                                    .collect()
+                            } else {
+                                result
+                                    .frames
+                                    .iter()
+                                    .map(|r| serde_json::to_value(r).expect("serializable row"))
+                                    .collect()
+                            }
+                        });
+                        replicates.push(ReplicateOutput {
+                            path: path.display().to_string(),
+                            frames: data.frames.len(),
+                            scalars,
+                            curve,
+                        });
+                    }
+                    write_json_summary(
+                        &mut out,
+                        JsonSummaryMeta {
+                            analysis: "silicon-order",
+                            window: &window,
+                            validated,
+                            params: json!({
+                                "species": target_species,
+                                "cutoff": cutoff,
+                                "per_site": per_site,
+                            }),
+                            plateau_window: None,
+                            scalar_keys: &[
+                                "mean_tetrahedral_q",
+                                "mean_coordination",
+                                "four_neighbors_fraction",
+                                "neighbor_exchange_rate",
+                            ],
+                        },
+                        replicates,
+                    )?;
+                }
+            }
+            out.flush()?;
+            Ok(())
+        }
     }
-    out.flush()?;
-    Ok(())
 }
 
 fn check_radius(data: &Trajectory, radius: f64) -> Result<()> {
@@ -203,23 +798,38 @@ fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
     dr - cell * (dr / cell).map(f64::round_ties_even)
 }
 
-fn ratio(numerator: f64, denominator: f64) -> Result<String> {
+fn ratio_opt(numerator: f64, denominator: f64) -> Result<Option<f64>> {
     if denominator == 0.0 {
-        return Ok(String::new());
+        return Ok(None);
     }
     let value = numerator / denominator;
     ensure!(value.is_finite(), "non-finite ratio");
-    Ok(value.to_string())
+    Ok(Some(value))
 }
 
-fn contacts(
+fn fmt_opt_f64(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |v| v.to_string())
+}
+
+#[derive(Serialize)]
+struct ContactRow {
+    lag_frames: usize,
+    lag_time: f64,
+    origins: usize,
+    pair_origins: u64,
+    continuous_pairs: u64,
+    endpoint_pairs: u64,
+    survival: Option<f64>,
+    endpoint_probability: Option<f64>,
+}
+
+fn compute_contacts(
     data: &Trajectory,
     tracer: &str,
     site: &str,
     cutoff: f64,
     max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
+) -> Result<Vec<ContactRow>> {
     check_radius(data, cutoff)?;
     ensure!(tracer != site, "choose two different species");
     let left = data.species(tracer)?;
@@ -251,18 +861,64 @@ fn contacts(
             *endpoint += initial.intersection(current).count() as u64;
         }
     }
-    writeln!(out, "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability")?;
+    let mut rows = Vec::with_capacity(counts.len());
     for (lag, (total, continuous, endpoint)) in counts.into_iter().enumerate() {
+        rows.push(ContactRow {
+            lag_frames: lag,
+            lag_time: lag as f64 * dt,
+            origins: history.len() - lag,
+            pair_origins: total,
+            continuous_pairs: continuous,
+            endpoint_pairs: endpoint,
+            survival: ratio_opt(continuous as f64, total as f64)?,
+            endpoint_probability: ratio_opt(endpoint as f64, total as f64)?,
+        });
+    }
+    Ok(rows)
+}
+
+fn write_contacts_csv(rows: &[ContactRow], out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability"
+    )?;
+    for row in rows {
         writeln!(
             out,
-            "{lag},{},{},{total},{continuous},{endpoint},{},{}",
-            lag as f64 * dt,
-            history.len() - lag,
-            ratio(continuous as f64, total as f64)?,
-            ratio(endpoint as f64, total as f64)?
+            "{},{},{},{},{},{},{},{}",
+            row.lag_frames,
+            row.lag_time,
+            row.origins,
+            row.pair_origins,
+            row.continuous_pairs,
+            row.endpoint_pairs,
+            fmt_opt_f64(row.survival),
+            fmt_opt_f64(row.endpoint_probability),
         )?;
     }
     Ok(())
+}
+
+fn contact_scalars(rows: &[ContactRow], dt: f64) -> BTreeMap<String, Option<f64>> {
+    let mut residence = if rows.len() >= 2 { Some(0.0) } else { None };
+    if let Some(ref mut integral) = residence {
+        for pair in rows.windows(2) {
+            match (pair[0].survival, pair[1].survival) {
+                (Some(a), Some(b)) if a.is_finite() && b.is_finite() => {
+                    *integral += 0.5 * (a + b) * dt;
+                }
+                _ => {
+                    residence = None;
+                    break;
+                }
+            }
+        }
+    }
+    let endpoint_retention = rows.last().and_then(|r| r.endpoint_probability);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("continuous_residence_time".into(), residence);
+    scalars.insert("endpoint_retention".into(), endpoint_retention);
+    scalars
 }
 
 fn charged_particles(data: &Trajectory, entries: &[String]) -> Result<Vec<(usize, f64)>> {
@@ -301,13 +957,29 @@ fn charged_particles(data: &Trajectory, entries: &[String]) -> Result<Vec<(usize
     Ok(ions)
 }
 
-fn transport(
+#[derive(Serialize)]
+struct TransportRow {
+    lag_frames: usize,
+    lag_time: f64,
+    origins: usize,
+    dimensions: usize,
+    cell_measure: f64,
+    kbt: f64,
+    charged_particles: usize,
+    collective_msd: f64,
+    self_msd: f64,
+    distinct_msd: f64,
+    collective_over_self: Option<f64>,
+    sigma_collective_lag: Option<f64>,
+    sigma_self_lag: Option<f64>,
+}
+
+fn compute_transport(
     data: &Trajectory,
     charges: &[String],
     kbt: f64,
     max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
+) -> Result<Vec<TransportRow>> {
     ensure!(
         kbt.is_finite() && kbt > 0.0,
         "kbt must be positive and finite"
@@ -317,7 +989,7 @@ fn transport(
     let dim = data.dimensions;
     let volume = data.cell.element_product();
     let frames = &data.frames;
-    writeln!(out, "lag_frames,lag_time,origins,dimensions,cell_measure,kbt,charged_particles,collective_msd,self_msd,distinct_msd,collective_over_self,sigma_collective_lag,sigma_self_lag")?;
+    let mut rows = Vec::with_capacity(max);
     for lag in 1..=max {
         let origins = frames.len() - lag;
         let time = lag as f64 * dt;
@@ -339,25 +1011,93 @@ fn transport(
             denom.is_finite() && denom > 0.0 && collective.is_finite() && independent.is_finite(),
             "invalid transport result"
         );
+        rows.push(TransportRow {
+            lag_frames: lag,
+            lag_time: time,
+            origins,
+            dimensions: dim,
+            cell_measure: volume,
+            kbt,
+            charged_particles: ions.len(),
+            collective_msd: collective,
+            self_msd: independent,
+            distinct_msd: collective - independent,
+            collective_over_self: ratio_opt(collective, independent)?,
+            sigma_collective_lag: ratio_opt(collective, denom)?,
+            sigma_self_lag: ratio_opt(independent, denom)?,
+        });
+    }
+    Ok(rows)
+}
+
+fn write_transport_csv(rows: &[TransportRow], out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "lag_frames,lag_time,origins,dimensions,cell_measure,kbt,charged_particles,collective_msd,self_msd,distinct_msd,collective_over_self,sigma_collective_lag,sigma_self_lag"
+    )?;
+    for row in rows {
         writeln!(
             out,
-            "{lag},{time},{origins},{dim},{volume},{kbt},{},{collective},{independent},{},{},{},{}",
-            ions.len(),
-            collective - independent,
-            ratio(collective, independent)?,
-            ratio(collective, denom)?,
-            ratio(independent, denom)?
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            row.lag_frames,
+            row.lag_time,
+            row.origins,
+            row.dimensions,
+            row.cell_measure,
+            row.kbt,
+            row.charged_particles,
+            row.collective_msd,
+            row.self_msd,
+            row.distinct_msd,
+            fmt_opt_f64(row.collective_over_self),
+            fmt_opt_f64(row.sigma_collective_lag),
+            fmt_opt_f64(row.sigma_self_lag),
         )?;
     }
     Ok(())
 }
 
-fn dynamics(
+fn transport_scalars(rows: &[TransportRow]) -> BTreeMap<String, Option<f64>> {
+    let slice = &rows[plateau_range(rows.len())];
+    let sigma_coll = mean_finite(
+        &slice
+            .iter()
+            .map(|r| r.sigma_collective_lag)
+            .collect::<Vec<_>>(),
+    );
+    let sigma_self = mean_finite(&slice.iter().map(|r| r.sigma_self_lag).collect::<Vec<_>>());
+    let haven_ratio = match (sigma_self, sigma_coll) {
+        (Some(s), Some(c)) if c > 0.0 && (s / c).is_finite() => Some(s / c),
+        _ => None,
+    };
+    let mut scalars = BTreeMap::new();
+    scalars.insert("plateau_sigma_collective".into(), sigma_coll);
+    scalars.insert("plateau_sigma_self".into(), sigma_self);
+    scalars.insert("haven_ratio".into(), haven_ratio);
+    scalars
+}
+
+#[derive(Serialize)]
+struct DynamicsRow {
+    lag_frames: usize,
+    lag_time: f64,
+    origins: usize,
+    particles: usize,
+    dimensions: f64,
+    msd: f64,
+    fourth_moment: f64,
+    alpha2: Option<f64>,
+    vacf: f64,
+    normalized_vacf: Option<f64>,
+    diffusion_vacf_running: f64,
+    diffusion_msd_lag: Option<f64>,
+}
+
+fn compute_dynamics(
     data: &Trajectory,
     species: &str,
     max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
+) -> Result<Vec<DynamicsRow>> {
     let indices = data.species(species)?;
     let (max, dt) = data.lag_grid(max_lag)?;
     let frames = &data.frames;
@@ -365,7 +1105,7 @@ fn dynamics(
     let mut initial = 0.0;
     let mut previous = 0.0;
     let mut integral = 0.0;
-    writeln!(out, "lag_frames,lag_time,origins,particles,dimensions,msd,fourth_moment,alpha2,vacf,normalized_vacf,diffusion_vacf_running,diffusion_msd_lag")?;
+    let mut rows = Vec::with_capacity(max + 1);
     for lag in 0..=max {
         let time = lag as f64 * dt;
         let origins = frames.len() - lag;
@@ -388,26 +1128,87 @@ fn dynamics(
             integral += (previous + vacf) * dt / (2.0 * d);
         }
         previous = vacf;
-        let alpha = if msd == 0.0 {
-            String::new()
+        let alpha2 = if msd == 0.0 {
+            None
         } else {
             let value = d * fourth / ((d + 2.0) * msd.powi(2)) - 1.0;
             ensure!(value.is_finite(), "invalid non-Gaussian parameter");
-            value.to_string()
+            Some(value)
         };
         ensure!(
             vacf.is_finite() && integral.is_finite() && fourth.is_finite(),
             "invalid dynamics result"
         );
+        rows.push(DynamicsRow {
+            lag_frames: lag,
+            lag_time: time,
+            origins,
+            particles: indices.len(),
+            dimensions: d,
+            msd,
+            fourth_moment: fourth,
+            alpha2,
+            vacf,
+            normalized_vacf: ratio_opt(vacf, initial)?,
+            diffusion_vacf_running: integral,
+            diffusion_msd_lag: ratio_opt(msd, 2.0 * d * time)?,
+        });
+    }
+    Ok(rows)
+}
+
+fn write_dynamics_csv(rows: &[DynamicsRow], out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "lag_frames,lag_time,origins,particles,dimensions,msd,fourth_moment,alpha2,vacf,normalized_vacf,diffusion_vacf_running,diffusion_msd_lag"
+    )?;
+    for row in rows {
         writeln!(
             out,
-            "{lag},{time},{origins},{},{d},{msd},{fourth},{alpha},{vacf},{},{integral},{}",
-            indices.len(),
-            ratio(vacf, initial)?,
-            ratio(msd, 2.0 * d * time)?
+            "{},{},{},{},{},{},{},{},{},{},{},{}",
+            row.lag_frames,
+            row.lag_time,
+            row.origins,
+            row.particles,
+            row.dimensions,
+            row.msd,
+            row.fourth_moment,
+            fmt_opt_f64(row.alpha2),
+            row.vacf,
+            fmt_opt_f64(row.normalized_vacf),
+            row.diffusion_vacf_running,
+            fmt_opt_f64(row.diffusion_msd_lag),
         )?;
     }
     Ok(())
+}
+
+fn dynamics_scalars(rows: &[DynamicsRow]) -> BTreeMap<String, Option<f64>> {
+    // Positive lag rows are indices 1..rows.len() (lag_frames = 1..=max_lag).
+    let positive_lags = if rows.len() > 1 { &rows[1..] } else { &[] };
+    let plateau = &positive_lags[plateau_range(positive_lags.len())];
+    let plateau_diffusion_msd = mean_finite(
+        &plateau
+            .iter()
+            .map(|r| r.diffusion_msd_lag)
+            .collect::<Vec<_>>(),
+    );
+    let vacf_running_diffusion = mean_finite(
+        &plateau
+            .iter()
+            .map(|r| Some(r.diffusion_vacf_running))
+            .collect::<Vec<_>>(),
+    );
+    let peak_alpha2 = positive_lags
+        .iter()
+        .filter_map(|r| r.alpha2)
+        .filter(|v| v.is_finite())
+        .max_by(f64::total_cmp);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("plateau_diffusion_msd".into(), plateau_diffusion_msd);
+    scalars.insert("vacf_running_diffusion".into(), vacf_running_diffusion);
+    scalars.insert("peak_alpha2".into(), peak_alpha2);
+    scalars
 }
 
 struct Site {
@@ -460,13 +1261,45 @@ fn tetrahedron(
     })
 }
 
-fn silicon(
+#[derive(Serialize)]
+struct SiliconFrameRow {
+    step: u64,
+    time: f64,
+    particles: f64,
+    mean_tetrahedral_q: f64,
+    mean_coordination: f64,
+    under_four_fraction: f64,
+    four_neighbors_fraction: f64,
+    over_four_fraction: f64,
+    previous_step: Option<u64>,
+    mean_gained: Option<f64>,
+    mean_lost: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct SiliconSiteRow {
+    step: u64,
+    time: f64,
+    id: u64,
+    coordination: usize,
+    tetrahedral_q: f64,
+    fourth_distance: f64,
+    previous_step: Option<u64>,
+    gained: Option<usize>,
+    lost: Option<usize>,
+}
+
+struct SiliconResult {
+    frames: Vec<SiliconFrameRow>,
+    sites: Vec<SiliconSiteRow>,
+}
+
+fn compute_silicon(
     data: &Trajectory,
     species: &str,
     cutoff: f64,
     per_site: bool,
-    out: &mut impl Write,
-) -> Result<()> {
+) -> Result<SiliconResult> {
     ensure!(
         data.dimensions == 3,
         "tetrahedral analysis requires a periodic 3D cell"
@@ -475,16 +1308,11 @@ fn silicon(
     let indices = data.species(species)?;
     ensure!(indices.len() >= 5, "need at least four like neighbors");
     let count = indices.len() as f64;
-    if per_site {
-        writeln!(
-            out,
-            "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
-        )?;
-    } else {
-        writeln!(out, "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost")?;
-    }
+    let mut frame_rows = Vec::with_capacity(data.frames.len());
+    let mut site_rows = Vec::new();
     let mut previous: Vec<Site> = Vec::new();
-    let mut previous_step = String::new();
+    let mut previous_step: Option<u64> = None;
+
     for frame in &data.frames {
         let sites: Vec<_> = indices
             .par_iter()
@@ -514,32 +1342,405 @@ fn silicon(
                 (new, gone)
             });
             if per_site {
-                let changes = exchange.map_or_else(|| ",".to_owned(), |(a, b)| format!("{a},{b}"));
-                writeln!(
-                    out,
-                    "{},{},{},{n},{},{},{previous_step},{changes}",
-                    frame.step, frame.time, data.identities[indices[k]].0, site.q, site.fourth
-                )?;
+                site_rows.push(SiliconSiteRow {
+                    step: frame.step,
+                    time: frame.time,
+                    id: data.identities[indices[k]].0,
+                    coordination: n,
+                    tetrahedral_q: site.q,
+                    fourth_distance: site.fourth,
+                    previous_step,
+                    gained: exchange.map(|(a, _)| a),
+                    lost: exchange.map(|(_, b)| b),
+                });
             }
         }
-        if !per_site {
-            let changes = if previous.is_empty() {
-                ",".to_owned()
-            } else {
-                format!("{},{}", gained as f64 / count, lost as f64 / count)
-            };
-            let [under, four, over] = bins.map(|n| n as f64 / count);
-            writeln!(
-                out,
-                "{},{},{count},{},{},{under},{four},{over},{previous_step},{changes}",
-                frame.step,
-                frame.time,
-                order / count,
-                coordination as f64 / count
-            )?;
-        }
-        previous_step = frame.step.to_string();
+        let [under, four, over] = bins.map(|n| n as f64 / count);
+        let (mean_gained, mean_lost) = if previous.is_empty() {
+            (None, None)
+        } else {
+            (Some(gained as f64 / count), Some(lost as f64 / count))
+        };
+        frame_rows.push(SiliconFrameRow {
+            step: frame.step,
+            time: frame.time,
+            particles: count,
+            mean_tetrahedral_q: order / count,
+            mean_coordination: coordination as f64 / count,
+            under_four_fraction: under,
+            four_neighbors_fraction: four,
+            over_four_fraction: over,
+            previous_step,
+            mean_gained,
+            mean_lost,
+        });
+        previous_step = Some(frame.step);
         previous = sites;
     }
+
+    Ok(SiliconResult {
+        frames: frame_rows,
+        sites: site_rows,
+    })
+}
+
+fn write_silicon_csv(result: &SiliconResult, per_site: bool, out: &mut impl Write) -> Result<()> {
+    if per_site {
+        writeln!(
+            out,
+            "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
+        )?;
+        for row in &result.sites {
+            let prev = row
+                .previous_step
+                .map_or_else(String::new, |s| s.to_string());
+            let changes = match (row.gained, row.lost) {
+                (Some(a), Some(b)) => format!("{a},{b}"),
+                _ => ",".to_owned(),
+            };
+            writeln!(
+                out,
+                "{},{},{},{},{},{},{prev},{changes}",
+                row.step,
+                row.time,
+                row.id,
+                row.coordination,
+                row.tetrahedral_q,
+                row.fourth_distance,
+            )?;
+        }
+    } else {
+        writeln!(
+            out,
+            "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost"
+        )?;
+        for row in &result.frames {
+            let prev = row
+                .previous_step
+                .map_or_else(String::new, |s| s.to_string());
+            let changes = match (row.mean_gained, row.mean_lost) {
+                (Some(a), Some(b)) => format!("{a},{b}"),
+                _ => ",".to_owned(),
+            };
+            writeln!(
+                out,
+                "{},{},{},{},{},{},{},{},{prev},{changes}",
+                row.step,
+                row.time,
+                row.particles,
+                row.mean_tetrahedral_q,
+                row.mean_coordination,
+                row.under_four_fraction,
+                row.four_neighbors_fraction,
+                row.over_four_fraction,
+            )?;
+        }
+    }
     Ok(())
+}
+
+fn silicon_scalars(frames: &[SiliconFrameRow]) -> BTreeMap<String, Option<f64>> {
+    let mean_q = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.mean_tetrahedral_q))
+            .collect::<Vec<_>>(),
+    );
+    let mean_coord = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.mean_coordination))
+            .collect::<Vec<_>>(),
+    );
+    let four_frac = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.four_neighbors_fraction))
+            .collect::<Vec<_>>(),
+    );
+    let mut exchange_rates = Vec::new();
+    for pair in frames.windows(2) {
+        let dt = pair[1].time - pair[0].time;
+        if let (Some(g), Some(l)) = (pair[1].mean_gained, pair[1].mean_lost) {
+            if dt > 0.0 && dt.is_finite() {
+                exchange_rates.push(Some(0.5 * (g + l) / dt));
+            }
+        }
+    }
+    let exchange_rate = mean_finite(&exchange_rates);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("mean_tetrahedral_q".into(), mean_q);
+    scalars.insert("mean_coordination".into(), mean_coord);
+    scalars.insert("four_neighbors_fraction".into(), four_frac);
+    scalars.insert("neighbor_exchange_rate".into(), exchange_rate);
+    scalars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write_2d_ions(path: &std::path::Path, shift: f64) {
+        let mut s = String::new();
+        for t in 0..4 {
+            s.push_str("2\n");
+            s.push_str(&format!(
+                "Lattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=id:I:1:species:S:1:pos:R:3:unwrapped_pos:R:3:velo:R:3 Step={t} Time={}\n",
+                t as f64 * 0.5
+            ));
+            let ax = 9.5 - (t % 2) as f64 * (0.8 + shift);
+            let ux = ax + t as f64 * (0.4 + shift);
+            s.push_str(&format!("9 A {ax} 0 0 {ux} 0 0 {} 0 0\n", 1.0 + shift));
+            s.push_str(&format!(
+                "2 B 0.5 0 0 {} 0 0 {} 0 0\n",
+                0.5 - t as f64 * 0.1,
+                -0.5
+            ));
+        }
+        fs::write(path, s).unwrap();
+    }
+
+    fn write_3d_silicon(path: &std::path::Path, jitter: f64) {
+        let mut s = String::new();
+        let base = [
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.0),
+            (1.0, -1.0, -1.0),
+            (-1.0, 1.0, -1.0),
+            (-1.0, -1.0, 1.0),
+        ];
+        for t in 0..3 {
+            s.push_str("5\n");
+            s.push_str(&format!(
+                "Lattice=\"12 0 0 0 12 0 0 0 12\" pbc=\"T T T\" Properties=id:I:1:species:S:1:pos:R:3 Step={t} Time={}\n",
+                t as f64
+            ));
+            for (idx, &(x, y, z)) in base.iter().enumerate() {
+                let dx = if idx == 1 { t as f64 * jitter } else { 0.0 };
+                s.push_str(&format!(
+                    "{} Si {} {} {}\n",
+                    idx + 1,
+                    x + 6.0 + dx,
+                    y + 6.0,
+                    z + 6.0
+                ));
+            }
+        }
+        fs::write(path, s).unwrap();
+    }
+
+    #[test]
+    fn csv_with_provenance_prepends_comment_lines() {
+        let dir = TempDir::new().unwrap();
+        let traj = dir.path().join("ions.xyz");
+        let out = dir.path().join("out.csv");
+        write_2d_ions(&traj, 0.0);
+
+        run(Analysis::ContactSurvival {
+            window: Window {
+                trajectories: vec![traj],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out.clone()),
+                format: OutputFormat::Csv,
+                with_provenance: true,
+                omit_curves: false,
+            },
+            tracer: "A".into(),
+            site: "B".into(),
+            cutoff: 1.5,
+            max_lag: Some(2),
+        })
+        .unwrap();
+
+        let text = fs::read_to_string(&out).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines[0].starts_with("# command: particle-hive-rs trajectory contact-survival"));
+        assert!(lines.iter().any(|l| l.starts_with("# inputs:")));
+        assert!(lines.iter().any(|l| l.starts_with("# step_window:")));
+        assert!(lines.iter().any(|l| l.starts_with("# params:")));
+        let header = lines.iter().find(|l| !l.starts_with("# ")).unwrap();
+        assert!(header.starts_with("lag_frames,lag_time,origins,"));
+    }
+
+    #[test]
+    fn multi_replicate_json_summaries_all_subcommands() {
+        let dir = TempDir::new().unwrap();
+        let r1 = dir.path().join("ions_s1.xyz");
+        let r2 = dir.path().join("ions_s2.xyz");
+        write_2d_ions(&r1, 0.0);
+        write_2d_ions(&r2, 0.25);
+
+        // 1. ContactSurvival
+        let out_cs = dir.path().join("cs.json");
+        run(Analysis::ContactSurvival {
+            window: Window {
+                trajectories: vec![r1.clone(), r2.clone()],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out_cs.clone()),
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: false,
+            },
+            tracer: "A".into(),
+            site: "B".into(),
+            cutoff: 1.5,
+            max_lag: Some(2),
+        })
+        .unwrap();
+        let cs: Value = serde_json::from_str(&fs::read_to_string(&out_cs).unwrap()).unwrap();
+        assert_eq!(cs["provenance"]["replicate_count"], json!(2));
+        assert_eq!(cs["summary"]["continuous_residence_time"]["n"], json!(2));
+        assert!(cs["summary"]["endpoint_retention"]["mean"].is_number());
+        assert!(cs["replicates"][0]["curve"].is_array());
+
+        // 2. ChargeTransport
+        let out_ct = dir.path().join("ct.json");
+        run(Analysis::ChargeTransport {
+            window: Window {
+                trajectories: vec![r1.clone(), r2.clone()],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out_ct.clone()),
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: true,
+            },
+            charge: vec!["A=1".into(), "B=-1".into()],
+            kbt: 0.5,
+            max_lag: Some(2),
+        })
+        .unwrap();
+        let ct: Value = serde_json::from_str(&fs::read_to_string(&out_ct).unwrap()).unwrap();
+        assert_eq!(
+            ct["provenance"]["plateau_window"]["rule"],
+            json!("upper_half_of_lag_grid")
+        );
+        assert_eq!(ct["summary"]["plateau_sigma_collective"]["n"], json!(2));
+        assert!(ct["summary"]["plateau_sigma_collective"]["sd"].is_number());
+        assert!(ct["summary"]["plateau_sigma_collective"]["sem"].is_number());
+        assert!(ct["summary"]["haven_ratio"]["mean"].is_number());
+        assert!(ct["replicates"][0].get("curve").is_none());
+
+        // 3. TracerDynamics
+        let out_td = dir.path().join("td.json");
+        run(Analysis::TracerDynamics {
+            window: Window {
+                trajectories: vec![r1.clone(), r2.clone()],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out_td.clone()),
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: false,
+            },
+            species: "A".into(),
+            max_lag: Some(2),
+        })
+        .unwrap();
+        let td: Value = serde_json::from_str(&fs::read_to_string(&out_td).unwrap()).unwrap();
+        assert_eq!(
+            td["provenance"]["plateau_window"]["rule"],
+            json!("upper_half_of_lag_grid")
+        );
+        assert_eq!(td["summary"]["plateau_diffusion_msd"]["n"], json!(2));
+        assert_eq!(td["summary"]["vacf_running_diffusion"]["n"], json!(2));
+        assert_eq!(td["summary"]["peak_alpha2"]["n"], json!(2));
+
+        // 4. StructureFactor
+        let out_sf = dir.path().join("sf.json");
+        run(Analysis::StructureFactor {
+            window: Window {
+                trajectories: vec![r1, r2],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out_sf.clone()),
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: false,
+            },
+            species: None,
+            k_max: Some(3.0),
+            bins: 16,
+            per_mode: false,
+        })
+        .unwrap();
+        let sf: Value = serde_json::from_str(&fs::read_to_string(&out_sf).unwrap()).unwrap();
+        assert_eq!(sf["summary"]["peak_k"]["n"], json!(2));
+        assert_eq!(sf["summary"]["peak_s_k"]["n"], json!(2));
+
+        // 5. SiliconOrder
+        let si1 = dir.path().join("si1.xyz");
+        let si2 = dir.path().join("si2.xyz");
+        write_3d_silicon(&si1, 0.05);
+        write_3d_silicon(&si2, 0.15);
+        let out_si = dir.path().join("si.json");
+        run(Analysis::SiliconOrder {
+            window: Window {
+                trajectories: vec![si1, si2],
+                start_step: 0,
+                stop_step: None,
+                out: Some(out_si.clone()),
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: false,
+            },
+            species: "Si".into(),
+            cutoff: 2.5,
+            per_site: false,
+        })
+        .unwrap();
+        let si: Value = serde_json::from_str(&fs::read_to_string(&out_si).unwrap()).unwrap();
+        assert_eq!(si["summary"]["mean_tetrahedral_q"]["n"], json!(2));
+        assert_eq!(si["summary"]["mean_coordination"]["n"], json!(2));
+        assert_eq!(si["summary"]["four_neighbors_fraction"]["n"], json!(2));
+        assert_eq!(si["summary"]["neighbor_exchange_rate"]["n"], json!(2));
+    }
+
+    #[test]
+    fn rejects_mismatched_replicates_and_multi_file_csv() {
+        let dir = TempDir::new().unwrap();
+        let a = dir.path().join("a.xyz");
+        let b = dir.path().join("b.xyz");
+        write_2d_ions(&a, 0.0);
+        write_3d_silicon(&b, 0.1);
+
+        let err = run(Analysis::StructureFactor {
+            window: Window {
+                trajectories: vec![a.clone(), b],
+                start_step: 0,
+                stop_step: None,
+                out: None,
+                format: OutputFormat::Json,
+                with_provenance: false,
+                omit_curves: true,
+            },
+            species: None,
+            k_max: Some(2.0),
+            bins: 8,
+            per_mode: false,
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("dimension mismatch"));
+
+        let csv_err = run(Analysis::StructureFactor {
+            window: Window {
+                trajectories: vec![a.clone(), a],
+                start_step: 0,
+                stop_step: None,
+                out: None,
+                format: OutputFormat::Csv,
+                with_provenance: false,
+                omit_curves: false,
+            },
+            species: None,
+            k_max: Some(2.0),
+            bins: 8,
+            per_mode: false,
+        })
+        .unwrap_err();
+        assert!(csv_err.to_string().contains("single trajectory"));
+    }
 }

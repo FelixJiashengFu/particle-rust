@@ -3,7 +3,9 @@ use egui::{Color32, CornerRadius, RichText, Stroke, Ui, Vec2};
 
 use crate::app_state::StudioState;
 use crate::ui::glass;
-use crate::ui::theme::{accent, accent_dim, compact_button, text_muted, text_primary, wash};
+use crate::ui::theme::{
+    accent, accent_dim, border, compact_button, text_muted, text_primary, wash,
+};
 
 /// Interactive species visibility toggle chips (click to hide/show, Alt-click to isolate).
 pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
@@ -41,14 +43,14 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
                     .strikethrough()
                     .color(text_muted())
             };
-            let (fill, border) = if visible {
-                (accent_dim(), accent().linear_multiply(0.55))
+            let (fill, stroke_color) = if visible {
+                (accent_dim(), accent())
             } else {
-                (wash(10), wash(28))
+                (wash(10), border())
             };
             let frame_resp = egui::Frame::NONE
                 .fill(fill)
-                .stroke(Stroke::new(1.0, border))
+                .stroke(Stroke::new(1.0, stroke_color))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {

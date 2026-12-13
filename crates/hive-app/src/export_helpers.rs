@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    write_clusters_csv, write_density_profile_csv, write_extended_xyz,
+    materials_morphology, write_clusters_csv, write_density_profile_csv, write_extended_xyz,
     write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
     write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
     write_velocity_csv, AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput,
@@ -263,6 +263,26 @@ pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result
 
 pub fn save_materials_csv(path: &Path, morphology: &MaterialMorphology) -> Result<()> {
     write_materials_csv(path, morphology)
+}
+
+/// Resolves material morphology from a precomputed value or computes it on demand from
+/// `snapshot`, then writes the materials CSV to `path`.
+pub fn resolve_and_save_materials_csv(
+    path: &Path,
+    precomputed: Option<&MaterialMorphology>,
+    snapshot: &ParticleSnapshot,
+    options: Option<MaterialsOptions>,
+) -> Result<()> {
+    match precomputed {
+        Some(morphology) => save_materials_csv(path, morphology),
+        None => {
+            let opts = options.ok_or_else(|| {
+                anyhow::anyhow!("No particle species available for material morphology")
+            })?;
+            let morphology = materials_morphology(snapshot, opts)?;
+            save_materials_csv(path, &morphology)
+        }
+    }
 }
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
@@ -701,6 +721,47 @@ mod tests {
             .files
             .iter()
             .any(|f| f.dataset == "materials" && f.path == "materials.csv"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_and_save_materials_csv_handles_precomputed_fallback_and_missing_options() {
+        let preset = hive_core::find_preset("18_oled_host_guest").expect("oled preset");
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 48;
+        let sim = CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+        let opts = AnalyticsParams::for_config(&cfg)
+            .materials
+            .expect("materials opts");
+
+        let dir = std::env::temp_dir().join(format!(
+            "hive_resolve_save_materials_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let precomputed_path = dir.join("precomputed.csv");
+        let fallback_path = dir.join("fallback.csv");
+        let missing_opts_path = dir.join("missing_opts.csv");
+
+        let precomputed = materials_morphology(&snap, opts).expect("compute morphology");
+        resolve_and_save_materials_csv(&precomputed_path, Some(&precomputed), &snap, None)
+            .expect("save precomputed morphology");
+        resolve_and_save_materials_csv(&fallback_path, None, &snap, Some(opts))
+            .expect("compute and save fallback morphology");
+
+        assert_eq!(
+            std::fs::read_to_string(&precomputed_path).expect("read precomputed"),
+            std::fs::read_to_string(&fallback_path).expect("read fallback"),
+        );
+
+        let err = resolve_and_save_materials_csv(&missing_opts_path, None, &snap, None)
+            .expect_err("missing options should error");
+        assert!(err.to_string().contains("No particle species available"));
+        assert!(!missing_opts_path.exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
