@@ -13,7 +13,8 @@ use crate::app_state::StudioState;
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
-    accent, compact_button, labeled_row, section_header, strong, text_secondary, wash,
+    accent, border, border_strong, compact_button, labeled_row, section_header, strong,
+    text_secondary, wash,
 };
 use crate::ui::themes::{
     find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
@@ -187,7 +188,7 @@ fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
             ui.add(
                 egui::Button::new(RichText::new(label).size(12.0).color(fg))
                     .fill(fill)
-                    .stroke(Stroke::new(1.0, if on { accent() } else { wash(18) }))
+                    .stroke(Stroke::new(1.0, if on { accent() } else { border() }))
                     .corner_radius(11),
             )
             .clicked()
@@ -294,7 +295,7 @@ pub(super) fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             if on {
                 p.circle_stroke(rect.center(), 11.2, Stroke::new(2.0, col));
             } else if resp.hovered() {
-                p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0, wash(60)));
+                p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0, border_strong()));
             }
             if resp.clicked() {
                 a.accent = acc;
