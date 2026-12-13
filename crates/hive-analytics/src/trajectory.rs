@@ -109,7 +109,43 @@ fn cell_geometry(lattice: &str, flags: &str) -> Result<(usize, DVec3)> {
     Ok((dimensions, cell))
 }
 
+/// Minimum-image periodic displacement in an orthorhombic cell.
+#[inline]
+pub fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
+    dr - cell * (dr / cell).map(f64::round_ties_even)
+}
+
 impl Trajectory {
+    pub(crate) fn validate_frames(&self, require_velocity: bool) -> Result<()> {
+        ensure!(
+            matches!(self.dimensions, 2 | 3)
+                && self.cell.is_finite()
+                && self.cell.min_element() > 0.0,
+            "invalid periodic cell"
+        );
+        ensure!(
+            self.frames
+                .iter()
+                .all(|frame| frame.positions.len() == self.identities.len()
+                    && (!require_velocity || frame.velocities.len() == self.identities.len())),
+            "incomplete trajectory frame"
+        );
+        Ok(())
+    }
+
+    pub fn check_cutoff(&self, radius: f64) -> Result<()> {
+        self.validate_frames(false)?;
+        let limit = self.cell.to_array()[..self.dimensions]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        ensure!(
+            radius.is_finite() && radius > 0.0 && radius <= limit / 2.0,
+            "cutoff must be positive and at most half the shortest periodic length"
+        );
+        Ok(())
+    }
+
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
@@ -232,12 +268,17 @@ impl Trajectory {
     pub fn lag_grid(&self, maximum: Option<usize>) -> Result<(usize, f64)> {
         let n = self.frames.len();
         ensure!(n >= 2, "need at least two selected frames");
-        let stride = self.frames[1].step - self.frames[0].step;
+        let stride = self.frames[1]
+            .step
+            .checked_sub(self.frames[0].step)
+            .context("non-increasing step")?;
         let dt = (self.frames[n - 1].time - self.frames[0].time) / (n - 1) as f64;
         ensure!(
             dt.is_finite()
+                && dt > 0.0
+                && stride > 0
                 && self.frames.windows(2).all(|w| {
-                    w[1].step - w[0].step == stride
+                    w[1].step.checked_sub(w[0].step) == Some(stride)
                         && (w[1].time - w[0].time - dt).abs() <= 2e-8 + 1e-5 * dt
                 }),
             "uneven sampling, omit a short final interval with --stop-step"

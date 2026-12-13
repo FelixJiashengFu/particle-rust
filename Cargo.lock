@@ -1671,6 +1671,7 @@ dependencies = [
  "flate2",
  "glam",
  "hive-core",
+ "libc",
  "rayon",
  "serde",
  "serde_json",

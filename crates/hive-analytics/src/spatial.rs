@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use glam::DVec3;
 use hive_core::{BoundaryMode, ParticleSnapshot};
 
 const MAX_DENSE_CELLS: usize = 262_144;
@@ -790,6 +791,127 @@ fn hash_bucket_axis_dist(p: f64, b: i32, cell: f64) -> f64 {
         (b as f64 + 1.0) * cell
     };
     axis_aabb_dist(p, lo, hi)
+}
+
+/// Dense periodic cell list for `f64` orthorhombic trajectory frames (2D or 3D).
+///
+/// Each cell has side length `actual_cell[d] = cell[d] / dims[d] >= cutoff`, so visiting
+/// the 3^d periodic neighborhood of a query point is guaranteed to include every particle
+/// within `cutoff` under minimum-image periodic boundaries.
+pub(crate) struct PeriodicGridF64 {
+    is_3d: bool,
+    cell: DVec3,
+    dims: [usize; 3],
+    actual_cell: [f64; 3],
+    offsets: Vec<usize>,
+    items: Vec<usize>,
+}
+
+impl PeriodicGridF64 {
+    pub fn build(
+        positions: &[DVec3],
+        subset: &[usize],
+        cell: DVec3,
+        is_3d: bool,
+        cutoff: f64,
+    ) -> Self {
+        let cell_size = cutoff.max(1e-9);
+        let mut dims = [
+            (cell.x / cell_size).floor().max(1.0) as usize,
+            (cell.y / cell_size).floor().max(1.0) as usize,
+            if is_3d {
+                (cell.z / cell_size).floor().max(1.0) as usize
+            } else {
+                1
+            },
+        ];
+        cap_dims(&mut dims, is_3d);
+        let actual_cell = [
+            cell.x / dims[0] as f64,
+            cell.y / dims[1] as f64,
+            if is_3d { cell.z / dims[2] as f64 } else { 1.0 },
+        ];
+        let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
+        let mut counts = vec![0usize; total_cells];
+        let mut entries = Vec::with_capacity(subset.len());
+        for &idx in subset {
+            let pos = positions[idx];
+            if pos.is_finite() {
+                let flat = periodic_cell_f64(pos, cell, actual_cell, dims, is_3d);
+                counts[flat] += 1;
+                entries.push((idx, flat));
+            }
+        }
+        let offsets = prefix_sum_offsets(&counts);
+        let mut cursor = offsets[..total_cells].to_vec();
+        let mut items = vec![0usize; offsets[total_cells]];
+        for (idx, flat) in entries {
+            items[cursor[flat]] = idx;
+            cursor[flat] += 1;
+        }
+        Self {
+            is_3d,
+            cell,
+            dims,
+            actual_cell,
+            offsets,
+            items,
+        }
+    }
+
+    pub fn for_each_candidate(&self, pos: DVec3, mut visitor: impl FnMut(usize)) {
+        if !pos.is_finite() {
+            return;
+        }
+        let cx = ((pos.x.rem_euclid(self.cell.x) / self.actual_cell[0]).floor() as isize)
+            .clamp(0, self.dims[0] as isize - 1);
+        let cy = ((pos.y.rem_euclid(self.cell.y) / self.actual_cell[1]).floor() as isize)
+            .clamp(0, self.dims[1] as isize - 1);
+        let cz = if self.is_3d {
+            ((pos.z.rem_euclid(self.cell.z) / self.actual_cell[2]).floor() as isize)
+                .clamp(0, self.dims[2] as isize - 1)
+        } else {
+            0
+        };
+        let rx = periodic_offsets(self.dims[0]);
+        let ry = periodic_offsets(self.dims[1]);
+        let rz = if self.is_3d {
+            periodic_offsets(self.dims[2])
+        } else {
+            &[0][..]
+        };
+        for &dx in rx {
+            let nx = (cx + dx).rem_euclid(self.dims[0] as isize) as usize;
+            for &dy in ry {
+                let ny = (cy + dy).rem_euclid(self.dims[1] as isize) as usize;
+                for &dz in rz {
+                    let nz = (cz + dz).rem_euclid(self.dims[2] as isize) as usize;
+                    let flat = (nz * self.dims[1] + ny) * self.dims[0] + nx;
+                    for &idx in &self.items[self.offsets[flat]..self.offsets[flat + 1]] {
+                        visitor(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn periodic_cell_f64(
+    pos: DVec3,
+    cell: DVec3,
+    actual_cell: [f64; 3],
+    dims: [usize; 3],
+    is_3d: bool,
+) -> usize {
+    let ix = ((pos.x.rem_euclid(cell.x) / actual_cell[0]).floor() as usize).min(dims[0] - 1);
+    let iy = ((pos.y.rem_euclid(cell.y) / actual_cell[1]).floor() as usize).min(dims[1] - 1);
+    let iz = if is_3d {
+        ((pos.z.rem_euclid(cell.z) / actual_cell[2]).floor() as usize).min(dims[2] - 1)
+    } else {
+        0
+    };
+    (iz * dims[1] + iy) * dims[0] + ix
 }
 
 #[cfg(test)]
