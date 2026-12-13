@@ -2746,11 +2746,139 @@ fn materials_csv_identifies_original_snapshot_and_has_a_rectangular_slab_table()
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r.len() == rows[0].len()));
     assert_eq!(rows[1][0], "125");
-    assert_eq!(rows[1][5], "\"HTL\"");
-    assert_eq!(rows[1][7], "\"ETL\"");
+    assert_eq!(rows[1][5], "HTL");
+    assert_eq!(rows[1][7], "ETL");
     assert_eq!(&rows[1][17..], &["z", "2", "0", "0", "4", "1", "0"]);
     assert_eq!(&rows[2][17..], &["z", "2", "1", "4", "8", "0", "1"]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn csv_writers_neutralize_formula_prefixes_and_delimiters() {
+    use hive_analytics::export::{
+        write_density_profile_csv, write_materials_csv, write_rdf_csv, write_thermo_csv,
+    };
+    use hive_analytics::{materials_morphology, MaterialsOptions, RdfResult};
+
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_csv_injection_{}_{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Thermo CSV: leading formula chars, quotes, commas, newlines, tabs, CRs in species names.
+    let mut snap = make_snapshot_from_positions(
+        vec![
+            [1.0, 1.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [3.0, 3.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [6.0, 6.0, 0.0],
+        ],
+        false,
+        BoundaryMode::Periodic,
+        [10.0, 10.0, 0.0],
+    );
+    snap.types = vec![0, 1, 2, 3, 4, 5];
+    snap.species_names = vec![
+        "=1+1".into(),
+        "+2+2".into(),
+        "-3+3".into(),
+        "@SUM(A1)".into(),
+        "\t=cmd".into(),
+        "\r=evil,\n\"q\"".into(),
+    ];
+    snap.species_masses = vec![1.0; 6];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    let mut hist = ThermoHistory::new(8);
+    let mut pt = compute_thermo(&snap, &cfg, 0.0);
+    pt.potential_energy = -1.25;
+    hist.push(pt);
+
+    let thermo_path = dir.join("thermo.csv");
+    write_thermo_csv(&thermo_path, &hist, &snap.species_names).unwrap();
+    let thermo_text = std::fs::read_to_string(&thermo_path).unwrap();
+    let thermo_lines: Vec<&str> = thermo_text.lines().collect();
+    assert_eq!(thermo_lines.len(), 2);
+    assert!(!thermo_lines[0].contains(",=1+1_msqv"));
+    assert_eq!(
+        thermo_lines[0],
+        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,col_=1+1_msqv,col_+2+2_msqv,col_-3+3_msqv,col_@SUM(A1)_msqv,col_=cmd_msqv,col_=evil_q_msqv"
+    );
+    // Negative numeric cells must NOT be prefixed with single quote.
+    let data_cols: Vec<&str> = thermo_lines[1].split(',').collect();
+    assert_eq!(data_cols[3], "-1.250000");
+
+    // 2. RDF CSV: formula-prefixed pair headers are neutralized.
+    let rdf = RdfResult {
+        r_bins: vec![0.5],
+        total_gr: vec![1.0],
+        pair_gr: vec![
+            ("=1+1-=1+1".into(), vec![0.5]),
+            ("+A-B".into(), vec![0.6]),
+            ("-C-D".into(), vec![0.7]),
+            ("@E-F".into(), vec![0.8]),
+        ],
+    };
+    let rdf_path = dir.join("rdf.csv");
+    write_rdf_csv(&rdf_path, &rdf).unwrap();
+    let rdf_text = std::fs::read_to_string(&rdf_path).unwrap();
+    let rdf_header = rdf_text.lines().next().unwrap();
+    assert!(!rdf_header.contains(",=1+1-"));
+    assert_eq!(
+        rdf_header,
+        "r,total_gr,col_=1+1-=1+1,col_+A-B,col_-C-D,col_@E-F"
+    );
+
+    // 3. Density profile CSV: formula-prefixed species headers are neutralized.
+    let prof = DensityProfile {
+        axis: 0,
+        centers: vec![2.5],
+        total: vec![0.5],
+        per_species: vec![
+            ("=1+1".into(), vec![0.2]),
+            ("+ion".into(), vec![0.1]),
+            ("-ion".into(), vec![0.1]),
+            ("@site".into(), vec![0.1]),
+        ],
+        segregation: 0.0,
+    };
+    let density_path = dir.join("density.csv");
+    write_density_profile_csv(&density_path, &prof).unwrap();
+    let density_text = std::fs::read_to_string(&density_path).unwrap();
+    let density_header = density_text.lines().next().unwrap();
+    assert!(!density_header.contains(",=1+1"));
+    assert_eq!(
+        density_header,
+        "position,total_density,col_=1+1,col_+ion,col_-ion,col_@site"
+    );
+
+    // 4. Materials CSV: species names with formula prefixes, commas, quotes, and newlines.
+    let mut ms = make_snapshot_from_positions(
+        vec![[1., 1., 1.], [1., 1., 4.]],
+        true,
+        BoundaryMode::Reflect,
+        [8.; 3],
+    );
+    ms.types = vec![0, 1];
+    ms.species_names = vec!["=1+1".into(), "+a,\"b\"\nc".into()];
+    let m = materials_morphology(
+        &ms,
+        MaterialsOptions {
+            axis: 2,
+            bins: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mat_path = dir.join("materials.csv");
+    write_materials_csv(&mat_path, &m).unwrap();
+    let mat_text = std::fs::read_to_string(&mat_path).unwrap();
+    assert!(mat_text.contains(",'=1+1,1,\"'+a,\"\"b\"\"\nc\","));
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
