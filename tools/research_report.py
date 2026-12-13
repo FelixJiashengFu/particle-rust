@@ -301,8 +301,8 @@ def write_report(directory):
     html = f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Particle HIVE · 研究结果 / Research results</title><style>{STYLE}@media screen{{{"".join(toggles)}}}</style>
-<main><header><b>PARTICLE HIVE &nbsp; / &nbsp; RESEARCH</b><h1>采样与结构 <span lang="en">Sampling &amp; structure</span></h1>
+<title>Particle/Dance · 研究结果 / Research results</title><style>{STYLE}@media screen{{{"".join(toggles)}}}</style>
+<main><header><b>Particle/Dance &nbsp; / &nbsp; RESEARCH</b><h1>采样与结构 <span lang="en">Sampling &amp; structure</span></h1>
 <p>{dim}D &nbsp; · &nbsp; {int(meta["particles"]):,} 粒子 / Particles &nbsp; · &nbsp; {len(energy)} 副本 / Runs
  &nbsp; · &nbsp; {len(order[0])} 帧 / Frames per run &nbsp; · &nbsp; 模型单位 / Model units</p></header>
 <article><h2>{diag_heading}</h2><p>{rhat} &nbsp; · &nbsp; {window}</p>{alert}{bundle_alert}

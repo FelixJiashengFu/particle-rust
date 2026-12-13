@@ -73,6 +73,7 @@ pub struct AnalyticsCache {
     pub order_by_orig_id: Vec<f32>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<hive_analytics::MaterialMorphology>,
+    pub mixing: Option<crate::analytics_worker::MixingResult>,
     pub materials_pending: Option<u64>,
     pub materials_error: Option<String>,
     pub last_sample_step: u64,
@@ -125,6 +126,7 @@ impl AnalyticsCache {
             order_by_orig_id: Vec::new(),
             clusters: None,
             materials: None,
+            mixing: None,
             materials_pending: None,
             materials_error: None,
             last_sample_step: 0,
@@ -500,6 +502,7 @@ impl AnalyticsCache {
         self.order_by_orig_id.clear();
         self.clusters = None;
         self.materials = None;
+        self.mixing = None;
         self.materials_pending = None;
         self.materials_error = None;
         self.last_sample_step = 0;
@@ -531,6 +534,7 @@ impl AnalyticsCache {
         self.structure = None;
         self.density = None;
         self.materials = None;
+        self.mixing = None;
         self.materials_pending = None;
         self.materials_error = None;
         self.velocity_gen = self.velocity_gen.wrapping_add(1);

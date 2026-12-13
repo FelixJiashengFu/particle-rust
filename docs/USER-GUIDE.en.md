@@ -1,14 +1,16 @@
-# Particle HIVE v0.10.1 user guide
+# Particle/Dance v0.11.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
-This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
+This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
+
+Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and preferences continue to work.
 
 ## Install and start
 
 Download the archive matching your operating system and architecture from the project's [releases](https://github.com/FelixJiashengFu/particle-rust/releases). Extract the complete archive. Keep its presets and documentation together. Check its SHA-256 against the release's `SHA256SUMS.txt` before running it. macOS uses Metal, Windows uses DirectX 12 or Vulkan, and Linux uses Vulkan. A compatible graphics adapter and driver are required by the GUI and offscreen rendering. CPU simulation commands do not require a GPU unless image rendering is also requested.
 
-On macOS/Linux launch `./particle-hive-rs`; on Windows launch `particle-hive-rs.exe`. If macOS blocks an unsigned download, verify its origin and checksum and use the operating system's explicit Open/Privacy & Security flow. The project does not provide a signing guarantee merely because an archive downloaded successfully.
+On macOS/Linux launch `./particle-dance`; on Windows launch `particle-dance.exe`. If macOS blocks an unsigned download, verify its origin and checksum and use the operating system's explicit Open/Privacy & Security flow. The project does not provide a signing guarantee merely because an archive downloaded successfully.
 
 To build from source, install a Rust toolchain compatible with the workspace dependencies (the repository README records Rust 1.95+), then:
 
@@ -25,14 +27,14 @@ sudo apt-get update
 sudo apt-get install -y libxkbcommon-x11-0
 ```
 
-On macOS, open `Particle HIVE.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
+On macOS, open `Particle-Dance.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 ## First working session
 
 ```sh
-./particle-hive-rs presets
-./particle-hive-rs validate presets/01_morse_liquids.yml
-./particle-hive-rs gui --preset 01_morse_liquids --lang en --fresh
+./particle-dance presets
+./particle-dance validate presets/01_morse_liquids.yml
+./particle-dance gui --preset 01_morse_liquids --lang en --fresh
 ```
 
 Select a preset, pause the run, adjust the live parameters, advance one step, and inspect a particle. Open Analytics to see sampled thermodynamics and structural measurements. Export an analytics bundle when you need both the numeric results and their provenance. Save YAML separately when you want to reproduce the simulation setup.
@@ -40,19 +42,51 @@ Select a preset, pause the run, adjust the live parameters, advance one step, an
 For a GPU-independent numerical smoke test:
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+./particle-dance run --preset 01_morse_liquids --backend cpu \
   --set simulation.count=64 --steps 20 --thermo-every 2 \
   --out-dir results/smoke --out-xyz results/smoke.xyz
 ```
 
 This short run checks the workflow; it is too short for equilibrium or phase conclusions.
 
+## Molecular workbench and ZAO
+
+Choose **Presets → ZAO Workbench · Molecules** or run `./particle-dance gui --zao`. Studio pauses your simulation until you return. Rotate the bundled aspirin example offline, select a conformer number, or hover over an atom to read coordinates. The scale bar uses angstroms.
+
+1. Start [ZAO Workbench](https://github.com/FelixJiashengFu/zao-workbench) locally. We tested v0.9.0. On macOS the panel can launch a copy installed in Applications. The client connects only to `127.0.0.1` on port 8765 by default. Change it with `gui --zao --zao-port N` or `zao --port N`.
+2. Enter one connected SMILES, choose 1–8 candidates and click **Generate 3D conformers**. Alternatively, `gui --zao --zao-smiles CCCC` submits the request at startup. Workbench uses RDKit to embed, prune and optimize with MMFF94s or UFF. Pruning can reduce the count. Check convergence and unspecified stereocenters before comparing energies. ΔE is relative to the lowest returned energy.
+3. Optionally click **Encode this molecule**. Workbench records a local job and its SMILES. ZAO samples its own conformers for a single 2048-dimensional molecular embedding. Model access is required and the first run may download weights. Some structures are filtered. Butane, for example, supports geometry generation but falls below the model’s molecular weight range. The panel retains the geometry on encoding failure.
+4. **Copy XYZ** copies the selected geometry. **Export bundle** creates a new folder with one XYZ per conformer, an SDF with bonds, an energy table, metadata and SHA-256 checksums. Successful encoding adds `embedding.csv`. Feed angstrom coordinates into [molecular QM](MOLECULAR-QM.md) after checking charge and spin multiplicity. Reduced-unit coordinates need independent calibration. Embeddings do not supply simulation forces.
+
+```sh
+./particle-dance zao --smiles CCO --out ethanol
+./particle-dance zao --smiles 'CC(=O)Oc1ccccc1C(=O)O' --count 6 \
+  --encode --out aspirin
+```
+
+The CLI requires a new `--out` directory. With `--encode` it publishes only a complete bundle with a finite embedding. Omit the flag for geometry alone.
+
+## Contact mixing across species
+
+In **Analytics → Material morphology**, set the contact cutoff and calculate. For mixtures, read unlike contacts, the random baseline, the largest same-species domain and the selected pair’s enrichment. **Copy all pairs as CSV** includes both like and unlike pairs. Recalculate after changing the settings.
+
+Periodic trajectories use minimum images. Each unordered pair strictly inside the cutoff counts once. The cutoff may not exceed half the shortest periodic side. Random relabeling preserves positions and species counts. With N particles, the expected share of unlike pair i,j is `2 nᵢ nⱼ / [N (N−1)]`. Enrichment divides the measured share by this reference. A dash marks an undefined quantity, including zero denominators. Domains connect only like particles and include isolated particles as singletons.
+
+```sh
+./particle-dance trajectory mixing docs/phase-gallery/frames/colloid-demixing.xyz.gz \
+  --cutoff 3.6 --format html --out mixing.html
+```
+
+Open the report offline. Drag the slider or click the curve, switch metrics and change language. At steps 0, 2000 and 12000, unlike contacts account for 49.155%, 12.669% and 0.927%. A drop alone cannot establish phase separation. Check the spatial distribution, cutoff sensitivity and independent seeds.
+
+The default is a per-frame CSV. Use `--pairs` for pair CSV or `--format json` for all measurements. Both step bounds, `--start-step` and `--stop-step`, are inclusive. `--every K` samples from the first retained frame. `--out` creates a new file.
+
 ## Materials lab
 
 Choose **Presets → Materials lab** or use ⌘ L on macOS and Ctrl L on Windows or Linux. Studio holds the original simulation. **Back to Studio** returns to it. Export any results you want to keep before leaving the lab or changing models.
 
 ```sh
-./particle-hive-rs gui --lab --preset 21 --lang en
+./particle-dance gui --lab --preset 21 --lang en
 ```
 
 ### Structure probe and ruler
@@ -66,10 +100,10 @@ The reciprocal section uses unit weights. It omits the origin and shows both sig
 ### Vacancies, substitutions and strain
 
 ```sh
-./particle-hive-rs crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
+./particle-dance crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
   --from S --edits 10 --seed 73 --out mos2-vac.yml
-./particle-hive-rs gui mos2-vac.yml --lab --lang en
-./particle-hive-rs crystal --preset 24 --from Cr --to Ni --edits 12 \
+./particle-dance gui mos2-vac.yml --lab --lang en
+./particle-dance crystal --preset 24 --from Cr --to Ni --edits 12 \
   --out substituted.yml
 ```
 
@@ -80,7 +114,7 @@ The editor needs an orthorhombic periodic `initialCell`. Each repeat multiplier 
 ### Comparisons and reports
 
 ```sh
-./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
+./particle-dance lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
   --steps 3000 --discard 1000 --samples 8 --out graphene-lab
 ```
 
@@ -110,9 +144,9 @@ Open `index.html` locally to change metric, condition and color mode. Rerun `con
 | `--screenshot PATH` | Save a live-window screenshot before automated exit; use together with `--exit-after-frames`. |
 
 ```sh
-./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang en
-./particle-hive-rs gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
-./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
+./particle-dance presets/07_ionic_nacl_crystal.yml --lang en
+./particle-dance gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
+./particle-dance gui --fresh --exit-after-frames 30 --screenshot results/studio.png
 ```
 
 Automated-exit sessions do not persist preferences. If native window capture is unavailable, QA mode can fall back to a scene-only PNG after a grace period; inspect the actual image before treating it as a full-interface screenshot. The hidden `--ui-demo` QA flag can open `palette`, `help`, `analytics`, `brush`, `inspect`, `appearance`, or `stats`; it is not needed for ordinary use.
@@ -146,7 +180,7 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 | `--width W`, `--height H` | Final PNG size, default `1280 × 720`; each dimension `1..=16384`, subject to adapter limits. |
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+./particle-dance run --preset 01_morse_liquids --backend cpu \
   --set simulation.count=128 --set simulation.targetVelocity=1.5 \
   --steps 1000 --seed 7 --thermo-every 10 --xyz-every 100 \
   --out-xyz results/liquid.xyz --out-dir results/liquid --include-curves
@@ -164,7 +198,7 @@ Simulation time is the accumulated integration timestep, not wall-clock time. XY
 | `--materials-slabs N` | Number of slabs, from 2 to 400. Alias `--materials-bins`. |
 
 ```sh
-./particle-hive-rs run --preset 18_oled_host_guest --backend cpu \
+./particle-dance run --preset 18_oled_host_guest --backend cpu \
   --steps 100 --materials-species-a Host --materials-species-b Guest \
   --materials-axis y --materials-slabs 32 --out-dir results/host-guest
 ```
@@ -187,7 +221,7 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
 | `--out-materials` | Write a `*_materials.csv` file for each run with morphology data. Use the same morphology settings across the sweep. |
 
 ```sh
-./particle-hive-rs sweep --preset 01_morse_liquids --backend cpu \
+./particle-dance sweep --preset 01_morse_liquids --backend cpu \
   --set simulation.count=64 --param simulation.targetVelocity=1,2 \
   --seed-count 3 --seed-start 1 --steps 100 --out-dir results/sweep
 ```
@@ -199,7 +233,7 @@ This produces six runs. CPU jobs use Rayon in parallel and GPU jobs run sequenti
 Each side accepts run-summary JSON files or a directory. For a sweep directory, `compare` reads the run files listed in `sweep_summary.json`. If the sweep has several conditions, select one with `--baseline-condition INDEX` or `--against-condition INDEX`. Use `--pool-conditions` when you intend to combine runs across conditions. Indices are the `condition_index` values in the manifest. For example, compare the two conditions produced by the preceding sweep with:
 
 ```sh
-./particle-hive-rs compare results/sweep --baseline-condition 0 \
+./particle-dance compare results/sweep --baseline-condition 0 \
   --against results/sweep --against-condition 1 \
   --out-json results/comparison.json --out-csv results/comparison.csv
 ```
@@ -211,7 +245,7 @@ The report summarizes thermodynamics, order, clustering and materials measuremen
 `--backend gpu|cpu` defaults to GPU. `--counts N1,N2,...` defaults to `1000,10000,50000,100000`; `--steps` defaults to `300`; `--seed` defaults to `42`; `--preset ID` defaults to `10_benchmark_100k`. Box dimensions scale with particle count to approximately preserve density, subject to a minimum box size. A warmup precedes timing. Output reports wall milliseconds, milliseconds per step, and millions of particle-steps per second. GPU timing waits for completion. Small systems measure dispatch overhead as well as physical calculation cost.
 
 ```sh
-./particle-hive-rs bench --backend cpu --counts 64,128 --steps 10
+./particle-dance bench --backend cpu --counts 64,128 --steps 10
 ```
 
 ### `render [CONFIG_YML]`
@@ -231,7 +265,7 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | `--set PATH=VALUE` | Repeatable numeric override. |
 
 ```sh
-./particle-hive-rs render --preset 20_oled_emitter_aggregation --steps 100 \
+./particle-dance render --preset 20_oled_emitter_aggregation --steps 100 \
   --bonds --camera xy --theme nebula \
   --width 1280 --height 800 --out results/oled-emitters.png
 ```
@@ -242,16 +276,16 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 
 ### `trajectory` and `paired-sweep`
 
-`trajectory` reads one or more periodic HIVE Extended XYZ trajectories with IDs and times, including gzip. Choose `contact-survival`, `charge-transport`, `tracer-dynamics`, `structure-factor` or `silicon-order`. Use `--with-provenance` to prepend `# ` provenance comments to CSV output, or pass `--format json --out summary.json` across one or more replicate files to export provenance, derived scalars, and cross-seed mean, SD, and SEM. Direct S(k) with `--per-mode` preserves directional information.
+`trajectory` reads one or more periodic HIVE Extended XYZ trajectories with IDs and times, including gzip. Choose `mixing`, `contact-survival`, `charge-transport`, `tracer-dynamics`, `structure-factor` or `silicon-order`. Use `--with-provenance` to prepend `# ` provenance comments to CSV output, or pass `--format json --out summary.json` across one or more replicate files to export provenance, derived scalars, and cross-seed mean, SD, and SEM. Direct S(k) with `--per-mode` preserves directional information.
 
 `paired-sweep` reads an existing `sweep` output folder. Baseline and candidate conditions must share the same seeds. Pass repeatable `--metric` and `--candidate` flags (or `--all-conditions`) for batch comparisons with Holm-Bonferroni or Benjamini-Hochberg p-value adjustment, `--out report.json` to write to disk, and `--fail-on-caveats` to fail pipelines when any compared run has non-canonical fluctuations, significant drift, omitted observables, or mismatched `analytics_params`. A lab study already includes paired differences in `summary.csv`.
 
 ```sh
-./particle-hive-rs trajectory structure-factor \
+./particle-dance trajectory structure-factor \
   docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
-./particle-hive-rs trajectory silicon-order \
+./particle-dance trajectory silicon-order \
   seed1.xyz.gz seed2.xyz.gz --format json --out silicon-summary.json
-./particle-hive-rs paired-sweep --help
+./particle-dance paired-sweep --help
 ```
 
 ## 27 built-in presets
@@ -286,9 +320,9 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | [`29_fluorite`](../presets/29_fluorite.yml) | Compare the eight Ca–F and four F–Ca neighbors. |
 | [`30_nial_b2`](../presets/30_nial_b2.yml) | Compare the reciprocal section of Ni with the equal-weight projection of both sublattices. |
 
-Choose **Presets → Advanced materials** for 21–30, then open **Params** to adjust the slider. Run `particle-hive-rs gui --preset 21` to open graphene directly. These models need a build with `simulation.initialCell` support. The v0.9.0 release lacks this feature. [Gallery, unit cells and comparisons](advanced-materials/README.md)
+Choose **Presets → Advanced materials** for 21–30, then open **Params** to adjust the slider. Run `particle-dance gui --preset 21` to open graphene directly. These models need a build with `simulation.initialCell` support. The v0.9.0 release lacks this feature. [Gallery, unit cells and comparisons](advanced-materials/README.md)
 
-In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-hive-rs gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
+In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-dance gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
 
 The names describe model intent. Visible ordering or a preset name alone does not demonstrate the thermodynamic phase or reproduce a published result. CPU/GPU trajectories can diverge numerically even with the same seed.
 
@@ -414,7 +448,7 @@ Boundary choices are `periodic`, `softWall`, `reflect`; integrators are `velocit
 Numeric CLI overrides use canonical dotted paths. Examples:
 
 ```sh
-./particle-hive-rs run --preset 01_morse_liquids --backend cpu --steps 10 \
+./particle-dance run --preset 01_morse_liquids --backend cpu --steps 10 \
   --set simulation.count=32 --set simulation.dT=0.002 \
   --set particles.ligand.mass=2 \
   --set interactions.morse.ligand-monomer.De=8
@@ -434,4 +468,4 @@ CLI `--set` is numeric; change string/enum settings such as boundary or thermost
 - Empty/short histories and omitted large-system measurements cannot support uncertainty or diffusion claims. Increase run duration and inspect equilibration, drift and fit diagnostics.
 - Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing CLI outputs may be overwritten. A failed export can leave partial files; check the status, manifest and actual file contents.
 - If a background analysis fails, Studio clears the pending request and reports the error. Reset the simulation to retry a disconnected analysis worker.
-- Enable diagnostic logging with `RUST_LOG=info ./particle-hive-rs ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.
+- Enable diagnostic logging with `RUST_LOG=info ./particle-dance ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.

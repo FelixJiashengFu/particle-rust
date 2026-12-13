@@ -23,9 +23,9 @@ WCA repulsion gives each pair an excluded volume. Ion pairs use an energy-shifte
 
 ## Comparison / 测量结果
 
-Particle HIVE v0.4.0, Apple M2 GPU (Metal), three independent seeds (42, 113 and 2027) per preset, 6,000 steps, one XYZ frame every 250 steps. Values are the means of the three run-level measurements with sample standard deviations between seeds. Structural averages use the eight frames from step 4,250 through 6,000. The temperature recomputed from the XYZ velocities matched the thermodynamics CSV within $5\times10^{-6}$.
+Particle/Dance v0.4.0, Apple M2 GPU (Metal), three independent seeds (42, 113 and 2027) per preset, 6,000 steps, one XYZ frame every 250 steps. Values are the means of the three run-level measurements with sample standard deviations between seeds. Structural averages use the eight frames from step 4,250 through 6,000. The temperature recomputed from the XYZ velocities matched the thermodynamics CSV within $5\times10^{-6}$.
 
-使用 Particle HIVE v0.4.0 在 Apple M2 GPU（Metal）上实测，两组各用 42、113、2027 三个独立随机种子运行 6,000 步，每 250 步导出一帧。表中是三个种子的均值与种子间样本标准差。结构量按第 4,250 至 6,000 步的八帧求平均。用 XYZ 速度重算的温度与热力学 CSV 的差值小于 $5\times10^{-6}$。
+使用 Particle/Dance v0.4.0 在 Apple M2 GPU（Metal）上实测，两组各用 42、113、2027 三个独立随机种子运行 6,000 步，每 250 步导出一帧。表中是三个种子的均值与种子间样本标准差。结构量按第 4,250 至 6,000 步的八帧求平均。用 XYZ 速度重算的温度与热力学 CSV 的差值小于 $5\times10^{-6}$。
 
 | Observable / 观测量 | 15 Dilute / 稀盐 | 16 Concentrated / 浓盐 |
 | --- | ---: | ---: |

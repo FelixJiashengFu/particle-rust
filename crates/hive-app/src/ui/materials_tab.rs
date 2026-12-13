@@ -57,6 +57,11 @@ pub(super) fn materials_section(
         result,
         result.options != state.analytics_sim.materials,
     );
+    if matching.is_some() {
+        if let Some(mixing) = &cache.mixing {
+            mixing_card(ui, state, result, mixing);
+        }
+    }
     composition_profile(ui, lang, state, result);
 }
 
@@ -236,6 +241,100 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
                 }
             });
             ui.weak(lang.tr(Msg::N0MeansNoSharedSlabs1MeansIdentical));
+        }
+    });
+}
+
+fn mixing_card(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    material: &MaterialMorphology,
+    measurement: &crate::analytics_worker::MixingResult,
+) {
+    let lang = state.chrome.lang;
+    let readout = match measurement {
+        Ok(r) if r.frame.step == material.step => r,
+        Ok(_) => return,
+        Err(reason) => {
+            ui.weak(format!("{} · {reason}", lang.tr(Msg::MixingUnavailable)));
+            return;
+        }
+    };
+    let frame = &readout.frame;
+    let pct = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |n| format!("{:.2}%", 100. * n));
+    let ratio = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |n| format!("{n:.3}×"));
+    let a = material.options.species_a;
+    let b = material.options.species_b;
+    let pair = frame
+        .pairs
+        .iter()
+        .find(|p| (p.a, p.b) == (a.min(b), a.max(b)));
+    ui.add_space(4.);
+    card_frame(false).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.tr(Msg::MixingAllSpecies));
+            ui.small(format!(
+                "r < {} · {} {}",
+                material.options.cutoff,
+                frame.contacts,
+                lang.tr(Msg::ContactPairs)
+            ));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.tr(Msg::MixingUnlike));
+            ui.label(
+                RichText::new(pct(frame.unlike_fraction))
+                    .strong()
+                    .color(accent()),
+            );
+            ui.label(format!(
+                "{}  {}",
+                lang.tr(Msg::MixingRandom),
+                pct(frame.random_unlike)
+            ));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{}  {}",
+                lang.tr(Msg::MixingRelative),
+                ratio(frame.mixing_ratio)
+            ));
+            ui.label(format!(
+                "{}  {}",
+                lang.tr(Msg::MixingLargest),
+                frame.largest_domain
+            ));
+        });
+        if let Some(pair) = pair {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} · {}–{}  {}",
+                    lang.tr(Msg::MixingEnrichment),
+                    material.species_a_name,
+                    material.species_b_name,
+                    ratio(pair.enrichment)
+                ));
+            });
+        }
+        ui.small(lang.tr(Msg::MixingHint));
+        if ui.button(lang.tr(Msg::MixingCopyPairs)).clicked() {
+            let mut csv = Vec::new();
+            if crate::trajectory::mixing::pair_csv(
+                &mut csv,
+                &readout.names,
+                f64::from(material.options.cutoff),
+                frame,
+                true,
+            )
+            .is_ok()
+            {
+                ui.ctx()
+                    .copy_text(String::from_utf8_lossy(&csv).into_owned());
+                state.notify(
+                    lang.tr(Msg::MixingCopied),
+                    crate::ui::toasts::ToastKind::Success,
+                );
+            }
         }
     });
 }
@@ -594,6 +693,38 @@ particles:
                 modifiers: egui::Modifiers::NONE,
             },
         ]
+    }
+
+    #[test]
+    fn mixing_follows_the_current_step_and_options_and_clears_with_distributions() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let snap = hive_core::CpuSimulation::new(&state.sim.effective_config, 42).snapshot();
+        let mut cache = AnalyticsCache::new();
+        let readout =
+            crate::analytics_worker::analyze_materials(&snap, state.analytics_sim.materials)
+                .unwrap();
+        let frame = &readout.mixing.as_ref().unwrap().as_ref().unwrap().frame;
+        assert_eq!(frame.pairs.len(), 6);
+        assert_eq!(
+            frame.pairs.iter().map(|p| p.contacts).sum::<u64>(),
+            frame.contacts
+        );
+        cache.mixing = readout.mixing;
+        cache.materials = Some(readout.morphology);
+        let label = UiLang::En.tr(Msg::MixingCopyPairs);
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        assert!(find_node_center(&out, label).is_some());
+        cache.materials.as_mut().unwrap().step += 1;
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        assert!(find_node_center(&out, label).is_none());
+        cache.materials.as_mut().unwrap().step -= 1;
+        state.analytics_sim.materials.cutoff += 0.1;
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        assert!(find_node_center(&out, label).is_none());
+        cache.clear_stale_distributions(false, false);
+        assert!(cache.mixing.is_none());
     }
 
     #[test]

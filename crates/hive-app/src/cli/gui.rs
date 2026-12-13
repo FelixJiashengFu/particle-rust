@@ -8,6 +8,18 @@ pub struct GuiArgs {
     #[arg(long)]
     pub lab: bool,
 
+    /// Open the local ZAO Workbench panel without starting a job
+    #[arg(long, conflicts_with = "lab")]
+    pub zao: bool,
+
+    /// On opening the panel, explicitly request 3D conformers for one molecule
+    #[arg(long, requires = "zao")]
+    pub zao_smiles: Option<String>,
+
+    /// Local ZAO Workbench port (127.0.0.1, default 8765)
+    #[arg(long, requires = "zao", value_parser = clap::value_parser!(u16).range(1..))]
+    pub zao_port: Option<u16>,
+
     /// Optional YAML configuration file to open at startup
     #[arg(value_name = "FILE_YML")]
     pub file: Option<PathBuf>,

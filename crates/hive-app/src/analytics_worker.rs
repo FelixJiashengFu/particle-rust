@@ -170,6 +170,41 @@ pub struct RdfBundle {
     pub structure: Option<StructureFactor>,
 }
 
+/// A single snapshot and cutoff underpin both readouts. A failed all-species
+/// analysis must not hide a valid, cheaper two-species measurement.
+#[derive(Debug, Clone)]
+pub struct MixingReadout {
+    pub names: Arc<[String]>,
+    pub frame: hive_analytics::mixing::MixingFrame,
+}
+
+pub type MixingResult = Result<Arc<MixingReadout>, String>;
+
+#[derive(Debug, Clone)]
+pub struct MaterialsReadout {
+    pub morphology: hive_analytics::MaterialMorphology,
+    pub mixing: Option<MixingResult>,
+}
+
+pub fn analyze_materials(
+    snap: &ParticleSnapshot,
+    options: hive_analytics::MaterialsOptions,
+) -> Result<MaterialsReadout, String> {
+    let morphology =
+        hive_analytics::materials_morphology(snap, options).map_err(|e| e.to_string())?;
+    let mixing = (snap.species_names.len() > 1).then(|| {
+        hive_analytics::mixing::mixing_snapshot(snap, options.cutoff)
+            .map(|frame| {
+                Arc::new(MixingReadout {
+                    names: Arc::clone(&snap.species_names),
+                    frame,
+                })
+            })
+            .map_err(|e| e.to_string())
+    });
+    Ok(MaterialsReadout { morphology, mixing })
+}
+
 /// Result emitted by the background analytics worker back to the GUI thread.
 #[derive(Debug, Clone)]
 pub struct AnalyticsWorkerResult {
@@ -182,7 +217,7 @@ pub struct AnalyticsWorkerResult {
     pub density: Option<Option<DensityProfile>>,
     pub order: Option<OrderUploadResult>,
     pub clusters: Option<ClusterResult>,
-    pub materials: Option<Result<hive_analytics::MaterialMorphology, String>>,
+    pub materials: Option<Result<MaterialsReadout, String>>,
 }
 
 /// Typed fault emitted when a single analytics job panics inside `worker_loop`.
@@ -717,9 +752,9 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
 
             AnalyticsWorkerResult {
                 sim_epoch,
-                materials: extra_targets.materials.map(|options| {
-                    hive_analytics::materials_morphology(&snap, options).map_err(|e| e.to_string())
-                }),
+                materials: extra_targets
+                    .materials
+                    .map(|options| analyze_materials(&snap, options)),
                 snapshot: Some(Arc::clone(&snap)),
                 thermo: Some((point, snap.step, snap.len())),
                 msd_point: None,
@@ -781,10 +816,9 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
 
             AnalyticsWorkerResult {
                 sim_epoch,
-                materials: targets.materials.map(|options| {
-                    hive_analytics::materials_morphology(&snapshot, options)
-                        .map_err(|e| e.to_string())
-                }),
+                materials: targets
+                    .materials
+                    .map(|options| analyze_materials(&snapshot, options)),
                 snapshot: None,
                 thermo: None,
                 msd_point: None,

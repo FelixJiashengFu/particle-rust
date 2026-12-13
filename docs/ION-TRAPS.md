@@ -6,7 +6,7 @@ How much does site affinity change tracer mobility at fixed composition and bath
 
 ## Measured response · 实测结果
 
-Particle HIVE v0.4.0 ran each condition on an Apple M2 GPU with paired seeds 17, 42 and 73. Within each seed the three runs had identical starting positions and velocities. Langevin BAOAB used $k_BT=1$, friction 1 and timestep 0.01. The table gives the mean ± sample standard deviation across the three seeds, using one estimate per run. Times and lengths use reduced units.
+Particle/Dance v0.4.0 ran each condition on an Apple M2 GPU with paired seeds 17, 42 and 73. Within each seed the three runs had identical starting positions and velocities. Langevin BAOAB used $k_BT=1$, friction 1 and timestep 0.01. The table gives the mean ± sample standard deviation across the three seeds, using one estimate per run. Times and lengths use reduced units.
 
 每种亲和力均以相同的三个种子独立运行。逐粒子核对表明，同一随机种子下三组的初始位置、速度一致。Langevin 热浴设为 $k_BT=1$，摩擦系数为 1，时间步长为 0.01。下表为三个种子间的均值 ± 样本标准差，每次运行只提供一个估计值，所有数字使用约化单位。
 

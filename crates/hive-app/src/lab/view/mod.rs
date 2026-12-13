@@ -322,7 +322,7 @@ impl Laboratory {
         let mut action = Action::Stay;
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("HIVE")
+                RichText::new("Particle/Dance")
                     .size(20.)
                     .strong()
                     .color(accent())

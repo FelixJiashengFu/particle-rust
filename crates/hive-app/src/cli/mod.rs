@@ -53,9 +53,9 @@ pub fn sanitized_os_args() -> Vec<OsString> {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "particle-hive-rs",
+    name = "particle-dance",
     version,
-    about = "Next-generation GPU force-field & molecular dynamics simulator (wgpu + egui)",
+    about = "Particle/Dance · GPU molecular dynamics, materials analysis & molecular workbench",
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
@@ -91,6 +91,8 @@ pub enum Command {
     Validate(ValidateArgs),
     /// Compare matched seeds and export shell measurements, local deformation and S(k)
     Lab(crate::lab::cli::Lab),
+    /// Generate molecular conformers and optional ZAO embeddings with local ZAO Workbench
+    Zao(crate::zao::Args),
     /// Build an editable supercell with strain, vacancies or substitutions
     Crystal(crate::lab::cli::Crystal),
     /// List all built-in simulation presets

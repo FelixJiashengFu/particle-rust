@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Particle/Dance · Mixing</title>
+<style>
+:root{color-scheme:light;--paper:#f4f6f7;--ink:#132d3e;--muted:#415e70;--line:#dce5eb;--teal:#006c65;--orange:#a94b18}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:26px clamp(15px,4vw,48px)}
+header,.row,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:14px;border-bottom:1px solid #cbd7df}
+.brand{font-size:13px;font-weight:750;letter-spacing:.11em;display:flex;align-items:center;gap:10px}
+h1,h2,p{margin:0}h1{letter-spacing:-.035em;font-size:clamp(26px,4vw,38px);line-height:1.26;margin:24px 0 7px}
+h2{font-size:17px;letter-spacing:-.01em}small,p,footer{color:var(--muted);font-size:13px}
+button,select{font:inherit;font-size:14px;min-height:36px;border:1px solid #b6cbd6;border-radius:8px;background:white;color:var(--ink);padding:5px 12px;cursor:pointer}
+button:hover:not(:disabled),select:hover{background:#ecf9f5;border-color:var(--teal)}
+button:disabled{opacity:.35;cursor:default}:focus-visible{outline:3px solid #237ac4;outline-offset:3px}
+.card{background:white;border-radius:15px;border:1px solid var(--line);padding:clamp(14px,2vw,22px);margin-top:16px;min-width:0}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:20px}
+.stats div{padding:0 18px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border:0}
+.stats strong{display:block;font-size:clamp(20px,3.3vw,34px);letter-spacing:-.035em;font-weight:650}
+.stats div:first-child strong{color:var(--teal)}
+.chartHead{margin-top:22px;border-top:1px solid var(--line);padding-top:16px}
+#chart{display:block;width:100%;height:210px;cursor:crosshair;touch-action:pan-y}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.legend span:before{content:"";border-top:3px solid var(--teal);width:21px;display:inline-block;vertical-align:middle;margin-right:6px}
+.legend span+span:before{border-top:2px dashed var(--orange)}
+.track{display:flex;gap:12px;align-items:center;margin-top:3px}.track input{flex:1;min-width:60px;accent-color:var(--teal);cursor:pointer}
+#now{font-weight:650}#index{color:var(--muted);font-size:13px}
+.tables{display:grid;grid-template-columns:1.65fr 1fr;gap:16px}
+.scroll{overflow:auto;max-height:310px;margin:10px 0}
+table{border-collapse:collapse;white-space:nowrap;font-size:14px;width:100%;text-align:right}
+th,td{border-bottom:1px solid #e8eef2;padding:10px 7px}th{font-size:12px;color:var(--muted);font-weight:600;position:sticky;top:0;background:white}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+td b{font-weight:650;color:var(--teal)}td b.low{color:var(--orange)}
+footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
+@media(max-width:780px){.tables{display:block}.stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){padding:0;border:0}#chart{height:173px}.stats div{padding-right:0}.brand{font-size:12px}}
+@media(max-width:550px){.track{flex-wrap:wrap;gap:8px}.track input{width:0}.track select{width:100%}.stats div{min-width:0;overflow-wrap:anywhere}.stats div:nth-child(even){padding-left:10px}.scroll{scrollbar-width:thin}}
+@media print{main{padding:0}.track,select{display:none}.card{break-inside:avoid}.scroll{max-height:none}}
+</style>
+</head><body><main>
+<header><div class="brand"><svg width="32" height="31" viewBox="0 0 32 31" aria-hidden="true"><path d="M4 20 15 6l12 10-8 10Z" fill="none" stroke="#72979e" stroke-width="1.6"/><g fill="#006c65"><circle cx="15" cy="6" r="5"/><circle cx="5" cy="20" r="4"/><circle cx="19" cy="26" r="4"/></g><circle cx="27" cy="16" r="4.5" fill="#cf6636"/></svg>Particle/Dance</div>
+<select id="lang" aria-label="Language · 语言 · Мова"><option value="en">English</option><option value="zh">简体中文</option><option value="uk">Українська</option></select></header>
+<h1 data-t="title"></h1><p id="meta"></p>
+<section class="card">
+<div class="row"><span id="now" aria-live="polite"></span><span id="index"></span></div>
+<div class="stats">
+<div><small data-t="unlike"></small><strong id="unlike"></strong></div>
+<div><small data-t="random"></small><strong id="random"></strong></div>
+<div><small data-t="ratio"></small><strong id="ratio"></strong></div>
+<div><small data-t="largest"></small><strong id="largest"></strong></div>
+</div>
+<div class="row chartHead"><h2 id="metric"></h2><div class="legend"><span data-t="observed"></span><span id="ref" data-t="random"></span></div>
+<canvas id="chart" role="img"></canvas>
+<div class="track"><button id="prev">←</button><input id="frame" type="range" min="0" value="0" step="1"><button id="next">→</button>
+<select id="mode"><option value="unlike_fraction" data-t="unlike"></option><option value="largest_domain" data-t="largest"></option><option value="domains" data-t="domains"></option></select></div>
+</section>
+<div class="tables">
+<section class="card"><div class="row"><h2 data-t="pairs"></h2><small id="total"></small></div>
+<div class="scroll"><table><thead><tr><th data-t="pair"></th><th data-t="count"></th><th data-t="observed"></th><th data-t="random"></th><th data-t="enrichment"></th></tr></thead><tbody id="pairBody"></tbody></table></div>
+<div class="line"><button id="back">←</button><small id="page"></small><button id="more">→</button></div>
+</section>
+<section class="card"><h2 data-t="species"></h2><div class="scroll"><table><thead><tr><th data-t="name"></th><th data-t="particles"></th><th data-t="largest"></th></tr></thead><tbody id="pop"></tbody></table></div><p data-t="domainNote"></p></section>
+</div>
+<footer><p data-t="reference"></p><p data-t="warning"></p></footer>
+</main>
+<script type="application/json" id="data"><!--DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("data").textContent), frames=data.frames, names=data.species;
+const translations={
+ title:["Contact mixing over time","轨迹中的接触与混合","Змішування частинок у часі"],
+ frame:["Frame","帧","Кадр"],step:["Step","步数","Крок"],time:["Time","时间","Час"],
+ unlike:["Unlike contacts","异类接触占比","Різнотипні контакти"],random:["Random labels","随机参考","Випадкові мітки"],
+ ratio:["Observed / random","实测 / 随机","Виміряне / випадкове"],largest:["Largest domain","最大同类畴","Найбільший домен"],
+ domains:["Number of domains","同类畴数量","Кількість доменів"],
+ observed:["Observed","实测","Виміряне"],pairs:["Contact pairs","接触对","Контактні пари"],
+ pair:["Pair","物种对","Пара"],count:["Contacts","接触数","Контакти"],enrichment:["Enrichment","富集倍数","Збагачення"],
+ species:["Composition","物种组成","Склад"],name:["Species","物种","Вид"],particles:["Particles","粒子数","Частинки"],
+ prev:["Previous frame","上一帧","Попередній кадр"],next:["Next frame","下一帧","Наступний кадр"],
+ back:["Previous pairs","上一页物种对","Попередні пари"],more:["More pairs","下一页物种对","Наступні пари"],
+ cutoff:["Periodic cell · strict cutoff","周期盒 · 严格截断","Періодична комірка · строгий поріг"],
+ domainNote:["A domain connects particles of one species through like contacts. Isolated particles count as singletons.",
+ "同一物种的粒子通过近邻接触相连，构成一个畴。孤立粒子各自算一个畴。","Домен об’єднує частинки одного виду через контакти. Ізольована частинка утворює окремий домен."],
+ reference:["Each pair is counted once. The reference randomly permutes labels at fixed composition. Enrichment equals the observed share divided by its reference share.",
+ "每对粒子只计一次。随机参考保持各物种数量不变，随机打乱标签。富集倍数等于接触占比除以相应的随机参考值。","Кожну пару враховано один раз. Еталон перемішує мітки за незмінного складу. Збагачення дорівнює відношенню виміряної частки до еталонної."],
+ warning:["A dash marks an undefined value. The result depends on cutoff and does not by itself establish phase separation.",
+ "横线表示无法计算。结果取决于截断半径，仅凭接触统计无法判定相分离。","Риска позначає невизначене значення. Результат залежить від порогу і сам по собі не доводить розділення фаз."]
+};
+const locale=navigator.language.slice(0,2);
+$("lang").value=["en","zh","uk"].includes(locale)?locale:"en";
+const t=key=>translations[key][["en","zh","uk"].indexOf($("lang").value)];
+const pct=v=>v==null?"—":(v*100).toFixed(3)+"%", ratio=v=>v==null?"—":v.toFixed(3)+"×";
+let i=frames.length-1, page=0;
+const pages=Math.ceil(frames[0].pairs.length/50), last=frames.length-1;
+const x0=BigInt(frames[0].step), span=BigInt(frames[last].step)-x0;
+const xValues=frames.map(f=>span===0n?0.5:Number(BigInt(f.step)-x0)/Number(span));
+function label(id,txt){$(id).textContent=txt}
+function newRow(parent,values){
+ const tr=document.createElement("tr");
+ for(const value of values){
+  const td=document.createElement("td");
+  if(value instanceof Node)td.append(value);else td.textContent=value;
+  tr.append(td);
+ }
+ parent.append(tr);
+}
+function draw(){
+ const canvas=$("chart"), W=canvas.clientWidth,H=canvas.clientHeight,scale=window.devicePixelRatio||1;
+ canvas.width=Math.round(W*scale);canvas.height=Math.round(H*scale);
+ const ctx=canvas.getContext("2d");ctx.scale(scale,scale);
+ const key=$("mode").value, isPct=key==="unlike_fraction";
+ const max=isPct?1:frames.reduce((v,f)=>Math.max(v,f[key]),1);
+ const x=k=>44+(W-60)*xValues[k],y=v=>H-30-(H-52)*v/max;
+ function stroke(points,c,w,dash=[]){
+  ctx.beginPath();ctx.strokeStyle=c;ctx.lineWidth=w;ctx.setLineDash(dash);
+  let start=true;
+  for(const p of points){
+   if(!p){start=true;continue}
+   if(start)ctx.moveTo(...p);else ctx.lineTo(...p);
+   start=false;
+  }
+  ctx.stroke();ctx.setLineDash([]);
+ }
+ ctx.font="12px system-ui";ctx.fillStyle="#415e70";ctx.textBaseline="middle";
+ const ticks=isPct?4:Math.min(4,max);
+ for(let j=0;j<=ticks;j++){
+  const v=isPct?j/4:Math.round(max*j/ticks);
+  stroke([[44,y(v)],[W-16,y(v)]],"#dce5eb",1);
+  ctx.fillText(isPct?(100*v)+"%":v,0,y(v),41);
+ }
+ ctx.fillText(frames[0].step,last?44:x(0),H-11,(W-60)/2);
+ if(last){ctx.textAlign="right";ctx.fillText(frames[last].step,W-16,H-11,(W-60)/2)}
+ if(isPct&&frames[0].random_unlike!=null){
+  const r=y(frames[0].random_unlike);stroke([[44,r],[W-16,r]],"#a94b18",1.8,[6,4])
+ }
+ stroke([[x(i),22],[x(i),H-30]],"#778f9a",1,[3,3]);
+ stroke(frames.map((f,k)=>f[key]==null?null:[x(k),y(f[key])]),"#006c65",2.5);
+ function dot(k,r){if(frames[k][key]==null)return;ctx.fillStyle="#006c65";ctx.beginPath();ctx.arc(x(k),y(frames[k][key]),r,0,Math.PI*2);ctx.fill()}
+ if(last<=64)frames.forEach((_,k)=>dot(k,3));dot(i,5);
+ $("ref").hidden=!isPct||frames[0].random_unlike==null;
+ const title=$("mode").selectedOptions[0].textContent;
+ label("metric",title+" · "+t("step"));
+ canvas.setAttribute("aria-label",title+" "+(isPct?pct(frames[i][key]):frames[i][key]));
+}
+function show(){
+ const f=frames[i],sel=$("frame");sel.max=last;sel.value=i;
+ $("prev").disabled=i===0;$("next").disabled=i===last;
+ sel.disabled=!last;
+ const text=t("step")+" "+f.step+"    ·    "+t("time")+" "+Number(f.time.toPrecision(7));
+ label("now",text);sel.setAttribute("aria-valuetext",text);label("index",t("frame")+" "+(i+1)+" / "+frames.length);
+ label("unlike",pct(f.unlike_fraction));label("random",pct(f.random_unlike));label("ratio",ratio(f.mixing_ratio));label("largest",f.largest_domain);
+ label("total",f.unlike+" / "+f.contacts+" · "+t("unlike")+" "+pct(f.unlike_fraction));
+ $("pairBody").replaceChildren();$("pop").replaceChildren();
+ for(const pair of f.pairs.slice(page*50,(page+1)*50)){
+  const value=document.createElement("b");value.textContent=ratio(pair.enrichment);
+  if(pair.enrichment!=null && pair.enrichment<1)value.className="low";
+  newRow($("pairBody"),[names[pair.a]+" – "+names[pair.b],pair.contacts,pct(pair.fraction),pct(pair.random_fraction),value]);
+ }
+ names.forEach((name,k)=>newRow($("pop"),[name,f.species_counts[k],f.largest_by_species[k]]));
+ $("page").parentNode.style.display=pages>1?"flex":"none";
+ $("back").disabled=!page;$("more").disabled=page===pages-1;
+ label("page",(page+1)+" / "+pages);draw();
+}
+function translate(){
+ document.documentElement.lang=$("lang").value;
+ document.querySelectorAll("[data-t]").forEach(e=>e.textContent=t(e.dataset.t));
+ for(const id of ["frame","prev","next","back","more"])$(id).setAttribute("aria-label",t(id));
+ $("mode").setAttribute("aria-label",t("title"));
+ label("meta",data.dimensions+"D  ·  "+t("cutoff")+"   r < "+data.cutoff+"  ·  "+t("particles")+" "+frames[0].species_counts.reduce((a,b)=>a+b,0)+"  ·  "+t("step")+" "+frames[0].step+" – "+frames[last].step);
+ show();
+}
+$("lang").onchange=translate;$("frame").oninput=e=>{i=Number(e.target.value);show()};
+$("prev").onclick=()=>{i=Math.max(0,i-1);show()};$("next").onclick=()=>{i=Math.min(last,i+1);show()};
+$("back").onclick=()=>{page--;show()};$("more").onclick=()=>{page++;show()};
+$("mode").onchange=draw;
+$("chart").onclick=e=>{
+ const x=(e.offsetX-44)/(e.currentTarget.clientWidth-60);
+ i=xValues.reduce((b,v,k)=>Math.abs(v-x)<Math.abs(xValues[b]-x)?k:b,0);show();
+};
+window.addEventListener("resize",draw);translate();
+</script></body></html>

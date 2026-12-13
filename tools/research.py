@@ -1,4 +1,4 @@
-"""Run a traceable, fixed-condition ensemble with the native Particle HIVE CLI."""
+"""Run a traceable, fixed-condition ensemble with the native Particle/Dance CLI."""
 
 import argparse
 import csv
@@ -89,7 +89,7 @@ def _write_ro_crate(directory, *, name, description):
 def _seal(
     directory,
     *,
-    name="Particle HIVE ensemble",
+    name="Particle/Dance ensemble",
     description="Reduced-unit trajectory, sampling diagnostics and structure analysis.",
     overwrite=False,
 ):
@@ -305,8 +305,8 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
 
     _seal(
         directory,
-        name=manifest.get("name") or "Particle HIVE study",
-        description=f"Particle HIVE {kind} study with per-condition PyMBAR and R-hat diagnostics.",
+        name=manifest.get("name") or "Particle/Dance study",
+        description=f"Particle/Dance {kind} study with per-condition PyMBAR and R-hat diagnostics.",
         overwrite=True,
     )
     verify(directory)

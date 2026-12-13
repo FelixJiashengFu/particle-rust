@@ -8,6 +8,7 @@ pub mod export;
 pub mod hydrate;
 pub mod local;
 pub mod materials;
+pub mod mixing;
 pub mod msd;
 pub mod order;
 pub mod pipeline;

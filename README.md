@@ -1,14 +1,30 @@
-# Particle HIVE
+# Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.10.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.1) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.11.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
 
-## v0.10.1 · Studio UX & Reliability Polish (with Materials Lab)
+## v0.11.0 · Molecular conformers and contact mixing
+
+**Particle HIVE is now Particle/Dance.** The simulator, materials lab, trajectory formats and research tools remain available. Release archives include `particle-dance` alongside `particle-hive-rs` and retain support for `HIVE_BIN` and saved preferences.
+
+Open **Presets → ZAO Workbench · Molecules** to rotate the offline aspirin example. Start [ZAO Workbench](https://github.com/FelixJiashengFu/zao-workbench) locally to generate RDKit conformers from SMILES, compare relative energies and export XYZ and SDF. Optional 2048-dimensional ZAO embeddings need separate model access and weights. Molecular coordinates use angstroms. The simulator keeps its reduced units.
+
+![Aspirin conformers in the Particle/Dance molecular workbench](docs/assets/zao-en.webp)
+
+Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.11.0.md)
+
+```sh
+./particle-dance gui --zao
+./particle-dance trajectory mixing docs/phase-gallery/frames/colloid-demixing.xyz.gz \
+  --cutoff 3.6 --format html --out mixing.html
+```
+
+## Materials lab
 
 Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **27 presets**, including **10 advanced materials** numbered **21–30**.
 
 ![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
 
-Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.10.1.md)
+Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.11.0.md)
 
 ```sh
 ./particle-hive-rs gui --lab --preset 21
@@ -21,7 +37,7 @@ Open `graphene-lab/index.html` for an offline comparison. Each study also includ
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/phase-gallery/images/cover-en-mobile.webp">
-  <img src="docs/phase-gallery/images/cover-en.webp" alt="Particle HIVE simulation details showing square ionic domains, a silicon network, two colloidal species, and cold argon-like clusters">
+  <img src="docs/phase-gallery/images/cover-en.webp" alt="Particle/Dance simulation details showing square ionic domains, a silicon network, two colloidal species, and cold argon-like clusters">
 </picture>
 
 Against Starry Sky, ions form chains and then square domains, while red and blue colloids separate into ordered patches. Against Sunset, silicon regains local tetrahedral order after a quench and cold clusters in an argon-like film disperse on reheating. The cover shows details from four simulation captures. Each three-frame sequence below follows one GPU trajectory. [Gallery, measurements, and reproduction commands](docs/phase-gallery/README.md)
@@ -35,7 +51,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 
 Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
-**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.10.1.md)
+**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.11.0.md)
 
 Run three seeds from one YAML, check forces and energies with OpenMM and inspect sampling uncertainty, local order and scattering in an offline report. Direct [S(k)](docs/SCATTERING.md) runs in the native executable. The optional Python 3.12 workflow includes a [reproducible LJ example](tools/examples/shifted-lj.yml) and three project skills.
 
@@ -64,7 +80,7 @@ Run three seeds from one YAML, check forces and energies with OpenMM and inspect
 [![CI](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio to inspect particles, adjust forces and plot measurements, or run the same YAML from the CLI for CPU/GPU simulations, parameter sweeps and comparisons across independent runs.
+Particle/Dance runs 2D and 3D particle simulations in Rust. Use the native Studio to inspect particles, adjust forces and plot measurements, or run the same YAML from the CLI for CPU/GPU simulations, parameter sweeps and comparisons across independent runs.
 
 **v0.4.0** adds Ukrainian. The toolbar cycles through EN → 中文 → УКР. Studio bundles LXGW WenKai for Chinese text in panels, plots and the YAML editor. Use `gui --lang en`, `gui --lang zh` or `gui --lang uk` to override the saved preference. CLI help and some low-level diagnostics use English.
 
@@ -74,17 +90,17 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.10.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.1)
+Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.11.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0)
 
-On macOS, open `Particle HIVE.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
+On macOS, open `Particle-Dance.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.10.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.10.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.10.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.10.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.11.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.11.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.11.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`Particle-Dance-v0.11.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -92,16 +108,16 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.10.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.10.1-windows-x86_64
-.\particle-hive-rs.exe
+Expand-Archive .\Particle-Dance-v0.11.0-windows-x86_64.zip -DestinationPath .
+cd .\Particle-Dance-v0.11.0-windows-x86_64
+.\particle-dance.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.10.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.10.1-macos-aarch64
-./particle-hive-rs
+tar -xzf Particle-Dance-v0.11.0-macos-aarch64.tar.gz
+cd Particle-Dance-v0.11.0-macos-aarch64
+./particle-dance
 ```
 
 
@@ -111,7 +127,7 @@ Edges group responsibilities. During a run, `hive-app` loads YAML and `hive-core
 
 ```mermaid
 flowchart LR
-    A["Particle HIVE"]
+    A["Particle/Dance"]
     A --> B["Inputs and configuration"]
     B --> C["YAML, !param, presets<br/>Parse, validate, apply overrides"]
     B --> D["Seeded initialization<br/>Particle state and stable IDs"]

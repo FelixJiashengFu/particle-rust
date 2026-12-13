@@ -934,7 +934,7 @@ def server(root):
     from mcp.types import ToolAnnotations
 
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-    mcp = FastMCP("Particle HIVE Research", log_level="WARNING")
+    mcp = FastMCP("Particle/Dance Research", log_level="WARNING")
 
     @mcp.tool(annotations=read_only)
     def list_studies(offset: int = 0, limit: int = 10) -> dict[str, object]:

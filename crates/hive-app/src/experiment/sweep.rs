@@ -622,7 +622,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     seal_bundle(
         stage_dir,
         &base_cfg.name,
-        "Particle HIVE parameter sweep with per-run summaries, thermodynamic series, and ensemble statistics.",
+        "Particle/Dance parameter sweep with per-run summaries, thermodynamic series, and ensemble statistics.",
     )?;
     publish_staged_dir(stage_dir, &abs_out_dir, true)?;
 

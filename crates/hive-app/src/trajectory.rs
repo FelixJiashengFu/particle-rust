@@ -1,3 +1,5 @@
+pub(crate) mod mixing;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -151,6 +153,8 @@ pub struct BundleArgs {
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Analysis {
+    /// Measure contact mixing, pair enrichment and same-species domains over time
+    Mixing(mixing::Args),
     /// Hydrate a saved Extended XYZ trajectory into standard summary.json and curve CSV bundles
     Bundle(Box<BundleArgs>),
     /// Continuous pair survival and endpoint contact probabilities
@@ -461,6 +465,7 @@ fn write_json_summary(
 
 pub fn run(analysis: Analysis) -> Result<()> {
     match analysis {
+        Analysis::Mixing(args) => mixing::run(args),
         Analysis::Bundle(args) => run_bundle(*args),
         Analysis::ContactSurvival {
             window,

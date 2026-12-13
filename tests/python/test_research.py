@@ -97,7 +97,7 @@ class StudyTests(unittest.TestCase):
         expected_frames = sum(1 for step in [0, 10, 20, 30, 40] if step >= sk_start)
         self.assertEqual(verify(self.out), 19)
         crate = ROCrate(self.out)
-        self.assertEqual(crate.name, "Particle HIVE ensemble")
+        self.assertEqual(crate.name, "Particle/Dance ensemble")
         self.assertEqual(
             {f.id for f in crate.get("./")["hasPart"]},
             {p.name for p in self.out.iterdir()} - {"ro-crate-metadata.json", "SHA256SUMS.txt"},

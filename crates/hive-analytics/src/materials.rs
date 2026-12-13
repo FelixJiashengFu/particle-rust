@@ -50,7 +50,7 @@ pub struct MaterialMorphology {
 }
 
 /// Union by size and path compression; contacts are streamed, never stored as a matrix.
-struct Components {
+pub(crate) struct Components {
     parent: Vec<usize>,
     sizes: Vec<usize>,
     count: usize,
@@ -58,6 +58,24 @@ struct Components {
 }
 
 impl Components {
+    pub(crate) fn new(len: usize, active: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+            sizes: vec![1; len],
+            count: active,
+            largest: usize::from(active != 0),
+        }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn size(&mut self, index: usize) -> usize {
+        let root = self.root(index);
+        self.sizes[root]
+    }
+
     fn root(&mut self, mut index: usize) -> usize {
         while self.parent[index] != index {
             self.parent[index] = self.parent[self.parent[index]];
@@ -66,7 +84,7 @@ impl Components {
         index
     }
 
-    fn join(&mut self, i: usize, j: usize) {
+    pub(crate) fn join(&mut self, i: usize, j: usize) {
         let (mut a, mut b) = (self.root(i), self.root(j));
         if a != b {
             if self.sizes[a] < self.sizes[b] {
@@ -141,12 +159,7 @@ pub fn materials_morphology(
     }
     let count_a = indices_a.len();
     let count_b = indices_b.len();
-    let mut components = same.then(|| Components {
-        parent: (0..snapshot.len()).collect(),
-        sizes: vec![1; snapshot.len()],
-        count: count_a,
-        largest: usize::from(count_a != 0),
-    });
+    let mut components = same.then(|| Components::new(snapshot.len(), count_a));
     let grid = SpatialGrid::build(snapshot, Some(&indices_b), options.cutoff);
     let cutoff2 = f64::from(options.cutoff).powi(2);
     let mut pair_count = 0_u64;
