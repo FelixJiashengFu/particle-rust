@@ -165,6 +165,14 @@ pub trait SimulationBackend {
         overrides: &RuntimeOverrides,
         seed: u64,
     ) -> Result<ReloadResult, SimLockError>;
+    /// Atomically reloads `config` (with `overrides`) and uploads `snapshot` as the initial frame,
+    /// returning the resulting GPU stats. On failure, the active simulation is left untouched.
+    fn reload_config_with_snapshot(
+        &self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<anyhow::Result<GpuStatsOut>, SimLockError>;
     fn spawn_particle(
         &self,
         species_idx: usize,
@@ -263,9 +271,20 @@ impl SimulationBackend for GpuSimHandle {
         seed: u64,
     ) -> Result<ReloadResult, SimLockError> {
         self.with_sim("reload_config", |sim| {
-            sim.update_overrides(overrides)?;
-            sim.reload_config(config, seed)?;
+            sim.reload_config_with_overrides(config, overrides, seed)?;
             Ok((sim.readback_snapshot()?, sim.readback_stats()?))
+        })
+    }
+
+    fn reload_config_with_snapshot(
+        &self,
+        config: &SimulationConfig,
+        overrides: &RuntimeOverrides,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<anyhow::Result<GpuStatsOut>, SimLockError> {
+        self.with_sim("reload_config_with_snapshot", |sim| {
+            sim.reload_config_with_snapshot(config, overrides, snapshot)?;
+            sim.readback_stats()
         })
     }
 
@@ -381,6 +400,8 @@ pub mod mock {
         poisoned: bool,
         readback_fails: bool,
         override_error: Option<OverrideUpdateError>,
+        reload_fails: bool,
+        trajectory_reload_fails: bool,
         buffer_generation: u64,
         snapshot_requests: usize,
         particle_requests: Vec<u32>,
@@ -398,6 +419,8 @@ pub mod mock {
                     poisoned: false,
                     readback_fails: false,
                     override_error: None,
+                    reload_fails: false,
+                    trajectory_reload_fails: false,
                     buffer_generation: 0,
                     snapshot_requests: 0,
                     particle_requests: Vec::new(),
@@ -420,6 +443,18 @@ pub mod mock {
         /// Configures the next `update_overrides` call(s) to fail with a typed engine error.
         pub fn set_override_error(&self, err: Option<OverrideUpdateError>) {
             self.inner.lock().unwrap().override_error = err;
+        }
+
+        /// Makes `reload_config` fail like a GPU limit rejection would.
+        pub fn with_failing_reloads(self, fails: bool) -> Self {
+            self.inner.lock().unwrap().reload_fails = fails;
+            self
+        }
+
+        /// Makes `reload_config_with_snapshot` fail like a rejected trajectory upload would.
+        pub fn with_failing_trajectory_reloads(self, fails: bool) -> Self {
+            self.inner.lock().unwrap().trajectory_reload_fails = fails;
+            self
         }
 
         pub fn snapshot_for_config(
@@ -583,6 +618,9 @@ pub mod mock {
                     context: "reload_config",
                 });
             }
+            if g.reload_fails {
+                return Ok(Err(anyhow::anyhow!("mock GPU reload limit failure")));
+            }
             g.step = 0;
             g.sim_time = 0.0;
             g.snapshot = Self::snapshot_for_config(config, 12, 0);
@@ -590,6 +628,31 @@ pub mod mock {
             g.log.reloads += 1;
             g.buffer_generation += 1;
             Ok(Ok((g.snapshot.clone(), g.stats)))
+        }
+
+        fn reload_config_with_snapshot(
+            &self,
+            _config: &SimulationConfig,
+            overrides: &RuntimeOverrides,
+            snapshot: &ParticleSnapshot,
+        ) -> Result<anyhow::Result<GpuStatsOut>, SimLockError> {
+            let mut g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "reload_config_with_snapshot",
+                });
+            }
+            if g.reload_fails || g.trajectory_reload_fails {
+                return Ok(Err(anyhow::anyhow!("mock GPU trajectory upload failure")));
+            }
+            g.step = snapshot.step;
+            g.sim_time = snapshot.sim_time;
+            g.snapshot = snapshot.clone();
+            g.log.overrides.push(overrides.clone());
+            g.log.reloads += 1;
+            g.log.snapshot_uploads += 1;
+            g.buffer_generation += 1;
+            Ok(Ok(g.stats))
         }
 
         fn spawn_particle(
@@ -772,5 +835,62 @@ mod tests {
             .expect_err("still poisoned");
         handle.report_lock_error(&mut state, &err2);
         assert_eq!(state.chrome.toasts.len(), 1);
+    }
+
+    #[test]
+    fn failed_preset_reload_preserves_studio_state_and_backend_overrides() {
+        use crate::studio::analytics_controller::AnalyticsController;
+        use crate::studio::camera_controller::CameraController;
+        use crate::studio::input::reload_simulation_from_yaml;
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use crate::ui::toasts::ToastKind;
+
+        let preset_a = &builtin_presets()[0];
+        let preset_b = &builtin_presets()[1];
+        let mut state =
+            StudioState::from_yaml(preset_a.yaml, Some(preset_a.id.into()), None, 7, UiLang::En)
+                .expect("state");
+        state.sim.overrides.sim.dt = Some(0.0015);
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 5);
+        let sim = MockSimBackend::new(snap.clone()).with_failing_reloads(true);
+        let mut analytics = AnalyticsController::new(&state, snap, Default::default());
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+
+        let before_preset_id = state.sim.active_preset_id.clone();
+        let before_overrides = state.sim.overrides.clone();
+        let before_step = sim.step_count().unwrap();
+
+        let ok = reload_simulation_from_yaml(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            preset_b.yaml,
+            Some(preset_b.id.into()),
+            None,
+            true,
+        );
+
+        assert!(!ok, "failed GPU reload must return false");
+        assert_eq!(state.sim.active_preset_id, before_preset_id);
+        assert_eq!(state.sim.overrides, before_overrides);
+        assert_eq!(sim.step_count().unwrap(), before_step);
+        assert_eq!(
+            sim.log_snapshot().1,
+            0,
+            "failed reload must not commit a reload"
+        );
+        assert_eq!(
+            sim.log_snapshot().4,
+            0,
+            "failed reload must not mutate live backend overrides"
+        );
+        assert!(state
+            .chrome
+            .toasts
+            .iter()
+            .any(|t| t.kind == ToastKind::Error));
     }
 }

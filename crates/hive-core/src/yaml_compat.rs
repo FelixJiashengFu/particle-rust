@@ -166,6 +166,10 @@ impl AsRef<SimulationConfig> for ValidatedConfig {
     }
 }
 
+fn is_yaml_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
 /// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`
 /// always parses them cleanly into `Value::Tagged` regardless of flow/block syntax.
 fn preprocess_param_tags(input: &str) -> String {
@@ -180,7 +184,7 @@ fn preprocess_param_tags(input: &str) -> String {
 
     while let Some(ch) = input[i..].chars().next() {
         let ch_len = ch.len_utf8();
-        if ch == '\n' {
+        if is_yaml_line_break(ch) {
             in_comment = false;
             in_single = false;
             in_double = false;
@@ -595,8 +599,8 @@ struct BlockScalarState {
     content_indent: Option<usize>,
 }
 
-/// Zero-allocation iterator over YAML lines split by `\r\n`, `\n`, or bare `\r`
-/// (matching YAML 1.2 / libyaml line-break handling).
+/// Zero-allocation iterator over YAML lines split by all libyaml line breaks:
+/// `\r\n`, `\n`, bare `\r`, U+0085 (NEL), U+2028 (LS), and U+2029 (PS).
 struct YamlLines<'a> {
     rest: Option<&'a str>,
 }
@@ -629,6 +633,23 @@ impl<'a> Iterator for YamlLines<'a> {
                         i + 1
                     };
                     self.rest = Some(&s[next_start..]);
+                    return Some(line);
+                }
+                // UTF-8 encoding of U+0085 (NEXT LINE): 0xC2 0x85.
+                // 0xC2 is always a 2-byte UTF-8 lead byte, so `i` and `i + 2` are char boundaries.
+                0xC2 if bytes.get(i + 1) == Some(&0x85) => {
+                    let line = &s[..i];
+                    self.rest = Some(&s[i + 2..]);
+                    return Some(line);
+                }
+                // UTF-8 encodings of U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH SEPARATOR):
+                // 0xE2 0x80 0xA8 and 0xE2 0x80 0xA9.
+                // 0xE2 is always a 3-byte UTF-8 lead byte, so `i` and `i + 3` are char boundaries.
+                0xE2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+                {
+                    let line = &s[..i];
+                    self.rest = Some(&s[i + 3..]);
                     return Some(line);
                 }
                 _ => i += 1,
@@ -1907,6 +1928,71 @@ particles:
         assert_eq!(
             cfg.name,
             "hello world &not_anchor *not_alias \"quoted\" \\done"
+        );
+    }
+
+    #[test]
+    fn rejects_anchors_and_aliases_after_comment_across_all_libyaml_line_breaks() {
+        let separators = ["\n", "\r", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"];
+        for sep in separators {
+            let anchor_payload = format!(
+                "# comment{sep}name: &a \"x\"{sep}description: *a{sep}simulation:{sep}  count: 1{sep}particles:{sep}  A:{sep}    mass: 1.0{sep}"
+            );
+            let err = parse_yaml_config(&anchor_payload)
+                .expect_err("anchor after comment must be rejected for all libyaml line breaks");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML anchors (`&...`) are not allowed (line 2)"),
+                "unexpected anchor error for sep {sep:?}: {msg}"
+            );
+
+            let alias_payload = format!(
+                "# comment{sep}description: *a{sep}simulation:{sep}  count: 1{sep}particles:{sep}  A:{sep}    mass: 1.0{sep}"
+            );
+            let err = parse_yaml_config(&alias_payload)
+                .expect_err("alias after comment must be rejected for all libyaml line breaks");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML aliases (`*...`) are not allowed (line 2)"),
+                "unexpected alias error for sep {sep:?}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_anchor_after_double_quoted_line_continuation_unicode_line_breaks() {
+        for sep in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+            let payload = format!("name: \"x\\{sep}\"{sep}a: &a [1, 1]{sep}b: [*a, *a]{sep}");
+            let err = parse_yaml_config(&payload)
+                .expect_err("anchor after unicode line-continuation escape must fail");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("YAML anchors (`&...`) are not allowed (line 3)"),
+                "unexpected error for sep {sep:?}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn preprocess_param_tags_resets_comment_state_across_all_libyaml_line_breaks() {
+        for sep in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            let input =
+                format!("# comment{sep}simulation:{sep}  dT: !param;min=0.001;max=0.01 0.002{sep}");
+            let processed = preprocess_param_tags(&input);
+            assert!(
+                processed.contains("!param__SC__min__EQ__0.001__SC__max__EQ__0.01 0.002"),
+                "failed to preprocess !param tag after comment for sep {sep:?}: {processed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_lines_preserves_nearby_multibyte_utf8_sequences() {
+        let input = "a\u{00A0}b\u{0085}c\u{2014}d\u{2028}e\u{2029}f\r\ng\rh\ni";
+        let lines: Vec<&str> = YamlLines::new(input).collect();
+        assert_eq!(
+            lines,
+            vec!["a\u{00A0}b", "c\u{2014}d", "e", "f", "g", "h", "i"]
         );
     }
 }

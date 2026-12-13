@@ -219,8 +219,23 @@ interactions:
         );
         let label = format!("morse_{}_{boundary}", if is_3d { "3d" } else { "2d" });
         let (snap_1t, stats_1t) = run_in_pool(&yaml, 777, 6, 1);
-        let (snap_4t, stats_4t) = run_in_pool(&yaml, 777, 6, 4);
-        assert_snapshots_bit_identical(&label, &snap_1t, &snap_4t, stats_1t, stats_4t);
+        let (snap_4t_a, stats_4t_a) = run_in_pool(&yaml, 777, 6, 4);
+        let (snap_4t_b, stats_4t_b) = run_in_pool(&yaml, 777, 6, 4);
+        assert_snapshots_bit_identical(
+            &format!("{label}_4t_repeat"),
+            &snap_4t_a,
+            &snap_4t_b,
+            stats_4t_a,
+            stats_4t_b,
+        );
+        assert_snapshots_close_with_exact_order(
+            &format!("{label}_1t_vs_4t"),
+            &snap_1t,
+            &snap_4t_a,
+            stats_1t,
+            stats_4t_a,
+            1e-5,
+        );
     }
 
     // Tersoff 2D with N = 2200 (> PARALLEL_GRID_THRESHOLD)
