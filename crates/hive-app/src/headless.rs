@@ -20,8 +20,9 @@ use crate::cli::{
     AnalyzeArgs, BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice,
     FrameSelector, RenderArgs, RunArgs,
 };
-use crate::config_io::{load_config_source, scale_benchmark_config};
-use crate::experiment::parse_and_validate_set_overrides;
+use crate::config_io::{
+    load_config_source, parse_and_validate_set_overrides, scale_benchmark_config,
+};
 use crate::export_helpers::{
     resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
     save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,

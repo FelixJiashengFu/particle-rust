@@ -148,7 +148,7 @@ impl Laboratory {
             .split(',')
             .map(|s| s.trim().parse::<u64>())
             .collect::<Result<_, _>>()?;
-        crate::experiment::validate_unique_seeds(&plan.seeds, 16, "seeds")?;
+        crate::config_io::validate_unique_seeds(&plan.seeds, 16, "seeds")?;
         if let Some(i) = self.variable {
             plan.parameter = Some(self.cfg.live_params[i].path.clone());
             let [a, b] = self.range;

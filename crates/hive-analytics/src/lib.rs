@@ -1,5 +1,6 @@
 pub mod bonds;
 pub mod clustering;
+pub mod comparison;
 pub mod contacts;
 mod deformation;
 pub mod dynamics;
@@ -26,6 +27,10 @@ pub use bonds::{
     BondSegment,
 };
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
+pub use comparison::{
+    compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables, ComparisonStats,
+    ObservableComparison, SemSource,
+};
 pub use export::{
     format_csv_field, read_extended_xyz, read_extended_xyz_frames,
     read_extended_xyz_frames_from_reader, read_extended_xyz_from_reader, to_finite_json_value,

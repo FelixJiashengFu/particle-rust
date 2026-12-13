@@ -2,7 +2,7 @@ use super::provenance::{ProvenanceInput, StudyProvenance};
 use super::reading::{
     estimate_with_counts, Estimate, Metric, MetricSummary, PairedTest, Reading, Trial,
 };
-use crate::experiment::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
+use crate::config_io::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{ensure, Context, Result};
 use hive_analytics::{
