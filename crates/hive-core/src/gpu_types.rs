@@ -78,7 +78,7 @@ pub struct PairInteractionGpu {
     pub meta: [u32; 4],
     /// `[lj_sigma, lj_epsilon, wca_sigma, wca_epsilon]`
     pub lj_wca: [f32; 4],
-    /// `[morse_de, morse_a, morse_re, 0.0]`
+    /// `[morse_de, morse_a, morse_re, max_cutoff_sq (0 = unbounded)]`
     pub morse: [f32; 4],
     /// `[tersoff_A, tersoff_B, tersoff_lambda1, tersoff_lambda2]`
     pub tersoff_a: [f32; 4],
@@ -86,13 +86,13 @@ pub struct PairInteractionGpu {
     pub tersoff_b: [f32; 4],
     /// `[yukawa_strength, yukawa_kappa, yukawa_cutoff, harmonic_k]`
     pub yukawa_harm: [f32; 4],
-    /// `[harmonic_r0, harmonic_cutoff, lj_shifted_force_cutoff (0 = legacy), 0.0]`
+    /// `[harmonic_r0, harmonic_cutoff, lj_shifted_force_cutoff (0 = legacy), yukawa_v_shift]`
     pub harm_gauss: [f32; 4],
     /// `[mie_sigma, mie_epsilon, mie_n, mie_m]`
     pub mie_gauss: [f32; 4],
     /// `[buck_a, buck_b, buck_c, buck_r_min]`
     pub buckingham: [f32; 4],
-    /// `[gauss_a, gauss_sigma, gauss_r0, 0.0]`
+    /// `[gauss_a, gauss_sigma, gauss_r0, mie_c]`
     pub gaussian: [f32; 4],
     /// `[sw_epsilon, sw_sigma, sw_a_cut, sw_big_a]`
     pub sw_two: [f32; 4],

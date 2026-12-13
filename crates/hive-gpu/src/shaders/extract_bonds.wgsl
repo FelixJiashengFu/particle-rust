@@ -136,11 +136,11 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (particle_culled(pj)) {
                         continue;
                     }
-                    let entry = pair_table[type_i * num_species + pj.p_meta.x];
-                    if (entry.p_meta.z == 0u) {
+                    let pair_idx = type_i * num_species + pj.p_meta.x;
+                    if (pair_table[pair_idx].p_meta.z == 0u) {
                         continue;
                     }
-                    let cutoff = entry.bond_params.x;
+                    let cutoff = pair_table[pair_idx].bond_params.x;
                     if (cutoff <= 0.0) {
                         continue;
                     }
@@ -161,10 +161,13 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                             b_pos_a.z = 0.0;
                             b_pos_b.z = 0.0;
                         }
+                        let bond_radius = pair_table[pair_idx].bond_params.y;
+                        let bond_style = pair_table[pair_idx].p_meta.y;
+                        let bond_color = pair_table[pair_idx].bond_color;
                         bond_instances[slot] = BondInstanceGpu(
-                            vec4<f32>(b_pos_a, entry.bond_params.y * rad_scale),
-                            vec4<f32>(b_pos_b, bitcast<f32>(entry.p_meta.y)),
-                            entry.bond_color
+                            vec4<f32>(b_pos_a, bond_radius * rad_scale),
+                            vec4<f32>(b_pos_b, bitcast<f32>(bond_style)),
+                            bond_color
                         );
                     }
                 }
