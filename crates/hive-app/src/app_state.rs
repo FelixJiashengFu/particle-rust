@@ -406,6 +406,20 @@ pub struct ToolState {
     pub brush_strength: f32,
     pub spawn_species_idx: usize,
     pub selected_orig_id: Option<u32>,
+    /// Normalized viewport coordinates `[u, v]` in `[0, 1]^2` for the steerable brush reticle.
+    pub brush_cursor_uv: [f32; 2],
+    /// Whether a force brush is continuously latched on at the reticle.
+    pub brush_latched: bool,
+    /// Remaining frames for a single-trigger brush pulse (or `1` pending spawn trigger).
+    pub brush_pulse_frames: u8,
+}
+
+impl ToolState {
+    /// Stops any active keyboard/button brush actuation (latched hold or timed pulse).
+    pub fn clear_brush_actuation(&mut self) {
+        self.brush_latched = false;
+        self.brush_pulse_frames = 0;
+    }
 }
 
 /// Live YAML editor buffer and validation diagnostics.
@@ -593,6 +607,9 @@ impl StudioState {
                 brush_strength: 25.0,
                 spawn_species_idx: 0,
                 selected_orig_id: None,
+                brush_cursor_uv: [0.5, 0.5],
+                brush_latched: false,
+                brush_pulse_frames: 0,
             },
             yaml: YamlEditorState {
                 text: yaml_text,

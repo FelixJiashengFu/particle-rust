@@ -19,7 +19,7 @@ use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
 use crate::ui::dock::StudioLayout;
-use crate::ui::i18n::{preset_text, studio_window_title, Msg};
+use crate::ui::i18n::{preset_text, studio_window_title, tool_label, Msg};
 use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::panels::PanelId;
 use crate::ui::themes::UiTone;
@@ -227,6 +227,7 @@ pub fn reset_simulation(
     }
     state.sim.annealing_stages_dirty = false;
     state.tool.selected_orig_id = None;
+    state.tool.clear_brush_actuation();
     state.chrome.follow_selected = false;
     let msg = state.chrome.lang.tr(Msg::SimulationReset).to_string();
     state.set_status(msg, false);
@@ -392,10 +393,11 @@ pub fn process_global_inputs(
             StudioAction::None
         };
     }
-    // A focused widget owns Space (buttons/toggles) and unmodified/Shift arrows (sliders).
+    // A focused widget owns Space/Enter (buttons/toggles) and unmodified/Shift arrows (sliders).
     let widget_focused = ctx.memory(|m| m.focused().is_some());
     let mode = state.chrome.single_key_shortcuts;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let active_tool = state.tool.active_tool;
     let resize_target = active_resize_panel(state, front_panel);
     ctx.input(|i| {
         // Character keys go through the mode-aware matcher (WCAG 2.1.4) first, so in
@@ -404,7 +406,7 @@ pub fn process_global_inputs(
         if !single.is_none() {
             return single;
         }
-        match_navigation_shortcut(i, is_3d, resize_target, widget_focused)
+        match_navigation_shortcut(i, is_3d, active_tool, widget_focused, resize_target)
     })
 }
 
@@ -427,14 +429,24 @@ fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
     }
 }
 
-/// Arrow-key camera steps and Alt-based panel resizing: not character keys, so they stay
-/// active in every single-key shortcut mode.
+/// Arrow-key camera/reticle steps, roll, Enter brush actuation, and Alt-based panel resizing:
+/// not character keys, so they stay active in every single-key shortcut mode.
 fn match_navigation_shortcut(
     i: &egui::InputState,
     is_3d: bool,
-    resize_target: Option<PanelId>,
+    active_tool: InteractiveTool,
     widget_focused: bool,
+    resize_target: Option<PanelId>,
 ) -> StudioAction {
+    let shift_alt_only =
+        i.modifiers.shift && i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.mac_cmd;
+    if shift_alt_only {
+        if i.key_pressed(Key::ArrowLeft) {
+            return StudioAction::Camera(CameraAction::RollStep(-1));
+        } else if i.key_pressed(Key::ArrowRight) {
+            return StudioAction::Camera(CameraAction::RollStep(1));
+        }
+    }
     let alt_only =
         i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.mac_cmd;
     if alt_only {
@@ -461,6 +473,13 @@ fn match_navigation_shortcut(
     if widget_focused {
         return StudioAction::None;
     }
+    if active_tool.is_brush() && i.key_pressed(Key::Enter) {
+        if i.modifiers.shift_only() {
+            return StudioAction::ToggleBrushLatch;
+        } else if i.modifiers.is_none() {
+            return StudioAction::ApplyBrushOnce;
+        }
+    }
     let arrow = if i.key_pressed(Key::ArrowLeft) {
         Some((-1, 0))
     } else if i.key_pressed(Key::ArrowRight) {
@@ -476,11 +495,17 @@ fn match_navigation_shortcut(
         Some((dx, dy)) if i.modifiers.shift_only() => {
             StudioAction::Camera(CameraAction::PanStep(dx, dy))
         }
-        Some((dx, dy)) if i.modifiers.is_none() => StudioAction::Camera(if is_3d {
-            CameraAction::OrbitStep(dx, dy)
-        } else {
-            CameraAction::PanStep(dx, dy)
-        }),
+        Some((dx, dy)) if i.modifiers.is_none() => {
+            if active_tool.is_brush() {
+                StudioAction::MoveBrushReticle(dx, dy)
+            } else {
+                StudioAction::Camera(if is_3d {
+                    CameraAction::OrbitStep(dx, dy)
+                } else {
+                    CameraAction::PanStep(dx, dy)
+                })
+            }
+        }
         _ => StudioAction::None,
     }
 }
@@ -670,7 +695,56 @@ pub fn apply_action(
             state.chrome.panels.toggle(PanelId::Inspector);
             analytics.refresh_if_stale(state, sim);
         }
-        StudioAction::SetTool(t) => state.tool.active_tool = t,
+        StudioAction::SetTool(t) => {
+            if t != state.tool.active_tool {
+                state.tool.clear_brush_actuation();
+            }
+            state.tool.active_tool = t;
+        }
+        StudioAction::MoveBrushReticle(dx, dy) => {
+            const BRUSH_RETICLE_STEP_UV: f32 = 0.05;
+            state.tool.brush_cursor_uv[0] = (state.tool.brush_cursor_uv[0]
+                + f32::from(dx) * BRUSH_RETICLE_STEP_UV)
+                .clamp(0.0, 1.0);
+            state.tool.brush_cursor_uv[1] = (state.tool.brush_cursor_uv[1]
+                - f32::from(dy) * BRUSH_RETICLE_STEP_UV)
+                .clamp(0.0, 1.0);
+            ctx.request_repaint();
+        }
+        StudioAction::CenterBrushReticle => {
+            state.tool.brush_cursor_uv = [0.5, 0.5];
+            ctx.request_repaint();
+        }
+        StudioAction::ApplyBrushOnce => {
+            const FORCE_BRUSH_PULSE_FRAMES: u8 = 6;
+            if state.tool.active_tool.is_brush() {
+                if state.tool.active_tool == InteractiveTool::Spawn {
+                    state.tool.brush_pulse_frames = 1;
+                } else {
+                    state.tool.brush_pulse_frames =
+                        state.tool.brush_pulse_frames.max(FORCE_BRUSH_PULSE_FRAMES);
+                }
+                ctx.request_repaint();
+            }
+        }
+        StudioAction::ToggleBrushLatch => {
+            if state.tool.active_tool.is_brush() && state.tool.active_tool != InteractiveTool::Spawn
+            {
+                state.tool.brush_latched = !state.tool.brush_latched;
+                let status = if state.tool.brush_latched {
+                    lang.tr(Msg::BrushHeld)
+                } else {
+                    lang.tr(Msg::BrushReleased)
+                };
+                state.notify(
+                    format!("{}: {status}", tool_label(lang, state.tool.active_tool)),
+                    ToastKind::Info,
+                );
+                ctx.request_repaint();
+            } else {
+                state.tool.brush_latched = false;
+            }
+        }
         StudioAction::ToggleAutoRotate => {
             state.chrome.auto_rotate = !state.chrome.auto_rotate;
             if state.chrome.auto_rotate && !state.sim.effective_config.simulation.three_dimensions {
@@ -690,6 +764,7 @@ pub fn apply_action(
             if palette.open {
                 palette.close(ctx);
             } else {
+                state.tool.clear_brush_actuation();
                 if state.chrome.help_open {
                     state.chrome.help_open = false;
                     help_focus.on_close(ctx);
@@ -702,6 +777,7 @@ pub fn apply_action(
                 state.chrome.help_open = false;
                 help_focus.on_close(ctx);
             } else {
+                state.tool.clear_brush_actuation();
                 if palette.open {
                     palette.close(ctx);
                 }
@@ -717,6 +793,7 @@ pub fn apply_action(
             analytics.on_color_mode_changed(state, sim);
         }
         StudioAction::OpenLab => {
+            state.tool.clear_brush_actuation();
             state.chrome.lab_open = true;
             ctx.request_repaint();
         }
@@ -1700,5 +1777,287 @@ mod tests {
             action_discriminant(run_help_input(&mut state, raw, mods)),
             "ToggleHelp"
         );
+    }
+
+    fn run_nav_key(
+        (raw, modifiers): (egui::RawInput, Modifiers),
+        is_3d: bool,
+        active_tool: InteractiveTool,
+        widget_focused: bool,
+    ) -> StudioAction {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let action = ctx.input(|i| {
+            match_navigation_shortcut(
+                i,
+                is_3d,
+                active_tool,
+                widget_focused,
+                Some(PanelId::Workbench),
+            )
+        });
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        action
+    }
+
+    #[test]
+    fn navigation_shortcuts_bind_roll_and_brush_reticle_across_modes() {
+        // Shift+Alt+ArrowLeft/Right roll the camera regardless of active tool or focus.
+        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowLeft, shift_alt),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::RollStep(-1))
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, shift_alt),
+                true,
+                InteractiveTool::Attract,
+                true
+            ),
+            StudioAction::Camera(CameraAction::RollStep(1))
+        ));
+
+        // With a brush tool active, unmodified arrows move the reticle; Shift+arrows still pan.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowLeft, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::MoveBrushReticle(-1, 0)
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowUp, Modifiers::NONE),
+                true,
+                InteractiveTool::Spawn,
+                false
+            ),
+            StudioAction::MoveBrushReticle(0, 1)
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::SHIFT),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::Camera(CameraAction::PanStep(1, 0))
+        ));
+
+        // With Orbit active, unmodified arrows still orbit in 3D and pan in 2D.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::NONE),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::OrbitStep(1, 0))
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::ArrowRight, Modifiers::NONE),
+                false,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::Camera(CameraAction::PanStep(1, 0))
+        ));
+
+        // Enter / Shift+Enter fire only when a brush tool is active and no widget has focus.
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::ApplyBrushOnce
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::SHIFT),
+                true,
+                InteractiveTool::Attract,
+                false
+            ),
+            StudioAction::ToggleBrushLatch
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Attract,
+                true
+            ),
+            StudioAction::None
+        ));
+        assert!(matches!(
+            run_nav_key(
+                key_raw_input(Key::Enter, Modifiers::NONE),
+                true,
+                InteractiveTool::Orbit,
+                false
+            ),
+            StudioAction::None
+        ));
+
+        // Shift+Alt+Arrows and Enter remain active in all SingleKeyShortcutMode settings.
+        let (ctx, mut state, sim, mut camera, panels, mut analytics, _, _, _) = make_harness();
+        state.tool.active_tool = InteractiveTool::Attract;
+        for mode in SingleKeyShortcutMode::ALL {
+            state.chrome.single_key_shortcuts = mode;
+            let (raw, mods) = key_raw_input(Key::ArrowRight, shift_alt);
+            ctx.begin_pass(raw);
+            ctx.input_mut(|i| i.modifiers = mods);
+            let act = process_global_inputs(
+                &ctx,
+                &mut state,
+                &sim,
+                &mut camera,
+                &mut analytics,
+                panels.layout.as_ref(),
+                false,
+                panels.front_panel,
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            assert!(
+                matches!(act, StudioAction::Camera(CameraAction::RollStep(1))),
+                "Shift+Alt+ArrowRight must roll in mode {mode:?}"
+            );
+
+            let (raw, mods) = key_raw_input(Key::Enter, Modifiers::NONE);
+            ctx.begin_pass(raw);
+            ctx.input_mut(|i| i.modifiers = mods);
+            let act = process_global_inputs(
+                &ctx,
+                &mut state,
+                &sim,
+                &mut camera,
+                &mut analytics,
+                panels.layout.as_ref(),
+                false,
+                panels.front_panel,
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            assert!(
+                matches!(act, StudioAction::ApplyBrushOnce),
+                "Enter must apply brush in mode {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn brush_reticle_actions_and_state_safety_clears_latch() {
+        let (
+            ctx,
+            mut state,
+            sim,
+            mut camera,
+            mut panels,
+            mut analytics,
+            mut io,
+            mut palette,
+            mut help_focus,
+        ) = make_harness();
+
+        let mut dispatch =
+            |action: StudioAction, state: &mut StudioState, palette: &mut PaletteState| {
+                apply_action(
+                    &ctx,
+                    action,
+                    state,
+                    &sim,
+                    &mut camera,
+                    &mut panels,
+                    &mut analytics,
+                    &mut io,
+                    palette,
+                    &mut help_focus,
+                );
+            };
+
+        assert_eq!(state.tool.brush_cursor_uv, [0.5, 0.5]);
+        dispatch(
+            StudioAction::SetTool(InteractiveTool::Attract),
+            &mut state,
+            &mut palette,
+        );
+        dispatch(
+            StudioAction::MoveBrushReticle(2, 1),
+            &mut state,
+            &mut palette,
+        );
+        assert!((state.tool.brush_cursor_uv[0] - 0.60).abs() < 1e-5);
+        assert!((state.tool.brush_cursor_uv[1] - 0.45).abs() < 1e-5);
+
+        dispatch(StudioAction::CenterBrushReticle, &mut state, &mut palette);
+        assert_eq!(state.tool.brush_cursor_uv, [0.5, 0.5]);
+
+        // Pulse and latch on force brush.
+        dispatch(StudioAction::ApplyBrushOnce, &mut state, &mut palette);
+        assert!(state.tool.brush_pulse_frames > 0);
+
+        let toasts_before = state.chrome.toasts.len();
+        dispatch(StudioAction::ToggleBrushLatch, &mut state, &mut palette);
+        assert!(state.tool.brush_latched);
+        assert_eq!(state.chrome.toasts.len(), toasts_before + 1);
+
+        // Switching to Orbit clears latch and pulse.
+        dispatch(
+            StudioAction::SetTool(InteractiveTool::Orbit),
+            &mut state,
+            &mut palette,
+        );
+        assert!(!state.tool.brush_latched);
+        assert_eq!(state.tool.brush_pulse_frames, 0);
+
+        // Opening command palette clears latch and pulse.
+        dispatch(
+            StudioAction::SetTool(InteractiveTool::Vortex),
+            &mut state,
+            &mut palette,
+        );
+        dispatch(StudioAction::ToggleBrushLatch, &mut state, &mut palette);
+        dispatch(StudioAction::ApplyBrushOnce, &mut state, &mut palette);
+        assert!(state.tool.brush_latched);
+        dispatch(StudioAction::OpenPalette, &mut state, &mut palette);
+        assert!(palette.open);
+        assert!(!state.tool.brush_latched);
+        assert_eq!(state.tool.brush_pulse_frames, 0);
+        // Close palette again.
+        dispatch(StudioAction::OpenPalette, &mut state, &mut palette);
+        assert!(!palette.open);
+
+        // Resetting simulation clears latch and pulse.
+        dispatch(StudioAction::ToggleBrushLatch, &mut state, &mut palette);
+        dispatch(StudioAction::ApplyBrushOnce, &mut state, &mut palette);
+        assert!(state.tool.brush_latched);
+        dispatch(StudioAction::ResetSim, &mut state, &mut palette);
+        assert!(!state.tool.brush_latched);
+        assert_eq!(state.tool.brush_pulse_frames, 0);
+
+        // Spawn tool pulses for 1 frame and cannot latch.
+        dispatch(
+            StudioAction::SetTool(InteractiveTool::Spawn),
+            &mut state,
+            &mut palette,
+        );
+        dispatch(StudioAction::ApplyBrushOnce, &mut state, &mut palette);
+        assert_eq!(state.tool.brush_pulse_frames, 1);
+        dispatch(StudioAction::ToggleBrushLatch, &mut state, &mut palette);
+        assert!(!state.tool.brush_latched);
     }
 }
