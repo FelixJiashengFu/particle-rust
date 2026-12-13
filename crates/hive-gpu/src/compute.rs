@@ -799,12 +799,55 @@ struct ComputeBindGroups {
     bg_pick: wgpu::BindGroup,
 }
 
+pub(crate) enum SwTransition {
+    Keep,
+    Clear,
+    Install(SwBuffers),
+}
+
+pub(crate) enum PreparedBufferTransition {
+    Replace(Box<GpuBuffers>),
+    Reuse {
+        prefix_sum: Option<(PrefixSumDispatch, u32)>,
+        sw: SwTransition,
+    },
+}
+
 impl GpuBuffers {
     #[allow(clippy::too_many_arguments)]
     pub fn allocate(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pipelines: &mut ComputePipelines,
+        particle_count: usize,
+        species_count: usize,
+        reaction_count: usize,
+        total_cells: u32,
+        sw_enabled: bool,
+    ) -> anyhow::Result<Self> {
+        let buffers = Self::allocate_uncommitted(
+            device,
+            pipelines,
+            particle_count,
+            species_count,
+            reaction_count,
+            total_cells,
+            sw_enabled,
+        )?;
+        pipelines
+            .prefix_sum
+            .commit_dispatch(queue, &buffers.prefix_sum_dispatch);
+        Ok(buffers)
+    }
+
+    /// Validates all GPU limits and allocates a complete `GpuBuffers` set without writing
+    /// prefix-sum uniform buffers or mutating `PrefixSumPipeline::cached_count`.
+    /// Call `pipelines.prefix_sum.commit_dispatch(queue, &buffers.prefix_sum_dispatch)` once
+    /// the caller is ready to commit the transition.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn allocate_uncommitted(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
         particle_count: usize,
         species_count: usize,
         reaction_count: usize,
@@ -838,6 +881,7 @@ impl GpuBuffers {
             cell_cap,
             sw_enabled,
         )?;
+        pipelines.prefix_sum.validate_count(device, cell_cap)?;
 
         let allocated = AllocatedBuffers {
             uniforms: Self::allocate_uniform_buffers(device),
@@ -872,9 +916,8 @@ impl GpuBuffers {
             None
         };
 
-        let prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
+        let prefix_sum_dispatch = pipelines.prefix_sum.build_dispatch(
             device,
-            queue,
             &allocated.grid.cell_counts,
             &allocated.grid.cell_offsets,
             cell_cap,
@@ -1755,18 +1798,17 @@ impl GpuBuffers {
         }
     }
 
-    /// Lazily allocates Stillinger-Weber neighbor buffers when `sw_enabled` becomes true,
-    /// and releases them when `sw_enabled` becomes false.
-    pub fn sync_sw_buffers(
-        &mut self,
+    /// Validates and prepares any Stillinger-Weber buffer transition without mutating `self`.
+    pub(crate) fn prepare_sw_transition(
+        &self,
         device: &wgpu::Device,
         pipelines: &ComputePipelines,
         sw_enabled: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<SwTransition> {
         if sw_enabled {
             if self.sw.is_none() {
                 GpuLimitsValidator::from_device(device).validate_sw_buffers(self.particle_cap)?;
-                self.sw = Some(Self::allocate_sw_buffers(
+                Ok(SwTransition::Install(Self::allocate_sw_buffers(
                     device,
                     pipelines,
                     self.particle_cap,
@@ -1777,11 +1819,57 @@ impl GpuBuffers {
                     &self.pair_table,
                     &self.particles_a,
                     &self.virial,
-                ));
+                )))
+            } else {
+                Ok(SwTransition::Keep)
             }
+        } else if self.sw.is_some() {
+            Ok(SwTransition::Clear)
         } else {
-            self.sw = None;
+            Ok(SwTransition::Keep)
         }
+    }
+
+    /// Applies a previously validated [`SwTransition`] infallibly.
+    pub(crate) fn apply_sw_transition(&mut self, transition: SwTransition) {
+        match transition {
+            SwTransition::Keep => {}
+            SwTransition::Clear => self.sw = None,
+            SwTransition::Install(sw) => self.sw = Some(sw),
+        }
+    }
+
+    /// Validates and builds a new prefix-sum dispatch when `total_cells` changes, without
+    /// writing GPU scan uniforms or mutating `self` or `PrefixSumPipeline::cached_count`.
+    pub(crate) fn prepare_prefix_sum_dispatch(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        total_cells: u32,
+    ) -> anyhow::Result<Option<(PrefixSumDispatch, u32)>> {
+        let clamped = total_cells.clamp(1, MAX_GRID_CELLS);
+        if clamped == self.total_cells {
+            return Ok(None);
+        }
+        let dispatch = pipelines.prefix_sum.build_dispatch(
+            device,
+            &self.cell_counts,
+            &self.cell_offsets,
+            clamped,
+        )?;
+        Ok(Some((dispatch, clamped)))
+    }
+
+    /// Lazily allocates Stillinger-Weber neighbor buffers when `sw_enabled` becomes true,
+    /// and releases them when `sw_enabled` becomes false.
+    pub fn sync_sw_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        sw_enabled: bool,
+    ) -> anyhow::Result<()> {
+        let transition = self.prepare_sw_transition(device, pipelines, sw_enabled)?;
+        self.apply_sw_transition(transition);
         Ok(())
     }
 
@@ -1793,13 +1881,14 @@ impl GpuBuffers {
         total_cells: u32,
     ) -> anyhow::Result<()> {
         let total_cells = total_cells.clamp(1, MAX_GRID_CELLS);
-        self.prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
+        let dispatch = pipelines.prefix_sum.build_dispatch(
             device,
-            queue,
             &self.cell_counts,
             &self.cell_offsets,
             total_cells,
         )?;
+        pipelines.prefix_sum.commit_dispatch(queue, &dispatch);
+        self.prefix_sum_dispatch = dispatch;
         self.total_cells = total_cells;
         Ok(())
     }
