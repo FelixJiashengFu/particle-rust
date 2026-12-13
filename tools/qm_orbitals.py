@@ -1,11 +1,10 @@
 """Export density, HOMO and LUMO cubes with an optional interactive 3D viewer."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
+from molecular_qm import geometry, metadata, parser, reference, run_cli, solve, staged_outputs
 
 
 def fields(mf, size, margin):
@@ -85,41 +84,37 @@ def viewer(cube, data, report):
 
 
 def calculate(args):
-    if args.out.exists():
-        raise ValueError("choose a new output directory")
     if args.multiplicity != 1:
         raise ValueError("frontier viewer requires a closed-shell singlet")
     if not 21 <= args.grid <= 129:
         raise ValueError("--grid must be between 21 and 129 samples per axis")
     if not all(np.isfinite(x) and x > 0 for x in (args.margin, args.density_iso, args.orbital_iso)):
         raise ValueError("margin and isovalues must be finite and positive")
-    ids, symbols, xyz = geometry(args)
-    mf = solve(reference(args, symbols, xyz))
-    cube, data, orbital = fields(mf, args.grid, args.margin)
-    step = np.diag(cube.box) / (args.grid - 1)
-    weights = np.ones(args.grid)
-    weights[[0, -1]] = 0.5
-    integral = float(np.einsum("ijk,i,j,k", data["density"], weights, weights, weights)
-                     * np.prod(step))
-    report = metadata(args, ids, mf)
-    report.update(orbitals=orbital, points_per_axis=args.grid, spacing_bohr=step.tolist(),
-                  origin_bohr=cube.boxorig.tolist(), density_iso=args.density_iso,
-                  orbital_iso=args.orbital_iso, electron_count=int(mf.mol.nelectron),
-                  grid_electron_sum=integral, grid_error_electrons=integral - mf.mol.nelectron,
-                  integrated_orbital_norms={k: float(np.einsum("ijk,i,j,k", data[k] ** 2,
-                                                              weights, weights, weights)
-                                                     * np.prod(step)) for k in orbital})
-    fig = viewer(cube, data, report) if args.html else None
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=args.out.parent) as temp:
-        staging = Path(temp) / "fields"
-        staging.mkdir()
+    with staged_outputs(out=(args.out, "dir"), message="choose a new output directory") as stage:
+        ids, symbols, xyz = geometry(args)
+        mf = solve(reference(args, symbols, xyz))
+        cube, data, orbital = fields(mf, args.grid, args.margin)
+        step = np.diag(cube.box) / (args.grid - 1)
+        weights = np.ones(args.grid)
+        weights[[0, -1]] = 0.5
+        integral = float(np.einsum("ijk,i,j,k", data["density"], weights, weights, weights)
+                         * np.prod(step))
+        report = metadata(args, ids, mf)
+        report.update(orbitals=orbital, points_per_axis=args.grid, spacing_bohr=step.tolist(),
+                      origin_bohr=cube.boxorig.tolist(), density_iso=args.density_iso,
+                      orbital_iso=args.orbital_iso, electron_count=int(mf.mol.nelectron),
+                      grid_electron_sum=integral, grid_error_electrons=integral - mf.mol.nelectron,
+                      integrated_orbital_norms={k: float(np.einsum("ijk,i,j,k", data[k] ** 2,
+                                                                  weights, weights, weights)
+                                                         * np.prod(step)) for k in orbital})
+        fig = viewer(cube, data, report) if args.html else None
+        staging = stage["out"]
         for name, value in data.items():
             cube.write(value, str(staging / f"{name}.cube"), f"{name} in atomic units")
         if fig is not None:
             fig.write_html(staging / "viewer.html", include_plotlyjs=True,
                            config={"displaylogo": False, "responsive": True})
-        staging.rename(args.out)
+        stage.publish()
     return report
 
 

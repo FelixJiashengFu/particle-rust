@@ -30,6 +30,7 @@ pub struct TimelineInfo {
     pub frame_count: usize,
     pub bytes_used: usize,
     pub max_bytes: usize,
+    pub capture_stride: u64,
 }
 
 /// Reserve the same leading column for both lines of the status capsule.
@@ -288,6 +289,122 @@ fn timeline_row(
                 .clicked()
         {
             *action = StudioAction::ReturnToLive;
+        }
+        timeline_settings_popover(ui, state, tl, action);
+    });
+}
+
+const REPLAY_SPEED_PRESETS: &[(f32, &str)] = &[
+    (0.25, "0.25×"),
+    (0.5, "0.5×"),
+    (1.0, "1×"),
+    (2.0, "2×"),
+    (4.0, "4×"),
+];
+
+const CAPTURE_STRIDE_PRESETS: &[u64] = &[0, 10, 25, 50, 100, 250];
+
+const MEMORY_BUDGET_MB_PRESETS: &[usize] = &[64, 128, 256, 512, 1024];
+
+fn preset_chip(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let mut btn = egui::Button::new(RichText::new(label).size(11.0).monospace()).corner_radius(8);
+    if selected {
+        btn = btn.fill(accent().gamma_multiply(0.24));
+    }
+    ui.add(btn).clicked()
+}
+
+fn timeline_settings_popover(
+    ui: &mut Ui,
+    state: &StudioState,
+    tl: &TimelineInfo,
+    action: &mut StudioAction,
+) {
+    let lang = state.chrome.lang;
+    let tip = lang.tr(Msg::TimelineSettings);
+    let btn_resp = glass::icon_button(ui, 24.0, false, tip, |p, r, c| {
+        icons::paint(p, Icon::Settings, r, c)
+    })
+    .on_hover_text(tip);
+    egui::Popup::menu(&btn_resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(228.0);
+            popover_speed_and_loop(ui, state, action);
+            ui.add_space(6.0);
+            popover_capture_and_budget(ui, state, tl, action);
+        });
+}
+
+fn popover_speed_and_loop(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
+    let lang = state.chrome.lang;
+    ui.label(
+        RichText::new(lang.tr(Msg::ReplaySpeed))
+            .size(11.0)
+            .color(text_muted()),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &(speed, label) in REPLAY_SPEED_PRESETS {
+            let active = (state.sim.replay_speed - speed).abs() < 0.01;
+            if preset_chip(ui, label, active) {
+                *action = StudioAction::SetReplaySpeed(speed);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let mut loop_enabled = state.sim.replay_loop;
+    if ui
+        .checkbox(&mut loop_enabled, lang.tr(Msg::LoopPlayback))
+        .changed()
+    {
+        *action = StudioAction::ToggleReplayLoop;
+    }
+}
+
+fn popover_capture_and_budget(
+    ui: &mut Ui,
+    state: &StudioState,
+    tl: &TimelineInfo,
+    action: &mut StudioAction,
+) {
+    let lang = state.chrome.lang;
+    ui.label(
+        RichText::new(lang.tr(Msg::CaptureStride))
+            .size(11.0)
+            .color(text_muted()),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &stride in CAPTURE_STRIDE_PRESETS {
+            let label = if stride == 0 {
+                lang.tr(Msg::CaptureOff).to_string()
+            } else {
+                stride.to_string()
+            };
+            if preset_chip(ui, &label, tl.capture_stride == stride) {
+                *action = StudioAction::SetCaptureStride(stride);
+            }
+        }
+    });
+    ui.add_space(6.0);
+    let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
+    let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+    ui.label(
+        RichText::new(format!(
+            "{} ({mb:.1}/{cap_mb:.0} MB)",
+            lang.tr(Msg::MemoryBudget)
+        ))
+        .size(11.0)
+        .color(text_muted()),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &budget_mb in MEMORY_BUDGET_MB_PRESETS {
+            let bytes = budget_mb * 1024 * 1024;
+            if preset_chip(ui, &format!("{budget_mb}M"), tl.max_bytes == bytes) {
+                *action = StudioAction::SetHistoryMaxBytes(bytes);
+            }
         }
     });
 }
