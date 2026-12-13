@@ -7,7 +7,8 @@ use hive_core::MAX_PASSES_PER_FRAME;
 use hive_gpu::{GlassCompositor, GpuSimulation, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
-use crate::cli::{GuiArgs, UiDemo};
+use crate::choices::UiDemo;
+use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;

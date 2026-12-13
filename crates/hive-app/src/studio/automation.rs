@@ -6,7 +6,8 @@ use anyhow::Result;
 use egui::ViewportCommand;
 
 use crate::app_state::{InteractiveTool, RightTab, StudioState};
-use crate::cli::{GuiArgs, UiDemo};
+use crate::choices::UiDemo;
+use crate::cli::GuiArgs;
 use crate::studio::io_worker::save_color_image_png;
 use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::themes::find_theme;

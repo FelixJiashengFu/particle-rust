@@ -5,7 +5,7 @@ use egui::{ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_gpu::ScalarFilterMode;
 
 use crate::app_state::StudioState;
-use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{

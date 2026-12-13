@@ -824,7 +824,7 @@ pub fn apply_panel_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ColorModeChoice;
+    use crate::choices::ColorModeChoice;
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
     use hive_core::builtin_presets;

@@ -1,29 +1,13 @@
-use crate::config_io::{load_config_source, LoadedConfig};
+use crate::cli::ConfigSourceArgs;
 use anyhow::{ensure, Context, Result};
 use hive_core::{crystal::CrystalEdit, serialize_yaml_config};
 use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, clap::Args)]
-pub struct Source {
-    /// Read a YAML configuration instead of a preset.
-    #[arg(value_name = "CONFIG_YML", conflicts_with = "preset")]
-    file: Option<PathBuf>,
-    /// Built-in model, default 21 (graphene).
-    #[arg(long)]
-    preset: Option<String>,
-}
-
-impl Source {
-    fn load(&self) -> Result<LoadedConfig> {
-        load_config_source(self.file.as_deref(), self.preset.as_deref(), "21")
-    }
-}
-
-#[derive(Debug, Clone, clap::Args)]
 pub struct Crystal {
     #[command(flatten)]
-    source: Source,
+    source: ConfigSourceArgs,
     /// Supercell multipliers along x,y,z, e.g. 2,2,1.
     #[arg(long, value_delimiter = ',', default_value = "1,1,1")]
     tiles: Vec<u32>,
@@ -53,7 +37,7 @@ pub struct Crystal {
 }
 
 pub fn crystal(args: Crystal) -> Result<()> {
-    let input = args.source.load()?;
+    let input = args.source.load_or_default("21")?;
     ensure!(
         args.tiles.len() == 3 && args.strain.len() == 3,
         "Expected three comma-separated values along x,y,z"
@@ -89,7 +73,7 @@ pub fn crystal(args: Crystal) -> Result<()> {
 #[derive(Debug, Clone, clap::Args)]
 pub struct Lab {
     #[command(flatten)]
-    source: Source,
+    source: ConfigSourceArgs,
     /// Exposed !param path. Inferred if the model has just one slider.
     #[arg(long, requires = "values")]
     param: Option<String>,
@@ -135,7 +119,7 @@ pub struct Lab {
 
 pub fn lab(args: Lab) -> Result<()> {
     use super::study::{run, Plan};
-    let cfg = args.source.load()?.config;
+    let cfg = args.source.load_or_default("21")?.config;
     let mut p = Plan::new(&cfg);
     if !args.values.is_empty() {
         p.parameter = Some(match args.param {

@@ -3,7 +3,7 @@
 use hive_core::PresetInfo;
 
 use crate::app_state::{InteractiveTool, SingleKeyShortcutMode};
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::ui::panels::{DockSide, LayoutPreset, PanelId};
 use crate::ui::themes::ThemePreset;
 

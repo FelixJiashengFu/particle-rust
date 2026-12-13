@@ -8,7 +8,7 @@ use hive_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::history::PlaybackMode;
 use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::{Msg, UiLang};

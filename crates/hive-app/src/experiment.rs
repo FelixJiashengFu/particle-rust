@@ -14,7 +14,6 @@ use rayon::prelude::*;
 use serde_json::{json, Value};
 
 use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
-use crate::config_io::load_config_source;
 use crate::export_helpers::{
     resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
 };
@@ -519,14 +518,7 @@ fn write_sweep_table_csv(
 
 /// Executes the `sweep` subcommand.
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
-        bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");
-    }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "01_morse_liquids",
-    )?;
+    let loaded = args.source.require_and_load("sweep", "01_morse_liquids")?;
     let base_cfg = loaded.config;
 
     // Validate all --set, --param, --linspace, and seed arguments before launching any simulation.
@@ -1340,6 +1332,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::cli::ConfigSourceArgs;
     use hive_core::{find_preset, parse_yaml_config};
 
     #[test]
@@ -1413,8 +1406,10 @@ mod tests {
 
         // 2 values x 2 seeds = 4 runs on CPU
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec!["simulation.targetVelocity=1.0,4.0".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=32".to_string()],
@@ -1682,8 +1677,10 @@ mod tests {
         let sweep_dir = tmp_root.join("sweep");
 
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=64".to_string()],
@@ -1751,8 +1748,10 @@ mod tests {
         };
 
         cmd_run(RunArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             steps: 40,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1779,8 +1778,10 @@ mod tests {
         .expect("cmd_run");
 
         cmd_sweep(SweepArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=48".to_string()],
@@ -1929,8 +1930,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.count=1000001".to_string()],
@@ -1959,8 +1962,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec![],
             set: vec!["simulation.dT=-1".to_string()],
@@ -1989,8 +1994,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec!["simulation.dT=0.01,-1".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=32".to_string()],
@@ -2144,8 +2151,10 @@ mod tests {
             materials: Default::default(),
             out_materials: false,
 
-            config: None,
-            preset: Some("01_morse_liquids".to_string()),
+            source: ConfigSourceArgs {
+                config: None,
+                preset: Some("01_morse_liquids".to_string()),
+            },
             params: vec![],
             linspace: vec!["simulation.targetVelocity=1:2:1000".to_string()],
             set: vec![],
@@ -2202,8 +2211,10 @@ annealing:
         fs::write(&cfg_path, yaml).unwrap();
 
         cmd_sweep(SweepArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             params: vec!["simulation.target_velocity=0.2,6.0".to_string()],
             linspace: vec![],
             set: vec!["simulation.count=24".to_string()],

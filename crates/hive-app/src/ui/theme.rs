@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::app_state::sample_colormap_rgb;
-use crate::cli::ColormapChoice;
+use crate::choices::ColormapChoice;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::themes::{pal, set_pal, Palette};
 

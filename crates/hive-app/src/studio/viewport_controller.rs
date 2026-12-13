@@ -9,7 +9,7 @@ use hive_gpu::{
 };
 
 use crate::app_state::{InteractiveTool, StudioState};
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::orchestration::{
     backdrop_from_appearance, build_visual_options as build_shared_visual_options,
 };

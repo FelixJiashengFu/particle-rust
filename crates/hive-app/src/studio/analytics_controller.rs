@@ -15,7 +15,7 @@ use crate::analytics_worker::{
 use crate::ui::i18n::Msg;
 
 use crate::app_state::{RightTab, StudioState};
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::history::{PlaybackMode, SnapshotHistory};
 use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
