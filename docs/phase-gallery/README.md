@@ -76,7 +76,7 @@ distance less than the cutoff. `gained` and `lost` count differences from the
 previous selected frame and are empty for the first. A pair can leave and return
 between snapshots. These are changes in geometric membership, not reaction rates.
 The Rust command searches neighboring periodic cells for sites within the cutoff.
-It falls back to a full scan if fewer than four neighbors lie inside the cutoff.
+If fewer than four neighbors lie inside the cutoff, it expands the search radius before falling back to a full scan.
 The Python reference sorts distances in O(N² log N) time per frame.
 
 在仓库根目录运行以上命令。淬火后，512 个位点中有 63 个欠配位、301 个四配位、

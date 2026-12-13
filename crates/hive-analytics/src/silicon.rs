@@ -1,5 +1,5 @@
 //! Tetrahedral order, coordination, and neighbor-shell exchange in periodic 3D networks.
-use std::collections::HashSet;
+use std::cmp::Ordering;
 
 use anyhow::{ensure, Result};
 use glam::DVec3;
@@ -40,7 +40,7 @@ pub struct SiliconSiteRow {
 pub struct TetrahedralSite {
     pub q: f64,
     pub fourth_distance: f64,
-    pub shell: HashSet<usize>,
+    pub shell: Vec<usize>,
 }
 
 #[inline]
@@ -53,16 +53,42 @@ fn insert_nearest(nearest: &mut [(f64, usize, DVec3); 4], r2: f64, j: usize, dr:
     }
 }
 
+fn diff_sorted(current: &[usize], previous: &[usize]) -> (usize, usize) {
+    let (mut a, mut b) = (0usize, 0usize);
+    let (mut gained, mut lost) = (0usize, 0usize);
+    while a < current.len() && b < previous.len() {
+        match current[a].cmp(&previous[b]) {
+            Ordering::Less => {
+                gained += 1;
+                a += 1;
+            }
+            Ordering::Greater => {
+                lost += 1;
+                b += 1;
+            }
+            Ordering::Equal => {
+                a += 1;
+                b += 1;
+            }
+        }
+    }
+    gained += current.len() - a;
+    lost += previous.len() - b;
+    (gained, lost)
+}
+
 fn evaluate_site(
     frame: &Frame,
     i: usize,
     indices: &[usize],
     grid: &PeriodicGridF64,
     cell: DVec3,
-    cutoff_sq: f64,
-) -> Result<TetrahedralSite> {
+    cutoff: f64,
+    site: &mut TetrahedralSite,
+) -> Result<()> {
+    let cutoff_sq = cutoff * cutoff;
     let pos_i = frame.positions[i];
-    let mut shell = HashSet::new();
+    site.shell.clear();
     let mut nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
     let mut error: Option<anyhow::Error> = None;
 
@@ -80,7 +106,7 @@ fn evaluate_site(
             return;
         }
         if r2 < cutoff_sq {
-            shell.insert(j);
+            site.shell.push(j);
         }
         insert_nearest(&mut nearest, r2, j, dr);
     });
@@ -88,25 +114,34 @@ fn evaluate_site(
         return Err(err);
     }
 
-    // If fewer than 4 neighbors lie strictly inside `cutoff`, the 4th nearest neighbor may lie
-    // outside the 3x3x3 cell neighborhood; fall back to scanning all like-species sites.
-    if shell.len() < 4 {
-        nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
-        for &j in indices {
-            if j == i {
-                continue;
-            }
-            let dr = minimum_image(frame.positions[j] - pos_i, cell);
-            let r2 = dr.length_squared();
-            ensure!(
-                r2.is_finite() && r2 > 0.0,
-                "invalid or coincident particles at step {}",
-                frame.step
-            );
-            insert_nearest(&mut nearest, r2, j, dr);
-        }
-    }
+    site.shell.sort_unstable();
 
+    // With fewer than four nearby sites, widen the search before a full scan.
+    // Rebuild the nearest list at each radius so revisited cells cannot contribute
+    // a single neighbor twice. The coordination shell keeps its original cutoff.
+    let mut radius = cutoff;
+    while nearest[3].0 > radius * radius {
+        radius *= 2.0;
+        nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
+        let mut consider = |j: usize| {
+            if j != i {
+                let dr = minimum_image(frame.positions[j] - pos_i, cell);
+                insert_nearest(&mut nearest, dr.length_squared(), j, dr);
+            }
+        };
+        if radius >= 0.5 * cell.length() || !radius.is_finite() {
+            for &j in indices {
+                consider(j);
+            }
+            break;
+        }
+        grid.for_each_candidate_within(pos_i, radius, consider);
+    }
+    ensure!(
+        nearest[0].0 > 0.0 && nearest[3].0.is_finite(),
+        "invalid or coincident particles at step {}",
+        frame.step
+    );
     let directions = nearest.map(|(r2, _, dr)| dr / r2.sqrt());
     let mut q = 1.0;
     for (j, direction) in directions.iter().enumerate() {
@@ -114,20 +149,34 @@ fn evaluate_site(
             q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
         }
     }
-    Ok(TetrahedralSite {
-        q,
-        fourth_distance: nearest[3].0.sqrt(),
-        shell,
-    })
+    site.q = q;
+    site.fourth_distance = nearest[3].0.sqrt();
+    Ok(())
 }
 
-/// Evaluates tetrahedral order and coordination shell for all sites of `species` in a single frame.
+/// Evaluates tetrahedral order and neighbor shells for all sites in a single frame.
 pub fn frame_tetrahedral_sites(
     frame: &Frame,
     indices: &[usize],
     cell: DVec3,
     cutoff: f64,
 ) -> Result<Vec<TetrahedralSite>> {
+    let mut sites = Vec::new();
+    fill_sites(frame, indices, cell, cutoff, &mut sites)?;
+    Ok(sites)
+}
+
+fn fill_sites(
+    frame: &Frame,
+    indices: &[usize],
+    cell: DVec3,
+    cutoff: f64,
+    sites: &mut Vec<TetrahedralSite>,
+) -> Result<()> {
+    ensure!(
+        cutoff > 0.0 && cutoff.is_finite() && cell.is_finite() && cell.min_element() > 0.0,
+        "invalid cell or cutoff"
+    );
     ensure!(
         indices.len() >= 5 && indices.iter().all(|&i| i < frame.positions.len()),
         "invalid silicon site indices"
@@ -140,11 +189,15 @@ pub fn frame_tetrahedral_sites(
         );
     }
     let grid = PeriodicGridF64::build(&frame.positions, indices, cell, true, cutoff);
-    let cutoff_sq = cutoff * cutoff;
-    indices
-        .par_iter()
-        .map(|&i| evaluate_site(frame, i, indices, &grid, cell, cutoff_sq))
-        .collect()
+    sites.resize_with(indices.len(), || TetrahedralSite {
+        q: 0.0,
+        fourth_distance: 0.0,
+        shell: Vec::new(),
+    });
+    sites
+        .par_iter_mut()
+        .zip(indices.par_iter())
+        .try_for_each(|(site, &i)| evaluate_site(frame, i, indices, &grid, cell, cutoff, site))
 }
 
 fn validate_silicon_inputs(data: &Trajectory, species: &str, cutoff: f64) -> Result<Vec<usize>> {
@@ -174,10 +227,11 @@ pub fn silicon_order(
     let indices = validate_silicon_inputs(data, species, cutoff)?;
     let count = indices.len() as f64;
     let mut previous: Vec<TetrahedralSite> = Vec::new();
+    let mut sites = Vec::new();
     let mut previous_step: Option<u64> = None;
     let mut rows = Vec::with_capacity(data.frames.len());
     for frame in &data.frames {
-        let sites = frame_tetrahedral_sites(frame, &indices, data.cell, cutoff)?;
+        fill_sites(frame, &indices, data.cell, cutoff, &mut sites)?;
         let mut gained = 0usize;
         let mut lost = 0usize;
         let mut bins = [0usize; 3];
@@ -194,12 +248,9 @@ pub fn silicon_order(
             }] += 1;
             coordination += n;
             order += site.q;
-            let exchange = previous.get(k).map(|prev| {
-                (
-                    site.shell.difference(&prev.shell).count(),
-                    prev.shell.difference(&site.shell).count(),
-                )
-            });
+            let exchange = previous
+                .get(k)
+                .map(|prev| diff_sorted(&site.shell, &prev.shell));
             if let Some((added, removed)) = exchange {
                 gained += added;
                 lost += removed;
@@ -238,7 +289,7 @@ pub fn silicon_order(
             mean_lost,
         });
         previous_step = Some(frame.step);
-        previous = sites;
+        std::mem::swap(&mut previous, &mut sites);
     }
     Ok(SiliconResult {
         frames: rows,
@@ -316,7 +367,7 @@ mod tests {
         let center = &sites[0];
         assert!((center.q - 1.0).abs() < 1e-12);
         assert!((center.fourth_distance - 3.0_f64.sqrt()).abs() < 1e-12);
-        assert_eq!(center.shell, HashSet::from([1, 2, 3, 4]));
+        assert_eq!(center.shell, vec![1, 2, 3, 4]);
     }
 
     #[test]
