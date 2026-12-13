@@ -1,12 +1,10 @@
 """Isolated Born-Oppenheimer molecular dynamics with velocity Verlet and NVE diagnostics."""
 
-import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, run_cli
+from molecular_qm import geometry, metadata, parser, run_cli, staged_outputs
 from qm_engine import Engine, backend_options
 
 
@@ -42,32 +40,29 @@ def calculate(args):
         raise ValueError("require positive step count, 0 < dt <= 2 fs and nonnegative seed")
     if not 0 <= args.temperature <= 10000:
         raise ValueError("initial temperature must be between 0 and 10000 K")
-    if args.out.exists():
-        raise ValueError("choose a fresh trajectory filename")
-    ids, symbols, xyz = geometry(args)
-    if len(ids) < 2:
-        raise ValueError("need at least two atoms")
-    from pyscf.data import nist
-    engine = Engine(args)
-    initial, force = engine.evaluate(symbols, xyz)
-    potential = float(initial.e_tot)
-    result = metadata(args, ids, initial)
-    masses = initial.mol.atom_mass_list(isotope_avg=True)
-    mass = masses[:, None] * nist.AMU2AU
-    fs_per_au = nist.HBAR / nist.HARTREE2J * 1e15
-    kb = nist.BOLTZMANN / nist.HARTREE2J
-    dt = args.dt_fs / fs_per_au
-    x = xyz / nist.BOHR
-    v = initial_velocity(mass, args.temperature * kb, args.seed)
-    dof = v.size - 3
-    records = []
+    with staged_outputs(out=args.out, message="choose a fresh trajectory filename") as stage:
+        ids, symbols, xyz = geometry(args)
+        if len(ids) < 2:
+            raise ValueError("need at least two atoms")
+        from pyscf.data import nist
+        engine = Engine(args)
+        initial, force = engine.evaluate(symbols, xyz)
+        potential = float(initial.e_tot)
+        result = metadata(args, ids, initial)
+        masses = initial.mol.atom_mass_list(isotope_avg=True)
+        mass = masses[:, None] * nist.AMU2AU
+        fs_per_au = nist.HBAR / nist.HARTREE2J * 1e15
+        kb = nist.BOLTZMANN / nist.HARTREE2J
+        dt = args.dt_fs / fs_per_au
+        x = xyz / nist.BOHR
+        v = initial_velocity(mass, args.temperature * kb, args.seed)
+        dof = v.size - 3
+        records = []
 
-    def point(pos):
-        return engine.point(symbols, pos * nist.BOHR)
+        def point(pos):
+            return engine.point(symbols, pos * nist.BOHR)
 
-    with TemporaryDirectory(dir=args.out.parent) as folder:
-        tmp = Path(folder) / "trajectory.xyz"
-        with tmp.open("x", encoding="utf-8") as stream:
+        with stage["out"].open("x", encoding="utf-8") as stream:
             for i in range(args.steps + 1):
                 if i:
                     x, v, force, potential = advance(x, v, force, mass, dt, point)
@@ -88,7 +83,7 @@ def calculate(args):
                 frame(stream, ids, symbols, x * nist.BOHR, v * nist.BOHR / fs_per_au,
                       force * nist.HARTREE2EV / nist.BOHR, record)
         # Publish only complete trajectories, with exclusive destination creation.
-        os.link(tmp, args.out)
+        stage.publish()
     result.update(backend=engine.info, ensemble="NVE", masses_u=masses.tolist(),
                   seed=args.seed, initial_temperature_k=args.temperature, dt_fs=args.dt_fs,
                   degrees_of_freedom=dof, steps=args.steps, scf_calls=engine.calls,
