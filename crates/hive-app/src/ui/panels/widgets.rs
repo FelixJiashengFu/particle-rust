@@ -2,7 +2,7 @@ use egui::{Pos2, Rect, Vec2};
 
 use crate::ui::glass::{self, GlassKind, SPRING_SLIDE};
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::theme::{accent, text_secondary, wash};
+use crate::ui::theme::{accent, border, text_secondary};
 
 use super::state::{DockSide, PanelId};
 use super::MIN_TARGET_SIZE;
@@ -47,7 +47,7 @@ pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect, lang: UiLang) ->
                 Rect::from_center_size(c, Vec2::new(4.0, if active { 52.0 } else { 36.0 }))
             };
             ui.painter()
-                .rect_filled(bar, 2.0, if active { accent() } else { wash(60) });
+                .rect_filled(bar, 2.0, if active { accent() } else { border() });
             glass::paint_focus_ring_rect(ui.painter(), &r, bar.expand(2.0), 4.0);
             if r.dragged() {
                 let d = r.drag_delta();
@@ -170,12 +170,7 @@ pub fn paint_drop_preview(
             22.0,
             egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 40),
         );
-        painter.rect_stroke(
-            r,
-            22.0,
-            egui::Stroke::new(1.5, a.gamma_multiply(0.85)),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_stroke(r, 22.0, egui::Stroke::new(1.5, a), egui::StrokeKind::Inside);
     }
     let magnets = [
         (
@@ -212,7 +207,7 @@ pub fn paint_drop_preview(
         painter.rect_filled(
             r.expand(if on { 2.0 } else { 0.0 }),
             3.0,
-            if on { a } else { wash(90) },
+            if on { a } else { border() },
         );
     }
 }

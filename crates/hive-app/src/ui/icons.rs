@@ -43,6 +43,8 @@ pub enum Icon {
     ChevronLeft,
     /// Right chevron for next item.
     ChevronRight,
+    /// Compact horizontal sliders for settings popovers.
+    Settings,
 }
 
 impl Icon {
@@ -333,7 +335,7 @@ fn paint_chrome_icon(
             let y = b.top() + b.height() * 0.62;
             p.line_segment([Pos2::new(x, y), Pos2::new(b.right(), y)], stroke);
         }
-        Icon::Navigate | Icon::ChevronLeft | Icon::ChevronRight => {
+        Icon::Navigate | Icon::ChevronLeft | Icon::ChevronRight | Icon::Settings => {
             paint_nav_chrome_icon(p, icon, c, r, stroke);
         }
         _ => {}
@@ -371,6 +373,20 @@ fn paint_nav_chrome_icon(p: &Painter, icon: Icon, c: Pos2, r: f32, stroke: Strok
                 ],
                 stroke,
             );
+        }
+        Icon::Settings => {
+            for (y_off, knob_x) in [(-r * 0.52, -r * 0.25), (0.0, r * 0.3), (r * 0.52, -r * 0.1)] {
+                let y = c.y + y_off;
+                p.line_segment(
+                    [Pos2::new(c.x - r * 0.78, y), Pos2::new(c.x + r * 0.78, y)],
+                    stroke,
+                );
+                p.circle_filled(
+                    Pos2::new(c.x + knob_x, y),
+                    (stroke.width * 1.15).max(1.8),
+                    stroke.color,
+                );
+            }
         }
         _ => {}
     }
@@ -414,6 +430,7 @@ mod tests {
                 Icon::Navigate,
                 Icon::ChevronLeft,
                 Icon::ChevronRight,
+                Icon::Settings,
             ] {
                 paint(&painter, icon, rect, Color32::WHITE);
             }

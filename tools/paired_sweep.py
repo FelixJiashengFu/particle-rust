@@ -1,9 +1,12 @@
-"""Compare two HIVE sweep conditions by matched simulation seed."""
+"""Minimal Python parity helper for `particle-hive-rs paired-sweep`.
 
-import argparse
+Use `particle-hive-rs paired-sweep` from the native CLI for sweep comparisons.
+This module is retained only for cross-checking in `tools/test_native_cli.py`
+and `tools/test_paired_sweep.py`.
+"""
+
 import json
 import math
-from pathlib import Path
 import statistics
 
 
@@ -92,17 +95,3 @@ def compare(folder, baseline, candidate, metric):
     return dict(metric=metric, steps=manifest["steps"], baseline_condition=baseline,
                 candidate_condition=candidate, baseline_params=a_params,
                 candidate_params=b_params, summary=summarize(pairs), pairs=pairs)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("folder", type=Path, help="sweep output directory")
-    cli.add_argument("--baseline", type=int, required=True)
-    cli.add_argument("--candidate", type=int, required=True)
-    cli.add_argument("--metric", required=True, help="dot-separated scalar path in run JSON")
-    args = cli.parse_args()
-    try:
-        report = compare(args.folder, args.baseline, args.candidate, args.metric)
-        print(json.dumps(report, indent=2, allow_nan=False))
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
-        cli.error(f"invalid sweep: {exc}")
