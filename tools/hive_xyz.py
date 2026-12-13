@@ -4,11 +4,76 @@ import argparse
 import csv
 from dataclasses import dataclass
 import gzip
+import io
 from pathlib import Path
 import shlex
 import sys
 
 import numpy as np
+
+# Match Rust loader limits in crates/hive-analytics/src/export.rs and
+# crates/hive-core/src/config/mod.rs.
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
+MAX_PARTICLE_COUNT = 1_000_000
+MAX_LINE_BYTES = 1024 * 1024
+
+
+class _CappedReader(io.BufferedIOBase):
+    """Binary stream wrapper that enforces a cap on uncompressed bytes read."""
+
+    def __init__(self, inner, max_bytes):
+        self._inner = inner
+        self._max_bytes = max_bytes
+        self._bytes_read = 0
+
+    def readable(self):
+        return True
+
+    def _read_chunk(self, size, reader):
+        if self._bytes_read > self._max_bytes:
+            raise ValueError(
+                f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes"
+            )
+        remaining = self._max_bytes - self._bytes_read
+        to_read = min(size, remaining + 1)
+        chunk = reader(to_read)
+        self._bytes_read += len(chunk)
+        if self._bytes_read > self._max_bytes:
+            raise ValueError(
+                f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes"
+            )
+        return chunk
+
+    def read1(self, size=-1):
+        reader = getattr(self._inner, "read1", self._inner.read)
+        if size is None or size < 0:
+            size = io.DEFAULT_BUFFER_SIZE
+        return self._read_chunk(size, reader)
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            chunks = []
+            while True:
+                chunk = self._read_chunk(io.DEFAULT_BUFFER_SIZE, self._inner.read)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks)
+        return self._read_chunk(size, self._inner.read)
+
+    def close(self):
+        if not self.closed:
+            try:
+                self._inner.close()
+            finally:
+                super().close()
+
+
+def _readline_bounded(stream, max_chars=MAX_LINE_BYTES):
+    line = stream.readline(max_chars + 1)
+    if len(line) > max_chars and not line.endswith("\n"):
+        raise ValueError(f"line exceeds maximum length of {max_chars} characters")
+    return line
 
 
 @dataclass
@@ -47,11 +112,19 @@ def _columns(descriptor, required):
     return width, {key: columns[key][2] for key in schema}
 
 
-def _read_frame(stream, count, required):
+def _read_frame(
+    stream,
+    count,
+    required,
+    max_particles=MAX_PARTICLE_COUNT,
+    max_line_bytes=MAX_LINE_BYTES,
+):
     if count < 1:
         raise ValueError("empty frame")
+    if count > max_particles:
+        raise ValueError(f"particle count {count} exceeds maximum allowed {max_particles}")
     header = {}
-    for token in shlex.split(stream.readline()):
+    for token in shlex.split(_readline_bounded(stream, max_line_bytes)):
         key, sep, value = token.partition("=")
         if sep:
             if key in header:
@@ -75,7 +148,7 @@ def _read_frame(stream, count, required):
     width, at = _columns(header["Properties"], required)
     rows = []
     for _ in range(count):
-        row = stream.readline().split()
+        row = _readline_bounded(stream, max_line_bytes).split()
         if len(row) != width:
             raise ValueError(f"expected {width} columns, got {len(row)}")
         rows.append(row)
@@ -95,29 +168,58 @@ def _read_frame(stream, count, required):
     return Frame(step, time, box, ids, species, vectors)
 
 
-def frames(path, required, start=0, stop=None):
+def frames(
+    path,
+    required,
+    start=0,
+    stop=None,
+    max_bytes=MAX_TRAJECTORY_BYTES,
+    max_particles=MAX_PARTICLE_COUNT,
+    max_line_bytes=MAX_LINE_BYTES,
+):
     """Yield the inclusive Step window, aligned by explicit particle id."""
     if start < 0 or (stop is not None and stop < start):
         raise ValueError("invalid Step window")
-    opener = gzip.open if Path(path).suffix.lower() == ".gz" else open
+    if max_bytes < 1 or max_particles < 1 or max_line_bytes < 1:
+        raise ValueError("invalid reader limits")
     previous = None
-    with opener(path, "rt", encoding="utf-8") as stream:
-        for number, line in enumerate(stream, 1):
-            try:
-                frame = _read_frame(stream, int(line), required)
-                if previous is not None:
-                    if frame.step <= previous.step or frame.time <= previous.time:
-                        raise ValueError("non-increasing Step or Time")
-                    if not np.array_equal(frame.box, previous.box):
-                        raise ValueError("box changed")
-                    if (not np.array_equal(frame.ids, previous.ids)
-                            or not np.array_equal(frame.species, previous.species)):
-                        raise ValueError("particle ids or species changed")
-            except (ValueError, OverflowError) as exc:
-                raise ValueError(f"frame {number}: {exc}") from exc
-            previous = frame
-            if frame.step >= start and (stop is None or frame.step <= stop):
-                yield frame
+    with open(path, "rb") as raw:
+        head = raw.peek(2)[:2]
+        is_gzip = head == b"\x1f\x8b" or Path(path).suffix.lower() == ".gz"
+        inner = gzip.GzipFile(fileobj=raw, mode="rb") if is_gzip else raw
+        try:
+            capped = _CappedReader(inner, max_bytes)
+            with io.TextIOWrapper(capped, encoding="utf-8") as stream:
+                number = 0
+                while True:
+                    number += 1
+                    try:
+                        line = _readline_bounded(stream, max_line_bytes)
+                        if not line:
+                            break
+                        frame = _read_frame(
+                            stream,
+                            int(line),
+                            required,
+                            max_particles=max_particles,
+                            max_line_bytes=max_line_bytes,
+                        )
+                        if previous is not None:
+                            if frame.step <= previous.step or frame.time <= previous.time:
+                                raise ValueError("non-increasing Step or Time")
+                            if not np.array_equal(frame.box, previous.box):
+                                raise ValueError("box changed")
+                            if (not np.array_equal(frame.ids, previous.ids)
+                                    or not np.array_equal(frame.species, previous.species)):
+                                raise ValueError("particle ids or species changed")
+                    except (ValueError, OverflowError) as exc:
+                        raise ValueError(f"frame {number}: {exc}") from exc
+                    previous = frame
+                    if frame.step >= start and (stop is None or frame.step <= stop):
+                        yield frame
+        finally:
+            if is_gzip:
+                inner.close()
 
 
 def lag_grid(steps, times, maximum):
