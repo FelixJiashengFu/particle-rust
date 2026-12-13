@@ -50,7 +50,7 @@ fn apply_historical_frame(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
-    snap: ParticleSnapshot,
+    snap: Arc<ParticleSnapshot>,
 ) -> bool {
     let lang = state.chrome.lang;
     match sim.upload_snapshot(&snap) {
@@ -75,7 +75,7 @@ fn apply_historical_frame(
     analytics.cache.n_particles = snap.len();
     analytics.inspected_particle = None;
     let n_particles = snap.len();
-    analytics.set_cached_snapshot(Arc::new(snap));
+    analytics.set_cached_snapshot(snap);
 
     let mut targets = AnalyticsController::step_refresh_targets(state, n_particles);
     if state.visuals.color_mode == ColorModeChoice::Cluster {
@@ -109,7 +109,7 @@ fn capture_live_tip(
     }
     match readback_or_report(state, sim, sim.readback_snapshot()) {
         Some(tip) => {
-            analytics.history.push(tip);
+            analytics.history.push(Arc::new(tip));
             true
         }
         None => false,
@@ -126,7 +126,7 @@ pub fn step_back(
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
-    if let Some(snap) = analytics.history.step_back().cloned() {
+    if let Some(snap) = analytics.history.step_back() {
         state.sim.playback_mode = PlaybackMode::Replay;
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -139,7 +139,7 @@ pub fn step_forward(
     analytics: &mut AnalyticsController,
 ) {
     state.sim.paused = true;
-    if let Some(snap) = analytics.history.step_forward().cloned() {
+    if let Some(snap) = analytics.history.step_forward() {
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -155,7 +155,7 @@ pub fn seek_to_frame(
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
-    if let Some(snap) = analytics.history.set_cursor(idx).cloned() {
+    if let Some(snap) = analytics.history.set_cursor(idx) {
         state.sim.playback_mode = PlaybackMode::Replay;
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -208,12 +208,12 @@ pub fn tick_replay(
         return;
     }
     analytics.last_replay_tick = Instant::now();
-    match analytics.history.step_forward().cloned() {
+    match analytics.history.step_forward() {
         Some(snap) => {
             apply_historical_frame(state, sim, analytics, snap);
         }
         None if state.sim.replay_loop && analytics.history.len() > 1 => {
-            if let Some(snap) = analytics.history.set_cursor(0).cloned() {
+            if let Some(snap) = analytics.history.set_cursor(0) {
                 apply_historical_frame(state, sim, analytics, snap);
             }
         }
@@ -233,7 +233,7 @@ pub fn return_to_live(
         return;
     }
     analytics.history.truncate_after_cursor();
-    let Some(snap) = analytics.history.current().cloned() else {
+    let Some(snap) = analytics.history.current() else {
         return;
     };
     // The GPU normally holds this frame already; re-upload when it does not.
@@ -244,14 +244,14 @@ pub fn return_to_live(
             return;
         }
     };
-    if !on_gpu && !apply_historical_frame(state, sim, analytics, snap.clone()) {
+    if !on_gpu && !apply_historical_frame(state, sim, analytics, Arc::clone(&snap)) {
         return;
     }
     analytics.cache.truncate_thermo_after_step(snap.step);
     analytics.cache.truncate_order_after_time(snap.sim_time);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
-    analytics.set_cached_snapshot(Arc::new(snap));
+    analytics.set_cached_snapshot(snap);
     match sim.buffer_generation() {
         Ok(generation) => analytics.attach_generation(generation),
         Err(err) => sim.report_lock_error(state, &err),
@@ -394,9 +394,9 @@ pub fn commit_prepared_trajectory(
     state.chrome.follow_selected = false;
     state.chrome.recording = None;
 
-    let first_frame = hydrated.frames[0].clone();
+    let first_frame = Arc::clone(&hydrated.frames[0]);
     let first_temperature = hydrated.first_temperature;
-    analytics.restart_analytics(state, Arc::new(first_frame), stats, generation);
+    analytics.restart_analytics(state, first_frame, stats, generation);
     analytics.replay_temperature = Some(first_temperature);
     let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
 
@@ -467,14 +467,14 @@ pub fn trajectory_frames_for_export(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     analytics: &AnalyticsController,
-) -> Option<Vec<ParticleSnapshot>> {
+) -> Option<Vec<Arc<ParticleSnapshot>>> {
     let mut frames = analytics.history.frames_vec();
     let tip = readback_or_report(state, sim, sim.readback_snapshot())?;
     let extends_history = frames.last().is_some_and(|last| {
         AnalyticsController::is_live(state) && tip.step > last.step && tip.len() == last.len()
     });
     if analytics.history.is_empty() || extends_history {
-        frames.push(tip);
+        frames.push(Arc::new(tip));
     }
     Some(frames)
 }
@@ -507,7 +507,7 @@ mod tests {
     ) {
         for i in 1..count {
             let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, i * 50);
-            analytics.history.push(snap);
+            analytics.history.push(Arc::new(snap));
         }
         // The mock engine is at the tip.
         sim.step(((count - 1) * 50) as u32).unwrap();
@@ -955,7 +955,8 @@ mod tests {
         for i in 0..5u64 {
             let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
             snap.sim_time = i as f64 * 1.0;
-            analytics.history.push(snap.clone());
+            let snap = Arc::new(snap);
+            analytics.history.push(Arc::clone(&snap));
             let ord = hive_analytics::OrderMetrics {
                 psi6_global: 0.2 + 0.1 * i as f32,
                 per_particle_psi6: vec![0.2 + 0.1 * i as f32; snap.len()],
@@ -1013,8 +1014,16 @@ mod tests {
         state.chrome.right_tab = crate::app_state::RightTab::Analytics;
         analytics.attach_generation(sim.buffer_generation().expect("generation"));
 
-        let snap_10 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 10);
-        let snap_20 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 20);
+        let snap_10 = Arc::new(MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            20,
+            10,
+        ));
+        let snap_20 = Arc::new(MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            20,
+            20,
+        ));
         analytics.history.push(snap_10);
         analytics.history.push(snap_20);
 
@@ -1083,7 +1092,7 @@ mod tests {
         for i in 1..=3u64 {
             let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
             snap.sim_time = i as f64 * 1.0;
-            analytics.history.push(snap);
+            analytics.history.push(Arc::new(snap));
         }
         sim.step(150).unwrap();
 
@@ -1171,5 +1180,70 @@ mod tests {
                 .map(|t| (&t.kind, &t.text))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn replay_scrubbing_and_export_share_arc_pointers_with_history() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 4);
+        let buffered = analytics.history.frames_vec();
+        assert_eq!(buffered.len(), 4);
+
+        // step_back shares Arc pointer with history and cached_snapshot
+        step_back(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 2);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[2]
+        ));
+        assert!(Arc::ptr_eq(
+            &analytics.history.current().unwrap(),
+            &buffered[2]
+        ));
+
+        // step_forward shares Arc pointer
+        step_forward(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 3);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[3]
+        ));
+
+        // seek_to_frame shares Arc pointer
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+        assert_eq!(analytics.history.cursor(), 0);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[0]
+        ));
+
+        // tick_replay shares Arc pointer
+        state.sim.paused = false;
+        analytics.last_replay_tick = Instant::now() - REPLAY_TICK;
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 1);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[1]
+        ));
+
+        // trajectory_frames_for_export shares Arc pointers for all buffered frames
+        let exported = trajectory_frames_for_export(&mut state, &sim, &analytics).unwrap();
+        assert_eq!(exported.len(), 4);
+        for (exp, buf) in exported.iter().zip(&buffered) {
+            assert!(Arc::ptr_eq(exp, buf));
+        }
+
+        // return_to_live shares Arc pointer with history and cached_snapshot
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[1]
+        ));
+        assert!(Arc::ptr_eq(
+            &analytics.history.current().unwrap(),
+            &buffered[1]
+        ));
     }
 }

@@ -426,7 +426,7 @@ impl AnalyticsCache {
     pub fn apply_hydrated_trajectory(
         &mut self,
         hydrated: HydratedTrajectory,
-    ) -> Vec<ParticleSnapshot> {
+    ) -> Vec<std::sync::Arc<ParticleSnapshot>> {
         let HydratedTrajectory {
             frames,
             thermo_history,

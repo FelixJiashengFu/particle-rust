@@ -113,7 +113,7 @@ pub struct TrajectoryHydrationOptions<'a> {
 #[derive(Debug, Clone)]
 pub struct HydratedTrajectory {
     pub config: SimulationConfig,
-    pub frames: Vec<ParticleSnapshot>,
+    pub frames: Vec<Arc<ParticleSnapshot>>,
     pub thermo_history: ThermoHistory,
     /// Temperature of the first retained frame (preserved even if `thermo_history` evicts it).
     pub first_temperature: f32,
@@ -232,7 +232,7 @@ pub fn hydrate_trajectory(
     let mut frames = Vec::with_capacity(frame_count);
     let mut frame_orders = Vec::with_capacity(frame_count);
     for parsed in retained {
-        frames.push(parsed.snapshot);
+        frames.push(Arc::new(parsed.snapshot));
         frame_orders.push(parsed.order);
     }
 

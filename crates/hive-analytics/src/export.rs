@@ -508,14 +508,14 @@ pub fn write_extended_xyz(
 /// Writes a sequence of snapshots as a multi-frame OVITO-compatible Extended XYZ trajectory.
 pub fn write_extended_xyz_trajectory(
     path: &Path,
-    snapshots: &[ParticleSnapshot],
+    snapshots: &[impl std::borrow::Borrow<ParticleSnapshot>],
     config: &SimulationConfig,
 ) -> Result<()> {
     if snapshots.is_empty() {
         bail!("cannot export an empty trajectory");
     }
     for (i, snapshot) in snapshots.iter().enumerate() {
-        write_extended_xyz(path, snapshot, config, None, None, i > 0)?;
+        write_extended_xyz(path, snapshot.borrow(), config, None, None, i > 0)?;
     }
     Ok(())
 }
