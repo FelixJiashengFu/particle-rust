@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::config::BoundaryMode;
 
 /// CPU-accessible snapshot of all particle data and metadata at a given step.
@@ -17,9 +19,9 @@ pub struct ParticleSnapshot {
     pub box_size: [f32; 3],
     pub is_3d: bool,
     pub boundary: BoundaryMode,
-    pub species_names: Vec<String>,
-    pub species_masses: Vec<f32>,
-    pub species_radii: Vec<f32>,
+    pub species_names: Arc<[String]>,
+    pub species_masses: Arc<[f32]>,
+    pub species_radii: Arc<[f32]>,
 }
 
 impl ParticleSnapshot {

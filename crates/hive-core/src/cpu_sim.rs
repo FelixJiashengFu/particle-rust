@@ -1739,7 +1739,7 @@ impl CpuSimulation {
             box_size,
             is_3d,
             boundary: cfg.simulation.boundary,
-            species_names: cfg.species_names(),
+            species_names: cfg.species_names().into(),
             species_masses: cfg.particles.iter().map(|s| s.def.mass).collect(),
             species_radii: cfg.particles.iter().map(|s| s.def.radius).collect(),
         }

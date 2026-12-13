@@ -1755,9 +1755,9 @@ particles:
             box_size: [20.0, 20.0, 20.0],
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["A".into(), "B".into()],
-            species_masses: vec![2.0, 0.5],
-            species_radii: vec![1.5, 0.8],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_masses: vec![2.0, 0.5].into(),
+            species_radii: vec![1.5, 0.8].into(),
         };
 
         let (particles, aux, next_orig_id) = pack_snapshot_particles(&cfg, &snap);
@@ -1798,9 +1798,9 @@ particles:
             box_size: [20.0, 20.0, 20.0],
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec![],
-            species_masses: vec![],
-            species_radii: vec![],
+            species_names: Vec::new().into(),
+            species_masses: Vec::new().into(),
+            species_radii: Vec::new().into(),
         };
         let (p_empty, a_empty, next_empty) = pack_snapshot_particles(&cfg, &empty);
         assert!(p_empty.is_empty());
@@ -1823,9 +1823,9 @@ particles:
             box_size: [20.0, 20.0, 20.0],
             is_3d: true,
             boundary: BoundaryMode::Periodic,
-            species_names: vec!["A".into(), "B".into()],
-            species_masses: vec![0.0, f32::NAN],
-            species_radii: vec![-3.0, f32::INFINITY],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_masses: vec![0.0, f32::NAN].into(),
+            species_radii: vec![-3.0, f32::INFINITY].into(),
         };
         let (p_edge, a_edge, next_edge) = pack_snapshot_particles(&cfg, &edge);
         assert_eq!(p_edge.len(), 3);
