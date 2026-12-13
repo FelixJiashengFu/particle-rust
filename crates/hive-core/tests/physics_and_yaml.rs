@@ -3042,3 +3042,253 @@ interactions:
         "CPU multi-species SW momentum drift over 100 NVE steps too large: dp={dp} (init={p_init:?}, final={p_final:?})"
     );
 }
+
+#[test]
+fn cached_pair_evaluators_match_uncached_across_all_potentials_and_edge_cases() {
+    use hive_core::gpu_flags::{
+        PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE,
+        PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
+    };
+    use hive_core::potentials::{
+        eval_pairwise_entry, eval_pairwise_entry_cached, mie, mie_validated_norm, mie_with_norm,
+        stillinger_weber_two_body, tersoff_b_ij, tersoff_simple, tersoff_simple_with_b_ij, yukawa,
+        yukawa_v_shift, yukawa_with_shift, CachedPairInvariants, EXP_CLAMP_MAX, EXP_CLAMP_MIN,
+        R_SAFE_MIN, SW_DENOM_EPS, SW_S_MIN,
+    };
+    use hive_core::PairInteractionGpu;
+
+    let assert_close = |label: &str, a: (f32, f32), b: (f32, f32), tol: f32| {
+        let dv = (a.0 - b.0).abs();
+        let df = (a.1 - b.1).abs();
+        let v_scale = a.0.abs().max(b.0.abs()).max(1.0);
+        let f_scale = a.1.abs().max(b.1.abs()).max(1.0);
+        assert!(
+            dv <= tol * v_scale && df <= tol * f_scale,
+            "{label}: cached={a:?} uncached={b:?} dv={dv} df={df}"
+        );
+    };
+
+    let distances = [0.6f32, 0.9, 1.15, 1.5, 2.0, 2.5, 3.0, 4.5, 6.0, 9.0];
+    let local_count = 3.25f32;
+    let max_force = 1e5f32;
+
+    // 1. All 10 pair potentials individually (plus shifted-force LJ and unbounded Yukawa/Harmonic).
+    let mut entries: Vec<(&str, PairInteractionGpu, bool)> = Vec::new();
+
+    // Legacy LJ (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_LENNARD_JONES;
+    e.lj_wca = [1.5, 2.0, 0.0, 0.0];
+    entries.push(("lj_legacy", e, false));
+
+    // Shifted-force LJ (bounded at rc=3.5)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_LENNARD_JONES;
+    e.lj_wca = [1.5, 2.0, 0.0, 0.0];
+    e.harm_gauss[2] = 3.5;
+    entries.push(("lj_shifted", e, true));
+
+    // Morse (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MORSE;
+    e.morse = [4.0, 1.8, 2.2, 0.0];
+    entries.push(("morse", e, false));
+
+    // Tersoff simple (bounded at cutoff_r + cutoff_d = 3.1)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_TERSOFF_SIMPLE;
+    e.tersoff_a = [1800.0, 450.0, 2.6, 1.5];
+    e.tersoff_b = [0.25, 0.78, 2.8, 0.3];
+    entries.push(("tersoff", e, true));
+
+    // Yukawa bounded (cutoff=5.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_YUKAWA;
+    e.yukawa_harm = [12.0, 0.4, 5.0, 0.0];
+    entries.push(("yukawa_bounded", e, true));
+
+    // Yukawa unbounded (cutoff=0.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_YUKAWA;
+    e.yukawa_harm = [-8.0, 0.2, 0.0, 0.0];
+    entries.push(("yukawa_unbounded", e, false));
+
+    // WCA (bounded at 2^(1/6)*sigma)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_WCA;
+    e.lj_wca = [0.0, 0.0, 1.8, 1.5];
+    entries.push(("wca", e, true));
+
+    // Buckingham (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_BUCKINGHAM;
+    e.buckingham = [500.0, 2.5, 20.0, 1.1];
+    entries.push(("buckingham", e, false));
+
+    // Harmonic bounded (cutoff=4.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_HARMONIC;
+    e.yukawa_harm[3] = 6.0;
+    e.harm_gauss = [2.0, 4.0, 0.0, 0.0];
+    entries.push(("harmonic_bounded", e, true));
+
+    // Harmonic unbounded (cutoff=0.0)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_HARMONIC;
+    e.yukawa_harm[3] = 6.0;
+    e.harm_gauss = [2.0, 0.0, 0.0, 0.0];
+    entries.push(("harmonic_unbounded", e, false));
+
+    // Mie (unbounded, both valid custom exponents and degenerate fallback)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MIE;
+    e.mie_gauss = [1.7, 1.2, 9.0, 6.0];
+    entries.push(("mie_9_6", e, false));
+
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MIE;
+    e.mie_gauss = [1.7, 1.2, 6.0, 6.0];
+    entries.push(("mie_fallback", e, false));
+
+    // Gaussian (unbounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_GAUSSIAN;
+    e.gaussian = [3.5, 1.1, 2.4, 0.0];
+    entries.push(("gaussian", e, false));
+
+    // Stillinger-Weber standard (p=4, q=0, bounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_STILLINGER_WEBER;
+    e.sw_two = [2.168, 2.0951, 1.8, 7.049556];
+    e.sw_three = [0.602225, 4.0, 0.0, 21.0];
+    e.sw_angle = [1.2, -1.0 / 3.0, 0.0, 0.0];
+    entries.push(("sw_standard", e, true));
+
+    // Stillinger-Weber fractional exponents (p=3.5, q=0.5, bounded)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_STILLINGER_WEBER;
+    e.sw_two = [2.168, 2.0951, 1.8, 7.049556];
+    e.sw_three = [0.602225, 3.5, 0.5, 21.0];
+    e.sw_angle = [1.2, -1.0 / 3.0, 0.0, 0.0];
+    entries.push(("sw_fractional", e, true));
+
+    // Mixed bounded (Yukawa cutoff=4.0 + WCA) + unbounded (Morse)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_MORSE | PAIR_YUKAWA | PAIR_WCA;
+    e.morse = [3.0, 1.5, 2.1, 0.0];
+    e.yukawa_harm = [10.0, 0.5, 4.0, 0.0];
+    e.lj_wca = [0.0, 0.0, 1.4, 1.0];
+    entries.push(("mixed_morse_yukawa_wca", e, false));
+
+    // Mixed bounded-only (WCA + Yukawa cutoff=5.0 + Harmonic cutoff=3.5)
+    let mut e = PairInteractionGpu::default();
+    e.meta[0] = PAIR_WCA | PAIR_YUKAWA | PAIR_HARMONIC;
+    e.lj_wca = [0.0, 0.0, 1.4, 1.0];
+    e.yukawa_harm = [10.0, 0.5, 5.0, 4.0];
+    e.harm_gauss = [2.0, 3.5, 0.0, 0.0];
+    entries.push(("mixed_bounded_only", e, true));
+
+    for (name, entry, expect_finite_cut) in &entries {
+        let cache = CachedPairInvariants::from_entry(entry);
+        assert_eq!(
+            cache.max_r_cut_sq.is_finite(),
+            *expect_finite_cut,
+            "{name}: unexpected max_r_cut_sq={}",
+            cache.max_r_cut_sq
+        );
+        let b_ij = if (cache.flags & PAIR_TERSOFF_SIMPLE) != 0 {
+            tersoff_b_ij(local_count, entry.tersoff_b[0], entry.tersoff_b[1])
+        } else {
+            0.0
+        };
+        for &r in &distances {
+            let uncached = eval_pairwise_entry(entry, r, local_count, max_force);
+            let r2 = r * r;
+            let cached = if r2 > cache.max_r_cut_sq {
+                (0.0, 0.0)
+            } else {
+                eval_pairwise_entry_cached(entry, &cache, r, b_ij, max_force)
+            };
+            assert_close(&format!("{name} r={r}"), cached, uncached, 1e-6);
+        }
+    }
+
+    // 2. Direct helper parity checks.
+    let v_shift = yukawa_v_shift(12.0, 0.4, 5.0);
+    for &r in &[0.8f32, 2.5, 4.999, 5.0, 6.0] {
+        assert_close(
+            "yukawa_with_shift",
+            yukawa_with_shift(r, 12.0, 0.4, 5.0, v_shift),
+            yukawa(r, 12.0, 0.4, 5.0),
+            1e-6,
+        );
+    }
+    let (mn, mm, mc) = mie_validated_norm(10.0, 5.0);
+    for &r in &[1.0f32, 1.7, 2.5, 5.0] {
+        assert_close(
+            "mie_with_norm",
+            mie_with_norm(r, 1.7, 1.2, mn, mm, mc),
+            mie(r, 1.7, 1.2, 10.0, 5.0),
+            1e-6,
+        );
+    }
+    let b_ij = tersoff_b_ij(local_count, 0.25, 0.78);
+    for &r in &[1.2f32, 2.4, 2.8, 3.05, 3.1, 4.0] {
+        assert_close(
+            "tersoff_simple_with_b_ij",
+            tersoff_simple_with_b_ij(r, b_ij, 1800.0, 450.0, 2.6, 1.5, 2.8, 0.3),
+            tersoff_simple(
+                r,
+                local_count,
+                1800.0,
+                450.0,
+                2.6,
+                1.5,
+                0.25,
+                0.78,
+                2.8,
+                0.3,
+            ),
+            1e-6,
+        );
+    }
+
+    // 3. Verify Stillinger-Weber fast path (p=4, q=0) matches generic ln/exp reference.
+    let sw_generic_ref =
+        |r: f32, eps: f32, sigma: f32, a_cut: f32, big_a: f32, big_b: f32, p: f32, q: f32| {
+            let sig = sigma.max(R_SAFE_MIN);
+            let r_cut = a_cut * sig;
+            if r >= r_cut {
+                return (0.0, 0.0);
+            }
+            let denom = r - r_cut;
+            if denom >= SW_DENOM_EPS {
+                return (0.0, 0.0);
+            }
+            let r_safe = r.max(R_SAFE_MIN);
+            let s = (r_safe / sig).max(SW_S_MIN);
+            let log_s = s.ln();
+            let sp = (-p * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+            let sq = (-q * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+            let g = big_b * sp - sq;
+            let dg = (-p * big_b * (sp / s) + q * (sq / s)) / sig;
+            let exp_term = (sig / denom).clamp(EXP_CLAMP_MIN, 0.0).exp();
+            let dexp = exp_term * (-sig / (denom * denom));
+            let pref = eps * big_a;
+            (pref * g * exp_term, -pref * (dg * exp_term + g * dexp))
+        };
+    for &r in &[1.5f32, 2.0, 2.35, 3.0, 3.7, 3.8] {
+        assert_close(
+            &format!("sw_fast_path r={r}"),
+            stillinger_weber_two_body(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 4.0, 0.0),
+            sw_generic_ref(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 4.0, 0.0),
+            1e-5,
+        );
+        assert_close(
+            &format!("sw_fractional_path r={r}"),
+            stillinger_weber_two_body(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 3.5, 0.5),
+            sw_generic_ref(r, 2.168, 2.0951, 1.8, 7.049556, 0.602225, 3.5, 0.5),
+            1e-6,
+        );
+    }
+}

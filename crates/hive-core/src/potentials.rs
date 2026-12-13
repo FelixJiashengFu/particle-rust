@@ -99,8 +99,24 @@ pub fn shifted_force_lj(r: f32, sigma: f32, epsilon: f32, rc: f32) -> (f32, f32)
     if r >= rc {
         return (0.0, 0.0);
     }
-    let (v, f) = lennard_jones(r, sigma, epsilon);
     let (vc, fc) = lennard_jones(rc, sigma, epsilon);
+    shifted_force_lj_with_cut(r, sigma, epsilon, rc, vc, fc)
+}
+
+/// Truncated, force-shifted LJ using precomputed `(vc, fc) = lennard_jones(rc, sigma, epsilon)`.
+#[inline]
+pub fn shifted_force_lj_with_cut(
+    r: f32,
+    sigma: f32,
+    epsilon: f32,
+    rc: f32,
+    vc: f32,
+    fc: f32,
+) -> (f32, f32) {
+    if r >= rc {
+        return (0.0, 0.0);
+    }
+    let (v, f) = lennard_jones(r, sigma, epsilon);
     (v - vc + (r - rc) * fc, f - fc)
 }
 
@@ -112,6 +128,49 @@ pub fn morse(r: f32, de: f32, a: f32, re: f32) -> (f32, f32) {
     let one_minus_e = 1.0 - e;
     let v = de * (one_minus_e * one_minus_e - 1.0);
     let f = -2.0 * a * de * e * one_minus_e;
+    (v, f)
+}
+
+/// Precomputes the Tersoff bond-order factor `b_ij(local_count, beta, n)`.
+#[inline]
+pub fn tersoff_b_ij(local_count: f32, beta: f32, n: f32) -> f32 {
+    let z = local_count.max(0.0);
+    let n_safe = n.max(1e-3);
+    let bz = beta.max(0.0) * z;
+    let bz_n = if bz > TERSOFF_BZ_MIN {
+        (n_safe * bz.ln()).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp()
+    } else {
+        0.0
+    };
+    (1.0 + bz_n).powf(-1.0 / (2.0 * n_safe))
+}
+
+/// Simplified Tersoff bond-order pair potential using a precomputed bond-order factor `b_ij`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn tersoff_simple_with_b_ij(
+    r: f32,
+    b_ij: f32,
+    big_a: f32,
+    big_b: f32,
+    lambda1: f32,
+    lambda2: f32,
+    cutoff_r: f32,
+    cutoff_d: f32,
+) -> (f32, f32) {
+    let (fc, dfc) = tersoff_cutoff(r, cutoff_r, cutoff_d);
+    if fc <= 0.0 && dfc == 0.0 {
+        return (0.0, 0.0);
+    }
+    let vr = big_a * (-lambda1 * r).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX).exp();
+    let dvr = -lambda1 * vr;
+    let va = -b_ij * big_b * (-lambda2 * r).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX).exp();
+    let dva = -lambda2 * va;
+
+    let inner = vr + va;
+    let dinner = dvr + dva;
+    let v = fc * inner;
+    let f = -(dfc * inner + fc * dinner);
     (v, f)
 }
 
@@ -137,15 +196,7 @@ pub fn tersoff_simple(
     if fc <= 0.0 && dfc == 0.0 {
         return (0.0, 0.0);
     }
-    let z = local_count.max(0.0);
-    let n_safe = n.max(1e-3);
-    let bz = beta.max(0.0) * z;
-    let bz_n = if bz > TERSOFF_BZ_MIN {
-        (n_safe * bz.ln()).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp()
-    } else {
-        0.0
-    };
-    let b_ij = (1.0 + bz_n).powf(-1.0 / (2.0 * n_safe));
+    let b_ij = tersoff_b_ij(local_count, beta, n);
 
     let vr = big_a * (-lambda1 * r).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX).exp();
     let dvr = -lambda1 * vr;
@@ -159,22 +210,44 @@ pub fn tersoff_simple(
     (v, f)
 }
 
+/// Precomputes the Yukawa cutoff potential shift `V(cutoff)` (or `0.0` if `cutoff <= 0.0`).
+#[inline]
+pub fn yukawa_v_shift(strength: f32, kappa: f32, cutoff: f32) -> f32 {
+    if cutoff > 0.0 {
+        strength * (-kappa.max(0.0) * cutoff).clamp(-60.0, 0.0).exp() / cutoff
+    } else {
+        0.0
+    }
+}
+
+/// Screened Coulomb / Yukawa potential using a precomputed `v_shift = yukawa_v_shift(strength, kappa, cutoff)`.
+#[inline]
+pub fn yukawa_with_shift(
+    r: f32,
+    strength: f32,
+    kappa: f32,
+    cutoff: f32,
+    v_shift: f32,
+) -> (f32, f32) {
+    if cutoff > 0.0 && r >= cutoff {
+        return (0.0, 0.0);
+    }
+    let r_safe = r.max(1e-4);
+    let k = kappa.max(0.0);
+    let e = (-k * r_safe).clamp(-60.0, 0.0).exp();
+    let vr = strength * e / r_safe;
+    let f = vr * (1.0 / r_safe + k);
+    (vr - v_shift, f)
+}
+
 /// 4. Screened Coulomb / Yukawa potential: `V(r) = strength * exp(-kappa * r) / r` (shifted if `cutoff > 0`).
 #[inline]
 pub fn yukawa(r: f32, strength: f32, kappa: f32, cutoff: f32) -> (f32, f32) {
     if cutoff > 0.0 && r >= cutoff {
         return (0.0, 0.0);
     }
-    let r_safe = r.max(1e-4);
-    let e = (-kappa.max(0.0) * r_safe).clamp(-60.0, 0.0).exp();
-    let vr = strength * e / r_safe;
-    let v_shift = if cutoff > 0.0 {
-        strength * (-kappa.max(0.0) * cutoff).clamp(-60.0, 0.0).exp() / cutoff
-    } else {
-        0.0
-    };
-    let f = vr * (1.0 / r_safe + kappa.max(0.0));
-    (vr - v_shift, f)
+    let v_shift = yukawa_v_shift(strength, kappa, cutoff);
+    yukawa_with_shift(r, strength, kappa, cutoff, v_shift)
 }
 
 /// 5. Weeks-Chandler-Andersen purely repulsive potential (`r_cut = 2^(1/6) * sigma`).
@@ -222,26 +295,39 @@ pub fn harmonic(r: f32, k: f32, r0: f32, cutoff: f32) -> (f32, f32) {
     (v, f)
 }
 
-/// 8. Generalized Mie (n, m) potential: `V(r) = C * eps * ((sigma/r)^n - (sigma/r)^m)`.
+/// Precomputes validated Mie exponents `(n, m)` and normalization constant `C`.
 #[inline]
-pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
+pub fn mie_validated_norm(n: f32, m: f32) -> (f32, f32, f32) {
     let (n, m) = if (n - m).abs() < 1e-3 || n <= 0.0 || m <= 0.0 {
         (12.0, 6.0)
     } else {
         (n, m)
     };
-    let r_safe = r.max(R_SAFE_MIN);
-    let sr = (sigma / r_safe).clamp(MIE_RATIO_MIN, SIGMA_RATIO_MAX);
     let c = (n / (n - m))
         * ((m / (n - m)) * (n / m).ln())
             .clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX)
             .exp();
+    (n, m, c)
+}
+
+/// Generalized Mie (n, m) potential using precomputed validated `(n, m, c)` from [`mie_validated_norm`].
+#[inline]
+pub fn mie_with_norm(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32, c: f32) -> (f32, f32) {
+    let r_safe = r.max(R_SAFE_MIN);
+    let sr = (sigma / r_safe).clamp(MIE_RATIO_MIN, SIGMA_RATIO_MAX);
     let log_sr = sr.ln();
     let sr_n = (n * log_sr).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
     let sr_m = (m * log_sr).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
     let v = c * epsilon * (sr_n - sr_m);
     let f = c * epsilon * (n * sr_n - m * sr_m) / r_safe;
     (v, f)
+}
+
+/// 8. Generalized Mie (n, m) potential: `V(r) = C * eps * ((sigma/r)^n - (sigma/r)^m)`.
+#[inline]
+pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
+    let (n, m, c) = mie_validated_norm(n, m);
+    mie_with_norm(r, sigma, epsilon, n, m, c)
 }
 
 /// 9. Gaussian potential: `V(r) = A * exp(-(r - r0)^2 / (2 * sigma^2))`.
@@ -279,9 +365,17 @@ pub fn stillinger_weber_two_body(
     }
     let r_safe = r.max(R_SAFE_MIN);
     let s = (r_safe / sig).max(SW_S_MIN);
-    let log_s = s.ln();
-    let sp = (-p * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
-    let sq = (-q * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+    let (sp, sq) = if p == 4.0 && q == 0.0 {
+        let inv_s = 1.0 / s;
+        let inv_s2 = inv_s * inv_s;
+        (inv_s2 * inv_s2, 1.0)
+    } else {
+        let log_s = s.ln();
+        (
+            (-p * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp(),
+            (-q * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp(),
+        )
+    };
     let g = big_b * sp - sq;
     let dg = (-p * big_b * (sp / s) + q * (sq / s)) / sig;
     let exp_term = (sig / denom).clamp(EXP_CLAMP_MIN, 0.0).exp();
@@ -409,8 +503,238 @@ pub fn stillinger_weber_three_body_precomputed(
     (energy, f_center, f_a, f_b)
 }
 
+/// CPU-only precomputed pair-invariant constants derived from a [`PairInteractionGpu`] entry.
+///
+/// Keeps [`PairInteractionGpu`] at its 240-byte WGSL ABI while allowing CPU force loops to
+/// skip empty/out-of-range pairs before `sqrt()` and avoid repeating transcendental setup.
+#[derive(Copy, Clone, Debug)]
+pub struct CachedPairInvariants {
+    pub flags: u32,
+    pub max_r_cut_sq: f32,
+    pub lj_vc: f32,
+    pub lj_fc: f32,
+    pub yukawa_v_shift: f32,
+    pub mie_n: f32,
+    pub mie_m: f32,
+    pub mie_c: f32,
+}
+
+impl CachedPairInvariants {
+    /// Precomputes CPU pair invariants and a conservative squared cutoff from `entry`.
+    pub fn from_entry(entry: &PairInteractionGpu) -> Self {
+        const TWO_POW_1_6: f32 = 1.122_462_1;
+        let flags = entry.meta[0];
+        let mut max_r_cut = 0.0f32;
+
+        let mut lj_vc = 0.0f32;
+        let mut lj_fc = 0.0f32;
+        if flags & PAIR_LENNARD_JONES != 0 {
+            let rc = entry.harm_gauss[2];
+            if rc > 0.0 {
+                max_r_cut = max_r_cut.max(rc);
+                let (vc, fc) = lennard_jones(rc, entry.lj_wca[0], entry.lj_wca[1]);
+                lj_vc = vc;
+                lj_fc = fc;
+            } else {
+                max_r_cut = f32::INFINITY;
+            }
+        }
+        if flags & (PAIR_MORSE | PAIR_BUCKINGHAM | PAIR_MIE | PAIR_GAUSSIAN) != 0 {
+            max_r_cut = f32::INFINITY;
+        }
+        if flags & PAIR_TERSOFF_SIMPLE != 0 {
+            let d = entry.tersoff_b[3].max(1e-5);
+            let upper = entry.tersoff_b[2] + d;
+            max_r_cut = max_r_cut.max(upper.max(0.0));
+        }
+        let yukawa_v_shift = if flags & PAIR_YUKAWA != 0 {
+            let cutoff = entry.yukawa_harm[2];
+            if cutoff > 0.0 {
+                max_r_cut = max_r_cut.max(cutoff);
+                yukawa_v_shift(entry.yukawa_harm[0], entry.yukawa_harm[1], cutoff)
+            } else {
+                max_r_cut = f32::INFINITY;
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if flags & PAIR_WCA != 0 {
+            let r_cut = TWO_POW_1_6 * entry.lj_wca[2];
+            max_r_cut = max_r_cut.max(r_cut.max(0.0));
+        }
+        if flags & PAIR_HARMONIC != 0 {
+            let cutoff = entry.harm_gauss[1];
+            if cutoff > 0.0 {
+                max_r_cut = max_r_cut.max(cutoff);
+            } else {
+                max_r_cut = f32::INFINITY;
+            }
+        }
+        let (mie_n, mie_m, mie_c) = if flags & PAIR_MIE != 0 {
+            mie_validated_norm(entry.mie_gauss[2], entry.mie_gauss[3])
+        } else {
+            (12.0, 6.0, 4.0)
+        };
+        if flags & PAIR_STILLINGER_WEBER != 0 {
+            let sig = entry.sw_two[1].max(R_SAFE_MIN);
+            let r_cut = entry.sw_two[2] * sig;
+            max_r_cut = max_r_cut.max(r_cut.max(0.0));
+        }
+
+        let max_r_cut_sq = if flags == 0 {
+            0.0
+        } else if max_r_cut.is_finite() {
+            if max_r_cut > 0.0 {
+                (max_r_cut * max_r_cut).next_up()
+            } else {
+                0.0
+            }
+        } else {
+            f32::INFINITY
+        };
+
+        Self {
+            flags,
+            max_r_cut_sq,
+            lj_vc,
+            lj_fc,
+            yukawa_v_shift,
+            mie_n,
+            mie_m,
+            mie_c,
+        }
+    }
+}
+
+/// Evaluates all active pairwise potentials using precomputed [`CachedPairInvariants`] and
+/// hoisted Tersoff bond-order factor `b_ij`.
+#[inline]
+pub fn eval_pairwise_entry_cached(
+    entry: &PairInteractionGpu,
+    cache: &CachedPairInvariants,
+    r: f32,
+    tersoff_b_ij: f32,
+    max_force_per_pair: f32,
+) -> (f32, f32) {
+    let flags = cache.flags;
+    if flags == 0 {
+        return (0.0, 0.0);
+    }
+    let mut total_v = 0.0f32;
+    let mut total_f = 0.0f32;
+
+    if flags & PAIR_LENNARD_JONES != 0 {
+        let rc = entry.harm_gauss[2];
+        let (v, f) = if rc > 0.0 {
+            shifted_force_lj_with_cut(
+                r,
+                entry.lj_wca[0],
+                entry.lj_wca[1],
+                rc,
+                cache.lj_vc,
+                cache.lj_fc,
+            )
+        } else {
+            lennard_jones(r, entry.lj_wca[0], entry.lj_wca[1])
+        };
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_MORSE != 0 {
+        let (v, f) = morse(r, entry.morse[0], entry.morse[1], entry.morse[2]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_TERSOFF_SIMPLE != 0 {
+        let (v, f) = tersoff_simple_with_b_ij(
+            r,
+            tersoff_b_ij,
+            entry.tersoff_a[0],
+            entry.tersoff_a[1],
+            entry.tersoff_a[2],
+            entry.tersoff_a[3],
+            entry.tersoff_b[2],
+            entry.tersoff_b[3],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_YUKAWA != 0 {
+        let (v, f) = yukawa_with_shift(
+            r,
+            entry.yukawa_harm[0],
+            entry.yukawa_harm[1],
+            entry.yukawa_harm[2],
+            cache.yukawa_v_shift,
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_WCA != 0 {
+        let (v, f) = wca(r, entry.lj_wca[2], entry.lj_wca[3]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_BUCKINGHAM != 0 {
+        let (v, f) = buckingham(
+            r,
+            entry.buckingham[0],
+            entry.buckingham[1],
+            entry.buckingham[2],
+            entry.buckingham[3],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_HARMONIC != 0 {
+        let (v, f) = harmonic(
+            r,
+            entry.yukawa_harm[3],
+            entry.harm_gauss[0],
+            entry.harm_gauss[1],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_MIE != 0 {
+        let (v, f) = mie_with_norm(
+            r,
+            entry.mie_gauss[0],
+            entry.mie_gauss[1],
+            cache.mie_n,
+            cache.mie_m,
+            cache.mie_c,
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_GAUSSIAN != 0 {
+        let (v, f) = gaussian(r, entry.gaussian[0], entry.gaussian[1], entry.gaussian[2]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_STILLINGER_WEBER != 0 {
+        let (v, f) = stillinger_weber_two_body(
+            r,
+            entry.sw_two[0],
+            entry.sw_two[1],
+            entry.sw_two[2],
+            entry.sw_two[3],
+            entry.sw_three[0],
+            entry.sw_three[1],
+            entry.sw_three[2],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+
+    (total_v, total_f)
+}
+
 /// Evaluates all active pairwise potentials (including SW 2-body) for a pair entry at distance `r`.
 /// Returns `(potential_energy, scalar_force)` where positive `scalar_force` is repulsive along `pos_i - pos_j`.
+#[inline]
 pub fn eval_pairwise_entry(
     entry: &PairInteractionGpu,
     r: f32,

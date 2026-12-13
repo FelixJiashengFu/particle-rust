@@ -3,17 +3,17 @@ use rayon::prelude::*;
 
 use crate::config::{
     BoundaryMode, IntegratorMode, RuntimeOverrides, SimulationConfig, ThermostatMode,
-    MAX_GRID_CELLS,
+    MAX_GRID_CELLS, MAX_SPECIES_COUNT,
 };
 use crate::gpu_types::{
     sw_triplet_index, AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu,
-    ReactionRuleGpu, SpeciesGpu, SwTripletGpu,
+    ReactionRuleGpu, SpeciesGpu, SwTripletGpu, PAIR_TERSOFF_SIMPLE,
 };
 use crate::init::{init_particles, try_init_particles};
 use crate::potentials::{
-    derive_rng_seed, eval_individual_forces, eval_pairwise_entry, eval_soft_wall_forces, rand_f32,
-    rand_normal3, stillinger_weber_three_body_precomputed, tersoff_cutoff, SwPrecomputedPair,
-    SOFT_WALL_CLAMP_EPS,
+    derive_rng_seed, eval_individual_forces, eval_pairwise_entry_cached, eval_soft_wall_forces,
+    rand_f32, rand_normal3, stillinger_weber_three_body_precomputed, tersoff_b_ij, tersoff_cutoff,
+    CachedPairInvariants, SwPrecomputedPair, SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
 use crate::yaml_compat::{OverrideUpdateError, ValidatedConfig};
@@ -444,6 +444,60 @@ fn min_image_vec(a: Vec3, b: Vec3, box_arr: [f32; 3], is_3d: bool, is_pbc: bool)
     d
 }
 
+/// CPU-only cached pair invariants and per-species Tersoff flags synchronized with `pair_table`.
+struct CpuPairCache {
+    entries: Vec<CachedPairInvariants>,
+    has_tersoff: Vec<bool>,
+}
+
+impl CpuPairCache {
+    fn from_pair_table(pair_table: &[PairInteractionGpu], n_species: usize) -> Self {
+        let entries: Vec<CachedPairInvariants> = pair_table
+            .iter()
+            .map(CachedPairInvariants::from_entry)
+            .collect();
+        let mut has_tersoff = vec![false; n_species];
+        for (type_i, has_flag) in has_tersoff.iter_mut().enumerate() {
+            let row_start = type_i * n_species;
+            let row_end = (row_start + n_species).min(entries.len());
+            if row_start < row_end {
+                *has_flag = entries[row_start..row_end]
+                    .iter()
+                    .any(|c| (c.flags & PAIR_TERSOFF_SIMPLE) != 0);
+            }
+        }
+        Self {
+            entries,
+            has_tersoff,
+        }
+    }
+}
+
+#[inline]
+fn precompute_tersoff_b_row(
+    pair_cache: &CpuPairCache,
+    pair_table: &[PairInteractionGpu],
+    type_i: usize,
+    n_species: usize,
+    lc_i: f32,
+) -> Option<[f32; MAX_SPECIES_COUNT]> {
+    if !pair_cache.has_tersoff.get(type_i).copied().unwrap_or(false) {
+        return None;
+    }
+    let mut row = [1.0f32; MAX_SPECIES_COUNT];
+    let row_start = type_i * n_species;
+    let limit = n_species.min(MAX_SPECIES_COUNT);
+    for (type_j, slot) in row.iter_mut().enumerate().take(limit) {
+        let pair_idx = row_start + type_j;
+        if let Some(entry) = pair_table.get(pair_idx) {
+            if (entry.meta[0] & PAIR_TERSOFF_SIMPLE) != 0 {
+                *slot = tersoff_b_ij(lc_i, entry.tersoff_b[0], entry.tersoff_b[1]);
+            }
+        }
+    }
+    Some(row)
+}
+
 /// Rayon-parallel CPU molecular dynamics reference simulator.
 pub struct CpuSimulation {
     base_config: SimulationConfig,
@@ -456,6 +510,7 @@ pub struct CpuSimulation {
     chunk_scratch: Vec<ForceChunkScratch>,
     species_gpu: Vec<SpeciesGpu>,
     pair_table: Vec<PairInteractionGpu>,
+    pair_cache: CpuPairCache,
     sw_triplets: Vec<SwTripletGpu>,
     reactions_gpu: Vec<ReactionRuleGpu>,
     step: u64,
@@ -504,6 +559,7 @@ impl CpuSimulation {
             force_scratch: Vec::new(),
             chunk_scratch: Vec::new(),
             species_gpu: config.to_gpu_species(),
+            pair_cache: CpuPairCache::from_pair_table(&pair_table, config.particles.len()),
             pair_table,
             sw_triplets,
             reactions_gpu: config.to_gpu_reactions(),
@@ -569,6 +625,7 @@ impl CpuSimulation {
         self.effective_config = effective;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = pair_table;
+        self.pair_cache = CpuPairCache::from_pair_table(&self.pair_table, self.species_gpu.len());
         self.sw_triplets = sw_triplets;
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
         if refresh_particle_phys {
@@ -605,6 +662,7 @@ impl CpuSimulation {
         self.aux = init.aux;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
+        self.pair_cache = CpuPairCache::from_pair_table(&self.pair_table, self.species_gpu.len());
         self.sw_triplets = self.effective_config.to_gpu_sw_triplets();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
         self.step = 0;
@@ -943,6 +1001,19 @@ impl CpuSimulation {
         let box_arr = cfg.simulation.size.as_array(is_3d);
         let cutoff_r = cfg.simulation.cutoff_r;
         let cutoff_d = cfg.simulation.cutoff_d;
+        let d = cutoff_d.max(1e-5);
+        let lower = cutoff_r - d;
+        let upper = cutoff_r + d;
+        let lower_sq = if lower > 0.0 {
+            (lower * lower).next_down()
+        } else {
+            0.0
+        };
+        let upper_sq = if upper > 0.0 {
+            (upper * upper).next_up()
+        } else {
+            0.0
+        };
         let particles = &self.particles;
         let grid = &self.grid;
 
@@ -979,10 +1050,14 @@ impl CpuSimulation {
                                 );
                                 let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
                                 let r2 = dr.length_squared();
-                                if r2 < 1e-10 {
+                                if r2 < 1e-10 || r2 > upper_sq {
                                     continue;
                                 }
-                                lc += tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0;
+                                if lower > 0.0 && r2 <= lower_sq {
+                                    lc += 1.0;
+                                } else {
+                                    lc += tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0;
+                                }
                             }
                         }
                     }
@@ -1043,6 +1118,7 @@ impl CpuSimulation {
             let aux = &self.aux;
             let species_gpu = &self.species_gpu;
             let pair_table = &self.pair_table;
+            let pair_cache = &self.pair_cache;
             let grid = &self.grid;
 
             let total_virial: f64 = self
@@ -1059,6 +1135,8 @@ impl CpuSimulation {
                     );
                     let type_i = p_i.meta[0] as usize;
                     let lc_i = aux[i].unwrapped_local[3];
+                    let tersoff_b_row =
+                        precompute_tersoff_b_row(pair_cache, pair_table, type_i, n_species, lc_i);
 
                     let mut net_force = Vec3::ZERO;
                     let mut pe_i = 0.0f32;
@@ -1095,6 +1173,15 @@ impl CpuSimulation {
                                         if j == i {
                                             continue;
                                         }
+                                        let type_j = p_j.meta[0] as usize;
+                                        if type_i >= n_species || type_j >= n_species {
+                                            continue;
+                                        }
+                                        let pair_idx = type_i * n_species + type_j;
+                                        let cache = &pair_cache.entries[pair_idx];
+                                        if cache.flags == 0 {
+                                            continue;
+                                        }
                                         let pos_j = Vec3::new(
                                             p_j.pos_radius[0],
                                             p_j.pos_radius[1],
@@ -1103,15 +1190,21 @@ impl CpuSimulation {
                                         let dr =
                                             min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
                                         let r2 = dr.length_squared();
-                                        if r2 < 1e-10 {
+                                        if r2 < 1e-10 || r2 > cache.max_r_cut_sq {
                                             continue;
                                         }
                                         let r = r2.sqrt();
-                                        let type_j = p_j.meta[0] as usize;
-                                        let pair_idx = type_i * n_species + type_j;
-                                        if let Some(entry) = pair_table.get(pair_idx) {
-                                            let (v_pair, f_scalar) =
-                                                eval_pairwise_entry(entry, r, lc_i, max_force);
+                                        {
+                                            let entry = &pair_table[pair_idx];
+                                            let (v_pair, f_scalar) = eval_pairwise_entry_cached(
+                                                entry,
+                                                cache,
+                                                r,
+                                                tersoff_b_row
+                                                    .as_ref()
+                                                    .map_or(0.0, |row| row[type_j]),
+                                                max_force,
+                                            );
                                             if f_scalar != 0.0 || v_pair != 0.0 {
                                                 net_force += (dr / r) * f_scalar;
                                                 pe_i += 0.5 * v_pair;
@@ -1163,6 +1256,7 @@ impl CpuSimulation {
         let aux = &self.aux;
         let species_gpu = &self.species_gpu;
         let pair_table = &self.pair_table;
+        let pair_cache = &self.pair_cache;
         let sw_triplets = &self.sw_triplets;
         let grid = &self.grid;
 
@@ -1235,6 +1329,15 @@ impl CpuSimulation {
                                     }
                                     for (offset, p_j) in particles[start..end].iter().enumerate() {
                                         let j = start + offset;
+                                        let type_j = p_j.meta[0] as usize;
+                                        if type_i >= n_species || type_j >= n_species {
+                                            continue;
+                                        }
+                                        let pair_idx = type_i * n_species + type_j;
+                                        let cache = &pair_cache.entries[pair_idx];
+                                        if cache.flags == 0 {
+                                            continue;
+                                        }
                                         let pos_j = Vec3::new(
                                             p_j.pos_radius[0],
                                             p_j.pos_radius[1],
@@ -1243,15 +1346,15 @@ impl CpuSimulation {
                                         let dr =
                                             min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
                                         let r2 = dr.length_squared();
-                                        if r2 < 1e-10 {
+                                        if r2 < 1e-10 || r2 > cache.max_r_cut_sq {
                                             continue;
                                         }
                                         let r = r2.sqrt();
-                                        let type_j = p_j.meta[0] as usize;
-                                        let pair_idx = type_i * n_species + type_j;
-                                        if let Some(entry) = pair_table.get(pair_idx) {
-                                            let (v_pair, f_scalar) =
-                                                eval_pairwise_entry(entry, r, 0.0, max_force);
+                                        {
+                                            let entry = &pair_table[pair_idx];
+                                            let (v_pair, f_scalar) = eval_pairwise_entry_cached(
+                                                entry, cache, r, 0.0, max_force,
+                                            );
                                             if f_scalar != 0.0 || v_pair != 0.0 {
                                                 let f_vec = (dr / r) * f_scalar;
                                                 let half_v = 0.5 * v_pair;
@@ -1301,6 +1404,9 @@ impl CpuSimulation {
                         );
                         let type_i = p_i.meta[0] as usize;
                         let lc_i = aux[i].unwrapped_local[3];
+                        let tersoff_b_row = precompute_tersoff_b_row(
+                            pair_cache, pair_table, type_i, n_species, lc_i,
+                        );
 
                         let mut net_force_i = Vec3::ZERO;
                         let mut pe_i = 0.0f32;
@@ -1339,6 +1445,15 @@ impl CpuSimulation {
                                             if j == i {
                                                 continue;
                                             }
+                                            let type_j = p_j.meta[0] as usize;
+                                            if type_i >= n_species || type_j >= n_species {
+                                                continue;
+                                            }
+                                            let pair_idx = type_i * n_species + type_j;
+                                            let cache = &pair_cache.entries[pair_idx];
+                                            if cache.flags == 0 {
+                                                continue;
+                                            }
                                             let pos_j = Vec3::new(
                                                 p_j.pos_radius[0],
                                                 p_j.pos_radius[1],
@@ -1347,12 +1462,11 @@ impl CpuSimulation {
                                             let dr =
                                                 min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
                                             let r2 = dr.length_squared();
-                                            if r2 < 1e-10 {
+                                            if r2 < 1e-10 || r2 > cache.max_r_cut_sq {
                                                 continue;
                                             }
-                                            let type_j = p_j.meta[0] as usize;
-                                            let pair_idx = type_i * n_species + type_j;
-                                            if let Some(entry) = pair_table.get(pair_idx) {
+                                            {
+                                                let entry = &pair_table[pair_idx];
                                                 let is_sw_pair = (entry.meta[0]
                                                     & crate::gpu_types::PAIR_STILLINGER_WEBER)
                                                     != 0;
@@ -1360,8 +1474,8 @@ impl CpuSimulation {
                                                     if j > i {
                                                         let r = r2.sqrt();
                                                         let (v_pair, f_scalar) =
-                                                            eval_pairwise_entry(
-                                                                entry, r, 0.0, max_force,
+                                                            eval_pairwise_entry_cached(
+                                                                entry, cache, r, 0.0, max_force,
                                                             );
                                                         if f_scalar != 0.0 || v_pair != 0.0 {
                                                             let f_vec = (dr / r) * f_scalar;
@@ -1421,9 +1535,16 @@ impl CpuSimulation {
                                                     }
                                                 } else {
                                                     let r = r2.sqrt();
-                                                    let (v_pair, f_scalar) = eval_pairwise_entry(
-                                                        entry, r, lc_i, max_force,
-                                                    );
+                                                    let (v_pair, f_scalar) =
+                                                        eval_pairwise_entry_cached(
+                                                            entry,
+                                                            cache,
+                                                            r,
+                                                            tersoff_b_row
+                                                                .as_ref()
+                                                                .map_or(0.0, |row| row[type_j]),
+                                                            max_force,
+                                                        );
                                                     if f_scalar != 0.0 || v_pair != 0.0 {
                                                         net_force_i += (dr / r) * f_scalar;
                                                         pe_i += 0.5 * v_pair;
@@ -1815,6 +1936,7 @@ fn clamp_vec3_finite(v: Vec3, max_len: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::potentials::eval_pairwise_entry;
     use crate::yaml_compat::parse_yaml_config;
 
     #[test]
@@ -2500,5 +2622,136 @@ interactions:
             sim.last_virial,
             ref_virial
         );
+    }
+
+    #[test]
+    fn pair_cache_stays_consistent_after_update_overrides_and_reload_config() {
+        let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.5
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  Na: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  Cl: { color: "f97316", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  wca:
+    Na-Na: { sigma: 1.6, epsilon: 1.0 }
+    Na-Cl: { sigma: 1.6, epsilon: 1.0 }
+    Cl-Cl: { sigma: 1.6, epsilon: 1.0 }
+  yukawa:
+    Na-Na: { strength: 6.0, kappa: 0.3, cutoff: 4.5 }
+    Na-Cl: { strength: -6.0, kappa: 0.3, cutoff: 4.5 }
+    Cl-Cl: { strength: 6.0, kappa: 0.3, cutoff: 4.5 }
+"#;
+        let cfg = parse_yaml_config(yaml).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 99);
+        sim.step(5);
+
+        // Apply live override changing Yukawa strength and cutoff.
+        let mut overrides = RuntimeOverrides::default();
+        overrides
+            .params
+            .insert("interactions.yukawa.Na-Cl.strength".into(), -15.0);
+        overrides
+            .params
+            .insert("interactions.yukawa.Na-Cl.cutoff".into(), 7.5);
+        overrides
+            .params
+            .insert("interactions.wca.Na-Na.sigma".into(), 2.1);
+        sim.update_overrides(&overrides)
+            .expect("valid cache test override");
+
+        // Build a fresh reference simulation from the exact same particles and effective config.
+        let ref_sim =
+            CpuSimulation::from_particles(sim.config(), sim.particles.clone(), sim.aux.clone(), 99);
+
+        let stats = sim.stats();
+        let ref_stats = ref_sim.stats();
+        let rel_close = |a: f32, b: f32| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()).max(1.0);
+        assert!(
+            rel_close(stats.sum_pe, ref_stats.sum_pe),
+            "PE mismatch after update_overrides: got={} ref={}",
+            stats.sum_pe,
+            ref_stats.sum_pe
+        );
+        assert!(
+            rel_close(stats.sum_virial, ref_stats.sum_virial),
+            "Virial mismatch after update_overrides: got={} ref={}",
+            stats.sum_virial,
+            ref_stats.sum_virial
+        );
+        for (p, rp) in sim.particles.iter().zip(ref_sim.particles.iter()) {
+            for k in 0..4 {
+                assert!(
+                    rel_close(p.force_pot[k], rp.force_pot[k]),
+                    "force_pot[{k}] mismatch after update_overrides: got={} ref={}",
+                    p.force_pot[k],
+                    rp.force_pot[k]
+                );
+            }
+        }
+
+        // Reload a different config with Tersoff + different species count.
+        let tersoff_yaml = r#"
+simulation:
+  count: 20
+  minGridSize: 6.0
+  dT: 0.001
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.4
+  cutoffR: 2.8
+  cutoffD: 0.3
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  C: { color: "94a3b8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  tersoffSimple:
+    C-C: { A: 1400.0, B: 350.0, lambda1: 2.5, lambda2: 1.4, beta: 0.2, n: 0.8, cutoffR: 2.8, cutoffD: 0.3 }
+"#;
+        let tersoff_cfg = parse_yaml_config(tersoff_yaml).unwrap();
+        sim.reload_config(&tersoff_cfg, 77);
+        sim.step(3);
+
+        let mut fresh_tersoff = CpuSimulation::new(&tersoff_cfg, 77);
+        fresh_tersoff.step(3);
+
+        let s1 = sim.stats();
+        let s2 = fresh_tersoff.stats();
+        assert!(
+            rel_close(s1.sum_pe, s2.sum_pe),
+            "PE mismatch after reload_config: got={} ref={}",
+            s1.sum_pe,
+            s2.sum_pe
+        );
+        assert!(
+            rel_close(s1.sum_virial, s2.sum_virial),
+            "Virial mismatch after reload_config: got={} ref={}",
+            s1.sum_virial,
+            s2.sum_virial
+        );
+        for (p, rp) in sim.particles.iter().zip(fresh_tersoff.particles.iter()) {
+            for k in 0..4 {
+                assert!(
+                    rel_close(p.force_pot[k], rp.force_pot[k]),
+                    "force_pot[{k}] mismatch after reload_config: got={} ref={}",
+                    p.force_pot[k],
+                    rp.force_pot[k]
+                );
+            }
+        }
     }
 }
