@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -5,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
 use hive_analytics::scattering::direct_structure_factor;
+use hive_analytics::spatial::{wrap_periodic_dvec3, SpatialGrid};
 use hive_analytics::trajectory::{Fields, Frame, Trajectory};
 use rayon::prelude::*;
 
@@ -225,18 +227,29 @@ fn contacts(
     let left = data.species(tracer)?;
     let right = data.species(site)?;
     let (max, dt) = data.lag_grid(max_lag)?;
+    let is_3d = data.dimensions == 3;
+    let cutoff_sq = cutoff * cutoff;
     let history: Vec<_> = data
         .frames
         .par_iter()
         .map(|frame| {
+            let grid = SpatialGrid::build_periodic_dvec3(
+                &frame.positions,
+                Some(&right),
+                data.cell,
+                is_3d,
+                cutoff,
+            );
             let mut pairs = HashSet::new();
             for &i in &left {
-                for &j in &right {
-                    let dr = minimum_image(frame.positions[i] - frame.positions[j], data.cell);
-                    if dr.length_squared() <= cutoff * cutoff {
+                let pi = frame.positions[i];
+                let query = wrap_periodic_dvec3(pi, data.cell, is_3d);
+                grid.for_each_candidate(query, |j| {
+                    let dr = minimum_image(pi - frame.positions[j], data.cell);
+                    if dr.length_squared() <= cutoff_sq {
                         pairs.insert((i, j));
                     }
-                }
+                });
             }
             pairs
         })
@@ -413,51 +426,145 @@ fn dynamics(
 struct Site {
     q: f64,
     fourth: f64,
-    shell: HashSet<usize>,
+    shell: Vec<usize>,
+}
+
+#[inline]
+fn insert_nearest(nearest: &mut [(f64, usize, DVec3); 4], r2: f64, j: usize, dr: DVec3) {
+    // Keep just four neighbors in order. Breaking ties by smaller aligned index matches ID order.
+    let rank =
+        nearest.partition_point(|&(distance, idx, _)| distance < r2 || (distance == r2 && idx < j));
+    if rank < 4 {
+        nearest.copy_within(rank..3, rank + 1);
+        nearest[rank] = (r2, j, dr);
+    }
+}
+
+fn diff_sorted(current: &[usize], previous: &[usize]) -> (usize, usize) {
+    let (mut a, mut b) = (0usize, 0usize);
+    let (mut gained, mut lost) = (0usize, 0usize);
+    while a < current.len() && b < previous.len() {
+        match current[a].cmp(&previous[b]) {
+            Ordering::Less => {
+                gained += 1;
+                a += 1;
+            }
+            Ordering::Greater => {
+                lost += 1;
+                b += 1;
+            }
+            Ordering::Equal => {
+                a += 1;
+                b += 1;
+            }
+        }
+    }
+    gained += current.len() - a;
+    lost += previous.len() - b;
+    (gained, lost)
 }
 
 fn tetrahedron(
     frame: &Frame,
     i: usize,
     indices: &[usize],
+    grid: &SpatialGrid,
     cell: DVec3,
     cutoff: f64,
-) -> Result<Site> {
-    let mut shell = HashSet::new();
-    // Keep just four neighbors in order. Scanning aligned IDs makes ties deterministic.
-    let mut nearest = [(f64::INFINITY, DVec3::ZERO); 4];
-    for &j in indices {
-        if j == i {
-            continue;
+    site: &mut Site,
+) -> Result<()> {
+    site.shell.clear();
+    let pi = frame.positions[i];
+    let query = wrap_periodic_dvec3(pi, cell, true);
+    let cutoff_sq = cutoff * cutoff;
+    let mut nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
+    let mut err: Option<anyhow::Error> = None;
+    grid.for_each_candidate(query, |j| {
+        if err.is_some() || j == i {
+            return;
         }
-        let dr = minimum_image(frame.positions[j] - frame.positions[i], cell);
+        let dr = minimum_image(frame.positions[j] - pi, cell);
         let r2 = dr.length_squared();
-        ensure!(
-            r2.is_finite() && r2 > 0.0,
-            "invalid or coincident particles at step {}",
-            frame.step
-        );
-        if r2 < cutoff * cutoff {
-            shell.insert(j);
+        if !(r2.is_finite() && r2 > 0.0) {
+            err = Some(anyhow::anyhow!(
+                "invalid or coincident particles at step {}",
+                frame.step
+            ));
+            return;
         }
-        let rank = nearest.partition_point(|(distance, _)| *distance <= r2);
-        if rank < 4 {
-            nearest.copy_within(rank..3, rank + 1);
-            nearest[rank] = (r2, dr);
+        if r2 < cutoff_sq {
+            site.shell.push(j);
+        }
+        insert_nearest(&mut nearest, r2, j, dr);
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    site.shell.sort_unstable();
+
+    if nearest[3].0 > cutoff_sq {
+        let max_radius = 0.5 * cell.length();
+        let max_box_len = cell.max_element();
+        let mut search_radius = cutoff * 2.0;
+        let mut resolved = false;
+        while search_radius < max_radius {
+            nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
+            let query_radius = (search_radius * (1.0 + 1e-5)
+                + 1e-5
+                + 4.0 * f32::EPSILON as f64 * max_box_len) as f32;
+            let mut expand_err: Option<anyhow::Error> = None;
+            grid.for_each_candidate_within(query, query_radius, |j| {
+                if expand_err.is_some() || j == i {
+                    return;
+                }
+                let dr = minimum_image(frame.positions[j] - pi, cell);
+                let r2 = dr.length_squared();
+                if !(r2.is_finite() && r2 > 0.0) {
+                    expand_err = Some(anyhow::anyhow!(
+                        "invalid or coincident particles at step {}",
+                        frame.step
+                    ));
+                    return;
+                }
+                insert_nearest(&mut nearest, r2, j, dr);
+            });
+            if let Some(e) = expand_err {
+                return Err(e);
+            }
+            if nearest[3].0 <= search_radius * search_radius {
+                resolved = true;
+                break;
+            }
+            search_radius *= 2.0;
+        }
+        if !resolved {
+            nearest = [(f64::INFINITY, usize::MAX, DVec3::ZERO); 4];
+            for &j in indices {
+                if j == i {
+                    continue;
+                }
+                let dr = minimum_image(frame.positions[j] - pi, cell);
+                let r2 = dr.length_squared();
+                ensure!(
+                    r2.is_finite() && r2 > 0.0,
+                    "invalid or coincident particles at step {}",
+                    frame.step
+                );
+                insert_nearest(&mut nearest, r2, j, dr);
+            }
         }
     }
-    let directions = nearest.map(|(r2, dr)| dr / r2.sqrt());
+
+    let directions = nearest.map(|(r2, _, dr)| dr / r2.sqrt());
     let mut q = 1.0;
     for (j, direction) in directions.iter().enumerate() {
         for other in &directions[..j] {
             q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
         }
     }
-    Ok(Site {
-        q,
-        fourth: nearest[3].0.sqrt(),
-        shell,
-    })
+    site.q = q;
+    site.fourth = nearest[3].0.sqrt();
+    Ok(())
 }
 
 fn silicon(
@@ -483,19 +590,42 @@ fn silicon(
     } else {
         writeln!(out, "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost")?;
     }
-    let mut previous: Vec<Site> = Vec::new();
+    let mut current: Vec<Site> = (0..indices.len())
+        .map(|_| Site {
+            q: 0.0,
+            fourth: 0.0,
+            shell: Vec::new(),
+        })
+        .collect();
+    let mut previous: Vec<Site> = (0..indices.len())
+        .map(|_| Site {
+            q: 0.0,
+            fourth: 0.0,
+            shell: Vec::new(),
+        })
+        .collect();
+    let mut has_previous = false;
     let mut previous_step = String::new();
     for frame in &data.frames {
-        let sites: Vec<_> = indices
-            .par_iter()
-            .map(|&i| tetrahedron(frame, i, &indices, data.cell, cutoff))
-            .collect::<Result<_>>()?;
+        let grid = SpatialGrid::build_periodic_dvec3(
+            &frame.positions,
+            Some(&indices),
+            data.cell,
+            true,
+            cutoff,
+        );
+        current
+            .par_iter_mut()
+            .zip(indices.par_iter())
+            .try_for_each(|(site, &i)| {
+                tetrahedron(frame, i, &indices, &grid, data.cell, cutoff, site)
+            })?;
         let mut gained = 0;
         let mut lost = 0;
         let mut bins = [0usize; 3];
         let mut coordination = 0;
         let mut order = 0.0;
-        for (k, site) in sites.iter().enumerate() {
+        for (k, site) in current.iter().enumerate() {
             let n = site.shell.len();
             bins[if n < 4 {
                 0
@@ -506,9 +636,8 @@ fn silicon(
             }] += 1;
             coordination += n;
             order += site.q;
-            let exchange = previous.get(k).map(|prev| {
-                let new = site.shell.difference(&prev.shell).count();
-                let gone = prev.shell.difference(&site.shell).count();
+            let exchange = has_previous.then(|| {
+                let (new, gone) = diff_sorted(&site.shell, &previous[k].shell);
                 gained += new;
                 lost += gone;
                 (new, gone)
@@ -523,7 +652,7 @@ fn silicon(
             }
         }
         if !per_site {
-            let changes = if previous.is_empty() {
+            let changes = if !has_previous {
                 ",".to_owned()
             } else {
                 format!("{},{}", gained as f64 / count, lost as f64 / count)
@@ -539,7 +668,377 @@ fn silicon(
             )?;
         }
         previous_step = frame.step.to_string();
-        previous = sites;
+        std::mem::swap(&mut previous, &mut current);
+        has_previous = true;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brute_contacts(
+        data: &Trajectory,
+        tracer: &str,
+        site: &str,
+        cutoff: f64,
+        max_lag: Option<usize>,
+    ) -> Result<Vec<u8>> {
+        check_radius(data, cutoff)?;
+        ensure!(tracer != site, "choose two different species");
+        let left = data.species(tracer)?;
+        let right = data.species(site)?;
+        let (max, dt) = data.lag_grid(max_lag)?;
+        let history: Vec<_> = data
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut pairs = HashSet::new();
+                for &i in &left {
+                    for &j in &right {
+                        let dr = minimum_image(frame.positions[i] - frame.positions[j], data.cell);
+                        if dr.length_squared() <= cutoff * cutoff {
+                            pairs.insert((i, j));
+                        }
+                    }
+                }
+                pairs
+            })
+            .collect();
+        let mut counts = vec![(0u64, 0u64, 0u64); max + 1];
+        for (origin, initial) in history.iter().enumerate() {
+            let mut alive = initial.clone();
+            for (current, (total, continuous, endpoint)) in
+                history[origin..].iter().zip(&mut counts)
+            {
+                alive.retain(|pair| current.contains(pair));
+                *total += initial.len() as u64;
+                *continuous += alive.len() as u64;
+                *endpoint += initial.intersection(current).count() as u64;
+            }
+        }
+        let mut out = Vec::new();
+        writeln!(out, "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability")?;
+        for (lag, (total, continuous, endpoint)) in counts.into_iter().enumerate() {
+            writeln!(
+                out,
+                "{lag},{},{},{total},{continuous},{endpoint},{},{}",
+                lag as f64 * dt,
+                history.len() - lag,
+                ratio(continuous as f64, total as f64)?,
+                ratio(endpoint as f64, total as f64)?
+            )?;
+        }
+        Ok(out)
+    }
+
+    fn brute_silicon(
+        data: &Trajectory,
+        species: &str,
+        cutoff: f64,
+        per_site: bool,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            data.dimensions == 3,
+            "tetrahedral analysis requires a periodic 3D cell"
+        );
+        check_radius(data, cutoff)?;
+        let indices = data.species(species)?;
+        ensure!(indices.len() >= 5, "need at least four like neighbors");
+        let count = indices.len() as f64;
+        let mut out = Vec::new();
+        if per_site {
+            writeln!(
+                out,
+                "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
+            )?;
+        } else {
+            writeln!(out, "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost")?;
+        }
+        let mut previous: Vec<HashSet<usize>> = Vec::new();
+        let mut previous_step = String::new();
+        for frame in &data.frames {
+            let mut sites = Vec::with_capacity(indices.len());
+            for &i in &indices {
+                let mut shell = HashSet::new();
+                let mut nearest = [(f64::INFINITY, DVec3::ZERO); 4];
+                for &j in &indices {
+                    if j == i {
+                        continue;
+                    }
+                    let dr = minimum_image(frame.positions[j] - frame.positions[i], data.cell);
+                    let r2 = dr.length_squared();
+                    ensure!(
+                        r2.is_finite() && r2 > 0.0,
+                        "invalid or coincident particles at step {}",
+                        frame.step
+                    );
+                    if r2 < cutoff * cutoff {
+                        shell.insert(j);
+                    }
+                    let rank = nearest.partition_point(|(distance, _)| *distance <= r2);
+                    if rank < 4 {
+                        nearest.copy_within(rank..3, rank + 1);
+                        nearest[rank] = (r2, dr);
+                    }
+                }
+                let directions = nearest.map(|(r2, dr)| dr / r2.sqrt());
+                let mut q = 1.0;
+                for (j, direction) in directions.iter().enumerate() {
+                    for other in &directions[..j] {
+                        q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
+                    }
+                }
+                sites.push((q, nearest[3].0.sqrt(), shell));
+            }
+            let mut gained = 0;
+            let mut lost = 0;
+            let mut bins = [0usize; 3];
+            let mut coordination = 0;
+            let mut order = 0.0;
+            for (k, (q, fourth, shell)) in sites.iter().enumerate() {
+                let n = shell.len();
+                bins[if n < 4 {
+                    0
+                } else if n == 4 {
+                    1
+                } else {
+                    2
+                }] += 1;
+                coordination += n;
+                order += *q;
+                let exchange = previous.get(k).map(|prev| {
+                    let new = shell.difference(prev).count();
+                    let gone = prev.difference(shell).count();
+                    gained += new;
+                    lost += gone;
+                    (new, gone)
+                });
+                if per_site {
+                    let changes =
+                        exchange.map_or_else(|| ",".to_owned(), |(a, b)| format!("{a},{b}"));
+                    writeln!(
+                        out,
+                        "{},{},{},{n},{q},{fourth},{previous_step},{changes}",
+                        frame.step, frame.time, data.identities[indices[k]].0
+                    )?;
+                }
+            }
+            if !per_site {
+                let changes = if previous.is_empty() {
+                    ",".to_owned()
+                } else {
+                    format!("{},{}", gained as f64 / count, lost as f64 / count)
+                };
+                let [under, four, over] = bins.map(|n| n as f64 / count);
+                writeln!(
+                    out,
+                    "{},{},{count},{},{},{under},{four},{over},{previous_step},{changes}",
+                    frame.step,
+                    frame.time,
+                    order / count,
+                    coordination as f64 / count
+                )?;
+            }
+            previous_step = frame.step.to_string();
+            previous = sites.into_iter().map(|(_, _, shell)| shell).collect();
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn contacts_matches_brute_force_2d_and_3d_boundary_and_exact_cutoff() {
+        // 2D periodic cell with boundary-straddling and exact-cutoff pairs
+        let cell_2d = DVec3::new(10.0, 10.0, 1.0);
+        let cutoff = 2.0;
+        let data_2d = Trajectory {
+            dimensions: 2,
+            cell: cell_2d,
+            identities: vec![
+                (1, "Li".into()),
+                (2, "Li".into()),
+                (3, "O".into()),
+                (4, "O".into()),
+                (5, "O".into()),
+            ],
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.9, 9.9, 0.0), // straddles corner within cutoff
+                        DVec3::new(2.1, 0.1, 0.0), // exact cutoff = 2.0
+                        DVec3::new(-0.1, 10.1, 0.0), // unwrapped negative/overflow coord
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 10,
+                    time: 1.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.8, 9.8, 0.0),
+                        DVec3::new(2.100001, 0.1, 0.0), // just outside cutoff
+                        DVec3::new(5.0, 7.0, 0.0),      // exact cutoff from Li #2
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 20,
+                    time: 2.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.9, 9.9, 0.0),
+                        DVec3::new(2.1, 0.1, 0.0),
+                        DVec3::new(5.0, 6.5, 0.0),
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+        let expected_2d = brute_contacts(&data_2d, "Li", "O", cutoff, None).unwrap();
+        let mut actual_2d = Vec::new();
+        contacts(&data_2d, "Li", "O", cutoff, None, &mut actual_2d).unwrap();
+        assert_eq!(actual_2d, expected_2d);
+
+        // 3D periodic cell with boundary-straddling and exact-cutoff pairs
+        let cell_3d = DVec3::new(12.0, 12.0, 12.0);
+        let data_3d = Trajectory {
+            dimensions: 3,
+            cell: cell_3d,
+            identities: vec![
+                (10, "Li".into()),
+                (20, "Li".into()),
+                (30, "O".into()),
+                (40, "O".into()),
+                (50, "O".into()),
+            ],
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(6.0, 6.0, 6.0),
+                        DVec3::new(10.0, 0.0, 0.0), // exact cutoff across x=0
+                        DVec3::new(11.5, 11.5, 11.5),
+                        DVec3::new(6.0, 6.0, 8.0), // exact cutoff along z
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 5,
+                    time: 0.5,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(6.0, 6.0, 6.0),
+                        DVec3::new(9.99, 0.0, 0.0),
+                        DVec3::new(11.5, 11.5, 11.5),
+                        DVec3::new(6.0, 6.0, 7.9),
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+        let expected_3d = brute_contacts(&data_3d, "Li", "O", cutoff, Some(1)).unwrap();
+        let mut actual_3d = Vec::new();
+        contacts(&data_3d, "Li", "O", cutoff, Some(1), &mut actual_3d).unwrap();
+        assert_eq!(actual_3d, expected_3d);
+    }
+
+    #[test]
+    fn silicon_matches_brute_force_ties_boundary_and_under_coordinated() {
+        // 3D periodic cell with:
+        // - equal-distance ties (6 equidistant neighbors on cubic axes at distance 2.0)
+        // - boundary-straddling neighbors across x/y/z = 0
+        // - exact-cutoff neighbor (excluded from shell because shell uses `< cutoff * cutoff`)
+        // - under-coordinated sparse site (0 neighbors inside cutoff=2.5, requiring expansion & fallback)
+        let cell = DVec3::new(24.0, 24.0, 24.0);
+        let cutoff = 2.5;
+        let data = Trajectory {
+            dimensions: 3,
+            cell,
+            identities: (0..10).map(|id| (id as u64 + 1, "Si".into())).collect(),
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0), // center with 6-way tie at r=2.0
+                        DVec3::new(2.0, 0.0, 0.0),
+                        DVec3::new(22.0, 0.0, 0.0), // -2.0 across periodic face
+                        DVec3::new(0.0, 2.0, 0.0),
+                        DVec3::new(0.0, 22.0, 0.0),
+                        DVec3::new(0.0, 0.0, 2.0),
+                        DVec3::new(0.0, 0.0, 22.0),
+                        DVec3::new(2.5, 0.0, 0.0), // exact cutoff distance
+                        DVec3::new(12.0, 12.0, 12.0), // sparse site: no neighbors within cutoff
+                        DVec3::new(15.5, 12.0, 12.0), // 3.5 away from sparse site
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 10,
+                    time: 1.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(2.0, 0.0, 0.0),
+                        DVec3::new(21.4, 0.0, 0.0), // moved outside cutoff (lost)
+                        DVec3::new(0.0, 2.0, 0.0),
+                        DVec3::new(0.0, 22.0, 0.0),
+                        DVec3::new(0.0, 0.0, 2.0),
+                        DVec3::new(0.0, 0.0, 22.0),
+                        DVec3::new(2.4, 0.0, 0.0), // moved inside cutoff (gained)
+                        DVec3::new(12.0, 12.0, 12.0),
+                        DVec3::new(14.0, 12.0, 12.0), // moved inside cutoff of sparse site
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+
+        for per_site in [false, true] {
+            let expected = brute_silicon(&data, "Si", cutoff, per_site).unwrap();
+            let mut actual = Vec::new();
+            silicon(&data, "Si", cutoff, per_site, &mut actual).unwrap();
+            assert_eq!(
+                String::from_utf8(actual).unwrap(),
+                String::from_utf8(expected).unwrap(),
+                "mismatch for per_site={per_site}"
+            );
+        }
+    }
+
+    #[test]
+    fn silicon_rejects_coincident_particles() {
+        let cell = DVec3::new(10.0, 10.0, 10.0);
+        let data = Trajectory {
+            dimensions: 3,
+            cell,
+            identities: (0..5).map(|id| (id as u64, "Si".into())).collect(),
+            frames: vec![Frame {
+                step: 42,
+                time: 0.42,
+                positions: vec![
+                    DVec3::new(1.0, 1.0, 1.0),
+                    DVec3::new(11.0, 1.0, 1.0), // periodically coincident with particle 0
+                    DVec3::new(3.0, 1.0, 1.0),
+                    DVec3::new(1.0, 3.0, 1.0),
+                    DVec3::new(1.0, 1.0, 3.0),
+                ],
+                velocities: Vec::new(),
+            }],
+        };
+        let mut out = Vec::new();
+        let err = silicon(&data, "Si", 2.5, false, &mut out).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid or coincident particles at step 42"
+        );
+    }
 }
