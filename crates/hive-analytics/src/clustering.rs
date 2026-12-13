@@ -1,11 +1,19 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use hive_core::ParticleSnapshot;
+use hive_core::{ParticleSnapshot, SimulationConfig};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::spatial::{bounded_orig_id_len, is_finite_pos, SpatialGrid};
+
+/// Default DBSCAN clustering cutoff radius derived from bond rules or grid spacing.
+pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
+    if let Some(br) = cfg.bond_rules.first() {
+        return br.cutoff.max(1.0);
+    }
+    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
+}
 
 /// Parameters controlling universal spatial-grid DBSCAN clustering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

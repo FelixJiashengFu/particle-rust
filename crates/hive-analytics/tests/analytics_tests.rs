@@ -3707,3 +3707,29 @@ fn test_order_history_stats_population_and_null_handling() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn default_cluster_radius_matches_analytics_params_for_config() {
+    let nacl = hive_core::find_preset("07_ionic_nacl_crystal").expect("nacl preset");
+    let nacl_cfg = hive_core::parse_yaml_config(nacl.yaml).expect("parse nacl preset");
+    let nacl_radius = hive_analytics::default_cluster_radius(&nacl_cfg);
+    assert!(
+        (nacl_radius - 3.25).abs() < 1e-6,
+        "expected NaCl default cluster radius 3.25 from bond_rules, got {nacl_radius}"
+    );
+    let nacl_params = hive_analytics::AnalyticsParams::for_config(&nacl_cfg);
+    assert_eq!(nacl_params.dbscan_radius, nacl_radius);
+
+    let mut no_bonds_cfg = nacl_cfg.clone();
+    no_bonds_cfg.bond_rules.clear();
+    no_bonds_cfg.simulation.min_grid_size = 12.5;
+    let fallback_radius = hive_analytics::default_cluster_radius(&no_bonds_cfg);
+    assert!(
+        (fallback_radius - 5.0).abs() < 1e-6,
+        "expected grid-spacing fallback 5.0, got {fallback_radius}"
+    );
+    assert_eq!(
+        hive_analytics::AnalyticsParams::for_config(&no_bonds_cfg).dbscan_radius,
+        fallback_radius
+    );
+}

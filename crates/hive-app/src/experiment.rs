@@ -16,10 +16,13 @@ use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, 
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
-use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, CompareSortBy, SweepArgs};
+use crate::cli::{
+    AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, CompareArgs, CompareSortBy, SweepArgs,
+};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_and_save_materials_csv, resolve_materials_options, save_summary_json, APP_VERSION,
+    resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
+    save_summary_json, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
@@ -488,6 +491,7 @@ struct SweepExecContext<'a> {
     steps: u64,
     include_curves: bool,
     materials_opts: Option<MaterialsOptions>,
+    analytics: &'a AnalyticsCliArgs,
     analysis: &'a AnalysisWindowArgs,
 }
 
@@ -506,10 +510,8 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
     })?;
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params.stats_discard = ctx.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = ctx.analysis.msd_fit_skip;
-    export_cfg.params.materials = ctx.materials_opts;
-    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.params =
+        resolve_analytics_params(&cfg, ctx.analysis, ctx.analytics, ctx.materials_opts)?;
     export_cfg.include_curves = ctx.include_curves;
 
     let mut sim = SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?;
@@ -718,6 +720,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
     let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
+    let _ = resolve_analytics_params(&base_cfg, &args.analysis, &args.analytics, materials_opts)?;
 
     let condition_count = checked_grid_len(&axes)?;
     let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
@@ -789,6 +792,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         steps: args.steps,
         include_curves: args.include_curves,
         materials_opts,
+        analytics: &args.analytics,
         analysis: &args.analysis,
     };
     let t_all = Instant::now();
@@ -2992,6 +2996,7 @@ mod tests {
             include_curves: false,
             out_bundles: false,
             materials: Default::default(),
+            analytics: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
         .expect("cmd_sweep");
@@ -3293,6 +3298,7 @@ mod tests {
             include_curves: false,
             out_bundles: false,
             materials: Default::default(),
+            analytics: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
         .expect("oled sweep");
@@ -3337,6 +3343,7 @@ mod tests {
         let sweep_dir = tmp_root.join("sweep");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -3390,6 +3397,7 @@ mod tests {
         let sweep_dir = tmp_root.join("sweep");
 
         let err = cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -3481,6 +3489,7 @@ mod tests {
             set: vec!["simulation.count=48".to_string()],
             analysis: analysis.clone(),
             materials: Default::default(),
+            analytics: Default::default(),
         })
         .expect("cmd_run");
 
@@ -3500,6 +3509,7 @@ mod tests {
             include_curves: false,
             out_bundles: false,
             materials: Default::default(),
+            analytics: Default::default(),
             analysis,
         })
         .expect("cmd_sweep");
@@ -3655,6 +3665,7 @@ mod tests {
         let count_dir = tmp_root.join("invalid_count");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            analytics: Default::default(),
             out_materials: false,
             include_curves: false,
             out_bundles: false,
@@ -3687,6 +3698,7 @@ mod tests {
         let dt_dir = tmp_root.join("invalid_dt");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            analytics: Default::default(),
             out_materials: false,
             include_curves: false,
             out_bundles: false,
@@ -3719,6 +3731,7 @@ mod tests {
         let param_dir = tmp_root.join("invalid_param_dt");
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            analytics: Default::default(),
             out_materials: false,
             include_curves: false,
             out_bundles: false,
@@ -3769,6 +3782,7 @@ mod tests {
                 steps: 1,
                 include_curves: false,
                 materials_opts: None,
+                analytics: &AnalyticsCliArgs::default(),
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
@@ -3878,6 +3892,7 @@ mod tests {
         // 1_000 conditions x 101 seeds = 101_000 > MAX_SWEEP_JOBS (100_000)
         let err = cmd_sweep(SweepArgs {
             materials: Default::default(),
+            analytics: Default::default(),
             out_materials: false,
             include_curves: false,
             out_bundles: false,
@@ -3956,6 +3971,7 @@ annealing:
             include_curves: false,
             out_bundles: false,
             materials: Default::default(),
+            analytics: Default::default(),
         })
         .expect("cmd_sweep with annealing overrides");
 
@@ -4024,6 +4040,7 @@ particles:
                 steps: 0,
                 include_curves: false,
                 materials_opts: None,
+                analytics: &AnalyticsCliArgs::default(),
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
@@ -4341,6 +4358,7 @@ particles:
         };
 
         cmd_run(RunArgs {
+            analytics: Default::default(),
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             steps: 64,
@@ -4369,6 +4387,7 @@ particles:
         .expect("cmd_run --out-json");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -4578,6 +4597,7 @@ particles:
 
         // 3 conditions x 2 seeds with both --include-curves and --out-bundles
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec!["simulation.targetVelocity=0.5,2.0,4.0".to_string()],
@@ -4807,6 +4827,7 @@ particles:
         let out_json = tmp_root.join("all_single.json");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec!["simulation.targetVelocity=1.0,3.0".to_string()],
@@ -4873,6 +4894,7 @@ particles:
         let sweep_dir = tmp_root.join("sweep");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -4980,6 +5002,7 @@ particles:
         let out_csv = tmp_root.join("compare.csv");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -5011,6 +5034,7 @@ particles:
         .expect("baseline electrolyte sweep");
 
         cmd_sweep(SweepArgs {
+            analytics: Default::default(),
             include_curves: Default::default(),
             out_bundles: Default::default(),
             config: None,
@@ -5213,6 +5237,98 @@ particles:
             strict: true,
         })
         .is_err());
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn cmd_sweep_propagates_analytics_flags_and_rejects_invalid_flags_upfront() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_analytics_flags_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+
+        // Invalid --density-axis z on a 2D preset must fail fast before creating --out-dir.
+        let bad_dir = tmp_root.join("bad_sweep");
+        let err = cmd_sweep(SweepArgs {
+            include_curves: Default::default(),
+            out_bundles: Default::default(),
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            out_dir: bad_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analytics: AnalyticsCliArgs {
+                density_axis: Some("z".to_string()),
+                ..Default::default()
+            },
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect_err("expected 2D sweep with --density-axis z to fail");
+        assert!(
+            err.to_string().contains("--density-axis"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !bad_dir.exists(),
+            "out_dir should not be created when analytics flags are invalid"
+        );
+
+        let ok_dir = tmp_root.join("ok_sweep");
+        cmd_sweep(SweepArgs {
+            include_curves: Default::default(),
+            out_bundles: Default::default(),
+            config: None,
+            preset: Some("07_ionic_nacl_crystal".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=64".to_string()],
+            seeds: Some(vec![7]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            out_dir: ok_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analytics: AnalyticsCliArgs {
+                rdf_r_max: Some(9.5),
+                rdf_bins: Some(32),
+                sq_q_points: Some(48),
+                density_axis: Some("z".to_string()),
+                density_bins: Some(16),
+                velocity_bins: Some(20),
+                dbscan_radius: Some(3.75),
+                dbscan_min_points: Some(4),
+                dbscan_species: Some(vec!["0".to_string()]),
+                max_heavy_particles: Some(2048),
+            },
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("cmd_sweep with custom analytics flags");
+
+        let run_val: Value =
+            serde_json::from_str(&fs::read_to_string(ok_dir.join("run_c000_s7.json")).unwrap())
+                .expect("parse run summary");
+        let ap = &run_val["provenance"]["analytics_params"];
+        assert_eq!(ap["rdf_r_max"], 9.5);
+        assert_eq!(ap["rdf_bins"], 32);
+        assert_eq!(ap["sq_q_points"], 48);
+        assert_eq!(ap["density_axis"], 2);
+        assert_eq!(ap["density_bins"], 16);
+        assert_eq!(ap["velocity_bins"], 20);
+        assert_eq!(ap["dbscan_radius"], 3.75);
+        assert_eq!(ap["dbscan_min_points"], 4);
+        assert_eq!(ap["dbscan_species_filter"], json!([0]));
+        assert_eq!(ap["max_heavy_particles"], 2048);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

@@ -16,7 +16,7 @@ pub mod trajectory;
 pub mod velocity;
 
 pub use bonds::{detect_bonds, BondSegment};
-pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
+pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use export::{
     format_csv_field, read_extended_xyz, read_extended_xyz_frames,
     read_extended_xyz_frames_from_reader, read_extended_xyz_from_reader, write_clusters_csv,
