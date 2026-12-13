@@ -242,6 +242,7 @@ pub const ALL_COMPUTE_STAGE_DESCRIPTORS: &[&ComputeStageDescriptor] = &[
     &super::stages::forces::FORCES_STAGE,
     &super::stages::reduction::REDUCE_STAGE,
     &super::stages::reactions::REACTIONS_STAGE,
+    &super::stages::visualization::TRAIL_UPDATE_STAGE,
     &super::stages::visualization::COLOR_STAGE,
     &super::stages::visualization::BONDS_STAGE,
     &super::stages::visualization::PICK_STAGE,
