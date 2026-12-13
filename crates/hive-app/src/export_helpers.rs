@@ -12,7 +12,7 @@ use hive_analytics::{
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
-use crate::app_state::{AnalyticsUiState, StudioState};
+use crate::app_state::StudioState;
 use crate::ui::analytics_tab::AnalyticsCache;
 
 /// Application version string recorded in `RunProvenance`.
@@ -110,23 +110,25 @@ pub fn resolve_materials_options(
     Ok(Some(opts))
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
-pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> AnalyticsExportConfig {
+pub fn export_config_from_ui(state: &StudioState, include_curves: bool) -> AnalyticsExportConfig {
+    let ui = &state.analytics;
+    let sim = &state.analytics_sim;
     let round4 = |v: f32| ((v as f64) * 10_000.0).round() / 10_000.0;
     AnalyticsExportConfig {
         params: AnalyticsParams {
             stats_discard: round4(ui.stats_discard),
             msd_fit_skip: round4(ui.msd_fit_skip),
-            rdf_r_max: ui.rdf_r_max,
+            rdf_r_max: sim.rdf_r_max,
             rdf_bins: ui.rdf_bins,
             sq_q_points: 140,
-            density_axis: ui.density_axis,
+            density_axis: sim.density_axis,
             density_bins: ui.density_bins,
             velocity_bins: ui.velocity_bins.max(8),
-            dbscan_radius: ui.dbscan_radius,
-            dbscan_min_points: ui.dbscan_min_points,
-            dbscan_species_filter: ui.dbscan_species.map(|idx| vec![idx as u32]),
+            dbscan_radius: sim.dbscan_radius,
+            dbscan_min_points: sim.dbscan_min_points,
+            dbscan_species_filter: sim.dbscan_species.map(|idx| vec![idx as u32]),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
-            materials: Some(ui.materials),
+            materials: Some(sim.materials),
         }
         .sanitized(),
         include_curves,
@@ -170,7 +172,7 @@ pub fn build_studio_export_bundle(
     backend: &str,
     include_curves: bool,
 ) -> AnalyticsExportBundle {
-    let export_config = export_config_from_ui(&state.analytics, include_curves);
+    let export_config = export_config_from_ui(state, include_curves);
     let provenance = provenance_from_studio(
         state,
         &export_config,

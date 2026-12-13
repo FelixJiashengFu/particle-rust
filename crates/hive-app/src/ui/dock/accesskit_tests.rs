@@ -482,7 +482,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(replay_node.label(), Some("Replaying"));
 
     // Recording frame 1 -> announces "Recording" once; frame 2 keeps identical label
-    state.chrome.recording = Some(RecordingState {
+    state.runtime.recording = Some(RecordingState {
         dir: PathBuf::from("/tmp"),
         every: 1,
         frames_written: 1,
@@ -499,7 +499,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(rec1_node.live(), Some(egui::accesskit::Live::Polite));
     assert_eq!(rec1_node.label(), Some("Recording"));
 
-    state.chrome.recording.as_mut().unwrap().frames_written = 2;
+    state.runtime.recording.as_mut().unwrap().frames_written = 2;
     let rec2 = run_status(&state, PlaybackMode::Live);
     let (rec2_id, rec2_node) = rec2
         .nodes
@@ -514,8 +514,8 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     );
 
     // GPU fault -> Role::Alert, Live::Assertive on the same stable node ID
-    state.chrome.recording = None;
-    state.chrome.gpu_fault = true;
+    state.runtime.recording = None;
+    state.runtime.gpu_fault = true;
     let fault = run_status(&state, PlaybackMode::Live);
     let (fault_id, fault_node) = fault
         .nodes

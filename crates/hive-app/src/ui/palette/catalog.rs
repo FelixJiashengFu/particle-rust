@@ -104,7 +104,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         cx.shortcut_mode.format_hint("R"),
         e.1,
     ));
-    let e = if state.chrome.recording.is_some() {
+    let e = if state.runtime.recording.is_some() {
         cx.both(Msg::StopRecordingFrames)
     } else {
         cx.both(Msg::RecordPngFrameSequence)

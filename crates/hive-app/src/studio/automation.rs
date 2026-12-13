@@ -29,10 +29,10 @@ pub fn apply_startup_overrides(
         state.chrome.panels.apply_preset(layout.to_preset());
     }
     match gui_args.ui_demo {
-        Some(UiDemo::LabScan) => state.chrome.lab_open = true,
+        Some(UiDemo::LabScan) => state.runtime.lab_open = true,
         Some(UiDemo::Palette) => palette.open(ctx),
         Some(UiDemo::Help) => {
-            state.chrome.help_open = true;
+            state.runtime.help_open = true;
             help_focus.on_open(ctx);
         }
         Some(UiDemo::Analytics) => state.chrome.right_tab = RightTab::Analytics,
@@ -40,11 +40,11 @@ pub fn apply_startup_overrides(
         Some(UiDemo::Appearance) => state.chrome.right_tab = RightTab::Appearance,
         Some(UiDemo::Materials) => {
             state.chrome.right_tab = RightTab::Analytics;
-            state.analytics.jump_to = Some(8);
+            state.analytics_sim.jump_to = Some(8);
         }
         Some(UiDemo::Stats) => {
             state.chrome.right_tab = RightTab::Analytics;
-            state.analytics.jump_to = Some(1);
+            state.analytics_sim.jump_to = Some(1);
         }
         Some(UiDemo::Inspect) | None => {}
     }

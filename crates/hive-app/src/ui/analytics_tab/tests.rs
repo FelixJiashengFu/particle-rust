@@ -363,8 +363,8 @@ fn headless_analytics_plotting_sections_render_all_plots_and_buffers() {
     let preset = &hive_core::builtin_presets()[0];
     let mut state =
         StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
-    state.analytics.rdf_show_pairs = true;
-    state.analytics.active_brush = Some(ActivePlotBrush::Velocity { min: 0.5, max: 2.0 });
+    state.analytics_sim.rdf_show_pairs = true;
+    state.analytics_sim.active_brush = Some(ActivePlotBrush::Velocity { min: 0.5, max: 2.0 });
     let mut cache = populated_analytics_cache();
 
     let ctx = egui::Context::default();
@@ -392,9 +392,9 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
     let preset = &hive_core::builtin_presets()[0];
     let mut state =
         StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
-    state.analytics.density_axis = 1;
-    state.analytics.materials.axis = 1;
-    state.analytics.active_brush = Some(ActivePlotBrush::Density {
+    state.analytics_sim.density_axis = 1;
+    state.analytics_sim.materials.axis = 1;
+    state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
         axis: 0,
         min: 1.0,
         max: 5.0,
@@ -415,7 +415,7 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
     );
     out.textures_delta.clear();
     assert!(
-        state.analytics.active_brush.is_none(),
+        state.analytics_sim.active_brush.is_none(),
         "stale density brush from another axis should clear on render"
     );
 }
@@ -537,7 +537,8 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
             let snapshot =
                 hive_core::CpuSimulation::new(&state.sim.effective_config, 42).snapshot();
             cache.materials = Some(
-                hive_analytics::materials_morphology(&snapshot, state.analytics.materials).unwrap(),
+                hive_analytics::materials_morphology(&snapshot, state.analytics_sim.materials)
+                    .unwrap(),
             );
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -833,8 +834,8 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
         state.sim.effective_config.simulation.three_dimensions = true;
-        state.analytics.density_axis = 0; // x
-        state.analytics.materials.axis = 2; // z
+        state.analytics_sim.density_axis = 0; // x
+        state.analytics_sim.materials.axis = 2; // z
         let mut cache = AnalyticsCache::new();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -903,8 +904,8 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
         }
 
         // Toggle both axes and confirm AccessKit Toggled state updates accordingly.
-        state.analytics.density_axis = 1;
-        state.analytics.materials.axis = 0;
+        state.analytics_sim.density_axis = 1;
+        state.analytics_sim.materials.axis = 0;
         let updated = run_and_get(&mut state, &mut cache);
         let d_y = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, "y");
         let m_x = axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, "x");

@@ -18,8 +18,9 @@ use crate::studio::input::{
     sync_overrides_to_gpu,
 };
 use crate::studio::io_worker::IoWorker;
-use crate::studio::panel_controller::PanelController;
+use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::replay;
+use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::ui::glass;
@@ -44,18 +45,11 @@ fn load_app_icon() -> Result<egui::IconData> {
 
 /// Interactive `eframe` + `wgpu` Liquid Glass Studio application shell.
 pub struct StudioApp {
-    sim: GpuSimHandle,
+    session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
     lab_demo: bool,
-    state: StudioState,
-    camera: CameraController,
-    panels: PanelController,
     viewport: ViewportController,
-    analytics: AnalyticsController,
-    io: IoWorker,
     automation: AutomationController,
-    palette: PaletteState,
-    help_focus: ModalFocusState,
     /// The palette egui was last styled with (restyled only when the theme changes).
     applied_palette: Option<Palette>,
     applied_font: crate::ui::themes::InterfaceFont,
@@ -212,20 +206,22 @@ impl StudioApp {
             );
         }
 
-        state.chrome.lab_open |= gui_args.lab;
+        state.runtime.lab_open |= gui_args.lab;
         Ok(Self {
+            session: StudioSession {
+                sim,
+                state,
+                camera: CameraController::new(box_arr, is_3d),
+                panels: PanelController::default(),
+                analytics,
+                io: IoWorker::new(),
+                palette,
+                help_focus,
+            },
             laboratory: None,
             lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
-            sim,
-            state,
-            camera: CameraController::new(box_arr, is_3d),
-            panels: PanelController::default(),
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
-            analytics,
-            io: IoWorker::new(),
             automation: AutomationController::new(gui_args),
-            palette,
-            help_focus,
             applied_palette: None,
             applied_font,
         })
@@ -236,73 +232,79 @@ impl StudioApp {
         use crate::lab::view::{Action, Laboratory};
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
-            let live = if self.state.sim.playback_mode == PlaybackMode::Replay {
-                self.analytics.history.current().cloned().map(Arc::new)
-            } else if self.state.sim.effective_config.simulation.count as usize
+            let live = if self.session.state.sim.playback_mode == PlaybackMode::Replay {
+                self.session
+                    .analytics
+                    .history
+                    .current()
+                    .cloned()
+                    .map(Arc::new)
+            } else if self.session.state.sim.effective_config.simulation.count as usize
                 <= hive_analytics::local::MAX_LAB_PARTICLES
             {
                 crate::studio::sim_backend::readback_or_report(
-                    &mut self.state,
-                    &self.sim,
-                    self.sim.readback_snapshot(),
+                    &mut self.session.state,
+                    &self.session.sim,
+                    self.session.sim.readback_snapshot(),
                 )
                 .map(Arc::new)
             } else {
                 None
             };
             let mut lab = Laboratory::new(
-                self.state.sim.effective_config.clone(),
-                self.state.sim.active_preset_id.clone(),
+                self.session.state.sim.effective_config.clone(),
+                self.session.state.sim.active_preset_id.clone(),
                 live,
-                self.state.sim.seed,
+                self.session.state.sim.seed,
             );
             lab.prepare(
                 &ctx,
-                self.state.chrome.lang,
+                self.session.state.chrome.lang,
                 std::mem::take(&mut self.lab_demo),
             );
             self.laboratory = Some(lab);
         }
         let lab = self.laboratory.as_mut().unwrap();
-        let old_lang = self.state.chrome.lang;
-        let action = lab.show(ui, &mut self.state.chrome.lang, self.state.yaml.dirty);
-        if self.state.chrome.lang != old_lang {
+        let old_lang = self.session.state.chrome.lang;
+        let action = lab.show(
+            ui,
+            &mut self.session.state.chrome.lang,
+            self.session.state.yaml.dirty,
+        );
+        if self.session.state.chrome.lang != old_lang {
             ctx.send_viewport_cmd(ViewportCommand::Title(
-                studio_window_title(self.state.chrome.lang).into(),
+                studio_window_title(self.session.state.chrome.lang).into(),
             ));
         }
         if !lab.busy() {
-            self.state.timing.frame_count = self.state.timing.frame_count.saturating_add(1);
+            self.session.state.timing.frame_count =
+                self.session.state.timing.frame_count.saturating_add(1);
             self.automation.handle_automated_exit_and_screenshot(
                 &ctx,
-                self.state.timing.frame_count,
+                self.session.state.timing.frame_count,
                 |_, _| anyhow::bail!("Laboratory window screenshot unavailable"),
             );
         }
         if let Action::Load(yaml, seed) = &action {
-            if self.state.yaml.dirty {
+            if self.session.state.yaml.dirty {
                 return;
             }
-            let prev = std::mem::replace(&mut self.state.sim.seed, *seed);
+            let prev = std::mem::replace(&mut self.session.state.sim.seed, *seed);
             if !crate::studio::input::reload_simulation_from_yaml(
-                &mut self.state,
-                &self.sim,
-                &mut self.camera,
-                &mut self.analytics,
-                self.panels.layout.as_ref(),
+                &mut self.session,
                 yaml,
                 None,
                 None,
                 true,
             ) {
-                self.state.sim.seed = prev;
-                lab.load_failed(self.state.chrome.lang);
+                self.session.state.sim.seed = prev;
+                lab.load_failed(self.session.state.chrome.lang);
                 return;
             }
         }
         if !matches!(action, Action::Stay) {
-            self.state.chrome.lab_open = false;
-            self.state.timing.last_frame_time = None;
+            self.session.state.runtime.lab_open = false;
+            self.session.state.timing.last_frame_time = None;
             self.laboratory = None;
             ctx.request_repaint();
         }
@@ -310,77 +312,83 @@ impl StudioApp {
 
     fn step_simulation(&mut self, ctx: &egui::Context) -> (u64, f64, usize) {
         let mut passes_executed = 0u32;
-        if !self.state.sim.paused && !self.state.chrome.gpu_fault {
-            match self.state.sim.playback_mode {
+        if !self.session.state.sim.paused && !self.session.state.runtime.gpu_fault {
+            match self.session.state.sim.playback_mode {
                 PlaybackMode::Live => {
-                    if self.state.sim.annealing_enabled && self.state.sim.annealing_stages_dirty {
-                        sync_overrides_to_gpu(&mut self.state, &self.sim);
+                    if self.session.state.sim.annealing_enabled
+                        && self.session.state.sim.annealing_stages_dirty
+                    {
+                        sync_overrides_to_gpu(&mut self.session.state, &self.session.sim);
                     }
                     let passes = self
+                        .session
                         .state
                         .sim
                         .effective_config
                         .simulation
                         .passes_per_frame
                         .clamp(1, MAX_PASSES_PER_FRAME);
-                    match self.sim.step(passes) {
+                    match self.session.sim.step(passes) {
                         Ok(()) => passes_executed = passes,
-                        Err(err) => self.sim.report_lock_error(&mut self.state, &err),
+                        Err(err) => self
+                            .session
+                            .sim
+                            .report_lock_error(&mut self.session.state, &err),
                     }
                 }
                 // Replay walks the buffered frames; the GPU run is not advanced.
-                PlaybackMode::Replay => {
-                    replay::tick_replay(&mut self.state, &self.sim, &mut self.analytics)
-                }
+                PlaybackMode::Replay => replay::tick_replay(
+                    &mut self.session.state,
+                    &self.session.sim,
+                    &mut self.session.analytics,
+                ),
             }
             ctx.request_repaint();
         }
-        if self.state.record_frame_timing(passes_executed) {
-            sync_overrides_to_gpu(&mut self.state, &self.sim);
+        if self.session.state.record_frame_timing(passes_executed) {
+            sync_overrides_to_gpu(&mut self.session.state, &self.session.sim);
         }
-        match self.sim.telemetry_counters() {
+        match self.session.sim.telemetry_counters() {
             Ok(counters) => counters,
             Err(err) => {
-                self.sim.report_lock_error(&mut self.state, &err);
+                self.session
+                    .sim
+                    .report_lock_error(&mut self.session.state, &err);
                 (0, 0.0, 0)
             }
         }
     }
 
     fn poll_background_io(&mut self, ctx: &egui::Context) {
-        self.io.poll_studio_shot(&mut self.state);
-        for outcome in self.io.poll_dialog_outcomes() {
-            let layout = self.panels.layout;
-            let export_cam = self.camera.export_camera(layout.as_ref());
-            let state = &mut self.state;
-            let sim = &self.sim;
+        self.session.io.poll_studio_shot(&mut self.session.state);
+        for outcome in self.session.io.poll_dialog_outcomes() {
+            let export_cam = self
+                .session
+                .camera
+                .export_camera(self.session.panels.layout.as_ref());
             let viewport = &self.viewport;
-            self.io.apply_dialog_outcome(
+            IoWorker::apply_dialog_outcome(
                 outcome,
                 ctx,
-                state,
-                sim,
-                &mut self.camera,
-                &mut self.analytics,
-                layout.as_ref(),
-                |st, path, size| viewport.render_scene_png(st, sim, export_cam, path, size),
+                &mut self.session,
+                |st, sim, path, size| viewport.render_scene_png(st, sim, export_cam, path, size),
             );
         }
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
-        if self.applied_font != self.state.appearance.interface_font {
-            self.applied_font = self.state.appearance.interface_font;
+        if self.applied_font != self.session.state.appearance.interface_font {
+            self.applied_font = self.session.state.appearance.interface_font;
             install_fonts(ctx, self.applied_font);
             ctx.request_repaint();
         }
-        let palette = self.state.appearance.palette();
+        let palette = self.session.state.appearance.palette();
         if self.applied_palette != Some(palette) {
             apply_palette(ctx, &palette);
             self.applied_palette = Some(palette);
         }
         self.viewport.pixels_per_point = ctx.pixels_per_point();
-        glass::begin_frame(ctx, self.state.chrome.glass);
+        glass::begin_frame(ctx, self.session.state.chrome.glass);
         self.poll_background_io(ctx);
     }
 
@@ -392,69 +400,53 @@ impl StudioApp {
         action: crate::actions::StudioAction,
         dt: f32,
     ) {
-        let legend = self.analytics.legend_range(&self.state);
-        let panel_events = self.panels.show_panels(
-            ctx,
-            &mut self.state,
-            &mut self.analytics,
-            layout,
-            counters.0,
-            legend,
-        );
-        apply_panel_events(
-            ctx,
-            panel_events,
-            &mut self.state,
-            &self.sim,
-            &mut self.camera,
-            &self.panels,
-            &mut self.analytics,
-            &mut self.io,
-        );
-        let action = PanelController::show_dock_and_overlays(
-            ctx,
-            &mut self.state,
-            &self.analytics,
-            &mut self.palette,
-            &mut self.help_focus,
+        let frame = PanelFrame {
             layout,
             counters,
             dt,
-            action,
-        );
-        apply_action(
+            legend: self.session.analytics.legend_range(&self.session.state),
+        };
+        let panel_events = self.session.panels.show_panels(
             ctx,
-            action,
-            &mut self.state,
-            &self.sim,
-            &mut self.camera,
-            &mut self.panels,
-            &mut self.analytics,
-            &mut self.io,
-            &mut self.palette,
-            &mut self.help_focus,
+            &mut self.session.state,
+            &mut self.session.analytics,
+            frame,
         );
+        apply_panel_events(ctx, panel_events, &mut self.session);
+        let action = PanelController::show_dock_and_overlays(
+            ctx,
+            &mut self.session.state,
+            &self.session.analytics,
+            &mut self.session.palette,
+            &mut self.session.help_focus,
+            frame,
+            action,
+        );
+        apply_action(ctx, action, &mut self.session);
     }
 
     fn finish_frame(&mut self, ctx: &egui::Context, screen: Rect) {
-        let export_cam = self.camera.export_camera(self.panels.layout.as_ref());
-        if self.state.chrome.recording.is_some() {
+        let export_cam = self
+            .session
+            .camera
+            .export_camera(self.session.panels.layout.as_ref());
+        if self.session.state.runtime.recording.is_some() {
             let ppp = ctx.pixels_per_point();
             let size = [
                 (screen.width().max(0.0) * ppp).round() as u32,
                 (screen.height().max(0.0) * ppp).round() as u32,
             ];
-            let state = &mut self.state;
-            let sim = &self.sim;
+            let state = &mut self.session.state;
+            let sim = &self.session.sim;
             let viewport = &self.viewport;
-            self.io.record_frame(state, size, |st, sz| {
+            self.session.io.record_frame(state, size, |st, sz| {
                 viewport.render_scene_rgba(st, sim, export_cam, sz)
             });
         }
-        self.io.finalize_recording(&mut self.state);
-        let frame_count = self.state.timing.frame_count;
-        let state = &self.state;
-        let sim = &self.sim;
+        self.session.io.finalize_recording(&mut self.session.state);
+        let frame_count = self.session.state.timing.frame_count;
+        let state = &self.session.state;
+        let sim = &self.session.sim;
         let viewport = &self.viewport;
         self.automation
             .handle_automated_exit_and_screenshot(ctx, frame_count, |path, sz| {
@@ -475,8 +467,8 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
-        self.state.chrome.recording = None;
-        self.io.finalize_recording(&mut self.state);
+        self.session.state.runtime.recording = None;
+        self.session.io.finalize_recording(&mut self.session.state);
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -490,65 +482,65 @@ impl eframe::App for StudioApp {
         eframe::set_value(
             storage,
             UiPrefs::STORAGE_KEY,
-            &UiPrefs::from_state(&self.state),
+            &UiPrefs::from_state(&self.session.state),
         );
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme_and_frame(&ctx);
-        if self.state.chrome.lab_open {
+        if self.session.state.runtime.lab_open {
             self.show_laboratory(ui);
             return;
         }
 
-        let action = process_global_inputs(
-            &ctx,
-            &mut self.state,
-            &self.sim,
-            &mut self.camera,
-            &mut self.analytics,
-            self.panels.layout.as_ref(),
-            self.palette.open,
-            self.panels.front_panel,
-        );
+        let action = process_global_inputs(&ctx, &mut self.session);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         // Poll non-blocking GPU staging rings and background analytics worker results.
-        self.analytics
-            .poll_async_readbacks_and_worker(&mut self.state, &self.sim);
+        self.session
+            .analytics
+            .poll_async_readbacks_and_worker(&mut self.session.state, &self.session.sim);
         let counters = self.step_simulation(&ctx);
 
         let screen = ui.max_rect();
-        let layout = self.panels.compute_layout(&ctx, &self.state, screen);
-        self.camera.update_for_frame(
+        let layout = self
+            .session
+            .panels
+            .compute_layout(&ctx, &self.session.state, screen);
+        self.session.camera.update_for_frame(
             &ctx,
-            &mut self.state,
+            &mut self.session.state,
             &layout,
-            self.panels.is_dragging(),
+            self.session.panels.is_dragging(),
             FollowSources {
-                snapshot: self.analytics.cached_snapshot.as_deref(),
-                live_particle: self.analytics.inspected_particle.as_ref(),
+                snapshot: self.session.analytics.cached_snapshot.as_deref(),
+                live_particle: self.session.analytics.inspected_particle.as_ref(),
             },
             dt,
         );
         // Opening and dismissal both belong to the modal. In particular its closing
         // click should not pass through to a particle or to the active brush.
-        let modal_was_open = self.palette.open || self.state.chrome.help_open;
+        let modal_was_open = self.session.palette.open || self.session.state.runtime.help_open;
         self.render_panels_and_dock(&ctx, &layout, counters, action, dt);
-        let modal_owns_input = modal_was_open || self.palette.open || self.state.chrome.help_open;
+        let modal_owns_input =
+            modal_was_open || self.session.palette.open || self.session.state.runtime.help_open;
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.viewport.viewport(
                 ui,
                 modal_owns_input,
-                &mut self.state,
-                &self.sim,
-                &mut self.camera,
-                &mut self.analytics,
+                &mut self.session.state,
+                &self.session.sim,
+                &mut self.session.camera,
+                &mut self.session.analytics,
             );
         });
-        self.analytics
-            .poll_if_needed(&ctx, &mut self.state, &self.sim, counters.2);
+        self.session.analytics.poll_if_needed(
+            &ctx,
+            &mut self.session.state,
+            &self.session.sim,
+            counters.2,
+        );
         self.finish_frame(&ctx, screen);
     }
 }

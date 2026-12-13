@@ -182,20 +182,20 @@ pub fn show_inspector(
         1.0,
         |ui| {
             ui.set_width(292.0);
-            action = inspector_header(ui, lang, state.chrome.follow_selected, &data);
+            action = inspector_header(ui, lang, state.runtime.follow_selected, &data);
             ui.add_space(4.0);
             let grid_action = inspector_grid(ui, lang, &data);
             if grid_action != InspectAction::None {
                 action = grid_action;
             }
-            if state.chrome.follow_selected {
+            if state.runtime.follow_selected {
                 ui.label(
                     RichText::new(lang.tr(Msg::CameraIsFollowing))
                         .size(11.0)
                         .color(accent()),
                 );
             }
-            let follow_status = if state.chrome.follow_selected {
+            let follow_status = if state.runtime.follow_selected {
                 lang.tr(Msg::CameraIsFollowing)
             } else {
                 ""
@@ -351,7 +351,7 @@ mod tests {
         let sim = hive_core::CpuSimulation::new(&state.sim.effective_config, 1);
         let snap = sim.snapshot();
         state.tool.selected_orig_id = Some(snap.orig_ids[0]);
-        state.chrome.follow_selected = false;
+        state.runtime.follow_selected = false;
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(idle_status.label(), Some(""));
 
         // Enable camera follow -> updates polite live region without stealing focus.
-        state.chrome.follow_selected = true;
+        state.runtime.follow_selected = true;
         let up_follow = run_frame(&state);
         let follow_status = up_follow
             .nodes

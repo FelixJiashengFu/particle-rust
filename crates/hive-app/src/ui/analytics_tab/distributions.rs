@@ -94,7 +94,7 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
         .map(|(&x, &y)| [x as f64, y as f64])
         .collect();
 
-    let active_vel_brush = match state.analytics.active_brush {
+    let active_vel_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Velocity { min, max }) => Some((min as f64, max as f64)),
         _ => None,
     };
@@ -107,8 +107,8 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
             active_label: active_vel_brush
                 .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
         },
-        &mut state.analytics.velocity_brush_draft,
-        &mut state.analytics.active_brush,
+        &mut state.analytics_sim.velocity_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let resp = Plot::new("velocity_plot")
         .height(140.0)
@@ -131,13 +131,13 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
     if let Some((lo, hi)) = read_horizontal_brush(
         &resp,
         0,
-        &mut state.analytics.brush_drag_anchor,
+        &mut state.analytics_sim.brush_drag_anchor,
         width * 0.5,
     ) {
         let lo = lo.max(0.0);
         let hi = hi.max(lo);
-        state.analytics.velocity_brush_draft = (lo, hi);
-        state.analytics.active_brush = Some(ActivePlotBrush::Velocity {
+        state.analytics_sim.velocity_brush_draft = (lo, hi);
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Velocity {
             min: lo as f32,
             max: hi as f32,
         });
@@ -176,7 +176,7 @@ fn rdf_controls(
         let cutoff_label = ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
         let resp = ui
-            .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
+            .add(Slider::new(&mut state.analytics_sim.rdf_r_max, 4.0..=40.0))
             .labelled_by(cutoff_label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
@@ -187,7 +187,10 @@ fn rdf_controls(
             state.analytics.rdf_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
-        ui.checkbox(&mut state.analytics.rdf_show_pairs, lang.tr(Msg::PerPair));
+        ui.checkbox(
+            &mut state.analytics_sim.rdf_show_pairs,
+            lang.tr(Msg::PerPair),
+        );
     });
     ui.vertical(|ui| {
         if compact_button(ui, lang.tr(Msg::ComputeRdf))
@@ -261,7 +264,7 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     .map(|(&r, &g)| PlotPoint::new(r as f64, g as f64)),
             );
         });
-        if state.analytics.rdf_show_pairs {
+        if state.analytics_sim.rdf_show_pairs {
             for (idx, (_, vals)) in rdf.pair_gr.iter().enumerate() {
                 cache.plot_buffers.ensure(("rdf_pair", idx), key, |buf| {
                     buf.extend(
@@ -300,7 +303,7 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     .color(strong())
                     .width(2.0),
                 );
-                if state.analytics.rdf_show_pairs {
+                if state.analytics_sim.rdf_show_pairs {
                     for (idx, (pair_name, _)) in rdf.pair_gr.iter().enumerate() {
                         let col = plot_series(idx);
                         let pts = PlotPoints::Borrowed(buffers.get(("rdf_pair", idx)));

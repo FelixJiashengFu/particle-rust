@@ -172,7 +172,7 @@ fn camera_action_buttons(
         lang.tr(Msg::ClickAParticleFirst).to_string()
     };
     let follow = ui.add_enabled_ui(has_selection, |ui| {
-        small(ui, Icon::Follow, state.chrome.follow_selected, &follow_tip)
+        small(ui, Icon::Follow, state.runtime.follow_selected, &follow_tip)
     });
     if follow.inner {
         *action = StudioAction::ToggleFollow;

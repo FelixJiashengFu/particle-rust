@@ -28,7 +28,7 @@ pub(super) fn materials_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    let current_options = state.analytics.materials;
+    let current_options = state.analytics_sim.materials;
     let matching = cache
         .materials
         .as_ref()
@@ -55,7 +55,7 @@ pub(super) fn materials_section(
         ui,
         lang,
         result,
-        result.options != state.analytics.materials,
+        result.options != state.analytics_sim.materials,
     );
     composition_profile(ui, lang, state, result);
 }
@@ -72,13 +72,13 @@ fn materials_controls(
         let changed_a = species_picker(
             ui,
             "A",
-            &mut state.analytics.materials.species_a,
+            &mut state.analytics_sim.materials.species_a,
             &config.particles,
         );
         let changed_b = species_picker(
             ui,
             "B",
-            &mut state.analytics.materials.species_b,
+            &mut state.analytics_sim.materials.species_b,
             &config.particles,
         );
         if changed_a || changed_b {
@@ -92,7 +92,7 @@ fn materials_controls(
         let label = ui.label(lang.tr(Msg::ContactCutoff));
         let resp = ui
             .add(
-                DragValue::new(&mut state.analytics.materials.cutoff)
+                DragValue::new(&mut state.analytics_sim.materials.cutoff)
                     .speed(0.05)
                     .range(f32::MIN_POSITIVE..=f32::MAX),
             )
@@ -101,7 +101,7 @@ fn materials_controls(
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(lang.tr(Msg::ProfileAxis));
-        let old_axis = state.analytics.materials.axis;
+        let old_axis = state.analytics_sim.materials.axis;
         for (i, axis) in AXES
             .iter()
             .enumerate()
@@ -113,17 +113,22 @@ fn materials_controls(
         {
             let axis_label =
                 axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, axis);
-            if labeled_selectable(ui, state.analytics.materials.axis == i, *axis, &axis_label)
-                .clicked()
-                && state.analytics.materials.axis != i
+            if labeled_selectable(
+                ui,
+                state.analytics_sim.materials.axis == i,
+                *axis,
+                &axis_label,
+            )
+            .clicked()
+                && state.analytics_sim.materials.axis != i
             {
-                state.analytics.materials.axis = i;
+                state.analytics_sim.materials.axis = i;
                 if matches!(
-                    state.analytics.active_brush,
+                    state.analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics.density_axis
+                        if axis == old_axis && axis != state.analytics_sim.density_axis
                 ) {
-                    state.analytics.active_brush = None;
+                    state.analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Materials,
@@ -133,7 +138,7 @@ fn materials_controls(
         }
         let label = ui.label(lang.tr(Msg::Slabs));
         let resp = ui
-            .add(DragValue::new(&mut state.analytics.materials.bins).range(2..=400))
+            .add(DragValue::new(&mut state.analytics_sim.materials.bins).range(2..=400))
             .labelled_by(label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
@@ -271,7 +276,7 @@ fn composition_profile(
         1 => "Y",
         _ => "Z",
     };
-    let active_mat_brush = match state.analytics.active_brush {
+    let active_mat_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -285,8 +290,8 @@ fn composition_profile(
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
         },
-        &mut state.analytics.materials_brush_draft,
-        &mut state.analytics.active_brush,
+        &mut state.analytics_sim.materials_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let bin_half_w = if !result.bins_a.is_empty() {
         (result.axis_length / result.bins_a.len() as f64) * 0.5
@@ -347,11 +352,11 @@ fn composition_profile(
     if let Some((lo, hi)) = read_horizontal_brush(
         &resp,
         MATERIALS_BRUSH_PLOT_ID,
-        &mut state.analytics.brush_drag_anchor,
+        &mut state.analytics_sim.brush_drag_anchor,
         bin_half_w,
     ) {
-        state.analytics.materials_brush_draft = (lo, hi);
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+        state.analytics_sim.materials_brush_draft = (lo, hi);
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,
@@ -384,12 +389,12 @@ mod tests {
         let snap = sim.snapshot();
 
         let mut cache = AnalyticsCache::new();
-        let initial_opts = state.analytics.materials;
+        let initial_opts = state.analytics_sim.materials;
         cache.materials = Some(materials_morphology(&snap, initial_opts).expect("materials"));
 
         // Edit cutoff so cached result becomes stale; section 8 must keep the previous result visible.
-        state.analytics.materials.cutoff += 0.5;
-        state.analytics.jump_to = Some(8);
+        state.analytics_sim.materials.cutoff += 0.5;
+        state.analytics_sim.jump_to = Some(8);
 
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -400,7 +405,7 @@ mod tests {
         out.textures_delta.clear();
 
         // Jump anchor was consumed inside the unified analytics ScrollArea.
-        assert_eq!(state.analytics.jump_to, None);
+        assert_eq!(state.analytics_sim.jump_to, None);
         assert!(cache.materials.is_some());
     }
 
@@ -423,12 +428,12 @@ mod tests {
         let mut cache = AnalyticsCache::new();
         cache.set_density(&snap, 0, 20);
         cache.materials =
-            Some(materials_morphology(&snap, state.analytics.materials).expect("materials"));
+            Some(materials_morphology(&snap, state.analytics_sim.materials).expect("materials"));
 
         // Materials uses axis 1 (Y) while density_section uses axis 0 (X); brushing on Y must survive.
-        state.analytics.density_axis = 0;
-        state.analytics.materials.axis = 1;
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+        state.analytics_sim.density_axis = 0;
+        state.analytics_sim.materials.axis = 1;
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: 1,
             min: 2.0,
             max: 6.0,
@@ -443,7 +448,7 @@ mod tests {
         out.textures_delta.clear();
 
         assert_eq!(
-            state.analytics.active_brush,
+            state.analytics_sim.active_brush,
             Some(ActivePlotBrush::Density {
                 axis: 1,
                 min: 2.0,
@@ -597,8 +602,8 @@ particles:
         ctx.enable_accesskit();
         let mut state = test_state();
         let cache = AnalyticsCache::new();
-        assert_eq!(state.analytics.materials.species_a, 0);
-        assert_eq!(state.analytics.materials.species_b, 1);
+        assert_eq!(state.analytics_sim.materials.species_a, 0);
+        assert_eq!(state.analytics_sim.materials.species_b, 1);
 
         // Open species B combobox ("Guest") and select "Solvent" (index 2).
         let _ = run_materials_frame(&ctx, &mut state, &cache, vec![]);
@@ -608,7 +613,7 @@ particles:
         let (_, popup_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
         let solvent_opt = find_node_center(&popup_out, "Solvent").expect("Solvent option");
         let _ = run_materials_frame(&ctx, &mut state, &cache, click_events(solvent_opt));
-        assert_eq!(state.analytics.materials.species_b, 2);
+        assert_eq!(state.analytics_sim.materials.species_b, 2);
 
         // Click "Analyze latest snapshot" and verify AnalyticsAction::ComputeMaterials.
         let (_, out2) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
@@ -625,10 +630,10 @@ particles:
         let mut cache = AnalyticsCache::new();
 
         // Distinct species (A != B)
-        state.analytics.materials.species_a = 0;
-        state.analytics.materials.species_b = 1;
+        state.analytics_sim.materials.species_a = 0;
+        state.analytics_sim.materials.species_b = 1;
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 500,
             sim_time: 2.5,
             dimensions: 3,
@@ -652,9 +657,9 @@ particles:
         assert!(!out_distinct.shapes.is_empty());
 
         // Same species (A == B) with aggregates
-        state.analytics.materials.species_b = 0;
+        state.analytics_sim.materials.species_b = 0;
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 600,
             sim_time: 3.0,
             dimensions: 3,
@@ -685,7 +690,7 @@ particles:
         let mut state = test_state();
         let mut cache = AnalyticsCache::new();
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 100,
             sim_time: 1.0,
             dimensions: 3,
@@ -708,7 +713,7 @@ particles:
 
         // Mark pending computation AND make cached options stale.
         cache.materials_pending = Some(1);
-        state.analytics.materials.cutoff += 0.5;
+        state.analytics_sim.materials.cutoff += 0.5;
 
         let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
         let update = out
@@ -737,11 +742,11 @@ particles:
     #[test]
     fn materials_scientific_popovers_support_focus_ring_hover_popup_persistence_and_escape() {
         let mut state = test_state();
-        state.analytics.materials.species_a = 0;
-        state.analytics.materials.species_b = 1;
+        state.analytics_sim.materials.species_a = 0;
+        state.analytics_sim.materials.species_b = 1;
         let mut cache = AnalyticsCache::new();
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 200,
             sim_time: 2.0,
             dimensions: 3,

@@ -337,8 +337,8 @@ pub fn load_trajectory_from_path(
     state.carry_interface_to(&mut new_state);
     *state = new_state;
     state.tool.selected_orig_id = None;
-    state.chrome.follow_selected = false;
-    state.chrome.recording = None;
+    state.runtime.follow_selected = false;
+    state.runtime.recording = None;
 
     let mut frames = Vec::with_capacity(frame_count);
     let mut frame_orders = Vec::with_capacity(frame_count);
@@ -643,12 +643,12 @@ mod tests {
         state.sim.paused = false;
 
         crate::studio::input::step_once(&mut state, &sim, &mut analytics);
-        assert!(state.chrome.gpu_fault, "the fault indicator is raised");
+        assert!(state.runtime.gpu_fault, "the fault indicator is raised");
         assert!(state.sim.paused, "stepping pauses");
 
         crate::studio::input::reset_simulation(&mut state, &sim, &mut analytics);
         assert!(
-            !state.chrome.gpu_fault,
+            !state.runtime.gpu_fault,
             "reset clears the poison and the fault"
         );
         assert_eq!(sim.log_snapshot().1, 1, "the engine was reinitialised");
@@ -861,7 +861,7 @@ mod tests {
         assert!(ok);
         assert_eq!(analytics.cache.thermo_history.len(), 6);
         assert_eq!(analytics.cache.kinetic_only_pressure_through_step, Some(50));
-        let export_config = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let export_config = crate::export_helpers::export_config_from_ui(&state, false);
         let provenance = crate::export_helpers::provenance_from_studio(
             &state,
             &export_config,

@@ -143,7 +143,7 @@ impl ViewportMotion {
     fn apply(self, camera: &mut CameraController, state: &mut StudioState, size: Vec2) {
         match self {
             Self::Pan(points) => {
-                state.chrome.follow_selected = false;
+                state.runtime.follow_selected = false;
                 camera
                     .camera
                     .pan_screen(points.x / size.x, points.y / size.y, size.x / size.y);
@@ -288,10 +288,12 @@ impl ViewportController {
             state.tool.selected_orig_id,
             brush_preview,
         );
-        let v = &state.visuals;
+        let v = &state.filters;
         let (plot_brush_mode, plot_brush_min, plot_brush_max) =
-            resolve_plot_brush(state.analytics.active_brush, clusters);
+            resolve_plot_brush(state.analytics_sim.active_brush, clusters);
         VisualOptions {
+            color_range_min: v.range_lock.then_some(v.range_min),
+            color_range_max: v.range_lock.then_some(v.range_max),
             species_visibility_mask: v.species_visibility_mask,
             scalar_filter_mode: v.scalar_filter_mode,
             scalar_filter_metric: v.scalar_filter_metric.to_gpu(),
@@ -578,7 +580,7 @@ impl ViewportController {
                             .map(|c| c.assignments_by_orig_id.as_slice()),
                     );
                     if picked != state.tool.selected_orig_id {
-                        state.chrome.follow_selected = false;
+                        state.runtime.follow_selected = false;
                         analytics.inspected_particle = None;
                     }
                     state.tool.selected_orig_id = picked;
@@ -674,7 +676,7 @@ mod tests {
         )
         .unwrap();
         state.tool.active_tool = InteractiveTool::Attract;
-        state.chrome.follow_selected = true;
+        state.runtime.follow_selected = true;
         let mut camera = CameraController::new([50.0, 50.0, 0.0], false);
         let mut viewport = ViewportController::new(None, 1.0);
         let mut frame =
@@ -762,7 +764,7 @@ mod tests {
         expected.roll = 0.3;
         expected.pan_screen(12.0 / size.x, -7.0 / size.y, size.x / size.y);
         assert_eq!(camera.camera, expected);
-        assert!(!state.chrome.follow_selected);
+        assert!(!state.runtime.follow_selected);
         assert_eq!(state.tool.brush_radius, radius);
     }
 
@@ -832,14 +834,14 @@ mod tests {
             UiLang::En,
         )
         .unwrap();
-        state.visuals.range_lock = false;
-        state.visuals.hide_cluster_noise = true;
-        state.visuals.isolate_cluster_id = Some(3);
-        state.visuals.scalar_filter_mode = ScalarFilterMode::Hide;
-        state.visuals.scalar_filter_metric = ColorModeChoice::Energy;
-        state.visuals.scalar_filter_min = -4.0;
-        state.visuals.scalar_filter_max = 1.25;
-        state.visuals.species_visibility_mask = 0b101;
+        state.filters.range_lock = false;
+        state.filters.hide_cluster_noise = true;
+        state.filters.isolate_cluster_id = Some(3);
+        state.filters.scalar_filter_mode = ScalarFilterMode::Hide;
+        state.filters.scalar_filter_metric = ColorModeChoice::Energy;
+        state.filters.scalar_filter_min = -4.0;
+        state.filters.scalar_filter_max = 1.25;
+        state.filters.species_visibility_mask = 0b101;
 
         let viewport = ViewportController::new(None, 1.0);
         for mode in ColorModeChoice::ALL {
@@ -929,7 +931,7 @@ mod tests {
 
     #[test]
     fn species_visibility_toggle_and_isolate_roundtrip() {
-        let mut vis = crate::app_state::VisualSettingsState::default();
+        let mut vis = crate::app_state::VisualFilterState::default();
         assert!(!vis.any_species_hidden(3));
         vis.toggle_species(1);
         assert!(vis.is_species_visible(0));
