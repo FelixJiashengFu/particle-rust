@@ -314,7 +314,7 @@ pub(super) fn push_theme_and_a11y_entries(cx: &CatalogCtx, out: &mut Vec<Palette
         e.0,
         group_view,
         "",
-        e.1 + " 中文 English Українська",
+        format!("{} {} French German", e.1, UiLang::SWITCH_HINT),
     ));
     let e = cx.both(Msg::KeyboardShortcuts);
     out.push(entry(
@@ -333,13 +333,9 @@ pub(super) fn push_theme_and_a11y_entries(cx: &CatalogCtx, out: &mut Vec<Palette
         e.1 + " accessibility keyboard shortcuts wcag alt disable 无障碍 单键 快捷键",
     ));
     for mode in SingleKeyShortcutMode::ALL {
-        let zh = format!("单键快捷键：{}", mode.label(UiLang::Zh));
-        let en = format!("Single-key shortcuts: {}", mode.label(UiLang::En));
-        let uk = format!(
-            "{}: {}",
-            UiLang::Uk.tr(Msg::SingleKeyShortcuts),
-            mode.label(UiLang::Uk)
-        );
+        let aliases = UiLang::ALL
+            .map(|lang| format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), mode.label(lang)))
+            .join(" ");
         let title = format!(
             "{}: {}",
             cx.lang.tr(Msg::SingleKeyShortcuts),
@@ -350,7 +346,7 @@ pub(super) fn push_theme_and_a11y_entries(cx: &CatalogCtx, out: &mut Vec<Palette
             title,
             group_view,
             "",
-            format!("{en} {zh} {uk} accessibility keyboard shortcuts wcag alt 无障碍 快捷键"),
+            format!("{aliases} accessibility keyboard shortcuts wcag alt 无障碍 快捷键"),
         ));
     }
 }

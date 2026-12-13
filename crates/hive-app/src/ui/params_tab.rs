@@ -49,81 +49,34 @@ fn force_symbol(key: &str) -> Option<&str> {
 }
 
 fn force_param_spoken_name(lang: UiLang, key: &str) -> Option<&'static str> {
-    Some(match (lang, key) {
-        (UiLang::En, "De" | "de") => "well depth De",
-        (UiLang::Zh, "De" | "de") => "势阱深度 De",
-        (UiLang::Uk, "De" | "de") => "глибина ями De",
-        (UiLang::En, "r0") => "equilibrium distance r0",
-        (UiLang::Zh, "r0") => "平衡距离 r0",
-        (UiLang::Uk, "r0") => "рівноважна відстань r0",
-        (UiLang::En, "re") => "equilibrium distance re",
-        (UiLang::Zh, "re") => "平衡距离 re",
-        (UiLang::Uk, "re") => "рівноважна відстань re",
-        (UiLang::En, "epsilon") => "energy scale epsilon",
-        (UiLang::Zh, "epsilon") => "能量尺度 epsilon",
-        (UiLang::Uk, "epsilon") => "енергетичний масштаб epsilon",
-        (UiLang::En, "sigma") => "length scale sigma",
-        (UiLang::Zh, "sigma") => "长度尺度 sigma",
-        (UiLang::Uk, "sigma") => "масштаб довжини sigma",
-        (UiLang::En, "alpha") => "alpha",
-        (UiLang::Zh, "alpha") => "参数 alpha",
-        (UiLang::Uk, "alpha") => "параметр alpha",
-        (UiLang::En, "beta") => "beta",
-        (UiLang::Zh, "beta") => "参数 beta",
-        (UiLang::Uk, "beta") => "параметр beta",
-        (UiLang::En, "gamma") => "gamma",
-        (UiLang::Zh, "gamma") => "参数 gamma",
-        (UiLang::Uk, "gamma") => "параметр gamma",
-        (UiLang::En, "kappa") => "kappa",
-        (UiLang::Zh, "kappa") => "参数 kappa",
-        (UiLang::Uk, "kappa") => "параметр kappa",
-        (UiLang::En, "lambda") => "lambda",
-        (UiLang::Zh, "lambda") => "参数 lambda",
-        (UiLang::Uk, "lambda") => "параметр lambda",
-        (UiLang::En, "lambda1") => "lambda 1",
-        (UiLang::Zh, "lambda1") => "参数 lambda 1",
-        (UiLang::Uk, "lambda1") => "параметр lambda 1",
-        (UiLang::En, "lambda2") => "lambda 2",
-        (UiLang::Zh, "lambda2") => "参数 lambda 2",
-        (UiLang::Uk, "lambda2") => "параметр lambda 2",
-        (UiLang::En, "lambda3") => "lambda 3",
-        (UiLang::Zh, "lambda3") => "参数 lambda 3",
-        (UiLang::Uk, "lambda3") => "параметр lambda 3",
-        (UiLang::En, "cosTheta0") => "cosine theta 0",
-        (UiLang::Zh, "cosTheta0") => "平衡角余弦 cos(theta 0)",
-        (UiLang::Uk, "cosTheta0") => "косинус кута cos(theta 0)",
-        (UiLang::En, "fx") => "force X",
-        (UiLang::Zh, "fx") => "X 方向力",
-        (UiLang::Uk, "fx") => "сила X",
-        (UiLang::En, "fy") => "force Y",
-        (UiLang::Zh, "fy") => "Y 方向力",
-        (UiLang::Uk, "fy") => "сила Y",
-        (UiLang::En, "fz") => "force Z",
-        (UiLang::Zh, "fz") => "Z 方向力",
-        (UiLang::Uk, "fz") => "сила Z",
-        (UiLang::En, "ex") => "electric field X",
-        (UiLang::Zh, "ex") => "X 方向电场",
-        (UiLang::Uk, "ex") => "електричне поле X",
-        (UiLang::En, "ey") => "electric field Y",
-        (UiLang::Zh, "ey") => "Y 方向电场",
-        (UiLang::Uk, "ey") => "електричне поле Y",
-        (UiLang::En, "ez") => "electric field Z",
-        (UiLang::Zh, "ez") => "Z 方向电场",
-        (UiLang::Uk, "ez") => "електричне поле Z",
-        (UiLang::En, "bx") => "magnetic field X",
-        (UiLang::Zh, "bx") => "X 方向磁场",
-        (UiLang::Uk, "bx") => "магнітне поле X",
-        (UiLang::En, "by") => "magnetic field Y",
-        (UiLang::Zh, "by") => "Y 方向磁场",
-        (UiLang::Uk, "by") => "магнітне поле Y",
-        (UiLang::En, "bz") => "magnetic field Z",
-        (UiLang::Zh, "bz") => "Z 方向磁场",
-        (UiLang::Uk, "bz") => "магнітне поле Z",
-        (UiLang::En, "cutoff") => "cutoff radius",
-        (UiLang::Zh, "cutoff") => "截断半径",
-        (UiLang::Uk, "cutoff") => "радіус обрізання",
+    let msg = match key {
+        "De" | "de" => Msg::SpokenDe,
+        "r0" => Msg::SpokenR0,
+        "re" => Msg::SpokenRe,
+        "epsilon" => Msg::SpokenEpsilon,
+        "sigma" => Msg::SpokenSigma,
+        "alpha" => Msg::SpokenAlpha,
+        "beta" => Msg::SpokenBeta,
+        "gamma" => Msg::SpokenGamma,
+        "kappa" => Msg::SpokenKappa,
+        "lambda" => Msg::SpokenLambda,
+        "lambda1" => Msg::SpokenLambda1,
+        "lambda2" => Msg::SpokenLambda2,
+        "lambda3" => Msg::SpokenLambda3,
+        "cosTheta0" => Msg::SpokenCostheta0,
+        "fx" => Msg::SpokenFx,
+        "fy" => Msg::SpokenFy,
+        "fz" => Msg::SpokenFz,
+        "ex" => Msg::SpokenEx,
+        "ey" => Msg::SpokenEy,
+        "ez" => Msg::SpokenEz,
+        "bx" => Msg::SpokenBx,
+        "by" => Msg::SpokenBy,
+        "bz" => Msg::SpokenBz,
+        "cutoff" => Msg::SpokenCutoff,
         _ => return None,
-    })
+    };
+    Some(lang.tr(msg))
 }
 
 fn live_param_a11y_name(lang: UiLang, label: &str, path: &str) -> String {
@@ -154,7 +107,7 @@ fn param_reset_label(lang: UiLang, param_label: &str) -> String {
     let reset = lang.tr(Msg::Reset);
     match lang {
         UiLang::Zh => format!("{reset}{param_label}"),
-        UiLang::En | UiLang::Uk => format!("{reset} {param_label}"),
+        UiLang::En | UiLang::Uk | UiLang::Fr | UiLang::De => format!("{reset} {param_label}"),
     }
 }
 
@@ -205,6 +158,8 @@ fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
             let badge_txt = match lang {
                 UiLang::Zh => format!("已修改 {count} 项"),
                 UiLang::En => format!("{count} modified"),
+                UiLang::Fr => format!("Modifiés : {count}"),
+                UiLang::De => format!("Geändert: {count}"),
                 UiLang::Uk => format!("Змінено: {count}"),
             };
             pill_badge(ui, &badge_txt, amber(), amber_dim());
@@ -265,6 +220,8 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let def_txt = match lang {
                     UiLang::Zh => format!("默认 {:.3}", spec.default),
                     UiLang::En => format!("def {:.3}", spec.default),
+                    UiLang::Fr => format!("déf. {:.3}", spec.default),
+                    UiLang::De => format!("Std. {:.3}", spec.default),
                     UiLang::Uk => format!("тип. {:.3}", spec.default),
                 };
                 ui.label(
@@ -579,7 +536,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
         let display_group = match lang {
             UiLang::Zh => group.replace("(global)", "(全局)"),
             UiLang::Uk => group.replace("(global)", "(глобально)"),
-            UiLang::En => group.clone(),
+            UiLang::En | UiLang::Fr | UiLang::De => group.clone(),
         };
         let any_overridden = items.iter().any(|it| state.has_param_override(&it.path));
         let header_title = if any_overridden {
@@ -806,7 +763,7 @@ particles:
 
     #[test]
     fn params_controls_and_dynamic_sliders_expose_accesskit_names_in_all_locales() {
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let preset = &hive_core::builtin_presets()[0];
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
@@ -914,7 +871,7 @@ particles:
     #[test]
     fn overridden_param_reset_buttons_emit_unique_localized_accesskit_labels() {
         let preset = &hive_core::builtin_presets()[0];
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
             state

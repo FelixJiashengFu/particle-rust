@@ -1,4 +1,5 @@
-use crate::choices::{LangChoice, LayoutChoice, UiDemo};
+use crate::choices::{LayoutChoice, UiDemo};
+use crate::ui::i18n::UiLang;
 use clap::Args;
 use std::path::PathBuf;
 
@@ -36,9 +37,9 @@ pub struct GuiArgs {
     #[arg(long, value_name = "PATH", requires = "exit_after_frames")]
     pub screenshot: Option<PathBuf>,
 
-    /// Interface display language (`zh`, `en` or `uk`); defaults to the last session's, then the OS locale
-    #[arg(long, value_enum)]
-    pub lang: Option<LangChoice>,
+    /// Set the interface language for this session
+    #[arg(long, value_enum, default_value_t)]
+    pub lang: UiLang,
 
     /// Ignore (and do not overwrite) the interface preferences saved by earlier sessions
     #[arg(long)]

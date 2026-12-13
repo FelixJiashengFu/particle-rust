@@ -76,6 +76,8 @@ fn annealing_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> bool
                     name: match lang {
                         UiLang::Zh => format!("阶段 {idx}"),
                         UiLang::En => format!("Stage {idx}"),
+                        UiLang::Fr => format!("Étape {idx}"),
+                        UiLang::De => format!("Stufe {idx}"),
                         UiLang::Uk => format!("Етап {idx}"),
                     },
                     duration_steps: 500,
@@ -300,65 +302,42 @@ fn annealing_stage_field_label(lang: UiLang, idx: usize, field: &str) -> String 
     match lang {
         UiLang::Zh => format!("退火阶段 #{n}: {field}"),
         UiLang::En => format!("Stage #{n}: {field}"),
+        UiLang::Fr => format!("Étape n° {n} : {field}"),
+        UiLang::De => format!("Stufe {n}: {field}"),
         UiLang::Uk => format!("Етап відпалу №{n}: {field}"),
+    }
+}
+
+fn named_stage(label: String, name: &str) -> String {
+    match name.trim() {
+        "" => label,
+        name => format!("{label}: {name}"),
     }
 }
 
 fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> String {
     let n = idx + 1;
-    let trimmed = name.trim();
-    match lang {
-        UiLang::Zh => {
-            if trimmed.is_empty() {
-                format!("启用退火阶段 #{n}")
-            } else {
-                format!("启用退火阶段 #{n}: {trimmed}")
-            }
-        }
-        UiLang::En => {
-            if trimmed.is_empty() {
-                format!("Enable annealing stage #{n}")
-            } else {
-                format!("Enable annealing stage #{n}: {trimmed}")
-            }
-        }
-        UiLang::Uk => {
-            if trimmed.is_empty() {
-                format!("Увімкнути етап відпалу №{n}")
-            } else {
-                format!("Увімкнути етап відпалу №{n}: {trimmed}")
-            }
-        }
-    }
+    let label = match lang {
+        UiLang::Zh => format!("启用退火阶段 #{n}"),
+        UiLang::En => format!("Enable annealing stage #{n}"),
+        UiLang::Uk => format!("Увімкнути етап відпалу №{n}"),
+        UiLang::Fr => format!("Activer l’étape de recuit n° {n}"),
+        UiLang::De => format!("Temperstufe {n} aktivieren"),
+    };
+    named_stage(label, name)
 }
 
 fn annealing_stage_delete_label(lang: UiLang, idx: usize, name: &str) -> String {
     let n = idx + 1;
-    let trimmed = name.trim();
     let delete = lang.tr(Msg::Delete);
-    match lang {
-        UiLang::Zh => {
-            if trimmed.is_empty() {
-                format!("{delete}退火阶段 #{n}")
-            } else {
-                format!("{delete}退火阶段 #{n}: {trimmed}")
-            }
-        }
-        UiLang::En => {
-            if trimmed.is_empty() {
-                format!("{delete} annealing stage #{n}")
-            } else {
-                format!("{delete} annealing stage #{n}: {trimmed}")
-            }
-        }
-        UiLang::Uk => {
-            if trimmed.is_empty() {
-                format!("{delete} етап відпалу №{n}")
-            } else {
-                format!("{delete} етап відпалу №{n}: {trimmed}")
-            }
-        }
-    }
+    let label = match lang {
+        UiLang::Zh => format!("{delete}退火阶段 #{n}"),
+        UiLang::En => format!("{delete} annealing stage #{n}"),
+        UiLang::Uk => format!("{delete} етап відпалу №{n}"),
+        UiLang::Fr => format!("{delete} l’étape de recuit n° {n}"),
+        UiLang::De => format!("{delete}: Temperstufe {n}"),
+    };
+    named_stage(label, name)
 }
 
 #[cfg(test)]
@@ -441,7 +420,7 @@ mod tests {
 
     #[test]
     fn annealing_stage_fields_expose_localized_accesskit_names_in_all_locales() {
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let preset = &builtin_presets()[0];
@@ -545,7 +524,7 @@ mod tests {
     #[test]
     fn annealing_stage_delete_buttons_emit_localized_accesskit_labels() {
         let preset = &builtin_presets()[0];
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());

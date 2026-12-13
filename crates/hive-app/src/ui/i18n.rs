@@ -6,54 +6,49 @@ use crate::choices::{ColorModeChoice, ColormapChoice};
 include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
 /// Active Studio UI display language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum UiLang {
-    Zh,
     #[default]
     En,
+    Zh,
     Uk,
+    Fr,
+    De,
 }
 
 impl UiLang {
+    pub const ALL: [Self; 5] = [Self::En, Self::Zh, Self::Uk, Self::Fr, Self::De];
+
+    /// Always readable from another language, including on the lab and ZAO screens.
+    pub const SWITCH_HINT: &'static str =
+        "Switch language (English / 中文 / Українська / Français / Deutsch)";
+
     /// Selects the compile-time verified translation of a Studio message in O(1) time.
     #[inline]
     pub const fn tr(self, msg: Msg) -> &'static str {
         let idx = msg as usize;
         match self {
-            Self::Zh => ZH[idx],
             Self::En => EN[idx],
+            Self::Zh => ZH[idx],
             Self::Uk => UK[idx],
+            Self::Fr => FR[idx],
+            Self::De => DE[idx],
         }
     }
 
     pub fn toggle(self) -> Self {
-        match self {
-            Self::En => Self::Zh,
-            Self::Zh => Self::Uk,
-            Self::Uk => Self::En,
-        }
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
     /// Label shown on the top-bar language toggle button.
     pub fn toggle_label(self) -> &'static str {
         match self {
-            Self::Zh => "中文",
             Self::En => "EN",
+            Self::Zh => "中文",
             Self::Uk => "УКР",
+            Self::Fr => "FR",
+            Self::De => "DE",
         }
-    }
-
-    pub fn from_locale(locale: &str) -> Option<Self> {
-        let language = locale.trim().split(['-', '_', '.', '@']).next()?;
-        [("en", Self::En), ("zh", Self::Zh), ("uk", Self::Uk)]
-            .into_iter()
-            .find_map(|(tag, lang)| language.eq_ignore_ascii_case(tag).then_some(lang))
-    }
-
-    pub fn detect_system() -> Self {
-        sys_locale::get_locales()
-            .find_map(|locale| Self::from_locale(&locale))
-            .unwrap_or_default()
     }
 }
 
@@ -227,21 +222,30 @@ mod tests {
     fn tr_selects_expected_language() {
         assert_eq!(UiLang::Zh.tr(Msg::Play), "运行");
         assert_eq!(UiLang::En.tr(Msg::Play), "Play");
-        assert_eq!(UiLang::Zh.toggle(), UiLang::Uk);
-        assert_eq!(UiLang::Uk.toggle(), UiLang::En);
         assert_eq!(UiLang::Uk.tr(Msg::Play), "Пуск");
-        assert_eq!(UiLang::from_locale("uk_UA.UTF-8"), Some(UiLang::Uk));
-        assert_eq!(UiLang::from_locale("UK-ua"), Some(UiLang::Uk));
-        assert_eq!(UiLang::from_locale("zh-Hans"), Some(UiLang::Zh));
-        assert_eq!(UiLang::from_locale("unknown"), None);
-        assert_eq!(UiLang::En.toggle(), UiLang::Zh);
+        assert_eq!(UiLang::Fr.tr(Msg::Play), "Lecture");
+        assert_eq!(UiLang::De.tr(Msg::Play), "Starten");
+    }
+
+    #[test]
+    fn language_button_starts_in_english_and_cycles_in_tooltip_order() {
+        let mut lang = UiLang::default();
+        for label in ["EN", "中文", "УКР", "FR", "DE"] {
+            assert_eq!(lang.toggle_label(), label);
+            lang = lang.toggle();
+        }
+        assert_eq!(lang, UiLang::En);
+        assert_eq!(
+            UiLang::SWITCH_HINT,
+            "Switch language (English / 中文 / Українська / Français / Deutsch)"
+        );
     }
 
     #[test]
     fn every_msg_has_non_empty_translations_in_all_locales() {
         assert!(!ALL_MSGS.is_empty());
         for &msg in ALL_MSGS {
-            for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            for lang in UiLang::ALL {
                 let text = lang.tr(msg);
                 assert!(
                     !text.trim().is_empty(),
@@ -273,10 +277,10 @@ mod tests {
     }
 
     #[test]
-    fn every_registered_title_has_three_locale_metadata_and_matching_number() {
+    fn every_registered_title_has_localized_metadata_and_matching_number() {
         for preset in builtin_presets() {
             let number = preset.id.split('_').next().unwrap();
-            let texts: Vec<_> = [UiLang::En, UiLang::Zh, UiLang::Uk]
+            let texts: Vec<_> = UiLang::ALL
                 .into_iter()
                 .map(|lang| preset_text(lang, preset.id, preset.name, preset.summary))
                 .collect();
@@ -284,9 +288,14 @@ mod tests {
                 assert!(title.starts_with(number), "{}: {title}", preset.id);
                 assert!(!summary.trim().is_empty());
             }
-            assert_ne!(texts[0], texts[1], "{} lacks Chinese metadata", preset.id);
-            assert_ne!(texts[0], texts[2], "{} lacks Ukrainian metadata", preset.id);
-            assert_ne!(texts[1], texts[2]);
+            for (i, text) in texts.iter().enumerate() {
+                assert!(
+                    !texts[..i].contains(text),
+                    "{} duplicates {:?} metadata",
+                    preset.id,
+                    UiLang::ALL[i]
+                );
+            }
         }
     }
 

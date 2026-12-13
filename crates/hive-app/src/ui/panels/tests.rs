@@ -270,7 +270,7 @@ fn chrome_divider_and_peek_tab_emit_localized_accesskit_metadata() {
         ..Default::default()
     };
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let mut warmup = ctx.run_ui(input(), |ui| {
             let _ = chrome(
                 ui,
@@ -317,6 +317,14 @@ fn chrome_divider_and_peek_tab_emit_localized_accesskit_metadata() {
         let grip_expected = match lang {
             UiLang::Zh => "工作台面板拖动把手与选项菜单".to_string(),
             UiLang::En => "Workbench panel grip and options menu".to_string(),
+            UiLang::Fr => format!(
+                "Poignée et menu d’options du panneau « {} »",
+                PanelId::Workbench.label(lang)
+            ),
+            UiLang::De => format!(
+                "Griff und Optionen für den Bereich „{}“",
+                PanelId::Workbench.label(lang)
+            ),
             UiLang::Uk => format!(
                 "Ручка перетягування та меню параметрів панелі «{}»",
                 PanelId::Workbench.label(lang)
@@ -332,6 +340,16 @@ fn chrome_divider_and_peek_tab_emit_localized_accesskit_metadata() {
         let edge_expected = match lang {
             UiLang::Zh => "调整工作台面板右边缘大小".to_string(),
             UiLang::En => "Resize Workbench panel right edge".to_string(),
+            UiLang::Fr => format!(
+                "Redimensionner le panneau « {} » ({})",
+                PanelId::Workbench.label(lang),
+                lang.tr(crate::ui::i18n::Msg::RightEdge)
+            ),
+            UiLang::De => format!(
+                "Größe des Bereichs „{}“ ändern ({})",
+                PanelId::Workbench.label(lang),
+                lang.tr(crate::ui::i18n::Msg::RightEdge)
+            ),
             UiLang::Uk => format!(
                 "Змінити розмір панелі «{}» ({})",
                 PanelId::Workbench.label(lang),
@@ -800,7 +818,7 @@ fn chrome_context_menu_resize_and_split_buttons_emit_localized_accesskit_labels(
         (PanelId::Workbench, DockSide::Float, false),
     ];
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let forbidden = ["−", "+", lang.tr(Msg::Reset)];
         for (panel_id, side, shares_edge) in cases {
             let ctx = egui::Context::default();

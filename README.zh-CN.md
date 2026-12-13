@@ -1,8 +1,12 @@
 # Particle/Dance
 
-[English](README.md) · **简体中文** · [下载 v0.11.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0) · [使用手册 PDF](docs/Particle-Dance-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.12.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0) · [使用手册 PDF](docs/Particle-Dance-User-Guide.pdf)
 
-## v0.11.0 · 分子构象与混合度分析
+## v0.12.0 · 新增法语和德语
+
+每次启动默认显示英文。点击右上角的 **EN**，按 **EN → 中文 → УКР → FR → DE → EN** 循环切换。悬停时，提示始终以 **Switch language** 开头，并列出五种语言的本地名称。材料实验室、分子工作台和两种离线交互报告也支持五种语言。[版本说明](docs/release-notes/v0.12.0.md)
+
+## 分子构象与混合度分析
 
 **Particle HIVE 现更名为 Particle/Dance。** 原有的模拟、材料实验室、轨迹和科研工具继续可用。发行包提供 `particle-dance`，同时保留 `particle-hive-rs`、`HIVE_BIN` 和已保存的设置。
 
@@ -10,7 +14,7 @@
 
 ![Particle/Dance 中的分子工作台与阿司匹林示例](docs/assets/zao-zh.webp)
 
-在「分析 → 材料形貌」比较不同物种的接触富集和同类连通畴。下面的命令可从示例轨迹生成离线交互报告。[使用指南](docs/USER-GUIDE.zh-CN.md) · [版本说明](docs/release-notes/v0.11.0.md)
+在「分析 → 材料形貌」比较不同物种的接触富集和同类连通畴。下面的命令可从示例轨迹生成离线交互报告。[使用指南](docs/USER-GUIDE.zh-CN.md) · [版本说明](docs/release-notes/v0.12.0.md)
 
 ```sh
 ./particle-dance gui --zao
@@ -24,7 +28,7 @@
 
 ![MoS₂ 空位样品的近邻与倒空间截面](docs/lab/zh-22-vac-nebula.webp)
 
-这张图里的样品缺少 10 个硫原子。200 个钼位点中有 27 个偏离六配位，平均配位数为 5.85。[复现实验](docs/MATERIALS-LAB.md) · [十种材料](docs/advanced-materials/README.md) · [版本说明](docs/release-notes/v0.11.0.md)
+这张图里的样品缺少 10 个硫原子。200 个钼位点中有 27 个偏离六配位，平均配位数为 5.85。[复现实验](docs/MATERIALS-LAB.md) · [十种材料](docs/advanced-materials/README.md) · [版本说明](docs/release-notes/v0.12.0.md)
 
 ```sh
 ./particle-hive-rs gui --lab --preset 21 --lang zh
@@ -51,7 +55,7 @@
 
 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
 
-**[科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.11.0.md)
+**[科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.12.0.md)
 
 用三个独立种子跑同一份 YAML，核对 OpenMM 力和势能，再查看离线报告里的采样误差、局部有序与散射曲线。原生 [S(k)](docs/SCATTERING.md) 可直接运行。完整流程另需 Python 3.12，附三个项目技能和可复算的 [LJ 示例](tools/examples/shifted-lj.yml)。
 
@@ -82,7 +86,7 @@
 
 Particle/Dance 用 Rust 实现二维和三维粒子模拟。可在原生工作室中观察粒子、调节势函数和查看曲线，也可用同一份 YAML 在命令行进行 CPU 或 GPU 模拟、扫描参数、比较多次独立运行。
 
-**v0.4.0** 增加乌克兰语。工具栏语言按钮按 EN → 中文 → УКР 循环切换。中文界面、图表和 YAML 编辑器均随程序使用霞鹜文楷。启动时可用 `gui --lang zh`、`gui --lang uk` 或 `gui --lang en` 覆盖保存的偏好。CLI 帮助与部分底层诊断沿用英文。
+从命令行启动时，可用 `gui --lang en`、`zh`、`uk`、`fr` 或 `de` 指定本次会话的语言。中文界面、图表和 YAML 编辑器使用霞鹜文楷。命令行帮助与部分底层诊断沿用英文。
 
 [中文操作手册](docs/USER-GUIDE.zh-CN.md) · [English user guide](docs/USER-GUIDE.en.md) · [双语理论推导](docs/THEORY.md) · [架构与着色器](docs/ARCHITECTURE.md)
 
@@ -90,17 +94,17 @@ Particle/Dance 用 Rust 实现二维和三维粒子模拟。可在原生工作�
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 27 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.11.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0)
+下载对应平台的压缩包即可获得可执行文件、全部 27 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.12.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0)
 
 macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.11.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.11.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.11.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`Particle-Dance-v0.11.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.12.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.12.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.12.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`Particle-Dance-v0.12.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -108,15 +112,15 @@ macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行�
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\Particle-Dance-v0.11.0-windows-x86_64.zip -DestinationPath .
-cd .\Particle-Dance-v0.11.0-windows-x86_64
+Expand-Archive .\Particle-Dance-v0.12.0-windows-x86_64.zip -DestinationPath .
+cd .\Particle-Dance-v0.12.0-windows-x86_64
 .\particle-dance.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf Particle-Dance-v0.11.0-macos-aarch64.tar.gz
-cd Particle-Dance-v0.11.0-macos-aarch64
+tar -xzf Particle-Dance-v0.12.0-macos-aarch64.tar.gz
+cd Particle-Dance-v0.12.0-macos-aarch64
 ./particle-dance
 ```
 
@@ -546,10 +550,12 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs gui --preset 21_graphene
 ./target/release/particle-hive-rs path/to/config.yml
 
-# 指定界面语言（优先级从高到低为命令行、已保存偏好、系统语言）
+# 指定本次会话的界面语言，省略时使用英文
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang zh
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang en
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang uk
+./target/release/particle-hive-rs gui --preset 21_graphene --lang fr
+./target/release/particle-hive-rs gui --preset 21_graphene --lang de
 
 # 自动化截图并优雅退出（用于无人工值守 / QA 验收）
 ./target/release/particle-hive-rs gui --preset 21_graphene --exit-after-frames 20 --screenshot studio.png
@@ -574,7 +580,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - **主题**：顶栏 ◐ 按钮打开“外观”页——30 款主题色卡（可按分组筛选）、8 种强调色、浅色 / 深色面板、纹理与柔光强度、可自定义三段渐变与 13 种图案的背景，以及玻璃参数。
 - **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。
 - **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载。
-- **界面语言**。点击顶部当前语言切换英文、简体中文和乌克兰语，常规会话会保存选择。
+- **界面语言**。用顶部按钮在 English、中文、Українська、Français 和 Deutsch 之间切换。重新启动时恢复英文，主题和布局照常保存。
 
 ### 2. 无头命令行模式 (CLI)
 

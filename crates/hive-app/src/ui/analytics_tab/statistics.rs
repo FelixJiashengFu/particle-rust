@@ -71,14 +71,10 @@ fn statistics_cv_row(
     canonical: bool,
     sum: &ThermoSummary,
 ) {
-    let ens = match (ensemble, lang) {
-        (Ensemble::Nve, UiLang::Zh) => "NVE · 动能涨落 (Lebowitz)",
-        (Ensemble::Nve, UiLang::Uk) => "NVE · флуктуації кінетичної енергії (Лебовіц)",
-        (Ensemble::Nve, UiLang::En) => "NVE · kinetic fluctuations (Lebowitz)",
-        (Ensemble::Nvt, UiLang::Zh) => "NVT · 总能涨落",
-        (Ensemble::Nvt, UiLang::Uk) => "NVT · флуктуації повної енергії",
-        (Ensemble::Nvt, UiLang::En) => "NVT · total-energy fluctuations",
-    };
+    let ens = lang.tr(match ensemble {
+        Ensemble::Nve => Msg::FluctuationsNve,
+        Ensemble::Nvt => Msg::FluctuationsNvt,
+    });
     let cv = sum
         .cv_per_particle
         .map_or("—".to_string(), |v| format!("{v:.3}"));

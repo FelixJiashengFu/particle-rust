@@ -199,7 +199,7 @@ fn custom_pattern_combo_and_sliders_link_accesskit_labels() {
 
 #[test]
 fn custom_backdrop_color_pickers_and_filter_chips_emit_accesskit_metadata_in_all_locales() {
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         // 1. All 5 custom backdrop color pickers + distinct glow/pattern opacity sliders.
         let mut appearance = AppearanceState::default();
         appearance.begin_custom();
@@ -235,6 +235,18 @@ fn custom_backdrop_color_pickers_and_filter_chips_emit_accesskit_metadata_in_all
                 "Pattern opacity",
             ),
             UiLang::Zh => ("光晕颜色", "光晕不透明度", "图案颜色", "图案不透明度"),
+            UiLang::Fr => (
+                "Couleur du halo",
+                "Opacité du halo",
+                "Couleur du motif",
+                "Opacité du motif",
+            ),
+            UiLang::De => (
+                "Leuchtfarbe",
+                "Deckkraft des Leuchtens",
+                "Musterfarbe",
+                "Deckkraft des Musters",
+            ),
             UiLang::Uk => (
                 "Колір сяйва",
                 "Непрозорість сяйва",

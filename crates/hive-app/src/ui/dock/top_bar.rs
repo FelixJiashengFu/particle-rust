@@ -1,4 +1,4 @@
-use crate::ui::i18n::Msg;
+use crate::ui::i18n::{Msg, UiLang};
 use egui::{Align2, AtomExt, ComboBox, Pos2, RichText, Slider, Ui};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
@@ -84,7 +84,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
             if shortcut_mode == SingleKeyShortcutMode::Enabled {
                 lang.tr(Msg::PlaySpace).to_string()
             } else {
-                shortcut_mode.format_tooltip(lang.tr(Msg::Play), "Space")
+                shortcut_mode.format_tooltip(lang.tr(Msg::Play), lang.tr(Msg::KeySpace))
             },
         )
     } else {
@@ -93,7 +93,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
             if shortcut_mode == SingleKeyShortcutMode::Enabled {
                 lang.tr(Msg::PauseSpace).to_string()
             } else {
-                shortcut_mode.format_tooltip(lang.tr(Msg::Pause), "Space")
+                shortcut_mode.format_tooltip(lang.tr(Msg::Pause), lang.tr(Msg::KeySpace))
             },
         )
     };
@@ -259,7 +259,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
             )
             .corner_radius(14),
         )
-        .on_hover_text(lang.tr(Msg::SwitchUiLanguageEnglish))
+        .on_hover_text(UiLang::SWITCH_HINT)
         .clicked()
     {
         *action = StudioAction::ToggleLanguage;

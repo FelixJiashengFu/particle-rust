@@ -1,8 +1,12 @@
 # Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.11.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.12.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
 
-## v0.11.0 · Molecular conformers and contact mixing
+## v0.12.0 · French and German interfaces
+
+English is the default on every launch. Click **EN** in the upper right to cycle through **EN → 中文 → УКР → FR → DE → EN**. The tooltip always starts with **Switch language** and lists the five languages by their own names. The materials lab, molecular workbench and both interactive HTML reports also support all five languages. [Release notes](docs/release-notes/v0.12.0.md)
+
+## Molecular conformers and contact mixing
 
 **Particle HIVE is now Particle/Dance.** The simulator, materials lab, trajectory formats and research tools remain available. Release archives include `particle-dance` alongside `particle-hive-rs` and retain support for `HIVE_BIN` and saved preferences.
 
@@ -10,7 +14,7 @@ Open **Presets → ZAO Workbench · Molecules** to rotate the offline aspirin ex
 
 ![Aspirin conformers in the Particle/Dance molecular workbench](docs/assets/zao-en.webp)
 
-Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.11.0.md)
+Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.12.0.md)
 
 ```sh
 ./particle-dance gui --zao
@@ -24,7 +28,7 @@ Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercel
 
 ![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
 
-Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.11.0.md)
+Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.12.0.md)
 
 ```sh
 ./particle-hive-rs gui --lab --preset 21
@@ -51,7 +55,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 
 Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
-**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.11.0.md)
+**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.12.0.md)
 
 Run three seeds from one YAML, check forces and energies with OpenMM and inspect sampling uncertainty, local order and scattering in an offline report. Direct [S(k)](docs/SCATTERING.md) runs in the native executable. The optional Python 3.12 workflow includes a [reproducible LJ example](tools/examples/shifted-lj.yml) and three project skills.
 
@@ -82,7 +86,7 @@ Run three seeds from one YAML, check forces and energies with OpenMM and inspect
 
 Particle/Dance runs 2D and 3D particle simulations in Rust. Use the native Studio to inspect particles, adjust forces and plot measurements, or run the same YAML from the CLI for CPU/GPU simulations, parameter sweeps and comparisons across independent runs.
 
-**v0.4.0** adds Ukrainian. The toolbar cycles through EN → 中文 → УКР. Studio bundles LXGW WenKai for Chinese text in panels, plots and the YAML editor. Use `gui --lang en`, `gui --lang zh` or `gui --lang uk` to override the saved preference. CLI help and some low-level diagnostics use English.
+Use `gui --lang` with `en`, `zh`, `uk`, `fr` or `de` to set the language for one session. Studio bundles LXGW WenKai for Chinese text in panels, plots and the YAML editor. CLI help and some low-level diagnostics use English.
 
 [English user guide](docs/USER-GUIDE.en.md) · [中文操作手册](docs/USER-GUIDE.zh-CN.md) · [Mathematical derivations](docs/THEORY.md) · [Architecture and shaders](docs/ARCHITECTURE.md)
 
@@ -90,17 +94,17 @@ Particle/Dance runs 2D and 3D particle simulations in Rust. Use the native Studi
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.11.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.11.0)
+Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.12.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0)
 
 On macOS, open `Particle-Dance.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.11.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.11.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.11.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`Particle-Dance-v0.11.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/Particle-Dance-v0.11.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.11.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.12.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.12.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.12.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`Particle-Dance-v0.12.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -108,15 +112,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\Particle-Dance-v0.11.0-windows-x86_64.zip -DestinationPath .
-cd .\Particle-Dance-v0.11.0-windows-x86_64
+Expand-Archive .\Particle-Dance-v0.12.0-windows-x86_64.zip -DestinationPath .
+cd .\Particle-Dance-v0.12.0-windows-x86_64
 .\particle-dance.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf Particle-Dance-v0.11.0-macos-aarch64.tar.gz
-cd Particle-Dance-v0.11.0-macos-aarch64
+tar -xzf Particle-Dance-v0.12.0-macos-aarch64.tar.gz
+cd Particle-Dance-v0.12.0-macos-aarch64
 ./particle-dance
 ```
 
@@ -546,10 +550,12 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs gui --preset 21_graphene
 ./target/release/particle-hive-rs path/to/config.yml
 
-# Force the interface language (priority: command line, saved preference, then system locale)
+# Choose the language for this session. English is the default.
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang zh
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang en
 ./target/release/particle-hive-rs gui --preset 21_graphene --lang uk
+./target/release/particle-hive-rs gui --preset 21_graphene --lang fr
+./target/release/particle-hive-rs gui --preset 21_graphene --lang de
 
 # Automated headless-style window screenshot & clean exit
 ./target/release/particle-hive-rs gui --preset 21_graphene --exit-after-frames 20 --screenshot studio.png
@@ -574,7 +580,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - **Themes**: the ◐ button opens *Appearance* — 30 themes on swatch cards, filtered by group, eight accents, light/dark panels, texture and glow strength, a custom three-stop backdrop with any of 13 patterns, and the glass settings.
 - **Recording**: the ● button in the dock writes a PNG frame sequence of the scene to a folder you pick; turn it into a video with `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4`.
 - **Drag & Drop**: drop any `.yml` / `.yaml` file onto the window to hot-load it.
-- **Language**. Click the current language in the top dock to cycle through English, 简体中文 and Українська. Saved sessions remember the selection.
+- **Language**. The top bar cycles through English, 中文, Українська, Français and Deutsch. Relaunching restores English while keeping your theme and layout.
 
 ### 2. Headless CLI Subcommands
 

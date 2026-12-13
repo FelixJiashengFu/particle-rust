@@ -18,18 +18,39 @@ pub enum YamlAction {
     RevertToActive,
 }
 
+fn error_summary(lang: UiLang, count: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("{count} 个错误"),
+        UiLang::En => format!("{count} ERROR(S)"),
+        UiLang::Uk => format!("Помилок: {count}"),
+        UiLang::Fr => format!("Erreurs : {count}"),
+        UiLang::De => format!("{count} Fehler"),
+    }
+}
+
+fn warning_summary(lang: UiLang, count: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("{count} 个警告"),
+        UiLang::En => format!("{count} WARN"),
+        UiLang::Uk => format!("Попереджень: {count}"),
+        UiLang::Fr => format!("Avertissements : {count}"),
+        UiLang::De => format!("Warnungen: {count}"),
+    }
+}
+
 fn validation_status_summary(
     state: &StudioState,
     err_count: usize,
     warn_count: usize,
 ) -> (String, bool) {
     let lang = state.chrome.lang;
+    let (separator, colon) = match lang {
+        UiLang::Zh => ("，", "："),
+        UiLang::Fr => (", ", " : "),
+        _ => (", ", ": "),
+    };
     if let Some(err) = &state.yaml.parse_error {
-        let summary = match lang {
-            UiLang::Zh => format!("语法错误：{err}"),
-            UiLang::En => format!("SYNTAX ERROR: {err}"),
-            UiLang::Uk => format!("СИНТАКСИЧНА ПОМИЛКА: {err}"),
-        };
+        let summary = format!("{}{colon}{err}", lang.tr(Msg::SyntaxError));
         return (summary, true);
     }
     if err_count > 0 {
@@ -39,42 +60,23 @@ fn validation_status_summary(
             .iter()
             .find(|m| m.level == ValidationLevel::Error)
             .map(|m| m.message.as_str());
-        let mut summary = match lang {
-            UiLang::Zh => format!("{err_count} 个错误"),
-            UiLang::En => format!("{err_count} ERROR(S)"),
-            UiLang::Uk => format!("Помилок: {err_count}"),
-        };
+        let mut summary = error_summary(lang, err_count);
         if warn_count > 0 {
-            match lang {
-                UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
-                UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
-                UiLang::Uk => summary.push_str(&format!(", попереджень: {warn_count}")),
-            }
+            summary.push_str(&format!("{separator}{}", warning_summary(lang, warn_count)));
         }
         if let Some(msg) = first_err {
-            match lang {
-                UiLang::Zh => summary.push_str(&format!("：{msg}")),
-                UiLang::En => summary.push_str(&format!(": {msg}")),
-                UiLang::Uk => summary.push_str(&format!(": {msg}")),
-            }
+            summary.push_str(&format!("{colon}{msg}"));
         }
         return (summary, true);
     }
 
     let mut summary = lang.tr(Msg::ValidYaml).to_string();
     if warn_count > 0 {
-        match lang {
-            UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
-            UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
-            UiLang::Uk => summary.push_str(&format!(", попереджень: {warn_count}")),
-        }
+        summary.push_str(&format!("{separator}{}", warning_summary(lang, warn_count)));
     }
     if state.yaml.dirty {
-        match lang {
-            UiLang::Zh => summary.push_str("，已修改"),
-            UiLang::En => summary.push_str(", MODIFIED"),
-            UiLang::Uk => summary.push_str(", ЗМІНЕНО"),
-        }
+        summary.push_str(separator);
+        summary.push_str(lang.tr(Msg::Modified));
     }
     (summary, false)
 }
@@ -209,18 +211,10 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
             ui.label(RichText::new(err).size(11.0).monospace().color(rose()));
         } else if err_count > 0 {
             ui.horizontal(|ui| {
-                let err_txt = match lang {
-                    UiLang::Zh => format!("{err_count} 个错误"),
-                    UiLang::En => format!("{err_count} ERROR(S)"),
-                    UiLang::Uk => format!("Помилок: {err_count}"),
-                };
+                let err_txt = error_summary(lang, err_count);
                 pill_badge(ui, &err_txt, rose(), rose_dim());
                 if warn_count > 0 {
-                    let w_txt = match lang {
-                        UiLang::Zh => format!("{warn_count} 个警告"),
-                        UiLang::En => format!("{warn_count} WARN"),
-                        UiLang::Uk => format!("Попереджень: {warn_count}"),
-                    };
+                    let w_txt = warning_summary(lang, warn_count);
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
             });
@@ -228,11 +222,7 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
             ui.horizontal(|ui| {
                 pill_badge(ui, lang.tr(Msg::ValidYaml), emerald(), emerald_dim());
                 if warn_count > 0 {
-                    let w_txt = match lang {
-                        UiLang::Zh => format!("{warn_count} 个警告"),
-                        UiLang::En => format!("{warn_count} WARN"),
-                        UiLang::Uk => format!("Попереджень: {warn_count}"),
-                    };
+                    let w_txt = warning_summary(lang, warn_count);
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
                 if state.yaml.dirty {
@@ -266,6 +256,8 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
                     UiLang::Zh => format!("另有 {hidden} 条提示"),
                     UiLang::Uk => format!("Ще {hidden} повідомлень"),
                     UiLang::En => format!("+{hidden} more diagnostic(s)"),
+                    UiLang::Fr => format!("Autres messages : {hidden}"),
+                    UiLang::De => format!("Weitere Meldungen: {hidden}"),
                 };
                 ui.label(RichText::new(more).size(10.5).color(text_secondary()));
             }
@@ -421,7 +413,7 @@ mod tests {
 
     #[test]
     fn yaml_code_editor_exposes_localized_accesskit_name_in_all_locales() {
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let preset = &builtin_presets()[0];
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");

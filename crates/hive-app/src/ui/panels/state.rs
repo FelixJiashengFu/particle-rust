@@ -50,13 +50,15 @@ pub fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
         (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
         (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
         (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
-        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
+        (UiLang::Uk | UiLang::Fr | UiLang::De, DockSide::Left | DockSide::Right) => {
             panel_action_label(id, lang, Msg::ResetPanelWidth)
         }
-        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
+        (UiLang::Uk | UiLang::Fr | UiLang::De, DockSide::Top | DockSide::Bottom) => {
             panel_action_label(id, lang, Msg::ResetPanelHeight)
         }
-        (UiLang::Uk, DockSide::Float) => panel_action_label(id, lang, Msg::ResetFloatingSize),
+        (UiLang::Uk | UiLang::Fr | UiLang::De, DockSide::Float) => {
+            panel_action_label(id, lang, Msg::ResetFloatingSize)
+        }
     }
 }
 

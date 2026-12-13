@@ -217,7 +217,7 @@ fn timeline_transport_buttons(ui: &mut Ui, state: &StudioState, action: &mut Stu
     } else {
         shortcut_mode.format_tooltip(
             lang.tr(if paused { Msg::Play } else { Msg::Pause }),
-            "Space",
+            lang.tr(Msg::KeySpace),
         )
     };
     if glass::icon_button(ui, 24.0, !paused, &play_tip, |p, r, c| {

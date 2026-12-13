@@ -1,10 +1,10 @@
-# Particle/Dance v0.11.0 user guide
+# Particle/Dance v0.12.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
-Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and preferences continue to work.
+Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and saved layouts and themes continue to work.
 
 ## Install and start
 
@@ -30,6 +30,8 @@ sudo apt-get install -y libxkbcommon-x11-0
 On macOS, open `Particle-Dance.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 ## First working session
+
+Studio starts in English. To change the language, click **EN** at the top right or pass `--lang` at startup.
 
 ```sh
 ./particle-dance presets
@@ -136,7 +138,7 @@ Open `index.html` locally to change metric, condition and color mode. Rerun `con
 | --- | --- |
 | `--preset ID` | Initial built-in preset; default is `01_morse_liquids`. |
 | `--lab` | Open Materials lab. If no source is specified, start with 21, graphene. |
-| `--lang zh\|en\|uk` | Override saved/OS interface language. |
+| `--lang en\|zh\|uk\|fr\|de` | Choose English (default), Chinese, Ukrainian, French or German for this session. |
 | `--fresh` | Ignore saved interface preferences and do not overwrite them. |
 | `--theme ID` | Initial theme; list choices with `themes`. An unknown GUI theme logs a warning. |
 | `--layout NAME` | `classic`, `mirrored`, `bottom-drawer`, `stacked-right`, `floating`, or `focus`. |
@@ -371,7 +373,9 @@ With a mouse, drag the middle button or Shift+left to pan. Drag Alt/Option+left 
 
 Drag a panel's grip toward an edge to dock it, or away to float it. Resize the edge facing the scene. Two panels sharing an edge have a movable divider. A flick toward an edge collapses a panel to a peek tab. `[`/`]` toggle the two panels. Alt+arrows resize the active panel; Alt+`,` / Alt+`.` adjust the shared split. Layout presets and panel actions are also available through the palette.
 
-Appearance offers themes, light/dark tone (`T`), accent colors, custom backdrops, transparency and motion preferences. These are interface settings, separate from simulation YAML. `--fresh` is useful when recovering an inconvenient saved layout. The three languages apply to the GUI; command-line help and many command-line diagnostics remain English. The GUI embeds the repository's `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf` (LXGW WenKai, SIL Open Font License; see `OFL.txt`). The language button cycles **EN → 中文 → УКР → EN**; alternatively start with `--lang en`, `--lang zh`, or `--lang uk` (Ukrainian).
+Appearance offers themes, light/dark tone (`T`), accent colors, custom backdrops, transparency and motion preferences. These are interface settings, separate from simulation YAML. `--fresh` is useful when recovering an inconvenient saved layout. CLI help and some diagnostics remain in English. The GUI embeds the repository's `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf` (LXGW WenKai, SIL Open Font License; see `OFL.txt`).
+
+English is the default on every launch. Click **EN** in the upper right to cycle through **EN → 中文 → УКР → FR → DE → EN**. The tooltip always starts with **Switch language** and lists the five languages by their own names. Use `gui --lang fr` or `gui --lang de` to start directly in French or German.
 
 Single-character shortcuts can be Enabled, Require Alt, or Disabled in the interface. Require Alt adds Alt to tool/play/reset/fit and other character shortcuts; comma step-back remains available as a plain shortcut only in Enabled mode because Alt+comma controls the divider. Character shortcuts do not run while typing in a focused text editor. `Ctrl/⌘ K`, `Ctrl/⌘ O`, `Ctrl/⌘ S`, `Ctrl/⌘ Shift+S` and `F1` remain available regardless of the single-key mode. `Ctrl/⌘ O` opens YAML/trajectory; `Ctrl/⌘ S` opens Save YAML; `Ctrl/⌘ Shift+S` saves a full studio screenshot.
 

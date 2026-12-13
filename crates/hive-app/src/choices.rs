@@ -1,24 +1,5 @@
 //! Options shared by the Studio and command-line front ends.
-use crate::ui::i18n::UiLang;
 use clap::ValueEnum;
-
-/// GUI interface language override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum LangChoice {
-    Zh,
-    En,
-    Uk,
-}
-
-impl LangChoice {
-    pub fn to_ui_lang(self) -> UiLang {
-        match self {
-            Self::Zh => UiLang::Zh,
-            Self::En => UiLang::En,
-            Self::Uk => UiLang::Uk,
-        }
-    }
-}
 
 /// Particle coloring modes supported by renderer and UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

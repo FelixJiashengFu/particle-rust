@@ -27,6 +27,11 @@ fn search_finds_presets_in_either_language_and_keeps_everything_for_empty_query(
         StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
     let all = entries(&state);
     assert_eq!(search(&all, "").len(), all.len());
+    for query in ["Français", "Deutsch", "French", "German"] {
+        assert!(search(&all, query)
+            .iter()
+            .any(|entry| matches!(entry.action, StudioAction::ToggleLanguage)));
+    }
     let emitter = search(&all, "emitter aggregation");
     assert!(
         matches!(emitter.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
@@ -681,6 +686,8 @@ fn help_short_viewport_tabs_to_scroll_region_with_focus_ring_and_keyboard_scroll
         (UiLang::En, "Keyboard shortcuts and gestures list"),
         (UiLang::Zh, "快捷键与手势列表"),
         (UiLang::Uk, "Список клавіатурних скорочень і жестів"),
+        (UiLang::Fr, "Liste des raccourcis clavier et des gestes"),
+        (UiLang::De, "Liste der Tastenkürzel und Gesten"),
     ] {
         let out = run_frame(
             vec![],
@@ -851,7 +858,7 @@ fn palette_search_input_paints_focus_ring_in_dark_and_light_themes() {
 #[test]
 fn palette_search_input_exposes_localized_accesskit_name_in_all_locales() {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let state = test_state(lang);

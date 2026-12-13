@@ -25,7 +25,9 @@ use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::ui::glass;
-use crate::ui::i18n::{studio_window_title, UiLang};
+use crate::ui::i18n::studio_window_title;
+#[cfg(test)]
+use crate::ui::i18n::UiLang;
 use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::theme::{apply_palette, install_fonts};
 use crate::ui::themes::Palette;
@@ -70,12 +72,11 @@ fn initialize_interface(
 }
 
 impl StudioApp {
-    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs, lang: Option<UiLang>) -> Result<()> {
-        let title_lang = lang.unwrap_or_else(UiLang::detect_system);
+    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs) -> Result<()> {
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 620.0])
-            .with_title(studio_window_title(title_lang))
+            .with_title(studio_window_title(gui_args.lang))
             .with_app_id("particle-hive-rs")
             .with_drag_and_drop(true);
         if let Ok(icon) = load_app_icon() {
@@ -110,15 +111,8 @@ impl StudioApp {
             "particle-hive-rs",
             native_options,
             Box::new(move |cc| {
-                let app = StudioApp::new(
-                    cc,
-                    &initial_yaml,
-                    initial_preset,
-                    initial_file,
-                    gui_args,
-                    lang,
-                )
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+                let app = StudioApp::new(cc, &initial_yaml, initial_preset, initial_file, gui_args)
+                    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
                 Ok(Box::new(app))
             }),
         )
@@ -132,7 +126,6 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         gui_args: GuiArgs,
-        lang: Option<UiLang>,
     ) -> Result<Self> {
         let rs = cc
             .wgpu_render_state
@@ -146,9 +139,7 @@ impl StudioApp {
         } else {
             None
         };
-        let lang = lang
-            .or_else(|| saved.as_ref().and_then(UiPrefs::saved_lang))
-            .unwrap_or_else(UiLang::detect_system);
+        let lang = gui_args.lang;
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(
             studio_window_title(lang).to_string(),
         ));

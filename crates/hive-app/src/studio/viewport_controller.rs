@@ -493,17 +493,10 @@ impl ViewportController {
 
                 if state.sim.playback_mode == crate::history::PlaybackMode::Replay {
                     if pulse_active || resp.clicked() {
-                        let msg = match state.chrome.lang {
-                            crate::ui::i18n::UiLang::Zh => {
-                                "回放模式为只读：请先返回实时仿真后再使用画笔工具"
-                            }
-                            crate::ui::i18n::UiLang::Uk => {
-                                "Режим відтворення лише для читання: поверніться до симуляції, щоб використовувати пензель"
-                            }
-                            crate::ui::i18n::UiLang::En => {
-                                "Replay mode is read-only: return to live simulation to use brushes"
-                            }
-                        };
+                        let msg = state
+                            .chrome
+                            .lang
+                            .tr(crate::ui::i18n::Msg::ReplayBrushReadOnly);
                         state.notify(msg, crate::ui::toasts::ToastKind::Info);
                     }
                     state.tool.clear_brush_actuation();

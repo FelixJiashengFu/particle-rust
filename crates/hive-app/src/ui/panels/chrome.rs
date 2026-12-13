@@ -181,6 +181,11 @@ pub fn chrome_grip(
             id.label(lang)
         ),
         UiLang::Zh => format!("{}面板拖动把手与选项菜单", id.label(lang)),
+        UiLang::Fr => format!(
+            "Poignée et menu d’options du panneau « {} »",
+            id.label(lang)
+        ),
+        UiLang::De => format!("Griff und Optionen für den Bereich „{}“", id.label(lang)),
         UiLang::En => format!("{} panel grip and options menu", id.label(lang)),
     };
     let resp = ui
@@ -451,6 +456,8 @@ fn resize_edge_label(id: PanelId, e: Edges, lang: UiLang) -> String {
     match lang {
         UiLang::Zh => format!("调整{panel}面板{edge}大小"),
         UiLang::En => format!("Resize {panel} panel {edge}"),
+        UiLang::Fr => format!("Redimensionner le panneau « {panel} » ({edge})"),
+        UiLang::De => format!("Größe des Bereichs „{panel}“ ändern ({edge})"),
         UiLang::Uk => format!("Змінити розмір панелі «{panel}» ({edge})"),
     }
 }

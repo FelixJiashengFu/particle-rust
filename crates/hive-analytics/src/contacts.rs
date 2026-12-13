@@ -137,20 +137,11 @@ Site 95 9.5 0 0
         start: u64,
         stop: Option<u64>,
     ) -> Result<Trajectory> {
-        let dir = std::env::temp_dir().join(format!(
-            "hive_contacts_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("frames.xyz");
-        std::fs::write(&path, content).unwrap();
-        let res = Trajectory::read(&path, fields, start, stop);
-        let _ = std::fs::remove_dir_all(&dir);
-        res
+        // Tests run in parallel and can share a clock tick on macOS.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("frames.xyz");
+        std::fs::write(&path, content)?;
+        Trajectory::read(&path, fields, start, stop)
     }
 
     #[test]

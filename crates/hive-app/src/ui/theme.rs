@@ -993,7 +993,7 @@ mod font_tests {
                 for family in [FontFamily::Proportional, FontFamily::Monospace] {
                     assert!(fonts.has_glyphs(
                         &egui::FontId::new(13.5, family.clone()),
-                        "Українська Ґґ Єє Іі Її"
+                        "Українська Ґґ Єє Іі Її Français œ é è ê à ç Deutsch ÄÖÜäöüß"
                     ));
                     let faces = fonts.characters(&family);
                     for han in "分子动力学势能軌跡".chars() {

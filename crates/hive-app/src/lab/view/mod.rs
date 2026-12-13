@@ -162,12 +162,7 @@ impl Laboratory {
             ensure!(
                 a.is_finite() && b.is_finite() && (a - b).abs() > f32::EPSILON,
                 "{}",
-                match lang {
-                    UiLang::Zh => "扫描范围的起点与终点必须为不同的有限数值。",
-                    UiLang::Uk =>
-                        "Межі діапазону сканування мають бути різними скінченними числами.",
-                    UiLang::En => "Scan range endpoints must be distinct finite values.",
-                }
+                lang.tr(Msg::LabScanRangeError)
             );
             plan.values = (0..self.points)
                 .map(|j| {
@@ -339,7 +334,11 @@ impl Laboratory {
                 {
                     action = Action::Return;
                 }
-                if ui.button(l.toggle_label()).clicked() {
+                if ui
+                    .button(l.toggle_label())
+                    .on_hover_text(UiLang::SWITCH_HINT)
+                    .clicked()
+                {
                     *l = l.toggle();
                 }
                 ui.weak(l.tr(Msg::LabUnits));
@@ -461,7 +460,7 @@ mod tests {
     #[test]
     fn lab_is_usable_at_minimum_and_wide_sizes_in_all_locales() {
         for width in [960., 1480.] {
-            for mut lang in [UiLang::Zh, UiLang::En, UiLang::Uk] {
+            for mut lang in UiLang::ALL {
                 let ctx = egui::Context::default();
                 let preset = hive_core::find_preset("21").unwrap();
                 let mut lab = Laboratory::new(
@@ -944,7 +943,7 @@ mod tests {
     #[test]
     fn model_override_notice_renders_at_minimum_and_wide_sizes_in_all_locales() {
         for width in [960., 1480.] {
-            for mut lang in [UiLang::Zh, UiLang::En, UiLang::Uk] {
+            for mut lang in UiLang::ALL {
                 let ctx = egui::Context::default();
                 let preset = hive_core::find_preset("21").unwrap();
                 let mut lab = Laboratory::new(

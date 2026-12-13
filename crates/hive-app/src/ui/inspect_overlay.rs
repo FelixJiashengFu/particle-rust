@@ -234,6 +234,8 @@ fn inspector_header(
         let title = match lang {
             UiLang::Zh => format!("粒子 #{} · {}", data.sel_oid, data.sp_name),
             UiLang::En => format!("Particle #{} · {}", data.sel_oid, data.sp_name),
+            UiLang::Fr => format!("Particule n° {} · {}", data.sel_oid, data.sp_name),
+            UiLang::De => format!("Teilchen Nr. {} · {}", data.sel_oid, data.sp_name),
             UiLang::Uk => format!("Частинка №{} · {}", data.sel_oid, data.sp_name),
         };
         let buttons_w = 4.0 * 24.0 + 28.0;
