@@ -12,7 +12,7 @@ import unittest
 
 import numpy as np
 
-from sampling import diagnose
+from sampling import diagnose, diagnose_bundle
 
 
 @unittest.skipUnless(find_spec("pymbar"), "install PyMBAR to test sampling diagnostics")
@@ -149,6 +149,74 @@ class SamplingTests(unittest.TestCase):
         run, = json.loads(data)["runs"]
         self.assertEqual((run["n"], run["first_step"], run["last_step"]), (17, 0, 64))
         self.assertGreater(run["sem"], 0)
+
+    def _write_thermo(self, name, n=64, stride=4, dt=0.008):
+        path = self.folder / name
+        with path.open("w", encoding="utf-8") as f:
+            print("step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure", file=f)
+            pe = self.rng.normal(-2.0, 0.2, size=n)
+            temp = self.rng.normal(0.8, 0.05, size=n)
+            press = self.rng.normal(0.5, 0.1, size=n)
+            ke = 1.5 * temp
+            for i in range(n):
+                print(f"{stride*i},{i*dt:.8f},{ke[i]},{pe[i]},{ke[i]+pe[i]},{temp[i]},1.0,{press[i]}", file=f)
+        return path
+
+    def _write_order(self, name, dim=3, n=12, stride=16, dt=0.032, missing_idx=None):
+        path = self.folder / name
+        with path.open("w", encoding="utf-8") as f:
+            if dim == 2:
+                print("step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+                      "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6", file=f)
+            else:
+                print("step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+                      "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6", file=f)
+            vals = self.rng.uniform(0.3, 0.6, size=(n, 2))
+            for i in range(n):
+                if missing_idx is not None and i == missing_idx:
+                    if dim == 2:
+                        print(f"{stride*i},{i*dt:.8f},2,64,1.7,3,0,0.0,0.5,,", file=f)
+                    else:
+                        print(f"{stride*i},{i*dt:.8f},3,64,1.7,3,0,0.0,0.5,,,,", file=f)
+                else:
+                    qf = 0.9 + 0.1 * (i / max(1, n - 1))
+                    if dim == 2:
+                        print(f"{stride*i},{i*dt:.8f},2,64,1.7,3,60,{qf:.4f},5.5,{vals[i,0]},{vals[i,1]}", file=f)
+                    else:
+                        print(f"{stride*i},{i*dt:.8f},3,64,1.7,3,60,{qf:.4f},11.0,0.1,0.05,{vals[i,0]},{vals[i,1]}", file=f)
+        return path
+
+    def test_diagnose_bundle_3d_and_2d_observables(self):
+        t1 = self._write_thermo("seed-1.csv")
+        t2 = self._write_thermo("seed-2.csv")
+        o1 = self._write_order("seed-1-order.csv", dim=3, n=16)
+        o2 = self._write_order("seed-2-order.csv", dim=3, n=16)
+        bundle = diagnose_bundle([t1, t2], [o1, o2])
+        self.assertEqual(bundle["column"], "potential_energy")
+        self.assertEqual(bundle["runs"], bundle["observables"]["potential_energy"]["runs"])
+        for col in ("potential_energy", "temperature", "pressure", "kinetic_energy", "mean_q6", "global_q6"):
+            self.assertIn(col, bundle["observables"])
+            self.assertIsNotNone(bundle["observables"][col]["replicas"]["rhat"])
+        q6 = bundle["observables"]["mean_q6"]
+        self.assertEqual(q6["dimensions"], 3)
+        self.assertGreaterEqual(q6["qualified_fraction_min"], 0.9)
+        self.assertLessEqual(q6["qualified_fraction_max"], 1.0)
+        self.assertIsNotNone(q6["ensemble_mean"])
+        self.assertIsNotNone(q6["ensemble_sem"])
+        json.dumps(bundle, allow_nan=False)
+
+        # 2D short order trajectory with a missing frame should not crash
+        o2d_1 = self._write_order("seed-1-2d-order.csv", dim=2, n=5, missing_idx=0)
+        o2d_2 = self._write_order("seed-2-2d-order.csv", dim=2, n=5, missing_idx=0)
+        bundle_2d = diagnose_bundle([t1, t2], [o2d_1, o2d_2])
+        self.assertIn("mean_abs_psi6", bundle_2d["observables"])
+        self.assertIn("global_psi6", bundle_2d["observables"])
+        psi6 = bundle_2d["observables"]["mean_abs_psi6"]
+        self.assertEqual(psi6["dimensions"], 2)
+        self.assertIn("missing_values", psi6["runs"][0]["warnings"])
+        self.assertIn("short_tail", psi6["runs"][0]["warnings"])
+        self.assertEqual(psi6["qualified_fraction_min"], 0.0)
+        json.dumps(bundle_2d, allow_nan=False)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ WARNINGS = {
     "identical_series": "副本轨迹重复 · Identical series",
     "zero_within_variance": "组内方差为零 · Zero within-chain variance",
     "check_replica_agreement": "复查副本间差异 · Check replica agreement",
+    "short_sk_window": "S(k) 起点超过末帧，已回退至末帧 · S(k) start exceeded last XYZ frame, fell back to latest frame",
+    "missing_values": "存在缺失帧 · Missing values in some frames",
 }
 
 STYLE = """
@@ -124,6 +126,49 @@ def _warnings(report):
     return "<br>".join(escape(WARNINGS.get(key, key)) for key in report["warnings"])
 
 
+def _observable_rows(observables):
+    rows = []
+    for name, obs in observables.items():
+        runs = obs.get("runs") or []
+        if not runs:
+            continue
+        rep = obs.get("replicas")
+        if rep is not None:
+            start = int(rep["common_start_step"])
+            retained = f'{int(rep["common_n"])}/{int(runs[0]["n"])}'
+            rhat = _fmt(rep["rhat"])
+        else:
+            start = int(runs[0]["t0_step"])
+            retained = f'{int(runs[0]["retained"])}/{int(runs[0]["n"])}'
+            rhat = "—"
+        means = [_number(r["mean"]) for r in runs if r.get("mean") is not None]
+        mean_val = obs.get("ensemble_mean")
+        if mean_val is None and means:
+            mean_val = sum(means) / len(means)
+        neffs = [_number(r["n_eff"]) for r in runs if r.get("n_eff") is not None]
+        sems = [_number(r["sem"]) for r in runs if r.get("sem") is not None]
+        sem_val = obs.get("ensemble_sem")
+        if sem_val is None and sems:
+            sem_val = max(sems)
+        warn_keys = []
+        for src in [*runs, *([rep] if rep else [])]:
+            for key in src.get("warnings") or []:
+                if key not in warn_keys:
+                    warn_keys.append(key)
+        warn_html = _warnings({"warnings": warn_keys})
+        rows.append(
+            f'<tr><th scope="row">{escape(str(name))}</th>'
+            f'<td data-label="起点 Start">{start}</td>'
+            f'<td data-label="保留 Retained">{retained}</td>'
+            f'<td data-label="均值 Mean">{_fmt(mean_val)}</td>'
+            f'<td data-label="N_eff">{_fmt(min(neffs) if neffs else None)}</td>'
+            f'<td data-label="SEM">{_fmt(sem_val)}</td>'
+            f'<td data-label="R̂">{rhat}</td>'
+            f'<td class="{"warn" if warn_keys else ""}">{warn_html or "—"}</td></tr>'
+        )
+    return "".join(rows)
+
+
 def _links(names):
     return " ".join(f'<a href="{name}">{name}</a>' for name in names)
 
@@ -147,8 +192,8 @@ def write_report(directory):
     """Read only generated CSV names and write a new index.html. Return its path."""
     directory = Path(directory)
     data = json.loads((directory / "diagnostics.json").read_text(encoding="utf-8"))
-    if data["column"] != "potential_energy" or not data["runs"]:
-        raise ValueError("expected potential energy diagnostics")
+    if not isinstance(data.get("column"), str) or not data["column"] or not data.get("runs"):
+        raise ValueError("expected non-empty sampling diagnostics")
     energy, order, spectra, table, legend, links = [], [], [], [], [], []
     toggles, checks = [], []
     for i, run in enumerate(data["runs"]):
@@ -180,14 +225,39 @@ def write_report(directory):
     rhat = (f'R̂ <b>{_fmt(rep["rhat"])}</b> · 共同起点 / Common start {int(rep["common_start_step"])}'
             if rep else 'R̂ — 单副本 / One run')
     alert = f'<p class="warn">{_warnings(rep)}</p>' if rep and rep["warnings"] else ""
+    bundle_alert = f'<p class="warn">{_warnings(data)}</p>' if data.get("warnings") else ""
     window = "自动选窗 / Automatic" if data["detect"] else "指定窗口 / Manual"
+    sk_start = data.get("sk_start_step")
+    if sk_start is not None:
+        sk_mode = data.get("sk_window_mode") or "auto"
+        mode_text = "自动 / auto" if sk_mode == "auto" else "手动 / manual"
+        frames_text = (f' · {int(spectra[0][0]["frames"])} 帧 / frames'
+                       if "frames" in spectra[0][0] else "")
+        sk_caption = (f'k · rad / model length &nbsp; / &nbsp; step ≥ {int(sk_start)} '
+                      f'({mode_text}){frames_text}, k ≠ 0')
+    else:
+        sk_caption = "k · rad / model length &nbsp; / &nbsp; 全窗平均，排除零波矢 · Full window, k ≠ 0"
+    obs_section = ""
+    observables = data.get("observables")
+    if isinstance(observables, dict) and observables:
+        obs_rows = _observable_rows(observables)
+        if obs_rows:
+            obs_section = (
+                '<h3>多观测量汇总 · Multi-observable summary</h3>'
+                '<div class="scroll" tabindex="0" role="region" aria-label="多观测量诊断表 / Multi-observable diagnostics">'
+                '<table><thead><tr><th>观测量 Observable</th><th>共同起点 Start</th><th>保留 Retained</th>'
+                '<th>均值 Mean</th><th>N<sub>eff</sub></th><th>SEM</th><th>R̂</th><th>提示 Notes</th></tr></thead>'
+                f'<tbody>{obs_rows}</tbody></table></div>'
+            )
+    primary_col = escape(data["column"])
+    diag_heading = ("采样诊断 · Multi-observable diagnostics" if obs_section
+                    else f"采样诊断 · {primary_col}")
     figures = [
         _figure("势能 · Potential energy", energy, "step", "potential_energy",
                 "模拟步数 · Step &nbsp; / &nbsp; 全时段 · Full run"),
         _figure("势能细节 · Potential energy, second half", [r[len(r)//2:] for r in energy],
                 "step", "potential_energy", "模拟步数 · Step &nbsp; / &nbsp; 后半段放大 · Independent scale"),
-        _figure("静态结构因子 · S(k)", spectra, "k_mean", "s_k",
-                "k · rad / model length &nbsp; / &nbsp; 全窗平均，排除零波矢 · Full window, k ≠ 0"),
+        _figure("静态结构因子 · S(k)", spectra, "k_mean", "s_k", sk_caption),
         _figure(f"局部有序 · Local order {label}", order, "step", metric,
                 f'步数 · Step &nbsp; / &nbsp; 邻居数 · Neighbors ≥ {int(meta["min_neighbors"])}, '
                 f'r &lt; {_fmt(meta["cutoff"])}<br>合格粒子比例 · Eligible fraction '
@@ -202,11 +272,11 @@ def write_report(directory):
 <main><header><b>PARTICLE HIVE &nbsp; / &nbsp; RESEARCH</b><h1>采样与结构 <span lang="en">Sampling &amp; structure</span></h1>
 <p>{dim}D &nbsp; · &nbsp; {int(meta["particles"]):,} 粒子 / Particles &nbsp; · &nbsp; {len(energy)} 副本 / Runs
  &nbsp; · &nbsp; {len(order[0])} 帧 / Frames per run &nbsp; · &nbsp; 模型单位 / Model units</p></header>
-<article><h2>势能采样诊断 · Potential energy only</h2><p>{rhat} &nbsp; · &nbsp; {window}</p>{alert}
-<div class="scroll" tabindex="0" role="region" aria-label="势能诊断表 / Potential energy diagnostics">
+<article><h2>{diag_heading}</h2><p>{rhat} &nbsp; · &nbsp; {window}</p>{alert}{bundle_alert}
+<div class="scroll" tabindex="0" role="region" aria-label="采样诊断表 / Sampling diagnostics">
 <table><thead><tr><th>种子 Seed</th><th>起点 t₀</th><th>保留 Retained</th><th>均值 Mean</th>
 <th>g</th><th>N<sub>eff</sub></th><th>SEM</th><th>提示 Notes</th></tr></thead>
-<tbody>{"".join(table)}</tbody></table></div>
+<tbody>{"".join(table)}</tbody></table></div>{obs_section}
 <p class="note">t₀ 为保留区间起始步。g 为统计低效因子，N<sub>eff</sub> 为有效样本数，SEM 已校正自相关。短轨迹可能低估误差。<br>
 <span lang="en">t₀ is the first retained step. g measures statistical inefficiency. SEM uses the effective sample count.
 Short runs can understate uncertainty.</span></p></article>

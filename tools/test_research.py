@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from openmm_check import audit
-from research import sha256, study, verify
+from research import _select_sk_start_step, sha256, study, verify
 
 
 BIN = os.environ.get("HIVE_BIN")
@@ -28,19 +28,43 @@ class StudyTests(unittest.TestCase):
 
     def test_reject_unsafe_reuse_and_incompatible_sampling(self):
         for override in (dict(seeds=[7, 7]), dict(seeds=[-1]), dict(cutoff=float("nan")),
-                         dict(steps=41), dict(thermo_every=5, xyz_every=8), dict(out=self.root)):
+                         dict(steps=41), dict(thermo_every=5, xyz_every=8), dict(out=self.root),
+                         dict(start_step=-1), dict(start_step=41), dict(start_step=True)):
             with self.assertRaises(ValueError):
                 study(**(self.opts | override))
         self.assertFalse(self.out.exists())
 
+    def test_short_sk_window_fallback(self):
+        diag = dict(
+            observables=dict(
+                potential_energy=dict(source="thermo", replicas=dict(common_start_step=50)),
+                temperature=dict(source="thermo", replicas=dict(common_start_step=20)),
+            )
+        )
+        step, mode, warnings = _select_sk_start_step(diag, [0, 10, 20, 30, 40])
+        self.assertEqual((step, mode, warnings), (40, "auto", ["short_sk_window"]))
+        step, mode, warnings = _select_sk_start_step(diag, [0, 10, 20, 30, 40], start_step=20)
+        self.assertEqual((step, mode, warnings), (20, "manual", []))
+
     @unittest.skipUnless(DEPS and BIN, "requires HIVE_BIN and tools/requirements-research.txt")
     def test_native_multi_seed_reference_and_integrity(self):
+        import csv
         from rocrate.rocrate import ROCrate
         import gsd.hoomd
 
         manifest = study(**self.opts)
         self.assertTrue(manifest["openmm_passed"])
         self.assertEqual(manifest["config_sha256"], sha256(EXAMPLE))
+        self.assertEqual(manifest["sk_window_mode"], "auto")
+        sk_start = manifest["sk_start_step"]
+        self.assertIsInstance(sk_start, int)
+        self.assertTrue(0 <= sk_start <= self.opts["steps"])
+        sk_cmds = [cmd for cmd in manifest["commands"] if cmd[:2] == ["trajectory", "structure-factor"]]
+        self.assertEqual(len(sk_cmds), len(self.opts["seeds"]))
+        for cmd in sk_cmds:
+            self.assertIn("--start-step", cmd)
+            self.assertEqual(cmd[cmd.index("--start-step") + 1], str(sk_start))
+        expected_frames = sum(1 for step in [0, 10, 20, 30, 40] if step >= sk_start)
         self.assertEqual(verify(self.out), 19)
         crate = ROCrate(self.out)
         self.assertEqual(crate.name, "Particle HIVE ensemble")
@@ -49,8 +73,15 @@ class StudyTests(unittest.TestCase):
         for seed in self.opts["seeds"]:
             with gsd.hoomd.open(self.out / f"seed-{seed}.gsd", mode="r") as data:
                 self.assertEqual([x.configuration.step for x in data], [0, 10, 20, 30, 40])
+            with (self.out / f"seed-{seed}-sk.csv").open(encoding="utf-8", newline="") as f:
+                sk_rows = list(csv.DictReader(f))
+            self.assertEqual(int(sk_rows[0]["frames"]), expected_frames)
         result = json.loads((self.out / "diagnostics.json").read_text())
         self.assertEqual(result["replicas"]["count"], 2)
+        self.assertEqual(result["sk_start_step"], sk_start)
+        self.assertEqual(result["sk_window_mode"], "auto")
+        for col in ("potential_energy", "temperature", "pressure", "kinetic_energy", "mean_q6", "global_q6"):
+            self.assertIn(col, result["observables"])
         altered = audit(self.out / "seed-42.xyz.gz", self.out / "seed-42.csv",
                         sigma=1, epsilon=1.2, rc=2.5)
         self.assertFalse(altered["passed"])
@@ -59,6 +90,18 @@ class StudyTests(unittest.TestCase):
         (self.out / "config.yml").write_text("modified", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             verify(self.out)
+
+        # Verify manual --start-step override trims S(k) frames deterministically.
+        manual_out = self.root / "study-manual"
+        manual = study(**(self.opts | dict(out=manual_out, start_step=20, check_lj=None)))
+        self.assertEqual(manual["sk_start_step"], 20)
+        self.assertEqual(manual["sk_window_mode"], "manual")
+        self.assertEqual(verify(manual_out), 17)
+        for seed in self.opts["seeds"]:
+            with (manual_out / f"seed-{seed}-sk.csv").open(encoding="utf-8", newline="") as f:
+                sk_rows = list(csv.DictReader(f))
+            # Frames at steps 20, 30, 40 -> 3 frames
+            self.assertEqual(int(sk_rows[0]["frames"]), 3)
 
     @unittest.skipUnless(DEPS and BIN, "requires HIVE_BIN and tools/requirements-research.txt")
     def test_failed_study_does_not_publish_partial_output(self):
