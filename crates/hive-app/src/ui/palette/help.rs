@@ -1,4 +1,4 @@
-use egui::{Id, Key, Rect, RichText, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Rect, RichText, Role, Sense, Ui, Vec2};
 
 use crate::app_state::SingleKeyShortcutMode;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
@@ -140,7 +140,7 @@ pub fn show_help(
         Vec2::new(width, height),
     );
     let mut close = false;
-    let mut focus_ring: Vec<Id> = Vec::with_capacity(1 + SingleKeyShortcutMode::ALL.len());
+    let mut focus_ring: Vec<Id> = Vec::with_capacity(2 + SingleKeyShortcutMode::ALL.len());
     let card_resp = glass::card(
         ctx,
         id,
@@ -155,7 +155,7 @@ pub fn show_help(
             ui.add_space(6.0);
             help_mode_bar(ui, mode, lang, &mut focus_ring);
             ui.add_space(8.0);
-            help_rows_scroll(ui, &rows, lang);
+            help_rows_scroll(ui, id, &rows, lang, &mut focus_ring);
         },
     );
     if *open
@@ -233,18 +233,88 @@ fn help_mode_bar(
     }
 }
 
-fn help_rows_scroll(ui: &mut Ui, rows: &[(String, Msg)], lang: UiLang) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for (keys, msg) in rows {
-                ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
-                ui.label(
-                    RichText::new(lang.tr(*msg))
-                        .size(13.0)
-                        .color(text_primary()),
-                );
-                ui.end_row();
+fn help_scroll_region_label(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::En => "Keyboard shortcuts and gestures list",
+        UiLang::Zh => "快捷键与手势列表",
+        UiLang::Uk => "Список клавіатурних скорочень і жестів",
+    }
+}
+
+fn help_rows_scroll(
+    ui: &mut Ui,
+    id: Id,
+    rows: &[(String, Msg)],
+    lang: UiLang,
+    focus_ring: &mut Vec<Id>,
+) {
+    let scroll_focus_id = id.with("rows_scroll_region");
+    let metrics_id = scroll_focus_id.with("metrics");
+    let scroll_rect = ui.available_rect_before_wrap();
+    let scroll_resp = ui.interact(
+        scroll_rect,
+        scroll_focus_id,
+        Sense::focusable_noninteractive(),
+    );
+    glass::a11y_label(&scroll_resp, Role::Region, help_scroll_region_label(lang));
+    focus_ring.push(scroll_resp.id);
+
+    let (prev_offset, content_h, viewport_h) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(f32, f32, f32)>(metrics_id))
+        .unwrap_or((0.0, 0.0, scroll_rect.height()));
+    let max_offset = (content_h - viewport_h).max(0.0);
+    let line_step = 28.0_f32;
+    let page_step = (viewport_h - line_step).max(line_step);
+    let next_offset = if scroll_resp.has_focus() {
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                Some((prev_offset + line_step).clamp(0.0, max_offset))
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                Some((prev_offset - line_step).clamp(0.0, max_offset))
+            } else if i.consume_key(Modifiers::NONE, Key::PageDown) {
+                Some((prev_offset + page_step).clamp(0.0, max_offset))
+            } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
+                Some((prev_offset - page_step).clamp(0.0, max_offset))
+            } else if i.consume_key(Modifiers::NONE, Key::Home) {
+                Some(0.0)
+            } else if i.consume_key(Modifiers::NONE, Key::End) {
+                Some(max_offset)
+            } else {
+                None
             }
-        });
+        })
+    } else {
+        None
+    };
+
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt("help_rows_scroll")
+        .auto_shrink([false, true]);
+    if let Some(offset) = next_offset {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let out = scroll.show(ui, |ui| {
+        for (keys, msg) in rows {
+            ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
+            ui.label(
+                RichText::new(lang.tr(*msg))
+                    .size(13.0)
+                    .color(text_primary()),
+            );
+            ui.end_row();
+        }
+    });
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            metrics_id,
+            (
+                out.state.clamped_offset().y,
+                out.content_size.y,
+                out.inner_rect.height(),
+            ),
+        );
+    });
+    let ring_painter = ui.painter_at(scroll_rect.expand(4.0));
+    glass::paint_focus_ring_rect(&ring_painter, &scroll_resp, scroll_rect, 8.0);
 }

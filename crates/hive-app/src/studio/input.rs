@@ -17,7 +17,7 @@ use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
-use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title, tool_label, Msg};
 use crate::ui::palette::{ModalFocusState, PaletteState};
@@ -258,7 +258,7 @@ pub fn step_once(
         analytics.set_cached_snapshot(Arc::new(snap));
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
         let targets = AnalyticsController::step_refresh_targets(state, n_particles);
-        analytics.dispatch_targeted(state, sim, targets);
+        analytics.dispatch_step_refresh(state, sim, targets);
     }
 }
 
@@ -381,22 +381,20 @@ pub fn process_global_inputs(
     if !cmd.is_none() {
         return cmd;
     }
-    if ctx.egui_wants_keyboard_input() || palette_open {
+    if ctx.text_edit_focused() || palette_open {
         return StudioAction::None;
     }
     if state.chrome.help_open {
-        let close_help = ctx.input(|i| {
-            i.events
-                .iter()
-                .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
-        });
+        let mode = state.chrome.single_key_shortcuts;
+        let close_help = ctx.input(|i| matches_help_toggle(i, mode));
         return if close_help {
             StudioAction::ToggleHelp
         } else {
             StudioAction::None
         };
     }
-    // A focused button takes Space/Enter itself (egui clicks it); don't trigger global actions.
+    // A focused widget owns Space/Enter (buttons/toggles) and unmodified/Shift arrows (sliders);
+    // don't trigger global actions.
     let widget_focused = ctx.memory(|m| m.focused().is_some());
     let mode = state.chrome.single_key_shortcuts;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
@@ -409,7 +407,7 @@ pub fn process_global_inputs(
         if !single.is_none() {
             return single;
         }
-        match_navigation_shortcut(i, is_3d, active_tool, widget_focused, resize_target)
+        match_navigation_shortcut(i, is_3d, active_tool, resize_target, widget_focused)
     })
 }
 
@@ -438,8 +436,8 @@ fn match_navigation_shortcut(
     i: &egui::InputState,
     is_3d: bool,
     active_tool: InteractiveTool,
-    widget_focused: bool,
     resize_target: Option<PanelId>,
+    widget_focused: bool,
 ) -> StudioAction {
     let shift_alt_only =
         i.modifiers.shift && i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.mac_cmd;
@@ -473,7 +471,10 @@ fn match_navigation_shortcut(
             return StudioAction::AdjustSplit(1);
         }
     }
-    if active_tool.is_brush() && !widget_focused && i.key_pressed(Key::Enter) {
+    if widget_focused {
+        return StudioAction::None;
+    }
+    if active_tool.is_brush() && i.key_pressed(Key::Enter) {
         if i.modifiers.shift_only() {
             return StudioAction::ToggleBrushLatch;
         } else if i.modifiers.is_none() {
@@ -507,6 +508,29 @@ fn match_navigation_shortcut(
             }
         }
         _ => StudioAction::None,
+    }
+}
+
+/// Mode-aware `?` help toggle matcher shared by open and closed states (WCAG 2.1.4).
+fn matches_help_toggle(i: &egui::InputState, mode: SingleKeyShortcutMode) -> bool {
+    match mode {
+        SingleKeyShortcutMode::Enabled => {
+            let no_other_mods = i.modifiers.matches_exact(Modifiers::NONE)
+                || i.modifiers.matches_exact(Modifiers::SHIFT);
+            no_other_mods
+                && (i.key_pressed(Key::Questionmark)
+                    || (i.modifiers.matches_exact(Modifiers::SHIFT) && i.key_pressed(Key::Slash))
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?")))
+        }
+        SingleKeyShortcutMode::RequireAlt => {
+            let alt_only = i.modifiers.matches_exact(Modifiers::ALT);
+            let alt_shift = i.modifiers.matches_exact(Modifiers::ALT | Modifiers::SHIFT);
+            ((alt_only || alt_shift) && i.key_pressed(Key::Questionmark))
+                || (alt_shift && i.key_pressed(Key::Slash))
+        }
+        SingleKeyShortcutMode::Disabled => false,
     }
 }
 
@@ -548,25 +572,7 @@ fn match_single_key_shortcut(
         return StudioAction::SetTool(tool);
     }
 
-    let help = match mode {
-        SingleKeyShortcutMode::Enabled => {
-            let no_other_mods = i.modifiers.matches_exact(Modifiers::NONE)
-                || i.modifiers.matches_exact(Modifiers::SHIFT);
-            no_other_mods
-                && (i.key_pressed(Key::Questionmark)
-                    || (i.modifiers.matches_exact(Modifiers::SHIFT) && i.key_pressed(Key::Slash))
-                    || i.events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?")))
-        }
-        SingleKeyShortcutMode::RequireAlt => {
-            let alt_only = i.modifiers.matches_exact(Modifiers::ALT);
-            let alt_shift = i.modifiers.matches_exact(Modifiers::ALT | Modifiers::SHIFT);
-            ((alt_only || alt_shift) && i.key_pressed(Key::Questionmark))
-                || (alt_shift && i.key_pressed(Key::Slash))
-        }
-        SingleKeyShortcutMode::Disabled => false,
-    };
+    let help = matches_help_toggle(i, mode);
 
     if help {
         StudioAction::ToggleHelp
@@ -628,6 +634,20 @@ pub fn apply_action(
         StudioAction::StepBack => replay::step_back(state, sim, analytics),
         StudioAction::SeekFrame(idx) => replay::seek_to_frame(state, sim, analytics, idx),
         StudioAction::ReturnToLive => replay::return_to_live(state, sim, analytics),
+        StudioAction::SetReplaySpeed(speed) => {
+            if speed.is_finite() && speed > 0.0 {
+                state.sim.replay_speed = speed.clamp(0.1, 16.0);
+            }
+        }
+        StudioAction::ToggleReplayLoop => {
+            state.sim.replay_loop = !state.sim.replay_loop;
+        }
+        StudioAction::SetCaptureStride(stride) => {
+            analytics.history.set_stride(stride);
+        }
+        StudioAction::SetHistoryMaxBytes(max_bytes) => {
+            analytics.history.set_max_bytes(max_bytes);
+        }
         StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
         StudioAction::ResetSim => reset_simulation(state, sim, analytics),
         StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
@@ -672,7 +692,10 @@ pub fn apply_action(
             ));
         }
         StudioAction::ToggleLeft => state.chrome.panels.toggle(PanelId::Workbench),
-        StudioAction::ToggleRight => state.chrome.panels.toggle(PanelId::Inspector),
+        StudioAction::ToggleRight => {
+            state.chrome.panels.toggle(PanelId::Inspector);
+            analytics.refresh_if_stale(state, sim);
+        }
         StudioAction::SetTool(t) => {
             if t != state.tool.active_tool {
                 state.tool.clear_brush_actuation();
@@ -803,6 +826,7 @@ pub fn apply_action(
         StudioAction::ApplyLayout(preset) => {
             state.chrome.panels.apply_preset(preset);
             panels.clear_drag();
+            analytics.refresh_if_stale(state, sim);
         }
         StudioAction::DockPanel(id, side) => {
             if let Some(layout) = layout {
@@ -892,9 +916,19 @@ pub fn apply_panel_events(
     if events.color_mode_changed {
         analytics.on_color_mode_changed(state, sim);
     }
-    if let Some(kind) = analytics.handle_analytics_action(state, sim, events.analytics_action) {
-        if io.open_dialog(kind, ctx, state.chrome.lang) && kind == DialogKind::ExportMaterialsCsv {
-            io.materials_to_export = analytics.cache.materials.clone();
+    if events.analytics_became_visible {
+        analytics.refresh_if_stale(state, sim);
+    }
+    match events.analytics_action {
+        AnalyticsAction::SeekTime(time) => replay::seek_to_time(state, sim, analytics, time),
+        other => {
+            if let Some(kind) = analytics.handle_analytics_action(state, sim, other) {
+                if io.open_dialog(kind, ctx, state.chrome.lang)
+                    && kind == DialogKind::ExportMaterialsCsv
+                {
+                    io.materials_to_export = analytics.cache.materials.clone();
+                }
+            }
         }
     }
 }
@@ -1552,8 +1586,8 @@ mod tests {
                 i,
                 is_3d,
                 active_tool,
-                widget_focused,
                 Some(PanelId::Workbench),
+                widget_focused,
             )
         });
         let mut out = ctx.end_pass();
@@ -1818,5 +1852,213 @@ mod tests {
         assert_eq!(state.tool.brush_pulse_frames, 1);
         dispatch(StudioAction::ToggleBrushLatch, &mut state, &mut palette);
         assert!(!state.tool.brush_latched);
+    }
+
+    #[test]
+    fn focused_slider_consumes_arrows_without_moving_camera_while_alt_arrows_resize_panel() {
+        let (ctx, mut state, sim, mut camera, panels, mut analytics, ..) = make_harness();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280.0, 800.0));
+        let mut slider_val = 5.0_f32;
+        let mut slider_id = None;
+
+        // Frame 0: render a slider and focus it.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let resp = ui.add(egui::Slider::new(&mut slider_val, 0.0..=10.0));
+                    resp.request_focus();
+                    slider_id = Some(resp.id);
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let slider_id = slider_id.unwrap();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(slider_id));
+
+        // While the slider holds focus, unmodified and Shift arrows return None (no camera move)
+        // in both 3D and 2D modes, while the slider itself still receives the arrow keys.
+        let initial_val = slider_val;
+        for is_3d in [true, false] {
+            state.sim.effective_config.simulation.three_dimensions = is_3d;
+            for (key, mods) in [
+                (Key::ArrowRight, Modifiers::NONE),
+                (Key::ArrowLeft, Modifiers::NONE),
+                (Key::ArrowUp, Modifiers::NONE),
+                (Key::ArrowDown, Modifiers::NONE),
+                (Key::ArrowRight, Modifiers::SHIFT),
+            ] {
+                let (mut raw, modifiers) = key_raw_input(key, mods);
+                raw.screen_rect = Some(screen);
+                let mut action = StudioAction::None;
+                let mut out = ctx.run_ui(raw, |ui| {
+                    ui.ctx().input_mut(|i| i.modifiers = modifiers);
+                    action = process_global_inputs(
+                        ui.ctx(),
+                        &mut state,
+                        &sim,
+                        &mut camera,
+                        &mut analytics,
+                        None,
+                        false,
+                        panels.front_panel,
+                    );
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = ui.add(egui::Slider::new(&mut slider_val, 0.0..=10.0));
+                    });
+                });
+                out.textures_delta.clear();
+                assert!(
+                    action.is_none(),
+                    "focused slider must suppress camera shortcut for {key:?} ({mods:?}) in 3d={is_3d}, got {}",
+                    action_discriminant(action)
+                );
+            }
+        }
+        assert_ne!(
+            slider_val, initial_val,
+            "focused slider should have adjusted its value from arrow keys"
+        );
+
+        // Alt+Arrow still resizes the active panel even when a widget holds focus.
+        let (mut raw, modifiers) = key_raw_input(Key::ArrowRight, Modifiers::ALT);
+        raw.screen_rect = Some(screen);
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let resize_action = process_global_inputs(
+            &ctx,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            false,
+            panels.front_panel,
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert!(
+            matches!(
+                resize_action,
+                StudioAction::ResizePanel(PanelId::Inspector, 1, 0)
+            ),
+            "expected Alt+ArrowRight to resize active panel, got {}",
+            action_discriminant(resize_action)
+        );
+
+        // Once focus leaves the slider, arrow keys resume camera orbit/pan.
+        ctx.memory_mut(|m| m.surrender_focus(slider_id));
+        state.sim.effective_config.simulation.three_dimensions = true;
+        let (mut raw, modifiers) = key_raw_input(Key::ArrowRight, Modifiers::NONE);
+        raw.screen_rect = Some(screen);
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let orbit_action = process_global_inputs(
+            &ctx,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            false,
+            panels.front_panel,
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert!(
+            matches!(
+                orbit_action,
+                StudioAction::Camera(CameraAction::OrbitStep(1, 0))
+            ),
+            "expected unfocused ArrowRight to orbit 3D camera, got {}",
+            action_discriminant(orbit_action)
+        );
+    }
+
+    #[test]
+    fn help_open_question_mark_respects_single_key_shortcut_mode() {
+        let (ctx, mut state, sim, mut camera, panels, mut analytics, ..) = make_harness();
+        state.chrome.help_open = true;
+
+        let mut run_help_input =
+            |state: &mut StudioState, raw: egui::RawInput, modifiers: Modifiers| -> StudioAction {
+                ctx.begin_pass(raw);
+                ctx.input_mut(|i| i.modifiers = modifiers);
+                let action = process_global_inputs(
+                    &ctx,
+                    state,
+                    &sim,
+                    &mut camera,
+                    &mut analytics,
+                    None,
+                    false,
+                    panels.front_panel,
+                );
+                let mut out = ctx.end_pass();
+                out.textures_delta.clear();
+                action
+            };
+
+        let bare_question = || {
+            (
+                egui::RawInput {
+                    events: vec![egui::Event::Text("?".to_string())],
+                    ..Default::default()
+                },
+                Modifiers::SHIFT,
+            )
+        };
+
+        // Enabled: bare `?` closes help, `Alt+?` does not.
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Enabled;
+        let (raw, mods) = bare_question();
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "ToggleHelp"
+        );
+        let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "None"
+        );
+
+        // RequireAlt: bare `?` does not close help; `Alt+?` and `F1` do.
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
+        let (raw, mods) = bare_question();
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "None"
+        );
+        let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "ToggleHelp"
+        );
+        let (raw, mods) = key_raw_input(Key::F1, Modifiers::NONE);
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "ToggleHelp"
+        );
+
+        // Disabled: neither bare `?` nor `Alt+?` closes help; `F1` still does.
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        let (raw, mods) = bare_question();
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "None"
+        );
+        let (raw, mods) = key_raw_input(Key::Questionmark, Modifiers::ALT);
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "None"
+        );
+        let (raw, mods) = key_raw_input(Key::F1, Modifiers::NONE);
+        assert_eq!(
+            action_discriminant(run_help_input(&mut state, raw, mods)),
+            "ToggleHelp"
+        );
     }
 }

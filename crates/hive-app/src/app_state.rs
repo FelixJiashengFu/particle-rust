@@ -376,6 +376,10 @@ pub struct SimConfigState {
     pub paused: bool,
     /// Whether the viewport shows the live GPU run or a buffered/loaded history frame.
     pub playback_mode: PlaybackMode,
+    /// Replay speed multiplier (1.0 = default ~30 fps tick).
+    pub replay_speed: f32,
+    /// Whether replay wraps from the last buffered frame back to frame 0 without pausing.
+    pub replay_loop: bool,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
     pub base_config: SimulationConfig,
@@ -577,6 +581,8 @@ impl StudioState {
             sim: SimConfigState {
                 paused: false,
                 playback_mode: PlaybackMode::Live,
+                replay_speed: 1.0,
+                replay_loop: false,
                 active_preset_id: preset_id,
                 active_file_path: file_path,
                 effective_config,
@@ -738,6 +744,8 @@ impl StudioState {
 
     /// Carries the interface (not the simulation) over to a state built from new YAML.
     pub fn carry_interface_to(&self, next: &mut StudioState) {
+        next.sim.replay_speed = self.sim.replay_speed;
+        next.sim.replay_loop = self.sim.replay_loop;
         next.chrome.panels = self.chrome.panels;
         next.appearance = self.appearance.clone();
         next.chrome.theme_filter = self.chrome.theme_filter;
