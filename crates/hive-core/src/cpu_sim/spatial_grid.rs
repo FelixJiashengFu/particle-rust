@@ -449,6 +449,61 @@ impl SpatialGrid {
             }
         }
     }
+
+    /// Visits every particle index `j` in the half-shell neighborhood of particle `i` at `pos`
+    /// so each unordered adjacent cell pair is visited once:
+    /// - skips `nc < c_lin`
+    /// - visits `j > i` when `nc == c_lin`
+    /// - visits all `j` in cell `nc` when `nc > c_lin`
+    #[inline]
+    pub(super) fn for_each_half_shell_neighbor<F>(
+        &self,
+        pos: [f32; 4],
+        i: usize,
+        is_3d: bool,
+        is_pbc: bool,
+        mut visit: F,
+    ) where
+        F: FnMut(usize),
+    {
+        let c = self.cell_coords(pos, is_3d, is_pbc);
+        let c_lin = self.linear_cell(c[0], c[1], c[2]);
+        let ox = self.neighbor_offsets(0, is_pbc);
+        let oy = self.neighbor_offsets(1, is_pbc);
+        let oz = if is_3d {
+            self.neighbor_offsets(2, is_pbc)
+        } else {
+            0..=0
+        };
+
+        for dz in oz {
+            for dy in oy.clone() {
+                for dx in ox.clone() {
+                    let Some(nc) = self.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
+                    else {
+                        continue;
+                    };
+                    if nc < c_lin {
+                        continue;
+                    }
+                    let start = if nc == c_lin {
+                        i + 1
+                    } else {
+                        self.cell_starts[nc] as usize
+                    };
+                    let end = self.cell_ends[nc] as usize;
+                    for j in start..end {
+                        visit(j);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn cells(&self) -> [u32; 3] {
+        self.cells
+    }
 }
 
 #[cfg(test)]

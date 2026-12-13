@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
+from molecular_qm import geometry, metadata, parser, reference, run_cli, solve, staged_outputs
 
 
 def gradient(mf, args):
@@ -87,45 +87,45 @@ def calculate(args):
         raise ValueError("use a singlet, positive optimization budget and nonnegative IRC budget")
     if not 0 < args.ds <= 0.15 or not 0 < args.force_tol <= 3e-4:
         raise ValueError("require 0 < ds <= 0.15 and 0 < force-tol <= 3e-4")
-    if args.out and args.out.exists():
-        raise ValueError("choose a fresh output path")
-    ids, symbols, xyz = geometry(args)
-    if len(ids) < 2:
-        raise ValueError("need at least two nuclei")
-    initial = xyz.copy()
-    if not args.verify_only:
-        from pyscf.geomopt import geometric_solver
-        start = solve(reference(args, symbols, xyz))
-        with redirect_stdout(sys.stderr):
-            ok, mol = geometric_solver.kernel(
-                gradient(start, args), transition=True, hessian=True, coordsys="cart",
-                frequency=False, assert_convergence=True, maxsteps=args.max_steps,
-                convergence_grms=2e-5, convergence_gmax=3e-5)
-        if not ok:
-            raise RuntimeError("saddle optimization did not converge")
-        xyz = mol.atom_coords(unit="Angstrom")
-    saddle, _, maximum = evaluate(args, symbols, xyz)
-    if maximum > 5e-5:
-        raise ValueError("saddle force check failed")
-    freq, modes_xyz = modes(saddle)
-    if np.count_nonzero(freq < 0) != 1 or freq.min() > -20 or np.any(freq == 0):
-        raise ValueError("expected exactly one imaginary mode of magnitude >= 20 cm^-1")
-    mode = modes_xyz[np.argmin(freq)]
-    report = metadata(args, ids, saddle)
-    report.update(geometric_version=None if args.verify_only else version("geometric"),
-                  initial_xyz_angstrom=initial.tolist(), max_force_eh_per_bohr=maximum,
-                  wavenumbers_cm_inverse=freq.tolist(), unstable_mode_per_sqrt_u=mode.tolist(),
-                  masses_u=saddle.mol.atom_mass_list(isotope_avg=True).tolist())
-    if args.irc_steps:
-        paths = [follow(args, symbols, xyz, saddle, mode, sign) for sign in (-1, 1)]
-        report.update(irc=paths, ds_angstrom_sqrt_u=args.ds, endpoint_tol_eh_per_bohr=args.force_tol,
-                      both_minima=all(path["status"] == "minimum" for path in paths))
-    if args.out:
-        with args.out.open("x", encoding="utf-8") as out:
-            print(len(ids), file=out)
-            print("First-order saddle in angstrom", file=out)
-            for s, r in zip(symbols, xyz, strict=True):
-                print(s, *r, file=out)
+    with staged_outputs(out=args.out, message="choose a fresh output path") as stage:
+        ids, symbols, xyz = geometry(args)
+        if len(ids) < 2:
+            raise ValueError("need at least two nuclei")
+        initial = xyz.copy()
+        if not args.verify_only:
+            from pyscf.geomopt import geometric_solver
+            start = solve(reference(args, symbols, xyz))
+            with redirect_stdout(sys.stderr):
+                ok, mol = geometric_solver.kernel(
+                    gradient(start, args), transition=True, hessian=True, coordsys="cart",
+                    frequency=False, assert_convergence=True, maxsteps=args.max_steps,
+                    convergence_grms=2e-5, convergence_gmax=3e-5)
+            if not ok:
+                raise RuntimeError("saddle optimization did not converge")
+            xyz = mol.atom_coords(unit="Angstrom")
+        saddle, _, maximum = evaluate(args, symbols, xyz)
+        if maximum > 5e-5:
+            raise ValueError("saddle force check failed")
+        freq, modes_xyz = modes(saddle)
+        if np.count_nonzero(freq < 0) != 1 or freq.min() > -20 or np.any(freq == 0):
+            raise ValueError("expected exactly one imaginary mode of magnitude >= 20 cm^-1")
+        mode = modes_xyz[np.argmin(freq)]
+        report = metadata(args, ids, saddle)
+        report.update(geometric_version=None if args.verify_only else version("geometric"),
+                      initial_xyz_angstrom=initial.tolist(), max_force_eh_per_bohr=maximum,
+                      wavenumbers_cm_inverse=freq.tolist(), unstable_mode_per_sqrt_u=mode.tolist(),
+                      masses_u=saddle.mol.atom_mass_list(isotope_avg=True).tolist())
+        if args.irc_steps:
+            paths = [follow(args, symbols, xyz, saddle, mode, sign) for sign in (-1, 1)]
+            report.update(irc=paths, ds_angstrom_sqrt_u=args.ds, endpoint_tol_eh_per_bohr=args.force_tol,
+                          both_minima=all(path["status"] == "minimum" for path in paths))
+        if args.out:
+            with stage["out"].open("x", encoding="utf-8") as out:
+                print(len(ids), file=out)
+                print("First-order saddle in angstrom", file=out)
+                for s, r in zip(symbols, xyz, strict=True):
+                    print(s, *r, file=out)
+            stage.publish()
     return report
 
 

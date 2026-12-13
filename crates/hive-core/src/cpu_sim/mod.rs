@@ -13,7 +13,7 @@ use crate::init::{init_particles, try_init_particles};
 use crate::state::ParticleSnapshot;
 use crate::yaml_compat::ValidatedConfig;
 
-use self::forces::SwChunkScratch;
+use self::forces::ForceChunkScratch;
 use self::spatial_grid::SpatialGrid;
 
 pub(crate) use self::spatial_grid::pos_to_cell_id;
@@ -27,7 +27,7 @@ pub struct CpuSimulation {
     aux: Vec<AuxParticleGpu>,
     grid: SpatialGrid,
     force_scratch: Vec<[f32; 4]>,
-    sw_scratch: Vec<SwChunkScratch>,
+    chunk_scratch: Vec<ForceChunkScratch>,
     species_gpu: Vec<SpeciesGpu>,
     pair_table: Vec<PairInteractionGpu>,
     reactions_gpu: Vec<ReactionRuleGpu>,
@@ -75,7 +75,7 @@ impl CpuSimulation {
             aux,
             grid: SpatialGrid::new(),
             force_scratch: Vec::new(),
-            sw_scratch: Vec::new(),
+            chunk_scratch: Vec::new(),
             species_gpu: config.to_gpu_species(),
             pair_table,
             reactions_gpu: config.to_gpu_reactions(),
@@ -169,8 +169,12 @@ impl CpuSimulation {
         self.sim_time = 0.0;
         self.nose_hoover_xi = 0.0;
         self.last_virial = 0.0;
-        if !self.effective_config.has_stillinger_weber() {
-            self.sw_scratch.clear();
+        if self.effective_config.requires_local_count()
+            && !self.effective_config.has_stillinger_weber()
+        {
+            self.chunk_scratch.clear();
+        } else {
+            self.force_scratch.clear();
         }
         self.initialize_forces();
     }
@@ -181,6 +185,7 @@ impl CpuSimulation {
             .rebuild(&mut self.particles, &mut self.aux, &self.effective_config);
         if self.particles.is_empty() {
             self.force_scratch.clear();
+            self.chunk_scratch.clear();
             return;
         }
         self.compute_local_counts();
