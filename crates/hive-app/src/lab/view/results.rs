@@ -81,19 +81,25 @@ fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
     });
 }
 
-fn structure_diffraction(ui: &mut Ui, l: UiLang, plane: Option<&ReciprocalPlane>, height: f32) {
+fn structure_diffraction(
+    ui: &mut Ui,
+    l: UiLang,
+    plane: Option<&ReciprocalPlane>,
+    height: f32,
+    cache: &mut cache::ViewCache,
+    obs_key: cache::ObsKey,
+) {
     ui.horizontal(|ui| {
         ui.set_min_height(ui.spacing().interact_size.y);
         ui.strong(l.tr(Msg::LabDiffraction));
         ui.label(RichText::new("S(k)").color(accent()).monospace());
     });
     if let Some(plane) = plane {
-        plots::diffraction(ui, plane, height);
-        let mut peaks: Vec<_> = plane.points.iter().collect();
-        peaks.sort_unstable_by(|a, b| b.intensity.total_cmp(&a.intensity));
+        plots::diffraction(ui, plane, height, cache, obs_key);
+        let peaks = cache.ensure_diffraction_data(obs_key, plane).top_peaks();
         ui.horizontal_wrapped(|ui| {
             ui.small(l.tr(Msg::LabPeaks));
-            for peak in peaks.iter().take(3) {
+            for peak in peaks {
                 ui.small(format!(
                     "({},{}) {:.2}",
                     peak.index[0], peak.index[1], peak.intensity
@@ -143,6 +149,7 @@ impl Laboratory {
             })
             .collect();
         let height = (ui.available_width() * 0.4).clamp(220., 430.);
+        let obs_key = cache::ObsKey::new(self.obs_version, obs, self.show_example, self.case);
         ui.columns(2, |cols| {
             structure_real_space(
                 &mut cols[0],
@@ -153,8 +160,17 @@ impl Laboratory {
                 height,
                 &mut self.mode,
                 &mut self.ruler,
+                &mut self.cache,
+                obs_key,
             );
-            structure_diffraction(&mut cols[1], l, obs.plane.as_ref(), height);
+            structure_diffraction(
+                &mut cols[1],
+                l,
+                obs.plane.as_ref(),
+                height,
+                &mut self.cache,
+                obs_key,
+            );
         });
         ui.add_space(5.);
         structure_footer(ui, l, m, &mut self.ruler);
@@ -215,6 +231,8 @@ fn structure_real_space(
     height: f32,
     mode: &mut Paint,
     ruler: &mut ruler::Ruler,
+    cache: &mut cache::ViewCache,
+    obs_key: cache::ObsKey,
 ) {
     ui.horizontal(|ui| {
         ui.strong(l.tr(Msg::LabReal));
@@ -248,6 +266,8 @@ fn structure_real_space(
         colors,
         mode: *mode,
         ruler,
+        cache,
+        obs_key,
     }
     .draw(ui, height);
     ui.horizontal_wrapped(|ui| {
