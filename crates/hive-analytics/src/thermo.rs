@@ -1,4 +1,4 @@
-use hive_core::{ParticleSnapshot, SimulationConfig};
+use hive_core::{GpuStatsOut, ParticleSnapshot, SimulationConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::spatial::effective_box_volume;
@@ -206,10 +206,89 @@ pub fn compute_thermo(
     }
 }
 
+/// Computes a [`ThermoPoint`] directly from the 16-byte GPU/CPU reduction summary
+/// [`GpuStatsOut`] without requiring a full particle snapshot.
+///
+/// For single-species configurations (`config.species_count() == 1`), `per_species_msqv`
+/// is populated as `vec![msqv]`, matching [`compute_thermo`]. Multi-species runs require
+/// a full snapshot via [`compute_thermo`] to compute per-species `<v^2>` columns.
+pub fn compute_thermo_from_stats(
+    stats: GpuStatsOut,
+    step: u64,
+    time: f64,
+    particle_count: usize,
+    config: &SimulationConfig,
+) -> ThermoPoint {
+    let is_3d = config.simulation.three_dimensions;
+    let dim = if is_3d { 3.0f64 } else { 2.0f64 };
+    let n = particle_count;
+
+    let sum_v2 = if stats.sum_v2.is_finite() {
+        stats.sum_v2 as f64
+    } else {
+        0.0
+    };
+    let sum_ke = if stats.sum_ke.is_finite() {
+        stats.sum_ke as f64
+    } else {
+        0.0
+    };
+    let sum_pe = if stats.sum_pe.is_finite() {
+        stats.sum_pe as f64
+    } else {
+        0.0
+    };
+    let vir = if stats.sum_virial.is_finite() {
+        stats.sum_virial as f64
+    } else {
+        0.0
+    };
+
+    let dof = dim * (n as f64);
+    let temperature = if dof > 0.0 {
+        (2.0 * sum_ke / dof) as f32
+    } else {
+        0.0
+    };
+    let msqv = if n > 0 {
+        (sum_v2 / n as f64) as f32
+    } else {
+        0.0
+    };
+
+    let per_species_msqv = if config.species_count() == 1 {
+        vec![msqv]
+    } else {
+        Vec::new()
+    };
+
+    let vol = config.simulation.size.volume(is_3d).max(1e-6) as f64;
+    let pressure = if vol > 0.0 && n > 0 {
+        ((2.0 * sum_ke + vir) / (dim * vol)) as f32
+    } else {
+        0.0
+    };
+
+    let ke = sum_ke as f32;
+    let pe = sum_pe as f32;
+
+    ThermoPoint {
+        step,
+        time,
+        kinetic_energy: ke,
+        potential_energy: pe,
+        total_energy: ke + pe,
+        temperature,
+        msqv,
+        pressure,
+        per_species_msqv,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::compute_thermo;
-    use hive_core::{parse_yaml_config, CpuSimulation, RuntimeOverrides};
+    use super::{compute_thermo, compute_thermo_from_stats};
+    use hive_core::{parse_yaml_config, CpuSimulation, GpuStatsOut, RuntimeOverrides};
 
     #[test]
     fn compute_thermo_matches_cpu_stats_after_live_mass_override() {
@@ -254,5 +333,122 @@ interactions:
             thermo.kinetic_energy,
             stats.sum_ke
         );
+    }
+
+    #[test]
+    fn compute_thermo_from_stats_matches_compute_thermo_single_species_2d_and_3d() {
+        for three_d in [false, true] {
+            let yaml = format!(
+                r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: {three_d}
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.5
+  size: {{ width: 32, height: 28, depth: 24 }}
+particles:
+  A: {{ color: "38bdf8", radius: 1.0, mass: 1.75, distribution: 1 }}
+interactions:
+  lennardJones:
+    A-A: {{ sigma: 2.0, epsilon: 0.6 }}
+"#
+            );
+            let cfg = parse_yaml_config(&yaml).unwrap();
+            let mut sim = CpuSimulation::new(&cfg, 77);
+            sim.step(12);
+
+            let snap = sim.snapshot();
+            let stats = sim.stats();
+            let from_snap = compute_thermo(&snap, sim.config(), stats.sum_virial);
+            let from_stats = compute_thermo_from_stats(
+                stats,
+                sim.step_count(),
+                sim.sim_time(),
+                sim.particle_count() as usize,
+                sim.config(),
+            );
+
+            assert_eq!(from_stats.step, from_snap.step);
+            assert_eq!(from_stats.time, from_snap.time);
+            assert_eq!(
+                from_stats.per_species_msqv.len(),
+                from_snap.per_species_msqv.len()
+            );
+
+            let approx = |a: f32, b: f32, name: &str| {
+                let tol = 1e-5 * a.abs().max(b.abs()).max(1.0);
+                assert!(
+                    (a - b).abs() <= tol,
+                    "three_d={three_d} {name}: stats={a} vs snap={b} (tol={tol})"
+                );
+            };
+            approx(
+                from_stats.kinetic_energy,
+                from_snap.kinetic_energy,
+                "kinetic_energy",
+            );
+            approx(
+                from_stats.potential_energy,
+                from_snap.potential_energy,
+                "potential_energy",
+            );
+            approx(
+                from_stats.total_energy,
+                from_snap.total_energy,
+                "total_energy",
+            );
+            approx(from_stats.temperature, from_snap.temperature, "temperature");
+            approx(from_stats.msqv, from_snap.msqv, "msqv");
+            approx(from_stats.pressure, from_snap.pressure, "pressure");
+            approx(
+                from_stats.per_species_msqv[0],
+                from_snap.per_species_msqv[0],
+                "per_species_msqv[0]",
+            );
+        }
+    }
+
+    #[test]
+    fn compute_thermo_from_stats_handles_empty_and_non_finite_stats() {
+        let yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+        let cfg = parse_yaml_config(yaml).unwrap();
+        let sim = CpuSimulation::new(&cfg, 1);
+        let snap = sim.snapshot();
+        let from_snap = compute_thermo(&snap, &cfg, 0.0);
+        let from_stats = compute_thermo_from_stats(GpuStatsOut::default(), 0, 0.0, 0, &cfg);
+        assert_eq!(from_stats, from_snap);
+
+        let nan_stats = GpuStatsOut {
+            sum_v2: f32::NAN,
+            sum_ke: f32::INFINITY,
+            sum_pe: f32::NEG_INFINITY,
+            sum_virial: f32::NAN,
+        };
+        let sanitized = compute_thermo_from_stats(nan_stats, 5, 0.01, 10, &cfg);
+        assert_eq!(sanitized.kinetic_energy, 0.0);
+        assert_eq!(sanitized.potential_energy, 0.0);
+        assert_eq!(sanitized.total_energy, 0.0);
+        assert_eq!(sanitized.temperature, 0.0);
+        assert_eq!(sanitized.msqv, 0.0);
+        assert_eq!(sanitized.pressure, 0.0);
+        assert_eq!(sanitized.per_species_msqv, vec![0.0]);
     }
 }

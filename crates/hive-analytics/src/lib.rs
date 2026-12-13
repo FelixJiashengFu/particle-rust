@@ -55,5 +55,5 @@ pub use stats::{
     DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, SplitRhat, StructureFactor,
     ThermoSummary,
 };
-pub use thermo::{compute_thermo, ThermoHistory, ThermoPoint};
+pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, VelocityHistogram};

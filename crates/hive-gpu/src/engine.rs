@@ -14,6 +14,7 @@ use crate::limits::GpuLimitsValidator;
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectReadbackRing,
     InspectedParticle, RawSnapshotReadback, SnapshotReadbackRequest, SnapshotReadbackRing,
+    SyncSnapshotStaging,
 };
 use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
 
@@ -60,6 +61,7 @@ pub struct GpuSimulation {
     /// CPU staging for the per-pass uniform ring, reused across `step` calls.
     ring_staging: Vec<u8>,
     snapshot_ring: SnapshotReadbackRing,
+    sync_staging: SyncSnapshotStaging,
     inspect_ring: InspectReadbackRing,
 
     particle_count: u32,
@@ -137,6 +139,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
+            sync_staging: SyncSnapshotStaging::new(),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: particle_count,
@@ -211,6 +214,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
+            sync_staging: SyncSnapshotStaging::new(),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id,
@@ -1517,9 +1521,42 @@ impl GpuSimulation {
         ))
     }
 
+    /// Synchronously reads back both the complete particle state (`ParticleSnapshot`) and the
+    /// 16-byte GPU reduction statistics (`GpuStatsOut`) in a single command submission and a
+    /// single blocking device poll, reusing `MAP_READ | COPY_DST` staging buffers across calls.
+    pub fn readback_snapshot_with_stats(
+        &mut self,
+    ) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
+        let (raw_p, raw_a, stats) = self.sync_staging.readback_sync(
+            &self.device,
+            &self.queue,
+            &self.buffers.particles_a,
+            &self.buffers.aux_a,
+            &self.buffers.stats_out,
+            self.buffers.particle_cap,
+            self.particle_count,
+            self.buffer_generation,
+        )?;
+        let snap = build_particle_snapshot(
+            raw_p,
+            raw_a,
+            &self.effective_config,
+            self.step_count,
+            self.sim_time,
+        );
+        Ok((snap, stats))
+    }
+
+    /// Returns `(allocated_particle_cap, allocation_count)` for the synchronous batched readback
+    /// staging buffers (for diagnostics/tests).
+    pub fn sync_readback_staging_metrics(&self) -> (usize, u64) {
+        self.sync_staging.metrics()
+    }
+
     fn invalidate_readback_rings(&mut self) {
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
         self.snapshot_ring.clear();
+        self.sync_staging.clear();
         self.inspect_ring.clear();
     }
 

@@ -4142,3 +4142,116 @@ interactions:
     let fresh_lj_snap = fresh_lj.readback_snapshot().expect("fresh lj snapshot");
     assert_snapshots_match(&reused_lj_snap, &fresh_lj_snap, "lj-toggle-off");
 }
+
+#[test]
+fn sync_batched_readback_matches_sequential_and_reuses_staging() {
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.8 }
+    A-B: { sigma: 2.0, epsilon: 0.8 }
+    B-B: { sigma: 2.0, epsilon: 0.8 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 123).unwrap();
+    assert_eq!(gpu.sync_readback_staging_metrics(), (0, 0));
+
+    gpu.step(15);
+    let (batched_snap, batched_stats) = gpu
+        .readback_snapshot_with_stats()
+        .expect("batched snapshot+stats readback");
+    let (cap_initial, allocs_initial) = gpu.sync_readback_staging_metrics();
+    assert!(cap_initial >= 64);
+    assert_eq!(allocs_initial, 1);
+
+    let seq_snap = gpu.readback_snapshot().expect("sequential snapshot");
+    let seq_stats = gpu.readback_stats().expect("sequential stats");
+
+    assert_eq!(batched_snap.step, seq_snap.step);
+    assert_eq!(batched_snap.sim_time, seq_snap.sim_time);
+    assert_eq!(batched_snap.orig_ids, seq_snap.orig_ids);
+    assert_eq!(batched_snap.types, seq_snap.types);
+    assert_eq!(batched_snap.positions, seq_snap.positions);
+    assert_eq!(batched_snap.velocities, seq_snap.velocities);
+    assert_eq!(batched_snap.forces, seq_snap.forces);
+    assert_eq!(batched_snap.potential_energies, seq_snap.potential_energies);
+    assert_eq!(
+        batched_snap.unwrapped_positions,
+        seq_snap.unwrapped_positions
+    );
+    assert_eq!(batched_snap.local_counts, seq_snap.local_counts);
+    assert_eq!(batched_stats.sum_v2, seq_stats.sum_v2);
+    assert_eq!(batched_stats.sum_ke, seq_stats.sum_ke);
+    assert_eq!(batched_stats.sum_pe, seq_stats.sum_pe);
+    assert_eq!(batched_stats.sum_virial, seq_stats.sum_virial);
+
+    // Repeated samples at the same capacity and buffer generation reuse staging buffers with
+    // zero reallocations.
+    for _ in 0..5 {
+        gpu.step(3);
+        let (s, st) = gpu
+            .readback_snapshot_with_stats()
+            .expect("repeated batched readback");
+        assert_eq!(s.len(), 64);
+        assert!(st.sum_ke.is_finite());
+        assert_eq!(gpu.sync_readback_staging_metrics(), (cap_initial, 1));
+    }
+
+    // Reloading config bumps buffer_generation and reallocates staging once on next readback.
+    gpu.reload_config(&cfg, 456).expect("reload_config");
+    let (reloaded_snap, _) = gpu
+        .readback_snapshot_with_stats()
+        .expect("post-reload batched readback");
+    assert_eq!(reloaded_snap.len(), 64);
+    assert_eq!(gpu.sync_readback_staging_metrics(), (cap_initial, 2));
+
+    // Spawning past capacity grows particle_cap and reallocates staging once.
+    let spawned_oid = gpu.spawn_particle(0, [5.0, 5.0, 5.0], [0.1, 0.0, 0.0]);
+    assert_eq!(spawned_oid, 64);
+    let (grown_snap, _) = gpu
+        .readback_snapshot_with_stats()
+        .expect("post-grow batched readback");
+    let (cap_grown, allocs_grown) = gpu.sync_readback_staging_metrics();
+    assert_eq!(grown_snap.len(), 65);
+    assert!(cap_grown >= 65);
+    assert_eq!(allocs_grown, 3);
+
+    // Empty simulation performs no staging allocation.
+    let empty_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+    let empty_cfg = parse_yaml_config(empty_yaml).unwrap();
+    let mut empty_gpu = GpuSimulation::new_headless(&empty_cfg, 1).unwrap();
+    let (empty_snap, empty_stats) = empty_gpu
+        .readback_snapshot_with_stats()
+        .expect("empty batched readback");
+    assert!(empty_snap.is_empty());
+    assert_eq!(empty_stats.sum_v2, 0.0);
+    assert_eq!(empty_stats.sum_ke, 0.0);
+    assert_eq!(empty_stats.sum_pe, 0.0);
+    assert_eq!(empty_stats.sum_virial, 0.0);
+    assert_eq!(empty_gpu.sync_readback_staging_metrics(), (0, 0));
+}

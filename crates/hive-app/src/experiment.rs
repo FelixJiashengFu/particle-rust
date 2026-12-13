@@ -410,6 +410,7 @@ fn execute_sweep_job(
             thermo_every: ctx.analysis.thermo_every,
             order_every: ctx.analysis.order_every,
             need_thermo: true,
+            need_msd: true,
             record_order_history: true,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: None,
