@@ -18,7 +18,7 @@ use hive_core::{ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;

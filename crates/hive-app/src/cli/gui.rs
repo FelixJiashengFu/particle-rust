@@ -1,0 +1,46 @@
+use crate::choices::{LangChoice, LayoutChoice, UiDemo};
+use clap::Args;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct GuiArgs {
+    /// Open the materials laboratory. Defaults to the graphene preset.
+    #[arg(long)]
+    pub lab: bool,
+
+    /// Optional YAML configuration file to open at startup
+    #[arg(value_name = "FILE_YML")]
+    pub file: Option<PathBuf>,
+
+    /// Built-in preset ID or substring to load at startup
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Automatically exit cleanly after rendering N frames (for automated QA)
+    #[arg(long, value_name = "N")]
+    pub exit_after_frames: Option<u64>,
+
+    /// Capture a PNG screenshot of the live GUI window before exiting
+    #[arg(long, value_name = "PATH")]
+    pub screenshot: Option<PathBuf>,
+
+    /// Interface display language (`zh`, `en` or `uk`); defaults to the last session's, then the OS locale
+    #[arg(long, value_enum)]
+    pub lang: Option<LangChoice>,
+
+    /// Ignore (and do not overwrite) the interface preferences saved by earlier sessions
+    #[arg(long)]
+    pub fresh: bool,
+
+    /// Start with a theme (see `particle-hive-rs themes`), e.g. `rice_paper` or `nebula`
+    #[arg(long, value_name = "ID")]
+    pub theme: Option<String>,
+
+    /// Start with a panel arrangement
+    #[arg(long, value_enum)]
+    pub layout: Option<LayoutChoice>,
+
+    /// Open a part of the interface at startup (for screenshots and QA)
+    #[arg(long, value_enum, hide = true)]
+    pub ui_demo: Option<UiDemo>,
+}

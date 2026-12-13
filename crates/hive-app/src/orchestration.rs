@@ -7,7 +7,7 @@ use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{BrushPreview, GpuSimulation, SceneBackground, VisualOptions};
 
 use crate::app_state::VisualSettingsState;
-use crate::cli::{BackdropChoice, ColorModeChoice};
+use crate::choices::{BackdropChoice, ColorModeChoice};
 use crate::ui::themes::{find_theme, AppearanceState};
 
 /// Executes `total_steps` in chunks capped at `max_chunk.clamp(1, u32::MAX as u64)`.

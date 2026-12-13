@@ -1,6 +1,7 @@
 mod actions;
 mod analytics_worker;
 mod app_state;
+mod choices;
 mod cli;
 mod config_io;
 mod experiment;

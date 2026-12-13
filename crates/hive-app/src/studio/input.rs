@@ -1004,7 +1004,7 @@ pub fn apply_panel_events<B: SimulationBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ColorModeChoice;
+    use crate::choices::ColorModeChoice;
     use crate::studio::camera_controller::CameraController;
     use crate::studio::io_worker::IoWorker;
     use crate::studio::panel_controller::PanelController;
