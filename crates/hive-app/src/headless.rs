@@ -3,11 +3,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
-    compute_thermo_from_stats, compute_velocity_histogram, dbscan_clusters, density_profile,
-    number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
-    AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
-    StructureFactor, ThermoHistory,
+    compute_order_metrics, compute_rdf, compute_thermo, compute_thermo_from_stats,
+    compute_velocity_histogram, dbscan_clusters, density_profile, number_density, structure_factor,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+    DensityProfile, MsdTracker, RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
     ensure_valid_config, CpuSimulation, GpuStatsOut, ParticleSnapshot, RuntimeOverrides,
@@ -165,7 +164,7 @@ pub(crate) struct HeadlessDriverOutput {
     pub wall_secs: f64,
     pub last_xyz_step: Option<u64>,
     #[cfg(test)]
-    pub order_rdf_refreshes: usize,
+    pub order_cutoff_refreshes: usize,
     #[cfg(test)]
     pub full_readbacks: usize,
     #[cfg(test)]
@@ -228,11 +227,11 @@ fn next_scheduled_step(
     target
 }
 
-/// Caches the RDF first-shell cutoff across order samples and refreshes it periodically.
+/// Caches the estimated first-shell cutoff across order samples and refreshes it periodically.
 struct OrderCutoffCache {
     cutoff: Option<f32>,
     samples_taken: usize,
-    rdf_refreshes: usize,
+    cutoff_refreshes: usize,
 }
 
 impl OrderCutoffCache {
@@ -240,7 +239,7 @@ impl OrderCutoffCache {
         Self {
             cutoff: None,
             samples_taken: 0,
-            rdf_refreshes: 0,
+            cutoff_refreshes: 0,
         }
     }
 
@@ -249,7 +248,6 @@ impl OrderCutoffCache {
         &mut self,
         history: &mut Vec<[f64; 2]>,
         snap: &ParticleSnapshot,
-        cfg: &SimulationConfig,
         max_heavy: usize,
     ) {
         if snap.len() > max_heavy {
@@ -259,11 +257,16 @@ impl OrderCutoffCache {
             .samples_taken
             .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
         {
-            self.cutoff = rdf_first_shell_cutoff(snap, cfg, None);
-            self.rdf_refreshes += 1;
+            self.cutoff = None;
         }
+        if self.cutoff.is_none() {
+            self.cutoff_refreshes += 1;
+        }
+        let (primary, cutoff) =
+            hive_analytics::order::compute_primary_global_order_with_cutoff(snap, self.cutoff);
+        self.cutoff = cutoff;
         self.samples_taken += 1;
-        let primary = compute_primary_global_order(snap, self.cutoff) as f64;
+        let primary = primary as f64;
         if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
             history.push([snap.sim_time, primary]);
         }
@@ -346,7 +349,7 @@ pub(crate) fn drive_headless_simulation(
                 msd.sample(&snap);
             }
             if take_order {
-                order_cache.record_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
+                order_cache.record_sample(&mut order_history, &snap, opts.max_heavy_particles);
             }
             if take_xyz {
                 if let Some(xyz_path) = opts.out_xyz {
@@ -383,7 +386,7 @@ pub(crate) fn drive_headless_simulation(
         wall_secs,
         last_xyz_step,
         #[cfg(test)]
-        order_rdf_refreshes: order_cache.rdf_refreshes,
+        order_cutoff_refreshes: order_cache.cutoff_refreshes,
         #[cfg(test)]
         full_readbacks,
         #[cfg(test)]
@@ -1668,7 +1671,7 @@ annealing:
     }
 
     #[test]
-    fn drive_headless_simulation_decimates_order_and_caches_rdf_cutoff() {
+    fn drive_headless_simulation_decimates_order_and_caches_estimated_cutoff() {
         let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse config");
         let mut sim = SimBackend::try_new(&cfg, BackendChoice::Cpu, 42, &Default::default())
             .expect("create CPU sim");
@@ -1692,8 +1695,8 @@ annealing:
         // Thermo records all 401 ticks; order is decimated to stride 6 (68 samples: 0,6,..,396,400).
         assert_eq!(run.history.len(), 401);
         assert_eq!(run.order_history.len(), 68);
-        // RDF cutoff is refreshed on sample 0 and every 8th order sample: ceil(68 / 8) = 9.
-        assert_eq!(run.order_rdf_refreshes, 9);
+        // Nearest-neighbor cutoff is refreshed on sample 0 and every 8th order sample: ceil(68 / 8) = 9.
+        assert_eq!(run.order_cutoff_refreshes, 9);
     }
 
     #[test]
@@ -1995,5 +1998,113 @@ interactions:
         assert_eq!(out_xyz.stats_only_readbacks, 0);
         assert_eq!(out_xyz.final_snap.step, 25);
         assert_eq!(out_xyz.last_xyz_step, Some(20));
+    }
+
+    #[test]
+    fn record_order_sample_uses_cutoff_estimator_and_produces_monotonic_curves() {
+        let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse test config");
+        let mut sim =
+            SimBackend::try_new(&cfg, BackendChoice::Cpu, 13, &RuntimeOverrides::default())
+                .expect("create cpu sim");
+
+        let mut direct_history = Vec::new();
+        for step in 0..=4 {
+            if step > 0 {
+                sim.step(5);
+            }
+            let (snap, _) = sim.snapshot_with_stats().expect("snapshot");
+            let expected = hive_analytics::compute_primary_global_order(&snap, None) as f64;
+            OrderCutoffCache::new().record_sample(&mut direct_history, &snap, 20_000);
+            let recorded = direct_history.last().expect("recorded sample");
+            assert!((recorded[0] - snap.sim_time).abs() <= 1e-12);
+            assert!(recorded[1].is_finite());
+            assert_eq!(
+                recorded[1], expected,
+                "record_order_sample must use compute_primary_global_order(snap, None) without compute_rdf"
+            );
+        }
+        assert_eq!(direct_history.len(), 5);
+        for win in direct_history.windows(2) {
+            assert!(
+                win[1][0] > win[0][0],
+                "timestamps must be strictly increasing: {} <= {}",
+                win[1][0],
+                win[0][0]
+            );
+        }
+
+        // Respects max_heavy_particles guard.
+        let (snap, _) = sim.snapshot_with_stats().expect("snapshot");
+        let mut guarded_history = Vec::new();
+        OrderCutoffCache::new().record_sample(
+            &mut guarded_history,
+            &snap,
+            snap.len().saturating_sub(1),
+        );
+        assert!(guarded_history.is_empty());
+
+        // End-to-end --include-curves and --out-dir produce finite, monotonically timestamped curves.
+        let dir = TempTestDir::new("order_history_estimator_curves");
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        let curves_path = dir.path("curves.json");
+        let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
+        curves_args.include_curves = true;
+        cmd_run(curves_args).expect("include-curves cmd_run should succeed");
+
+        let curves_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&curves_path).expect("read curves.json"))
+                .expect("parse curves.json");
+        let rows = curves_json["curves"]["order_history"]
+            .as_array()
+            .expect("curves.order_history array");
+        assert_eq!(rows.len(), 21);
+        let mut prev_t = f64::NEG_INFINITY;
+        for row in rows {
+            let t = row[0].as_f64().expect("curve time");
+            let val = row[1].as_f64().expect("curve value");
+            assert!(t.is_finite() && val.is_finite());
+            assert!(
+                t > prev_t,
+                "expected strictly increasing times: {t} <= {prev_t}"
+            );
+            prev_t = t;
+        }
+        let latest = curves_json["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("latest value");
+        let psi6 = curves_json["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("psi6_global");
+        assert!((latest - psi6).abs() <= 1e-6);
+
+        let bundle_dir = dir.path("bundle");
+        let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
+        dir_args.out_json = None;
+        dir_args.out_dir = Some(bundle_dir.clone());
+        cmd_run(dir_args).expect("out-dir cmd_run should succeed");
+
+        let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
+            .expect("read order_history.csv");
+        let mut csv_prev_t = f64::NEG_INFINITY;
+        let mut csv_count = 0usize;
+        for line in order_csv
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("time,") && !l.is_empty())
+        {
+            let mut parts = line.split(',');
+            let t: f64 = parts.next().expect("csv time").parse().expect("parse time");
+            let v: f64 = parts
+                .next()
+                .expect("csv value")
+                .parse()
+                .expect("parse value");
+            assert!(t.is_finite() && v.is_finite());
+            assert!(t > csv_prev_t, "CSV timestamps must be strictly increasing");
+            csv_prev_t = t;
+            csv_count += 1;
+        }
+        assert_eq!(csv_count, 21);
     }
 }
