@@ -1,13 +1,13 @@
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, dbscan_clusters, number_density, rdf_shells,
     AnalyticsParams, ClusterOptions, ClusterResult, OrderMetrics, RdfResult,
 };
-use hive_core::{ParticleSnapshot, SimulationConfig};
+use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{BrushPreview, GpuSimulation, SceneBackground, VisualOptions};
 
 use crate::app_state::VisualSettingsState;
-use crate::cli::{BackdropChoice, ColorModeChoice};
+use crate::choices::{BackdropChoice, ColorModeChoice};
 use crate::ui::themes::{find_theme, AppearanceState};
 
 /// Executes `total_steps` in chunks capped at `max_chunk.clamp(1, u32::MAX as u64)`.
@@ -27,6 +27,31 @@ pub fn step_chunked_with_stride<E>(
     Ok(())
 }
 
+/// Default batch size for cancellable CPU stepping loops in interactive / lab pipelines.
+pub const CANCELLABLE_STEP_CHUNK: u64 = 16;
+
+/// Advances `sim` by `steps` in chunks capped at `max_chunk`, checking `progress(*done, total)`
+/// before and after each chunk and failing with `"Cancelled"` if `progress` returns `false`.
+pub fn step_cpu_cancellable(
+    sim: &mut CpuSimulation,
+    steps: u64,
+    max_chunk: u64,
+    done: &mut u64,
+    total: u64,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<()> {
+    if steps == 0 {
+        return Ok(());
+    }
+    step_chunked_with_stride(steps, max_chunk, |chunk, _| {
+        ensure!(progress(*done, total), "Cancelled");
+        sim.step(chunk);
+        *done += u64::from(chunk);
+        ensure!(progress(*done, total), "Cancelled");
+        Ok(())
+    })
+}
+
 /// Executes `total_steps` in `u32::MAX`-bounded chunks without intermediate stride callbacks.
 pub fn step_chunked(total_steps: u64, mut step_fn: impl FnMut(u32)) {
     let Ok(()) = step_chunked_with_stride::<std::convert::Infallible>(
@@ -39,13 +64,7 @@ pub fn step_chunked(total_steps: u64, mut step_fn: impl FnMut(u32)) {
     );
 }
 
-/// Default DBSCAN clustering cutoff radius derived from bond rules or grid spacing.
-pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
-    if let Some(br) = cfg.bond_rules.first() {
-        return br.cutoff.max(1.0);
-    }
-    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
-}
+pub use hive_analytics::default_cluster_radius;
 
 /// Default DBSCAN clustering options for a simulation configuration.
 pub fn default_cluster_options(cfg: &SimulationConfig) -> ClusterOptions {
@@ -220,8 +239,6 @@ pub fn build_visual_options(
         background,
         selected_orig_id,
         brush_preview,
-        color_range_min: settings.range_lock.then_some(settings.range_min),
-        color_range_max: settings.range_lock.then_some(settings.range_max),
         ..VisualOptions::default()
     }
 }
@@ -229,7 +246,7 @@ pub fn build_visual_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation};
+    use hive_core::{builtin_presets, parse_yaml_config};
 
     #[derive(Default)]
     struct MockUploadTarget {
@@ -274,6 +291,54 @@ mod tests {
         })
         .expect("infallible");
         assert_eq!(seen, vec![(4, 4), (4, 8), (2, 10)]);
+    }
+
+    #[test]
+    fn step_cpu_cancellable_reports_progress_and_stops_on_cancel() {
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 16;
+
+        let mut sim = CpuSimulation::new(&cfg, 7);
+        let mut done = 0;
+        let mut seen = Vec::new();
+        step_cpu_cancellable(&mut sim, 0, CANCELLABLE_STEP_CHUNK, &mut done, 0, |d, t| {
+            seen.push((d, t));
+            true
+        })
+        .expect("zero steps");
+        assert!(seen.is_empty());
+        assert_eq!(sim.step_count(), 0);
+
+        step_cpu_cancellable(
+            &mut sim,
+            20,
+            CANCELLABLE_STEP_CHUNK,
+            &mut done,
+            20,
+            |d, t| {
+                seen.push((d, t));
+                true
+            },
+        )
+        .expect("complete 20 steps");
+        assert_eq!(sim.step_count(), 20);
+        assert_eq!(done, 20);
+        assert_eq!(seen.last().copied(), Some((20, 20)));
+
+        let mut sim_cancel = CpuSimulation::new(&cfg, 7);
+        let mut done_cancel = 0;
+        let err = step_cpu_cancellable(
+            &mut sim_cancel,
+            40,
+            CANCELLABLE_STEP_CHUNK,
+            &mut done_cancel,
+            40,
+            |d, _| d < 16,
+        )
+        .expect_err("should cancel after first chunk");
+        assert_eq!(err.to_string(), "Cancelled");
+        assert_eq!(sim_cancel.step_count(), 16);
+        assert_eq!(done_cancel, 16);
     }
 
     #[test]

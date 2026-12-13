@@ -6,17 +6,20 @@
 //! `AnalyticsController::poll_if_needed`), so recorded frames never leak into the live thermo
 //! and MSD series.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hive_analytics::{compute_thermo, read_extended_xyz_frames};
+use hive_analytics::{
+    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget, HydratedTrajectory,
+    TrajectoryHydrationOptions,
+};
 use hive_core::{ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
-use crate::cli::ColorModeChoice;
-use crate::history::{config_from_trajectory_frame, PlaybackMode};
+use crate::choices::ColorModeChoice;
+use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::sync_overrides_to_gpu;
@@ -47,7 +50,7 @@ fn apply_historical_frame(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
-    snap: ParticleSnapshot,
+    snap: Arc<ParticleSnapshot>,
 ) -> bool {
     let lang = state.chrome.lang;
     match sim.upload_snapshot(&snap) {
@@ -72,7 +75,7 @@ fn apply_historical_frame(
     analytics.cache.n_particles = snap.len();
     analytics.inspected_particle = None;
     let n_particles = snap.len();
-    analytics.set_cached_snapshot(Arc::new(snap));
+    analytics.set_cached_snapshot(snap);
 
     let mut targets = AnalyticsController::step_refresh_targets(state, n_particles);
     if state.visuals.color_mode == ColorModeChoice::Cluster {
@@ -106,7 +109,7 @@ fn capture_live_tip(
     }
     match readback_or_report(state, sim, sim.readback_snapshot()) {
         Some(tip) => {
-            analytics.history.push(tip);
+            analytics.history.push(Arc::new(tip));
             true
         }
         None => false,
@@ -123,7 +126,7 @@ pub fn step_back(
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
-    if let Some(snap) = analytics.history.step_back().cloned() {
+    if let Some(snap) = analytics.history.step_back() {
         state.sim.playback_mode = PlaybackMode::Replay;
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -136,7 +139,7 @@ pub fn step_forward(
     analytics: &mut AnalyticsController,
 ) {
     state.sim.paused = true;
-    if let Some(snap) = analytics.history.step_forward().cloned() {
+    if let Some(snap) = analytics.history.step_forward() {
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -152,7 +155,7 @@ pub fn seek_to_frame(
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
-    if let Some(snap) = analytics.history.set_cursor(idx).cloned() {
+    if let Some(snap) = analytics.history.set_cursor(idx) {
         state.sim.playback_mode = PlaybackMode::Replay;
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -205,12 +208,12 @@ pub fn tick_replay(
         return;
     }
     analytics.last_replay_tick = Instant::now();
-    match analytics.history.step_forward().cloned() {
+    match analytics.history.step_forward() {
         Some(snap) => {
             apply_historical_frame(state, sim, analytics, snap);
         }
         None if state.sim.replay_loop && analytics.history.len() > 1 => {
-            if let Some(snap) = analytics.history.set_cursor(0).cloned() {
+            if let Some(snap) = analytics.history.set_cursor(0) {
                 apply_historical_frame(state, sim, analytics, snap);
             }
         }
@@ -230,7 +233,7 @@ pub fn return_to_live(
         return;
     }
     analytics.history.truncate_after_cursor();
-    let Some(snap) = analytics.history.current().cloned() else {
+    let Some(snap) = analytics.history.current() else {
         return;
     };
     // The GPU normally holds this frame already; re-upload when it does not.
@@ -241,16 +244,16 @@ pub fn return_to_live(
             return;
         }
     };
-    if !on_gpu && !apply_historical_frame(state, sim, analytics, snap.clone()) {
+    if !on_gpu && !apply_historical_frame(state, sim, analytics, Arc::clone(&snap)) {
         return;
     }
     analytics.cache.truncate_thermo_after_step(snap.step);
     analytics.cache.truncate_order_after_time(snap.sim_time);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
-    analytics.set_cached_snapshot(Arc::new(snap));
-    match sim.buffer_generation() {
-        Ok(generation) => analytics.attach_generation(generation),
+    analytics.set_cached_snapshot(snap);
+    match sim.sim_epoch() {
+        Ok(generation) => analytics.attach_epoch(generation),
         Err(err) => sim.report_lock_error(state, &err),
     }
     analytics.replay_temperature = None;
@@ -263,70 +266,121 @@ pub fn return_to_live(
     );
 }
 
-/// Loads an Extended XYZ trajectory: rebuilds a config from its first frame, shows that frame
-/// and leaves the studio paused in replay mode. The running simulation is left untouched if the
-/// file cannot be read or the GPU rejects the configuration.
-pub fn load_trajectory_from_path(
+/// Parsed trajectory frames, synthesized config, and precomputed multi-frame analytics
+/// produced on a background worker thread before committing to the GPU and UI.
+pub struct PreparedTrajectory {
+    pub path: PathBuf,
+    pub hydrated: HydratedTrajectory,
+    parsed_bytes: usize,
+}
+
+/// Displays a localized trajectory load failure toast without touching the running simulation.
+pub fn report_trajectory_load_failed(state: &mut StudioState, detail: &str) {
+    let lang = state.chrome.lang;
+    state.set_status(
+        format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
+        true,
+    );
+}
+
+/// Runs size validation, gzip decompression, Extended XYZ parsing, config synthesis, and
+/// multi-frame analytics hydration (thermo, MSD, embedded order history) off the GUI thread.
+pub fn prepare_trajectory_from_path(
+    path: &Path,
+    max_bytes: usize,
+    thermo_capacity: usize,
+) -> Result<PreparedTrajectory, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()))
+        }
+        Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
+            return Err(format!(
+                "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let parsed_frames =
+        read_extended_xyz_frames_with_budget(path, max_bytes).map_err(|e| format!("{e:#}"))?;
+    let parsed_bytes = parsed_frames
+        .iter()
+        .map(hive_analytics::estimate_extended_xyz_frame_bytes)
+        .fold(0usize, usize::saturating_add);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz");
+    let hydrated = hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(name),
+            thermo_capacity: Some(thermo_capacity),
+            order_history_capacity: Some(1024),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(PreparedTrajectory {
+        path: path.to_path_buf(),
+        hydrated,
+        parsed_bytes,
+    })
+}
+
+/// Commit only a complete, current trajectory. Budget changes while the worker
+/// was running must not silently truncate the history after the GPU is changed.
+pub fn commit_prepared_trajectory(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     camera: &mut CameraController,
     analytics: &mut AnalyticsController,
     layout: Option<&StudioLayout>,
-    path: &Path,
+    prepared: PreparedTrajectory,
 ) -> bool {
     let lang = state.chrome.lang;
-    let failed = |state: &mut StudioState, detail: String| {
-        state.set_status(
-            format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
-            true,
+    if prepared.parsed_bytes > analytics.history.max_bytes() {
+        report_trajectory_load_failed(
+            state,
+            "Parsed trajectory exceeds budget after history size changed",
         );
-        false
-    };
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
-            return failed(
-                state,
-                format!(
-                    "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
-                    path.display()
-                ),
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return failed(state, format!("{}: {e}", path.display())),
+        return false;
     }
-    let parsed_frames = match read_extended_xyz_frames(path) {
-        Ok(frames) => frames,
-        Err(e) => return failed(state, format!("{e:#}")),
+    let hydrated = prepared.hydrated;
+    let frame_count = hydrated.frames.len();
+    let mut new_state = match StudioState::from_config(
+        hydrated.config.clone(),
+        Some(prepared.path.clone()),
+        state.sim.seed,
+        lang,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            report_trajectory_load_failed(state, &format!("{e:#}"));
+            return false;
+        }
     };
-    let frame_count = parsed_frames.len();
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("trajectory.xyz")
-        .to_string();
-    let cfg = config_from_trajectory_frame(&parsed_frames[0].snapshot, name);
-    let mut new_state =
-        match StudioState::from_config(cfg, Some(path.to_path_buf()), state.sim.seed, lang) {
-            Ok(s) => s,
-            Err(e) => return failed(state, format!("{e:#}")),
-        };
 
     // GPU first: reload config and upload frame zero atomically so a failure leaves
     // both the running simulation and interface state untouched.
     let stats = match sim.reload_config_with_snapshot(
         &new_state.sim.effective_config,
         &RuntimeOverrides::default(),
-        &parsed_frames[0].snapshot,
+        &hydrated.frames[0],
     ) {
         Ok(Ok(stats)) => stats,
-        Ok(Err(err)) => return failed(state, format!("{err:#}")),
+        Ok(Err(err)) => {
+            report_trajectory_load_failed(state, &format!("{err:#}"));
+            return false;
+        }
         Err(err) => {
             sim.report_lock_error(state, &err);
             return false;
         }
     };
-    let generation = match sim.buffer_generation() {
+    let sim_epoch = match sim.sim_epoch() {
         Ok(g) => g,
         Err(err) => {
             sim.report_lock_error(state, &err);
@@ -337,76 +391,14 @@ pub fn load_trajectory_from_path(
     state.carry_interface_to(&mut new_state);
     *state = new_state;
     state.tool.selected_orig_id = None;
-    state.chrome.follow_selected = false;
-    state.chrome.recording = None;
+    state.runtime.follow_selected = false;
+    state.runtime.recording = None;
 
-    let mut frames = Vec::with_capacity(frame_count);
-    let mut frame_orders = Vec::with_capacity(frame_count);
-    let first_order_complete = parsed_frames[0].order_complete;
-    for parsed in parsed_frames {
-        frames.push(parsed.snapshot);
-        frame_orders.push(parsed.order);
-    }
-
-    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
-
-    // Hydrate thermodynamic time series across all loaded frames.
-    analytics.cache.clear_thermo();
-    for (index, frame) in frames.iter().enumerate() {
-        let point = compute_thermo(frame, &state.sim.effective_config, 0.0);
-        if index == 0 {
-            analytics.replay_temperature = Some(point.temperature);
-        }
-        analytics.cache.push_thermo(point);
-    }
-
-    analytics.cache.kinetic_only_pressure_through_step =
-        analytics.cache.thermo_history.latest().map(|p| p.step);
-
-    // Hydrate MSD series from frame 0 as the reference origin across all loaded frames.
-    analytics.cache.reset_msd(&frames[0]);
-    analytics.cache.sample_msd(&frames[0]);
-    for frame in &frames[1..] {
-        analytics.cache.sample_msd(frame);
-    }
-
-    // Seed order_history from embedded per-frame order columns when present.
-    if frame_orders.iter().any(Option::is_some) {
-        analytics.cache.order_history.clear();
-        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
-            if let Some(ord) = maybe_ord {
-                let value = if frame.is_3d {
-                    ord.q6_global
-                } else {
-                    ord.psi6_global
-                } as f64;
-                if value.is_finite()
-                    && analytics
-                        .cache
-                        .order_history
-                        .last()
-                        .is_none_or(|p| frame.sim_time > p[0])
-                {
-                    analytics.cache.order_history.push([frame.sim_time, value]);
-                    if analytics.cache.order_history.len() > 1024 {
-                        let excess = analytics.cache.order_history.len() - 1024;
-                        analytics.cache.order_history.drain(0..excess);
-                    }
-                }
-            }
-        }
-        if first_order_complete {
-            if let Some(ord) = frame_orders[0].clone() {
-                analytics.cache.set_order_precomputed(
-                    ord,
-                    frames[0].orig_ids.clone(),
-                    frames[0].sim_time,
-                    frames[0].is_3d,
-                    false,
-                );
-            }
-        }
-    }
+    let first_frame = Arc::clone(&hydrated.frames[0]);
+    let first_temperature = hydrated.first_temperature;
+    analytics.restart_analytics(state, first_frame, stats, sim_epoch);
+    analytics.replay_temperature = Some(first_temperature);
+    let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
 
     analytics.history.load_trajectory(frames);
     analytics.on_color_mode_changed(state, sim);
@@ -417,13 +409,37 @@ pub fn load_trajectory_from_path(
         format!(
             "{}: {} ({} {})",
             lang.tr(Msg::LoadedTrajectory),
-            path.display(),
+            prepared.path.display(),
             frame_count,
             lang.tr(Msg::Frames)
         ),
         ToastKind::Success,
     );
     true
+}
+
+/// Synchronously loads an Extended XYZ trajectory (used by unit tests). Interactive Studio
+/// entry points enqueue background loads on `IoWorker` and commit via `commit_prepared_trajectory`.
+#[cfg(test)]
+pub fn load_trajectory_from_path(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    path: &Path,
+) -> bool {
+    match prepare_trajectory_from_path(
+        path,
+        analytics.history.max_bytes(),
+        analytics.cache.thermo_history.capacity(),
+    ) {
+        Ok(prepared) => commit_prepared_trajectory(state, sim, camera, analytics, layout, prepared),
+        Err(detail) => {
+            report_trajectory_load_failed(state, &detail);
+            false
+        }
+    }
 }
 
 /// Whether `path` names an Extended XYZ file (plain or gzipped, opened as a trajectory rather
@@ -451,14 +467,14 @@ pub fn trajectory_frames_for_export(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     analytics: &AnalyticsController,
-) -> Option<Vec<ParticleSnapshot>> {
+) -> Option<Vec<Arc<ParticleSnapshot>>> {
     let mut frames = analytics.history.frames_vec();
     let tip = readback_or_report(state, sim, sim.readback_snapshot())?;
     let extends_history = frames.last().is_some_and(|last| {
         AnalyticsController::is_live(state) && tip.step > last.step && tip.len() == last.len()
     });
     if analytics.history.is_empty() || extends_history {
-        frames.push(tip);
+        frames.push(Arc::new(tip));
     }
     Some(frames)
 }
@@ -491,7 +507,7 @@ mod tests {
     ) {
         for i in 1..count {
             let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, i * 50);
-            analytics.history.push(snap);
+            analytics.history.push(Arc::new(snap));
         }
         // The mock engine is at the tip.
         sim.step(((count - 1) * 50) as u32).unwrap();
@@ -643,12 +659,12 @@ mod tests {
         state.sim.paused = false;
 
         crate::studio::input::step_once(&mut state, &sim, &mut analytics);
-        assert!(state.chrome.gpu_fault, "the fault indicator is raised");
+        assert!(state.runtime.gpu_fault, "the fault indicator is raised");
         assert!(state.sim.paused, "stepping pauses");
 
         crate::studio::input::reset_simulation(&mut state, &sim, &mut analytics);
         assert!(
-            !state.chrome.gpu_fault,
+            !state.runtime.gpu_fault,
             "reset clears the poison and the fault"
         );
         assert_eq!(sim.log_snapshot().1, 1, "the engine was reinitialised");
@@ -722,8 +738,17 @@ mod tests {
         assert!(analytics.history.is_loaded_from_file());
         assert_eq!(analytics.replay_temperature, Some(0.0));
         assert_eq!(analytics.cache.thermo_history.points()[0].step, 20);
-        assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
-        assert_eq!(sim.log_snapshot().1, 1, "one config reload");
+        assert_eq!(
+            sim.log_snapshot_reloads(),
+            1,
+            "direct snapshot config reload invoked once"
+        );
+        assert_eq!(sim.log_snapshot().1, 0, "random reload_config not called");
+        assert_eq!(
+            sim.log_snapshot_uploads(),
+            0,
+            "redundant upload_snapshot not called"
+        );
         assert!(camera.pending_fit);
 
         // Scrubbing then works on the loaded frames, and Resume live branches from the frame.
@@ -861,7 +886,7 @@ mod tests {
         assert!(ok);
         assert_eq!(analytics.cache.thermo_history.len(), 6);
         assert_eq!(analytics.cache.kinetic_only_pressure_through_step, Some(50));
-        let export_config = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let export_config = crate::export_helpers::export_config_from_ui(&state, false);
         let provenance = crate::export_helpers::provenance_from_studio(
             &state,
             &export_config,
@@ -930,7 +955,8 @@ mod tests {
         for i in 0..5u64 {
             let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
             snap.sim_time = i as f64 * 1.0;
-            analytics.history.push(snap.clone());
+            let snap = Arc::new(snap);
+            analytics.history.push(Arc::clone(&snap));
             let ord = hive_analytics::OrderMetrics {
                 psi6_global: 0.2 + 0.1 * i as f32,
                 per_particle_psi6: vec![0.2 + 0.1 * i as f32; snap.len()],
@@ -986,10 +1012,18 @@ mod tests {
         let (mut state, sim, mut analytics) = setup();
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = crate::app_state::RightTab::Analytics;
-        analytics.attach_generation(sim.buffer_generation().expect("generation"));
+        analytics.attach_epoch(sim.sim_epoch().expect("sim_epoch"));
 
-        let snap_10 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 10);
-        let snap_20 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 20);
+        let snap_10 = Arc::new(MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            20,
+            10,
+        ));
+        let snap_20 = Arc::new(MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            20,
+            20,
+        ));
         analytics.history.push(snap_10);
         analytics.history.push(snap_20);
 
@@ -1058,7 +1092,7 @@ mod tests {
         for i in 1..=3u64 {
             let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
             snap.sim_time = i as f64 * 1.0;
-            analytics.history.push(snap);
+            analytics.history.push(Arc::new(snap));
         }
         sim.step(150).unwrap();
 
@@ -1089,5 +1123,127 @@ mod tests {
             !analytics.cache.thermo_history.is_empty(),
             "trajectory thermo series must remain intact"
         );
+    }
+
+    #[test]
+    fn trajectory_exceeding_history_budget_is_rejected_without_mutating_run() {
+        let (mut state, sim, mut analytics) = setup();
+        let cfg = state.sim.effective_config.clone();
+        analytics.history.set_max_bytes(4096);
+        let before_len = analytics.history.len();
+
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_budget_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        for i in 0..4u64 {
+            let snap = MockSimBackend::snapshot_for_config(&cfg, 100, i * 10);
+            hive_analytics::write_extended_xyz(&path, &snap, &cfg, None, None, i > 0).unwrap();
+        }
+
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        // A previously accepted file must still be rejected if the user reduced the
+        // history budget while the background worker was running.
+        let prepared = prepare_trajectory_from_path(&path, 1024 * 1024, 64).unwrap();
+        assert!(!commit_prepared_trajectory(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            prepared
+        ));
+        assert_eq!(sim.log_snapshot_reloads(), 0);
+        assert_eq!(analytics.history.len(), before_len);
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!ok);
+        assert_eq!(sim.log_snapshot_reloads(), 0);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(analytics.history.len(), before_len);
+        assert_eq!(sim.log_snapshot().1, 0, "no reload on budget failure");
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+        assert!(
+            state
+                .chrome
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Error && t.text.contains("exceeds budget")),
+            "expected budget error toast, got: {:?}",
+            state
+                .chrome
+                .toasts
+                .iter()
+                .map(|t| (&t.kind, &t.text))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn replay_scrubbing_and_export_share_arc_pointers_with_history() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 4);
+        let buffered = analytics.history.frames_vec();
+        assert_eq!(buffered.len(), 4);
+
+        // step_back shares Arc pointer with history and cached_snapshot
+        step_back(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 2);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[2]
+        ));
+        assert!(Arc::ptr_eq(
+            &analytics.history.current().unwrap(),
+            &buffered[2]
+        ));
+
+        // step_forward shares Arc pointer
+        step_forward(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 3);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[3]
+        ));
+
+        // seek_to_frame shares Arc pointer
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+        assert_eq!(analytics.history.cursor(), 0);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[0]
+        ));
+
+        // tick_replay shares Arc pointer
+        state.sim.paused = false;
+        analytics.last_replay_tick = Instant::now() - REPLAY_TICK;
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 1);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[1]
+        ));
+
+        // trajectory_frames_for_export shares Arc pointers for all buffered frames
+        let exported = trajectory_frames_for_export(&mut state, &sim, &analytics).unwrap();
+        assert_eq!(exported.len(), 4);
+        for (exp, buf) in exported.iter().zip(&buffered) {
+            assert!(Arc::ptr_eq(exp, buf));
+        }
+
+        // return_to_live shares Arc pointer with history and cached_snapshot
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert!(Arc::ptr_eq(
+            analytics.cached_snapshot.as_ref().unwrap(),
+            &buffered[1]
+        ));
+        assert!(Arc::ptr_eq(
+            &analytics.history.current().unwrap(),
+            &buffered[1]
+        ));
     }
 }

@@ -18,14 +18,17 @@ pub use config::{
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
-    AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu,
+    sw_triplet_count, sw_triplet_index, AuxParticleGpu, GpuStatsOut, PairInteractionGpu,
+    ParticleGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu,
 };
 pub use init::{init_particles, try_init_particles, InitializedParticles};
-pub use presets::{builtin_presets, find_preset, PresetInfo};
+pub use presets::{
+    builtin_presets, find_preset, find_preset_lab_defaults, LabMetricDefault, LabProbeDefaults,
+    PresetInfo,
+};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
     canonicalize_param_path, ensure_valid_config, parse_yaml_config, serialize_yaml_config,
-    validate_config, ValidatedConfig, ValidationError, ValidationLevel, ValidationMessage,
-    MAX_YAML_BYTES,
+    validate_config, OverrideUpdateError, ValidatedConfig, ValidationError, ValidationLevel,
+    ValidationMessage, MAX_YAML_BYTES,
 };

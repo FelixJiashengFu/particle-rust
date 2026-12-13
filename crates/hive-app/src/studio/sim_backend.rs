@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
+use hive_core::{OverrideUpdateError, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut, InspectedParticle, RawSnapshotReadback};
 
 use crate::app_state::StudioState;
@@ -139,6 +139,7 @@ pub struct AsyncReadbacks {
     pub snapshot: Option<RawSnapshotReadback>,
     pub particle: Option<InspectedParticle>,
     pub buffer_generation: u64,
+    pub sim_epoch: u64,
 }
 
 /// Abstraction over the simulation engine used by studio controllers and unit tests.
@@ -154,7 +155,10 @@ pub trait SimulationBackend {
     ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError>;
     /// Computes per-particle neighbour counts on demand if they are stale.
     fn ensure_local_count(&self) -> Result<(), SimLockError>;
-    fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError>;
+    fn update_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Result<(), OverrideUpdateError>, SimLockError>;
     fn set_brush(&self, brush: BrushState) -> Result<(), SimLockError>;
     fn reload_config(
         &self,
@@ -191,9 +195,10 @@ pub trait SimulationBackend {
         &self,
         include_stats: bool,
     ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError>;
-    /// Bumps whenever particle buffers are reallocated or reinitialised; stale async
-    /// readbacks and worker results from older generations are discarded.
-    fn buffer_generation(&self) -> Result<u64, SimLockError>;
+    /// Bumps only on full simulation resets/reloads or snapshot uploads; stale analytics
+    /// worker jobs and MSD histories from older epochs are discarded, while buffer growth
+    /// during interactive particle spawning keeps the same epoch.
+    fn sim_epoch(&self) -> Result<u64, SimLockError>;
     /// Queues a non-blocking full snapshot readback. Returns `true` if one was queued.
     fn request_snapshot_readback(&self) -> Result<bool, SimLockError>;
     /// Queues a non-blocking single-particle readback for the inspector.
@@ -210,7 +215,7 @@ pub trait SimulationBackend {
 /// A poisoned lock pauses stepping and raises the persistent fault indicator.
 pub fn mark_gpu_fault(state: &mut StudioState) {
     state.sim.paused = true;
-    state.chrome.gpu_fault = true;
+    state.runtime.gpu_fault = true;
 }
 
 impl SimulationBackend for GpuSimHandle {
@@ -250,7 +255,10 @@ impl SimulationBackend for GpuSimHandle {
         self.with_sim("ensure_local_count", |sim| sim.ensure_local_count())
     }
 
-    fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
+    fn update_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Result<(), OverrideUpdateError>, SimLockError> {
         self.with_sim("update_overrides", |sim| sim.update_overrides(overrides))
     }
 
@@ -327,8 +335,8 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
-    fn buffer_generation(&self) -> Result<u64, SimLockError> {
-        self.with_sim("buffer_generation", |sim| sim.buffer_generation())
+    fn sim_epoch(&self) -> Result<u64, SimLockError> {
+        self.with_sim("sim_epoch", |sim| sim.sim_epoch())
     }
 
     fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
@@ -348,6 +356,7 @@ impl SimulationBackend for GpuSimHandle {
             snapshot: sim.poll_snapshot_readback(),
             particle: sim.poll_particle_readback(),
             buffer_generation: sim.buffer_generation(),
+            sim_epoch: sim.sim_epoch(),
         })
     }
 
@@ -375,10 +384,12 @@ pub mod mock {
         pub steps: Vec<u32>,
         pub overrides: Vec<RuntimeOverrides>,
         pub reloads: usize,
+        pub snapshot_reloads: usize,
         pub order_uploads: usize,
         pub cluster_uploads: usize,
         pub snapshot_uploads: usize,
         pub spawns: usize,
+        pub spawn_positions: Vec<[f32; 3]>,
         pub poison_reports: usize,
     }
 
@@ -395,7 +406,10 @@ pub mod mock {
         readback_fails: bool,
         reload_fails: bool,
         trajectory_reload_fails: bool,
+        override_error: Option<OverrideUpdateError>,
         buffer_generation: u64,
+        sim_epoch: u64,
+        pending_async_snapshot: Option<RawSnapshotReadback>,
         snapshot_requests: usize,
         particle_requests: Vec<u32>,
         log: MockCallLog,
@@ -413,7 +427,10 @@ pub mod mock {
                     readback_fails: false,
                     reload_fails: false,
                     trajectory_reload_fails: false,
+                    override_error: None,
                     buffer_generation: 0,
+                    sim_epoch: 0,
+                    pending_async_snapshot: None,
                     snapshot_requests: 0,
                     particle_requests: Vec::new(),
                     log: MockCallLog::default(),
@@ -442,6 +459,11 @@ pub mod mock {
         pub fn with_failing_trajectory_reloads(self, fails: bool) -> Self {
             self.inner.lock().unwrap().trajectory_reload_fails = fails;
             self
+        }
+
+        /// Configures the next `update_overrides` call(s) to fail with a typed engine error.
+        pub fn set_override_error(&self, err: Option<OverrideUpdateError>) {
+            self.inner.lock().unwrap().override_error = err;
         }
 
         pub fn snapshot_for_config(
@@ -502,6 +524,13 @@ pub mod mock {
             self.inner.lock().unwrap().log.snapshot_uploads
         }
 
+        pub fn spawn_positions(&self) -> Vec<[f32; 3]> {
+            self.inner.lock().unwrap().log.spawn_positions.clone()
+        }
+        pub fn log_snapshot_reloads(&self) -> usize {
+            self.inner.lock().unwrap().log.snapshot_reloads
+        }
+
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
             let g = self.inner.lock().unwrap();
             (g.snapshot_requests, g.particle_requests.clone())
@@ -516,6 +545,24 @@ pub mod mock {
                 g.log.cluster_uploads,
                 g.log.overrides.len(),
             )
+        }
+
+        /// Simulates a GPU buffer reallocation caused by `spawn_particle`: increments
+        /// `buffer_generation` without incrementing `sim_epoch` and discards any queued
+        /// async snapshot readback.
+        pub fn simulate_spawn_reallocation(&self) -> u64 {
+            let mut g = self.inner.lock().unwrap();
+            g.buffer_generation = g.buffer_generation.wrapping_add(1);
+            g.pending_async_snapshot = None;
+            g.buffer_generation
+        }
+
+        pub fn current_buffer_generation(&self) -> u64 {
+            self.inner.lock().unwrap().buffer_generation
+        }
+
+        pub fn enqueue_async_snapshot(&self, raw: RawSnapshotReadback) {
+            self.inner.lock().unwrap().pending_async_snapshot = Some(raw);
         }
     }
 
@@ -566,15 +613,21 @@ pub mod mock {
             Ok(self.readback_snapshot()?.map(|snap| (stats, snap)))
         }
 
-        fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
+        fn update_overrides(
+            &self,
+            overrides: &RuntimeOverrides,
+        ) -> Result<Result<(), OverrideUpdateError>, SimLockError> {
             let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
                     context: "update_overrides",
                 });
             }
+            if let Some(err) = g.override_error.clone() {
+                return Ok(Err(err));
+            }
             g.log.overrides.push(overrides.clone());
-            Ok(())
+            Ok(Ok(()))
         }
 
         fn set_brush(&self, _brush: BrushState) -> Result<(), SimLockError> {
@@ -608,6 +661,8 @@ pub mod mock {
             g.log.overrides.push(overrides.clone());
             g.log.reloads += 1;
             g.buffer_generation += 1;
+            g.sim_epoch += 1;
+            g.pending_async_snapshot = None;
             Ok(Ok((g.snapshot.clone(), g.stats)))
         }
 
@@ -630,16 +685,17 @@ pub mod mock {
             g.sim_time = snapshot.sim_time;
             g.snapshot = snapshot.clone();
             g.log.overrides.push(overrides.clone());
-            g.log.reloads += 1;
-            g.log.snapshot_uploads += 1;
+            g.log.snapshot_reloads += 1;
             g.buffer_generation += 1;
+            g.sim_epoch += 1;
+            g.pending_async_snapshot = None;
             Ok(Ok(g.stats))
         }
 
         fn spawn_particle(
             &self,
             _species_idx: usize,
-            _pos: [f32; 3],
+            pos: [f32; 3],
             _vel: [f32; 3],
         ) -> Result<u32, SimLockError> {
             let mut g = self.inner.lock().unwrap();
@@ -649,6 +705,7 @@ pub mod mock {
                 });
             }
             g.log.spawns += 1;
+            g.log.spawn_positions.push(pos);
             Ok(g.snapshot.len() as u32)
         }
 
@@ -666,6 +723,8 @@ pub mod mock {
             g.sim_time = snapshot.sim_time;
             g.snapshot = snapshot.clone();
             g.buffer_generation += 1;
+            g.sim_epoch += 1;
+            g.pending_async_snapshot = None;
             g.log.snapshot_uploads += 1;
             Ok(Ok(()))
         }
@@ -714,14 +773,14 @@ pub mod mock {
             Ok(snap.map(|snap| (snap, stats)))
         }
 
-        fn buffer_generation(&self) -> Result<u64, SimLockError> {
+        fn sim_epoch(&self) -> Result<u64, SimLockError> {
             let g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
-                    context: "buffer_generation",
+                    context: "sim_epoch",
                 });
             }
-            Ok(g.buffer_generation)
+            Ok(g.sim_epoch)
         }
 
         fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
@@ -747,16 +806,17 @@ pub mod mock {
         }
 
         fn poll_async_readbacks(&self) -> Result<AsyncReadbacks, SimLockError> {
-            let g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
                     context: "poll_async_readbacks",
                 });
             }
             Ok(AsyncReadbacks {
-                snapshot: None,
+                snapshot: g.pending_async_snapshot.take(),
                 particle: None,
                 buffer_generation: g.buffer_generation,
+                sim_epoch: g.sim_epoch,
             })
         }
 
@@ -835,25 +895,33 @@ mod tests {
 
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 5);
         let sim = MockSimBackend::new(snap.clone()).with_failing_reloads(true);
-        let mut analytics = AnalyticsController::new(&state, snap, Default::default());
-        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        let camera = CameraController::new([20.0, 20.0, 1.0], false);
 
         let before_preset_id = state.sim.active_preset_id.clone();
         let before_overrides = state.sim.overrides.clone();
         let before_step = sim.step_count().unwrap();
 
+        let mut session = crate::studio::session::StudioSession {
+            sim,
+            state,
+            camera,
+            analytics,
+            panels: Default::default(),
+            io: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
         let ok = reload_simulation_from_yaml(
-            &mut state,
-            &sim,
-            &mut camera,
-            &mut analytics,
-            None,
+            &mut session,
             preset_b.yaml,
             Some(preset_b.id.into()),
             None,
             true,
         );
 
+        let state = &session.state;
+        let sim = &session.sim;
         assert!(!ok, "failed GPU reload must return false");
         assert_eq!(state.sim.active_preset_id, before_preset_id);
         assert_eq!(state.sim.overrides, before_overrides);

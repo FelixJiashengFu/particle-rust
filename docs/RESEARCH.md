@@ -13,7 +13,7 @@ export HIVE_BIN="$PWD/particle-hive-rs"
 "$HIVE_BIN" trajectory structure-factor docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r tools/requirements-research.txt
+python -m pip install -e ".[research]"
 python tools/research.py run tools/examples/shifted-lj.yml --out out/lj \
   --seeds 17 42 73 --steps 400 --thermo-every 4 --xyz-every 40 \
   --cutoff 1.7 --k-max 8 --check-lj 1 1 2.5
@@ -27,14 +27,14 @@ Open **out/lj/index.html** locally. Toggle seeds to compare energy and structure
 | 问题 · Question | 检查方法 · Check |
 | --- | --- |
 | 力和能量是否对得上？ | 查看各个 `seed-N-openmm.json`。逐帧对照相同坐标的总势能与每个力分量。未运行时显示未对照。 |
-| 能量有多少独立信息？ | 读 `diagnostics.json` 的每个保留窗口、有效样本数、修正标准误和共同尾段 R̂。再用固定后半段重算，比较结果。 |
-| 有序是否只出现在局部？ | 对照 `seed-N-order.csv` 的局部均值、全局序和合格比例。用 GSD 查看空间分布。 |
-| 哪个尺度的起伏最强？ | 看 `seed-N-sk.csv` 的波数与模式数。用 `--per-mode` 复核方向。结构曲线涵盖全部保存帧，包括初始晶格。 |
-| 可以复算吗？ | `config.yml` 为输入原件。每个种子有热力学 CSV、汇总 JSON 和稳定 ID 的 XYZ.gz。清单记录命令、种子、步长间隔、运行平台及程序和脚本哈希。 |
+| 能量与热力学有多少独立信息？ | 读 `diagnostics.json` 的多观测量窗口（势能、温度、压强、动能与局部/全局键序）、有效样本数、修正标准误和共同尾段 R̂。也可用 `--start-step` 指定固定后半段复查。 |
+| 有序是否只出现在局部？ | 对照 `seed-N-order.csv` 的局部均值、全局序和合格比例，或查看 `diagnostics.json` 中键序的平衡后汇总。用 GSD 查看空间分布。 |
+| 哪个尺度的起伏最强？ | 看 `seed-N-sk.csv` 的波数与模式数。研究包在第二阶段按共同平衡起点 `sk_start_step`（或 `--start-step` 指定步数）计算 S(k)，自动排除早期晶格弛豫；用 `--per-mode` 复核方向。 |
+| 可以复算吗？ | `config.yml` 为输入原件。每个种子有热力学 CSV、汇总 JSON 和稳定 ID 的 XYZ.gz。清单记录两阶段命令、`sk_start_step`、`sk_window_mode`、种子、步长间隔、运行平台及程序和脚本哈希。 |
 
-**Study limits.** Use 1–64 distinct seeds, fixed composition, orthorhombic periodic boundaries and a constant protocol. Keep steps divisible by both strides and retain at least eight thermodynamic samples. During an OpenMM check the XYZ stride must be a multiple of the thermo stride. For annealing use the standalone tools over separately identified fixed stages. See [grid and memory limits](SCATTERING.md) before scaling. For longer runs increase the XYZ stride as needed. A `.xyz.gz` output now contains one gzip member per frame and can be read by HIVE or Python gzip.
+**Study limits.** Use 1–64 distinct seeds, fixed composition, orthorhombic periodic boundaries and a constant protocol. Keep steps divisible by both strides and retain at least eight thermodynamic samples. During an OpenMM check the XYZ stride must be a multiple of the thermo stride. Pass `--start-step N` to force a manual `S(k)` start step instead of the automatic post-equilibration `common_start_step`. If automatic detection exceeds the last XYZ frame, the bundle falls back to the latest XYZ frame and records a `short_sk_window` warning. For annealing use the standalone tools over separately identified fixed stages. See [grid and memory limits](SCATTERING.md) before scaling. For longer runs increase the XYZ stride as needed. A `.xyz.gz` output now contains one gzip member per frame and can be read by HIVE or Python gzip.
 
-**先看数据再谈相变。** 短模拟的各个副本从相同晶格出发，速度随机。相似的早期结构可能来自初态。分析平衡期时，用实际保留起点替换下面演示的 200 步。对多个可观测量分别检查采样，改变盒长和邻域半径，保留未通过的对照。退火过程请分段，整段扫描含变温历史时不应用平衡采样误差。
+**先看数据再谈相变。** 短模拟的各个副本从相同晶格出发，速度随机。研究包已自动在第二阶段用共同平衡起点计算 `S(k)` 并在 `diagnostics.json` 中同时诊断势能、温度、压强、动能和键序；但仍应对固定后半段复核，改变盒长和邻域半径，保留未通过的对照。退火过程请分段，整段扫描含变温历史时不应用平衡采样误差。
 
 ```sh
 python tools/sampling.py out/lj/seed-17.csv out/lj/seed-42.csv out/lj/seed-73.csv \
@@ -65,7 +65,14 @@ After six-place XYZ rounding and single-precision integration the regression lim
 
 ## 复现与 AI 工具 · Reuse and agent access
 
-`manifest.json` records the native argv arrays and binary hash, direct analysis dependencies, source hashes, inputs, strides and optional reference status. The [RO-Crate 1.2](https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html) metadata describes the dataset. `SHA256SUMS.txt` covers payloads and metadata. Verify it before analysis. This detects local changes relative to the checksum list. Obtain a trusted copy separately if authenticity matters. Platform timings and floating-point trajectories may differ between runs. No license is assigned to the user's data.
+`manifest.json` uses either `hive-research/1` (single-condition Python research bundles) or the unified `hive-study/2` contract emitted natively by `particle-hive-rs sweep` and `particle-hive-rs lab` (recording `study_kind`, backend, seeds, steps, parameter axes, condition references, artifact pointers, `binary_version`, diagnostics status, and `openmm_passed`). Every bundle includes [RO-Crate 1.2](https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html) metadata (`ro-crate-metadata.json`) and `SHA256SUMS.txt` covering payloads and metadata. Verify any `research`, `sweep`, or `lab` bundle with `python tools/research.py verify <dir>` before analysis.
+
+To attach per-condition PyMBAR equilibration and split-chain R̂ convergence diagnostics to a native `sweep` or `lab` bundle (`hive-study/2`) and reseal `ro-crate-metadata.json` and `SHA256SUMS.txt`:
+
+```sh
+python tools/research.py diagnose out/sweep-dir
+python tools/research.py verify out/sweep-dir
+```
 
 三个项目技能位于 `.agents/skills`。在支持 Agent Skills 的客户端里打开仓库或解压目录，示例提示如下。技能会指导分析步骤，运行 Python 计算仍需相应依赖。对已有数据可单独接入[只读 MCP](RESEARCH-MCP.md)，不会自动注册或上传研究包。
 
@@ -73,7 +80,7 @@ After six-place XYZ rounding and single-precision integration the regression lim
 - `$hive-structure 比较图库里胶体三个阶段的局部和全局六重序，用方向分辨的 S(k) 复核，说明能否证明相变。`
 - `$hive-qm-bridge 检查这个模型能否映射到真实原子，再决定是否适合做周期 xTB 或分子量化。`
 
-The three project skills cover ensemble auditing, structure interpretation and quantum-reference selection. Each can be used independently of the optional local MCP server. The four read-only MCP tools list studies, report sampling warnings and page through the order and scattering results.
+The three project skills cover ensemble auditing, structure interpretation and quantum-reference selection. Each can be used independently of the optional local MCP server. The nine read-only MCP tools list studies across research, sweep and lab bundles, compare paired conditions, page through condition summaries, report multi-observable sampling diagnostics, summarize per-seed provenance/caveats/OpenMM errors and post-equilibration order, and page through thermo, order and scattering results.
 
 ## 步长减半 · Independent integration check
 

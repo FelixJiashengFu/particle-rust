@@ -1,4 +1,4 @@
-use egui::{RichText, Slider, Ui};
+use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use hive_analytics::DiffusionFit;
 
@@ -6,13 +6,14 @@ use crate::app_state::StudioState;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, text_muted, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_compact_button_enabled,
+    labeled_slider, text_muted, text_secondary,
 };
 
 use super::cache::AnalyticsCache;
 use super::{
-    draw_playhead_vline, heavy_analytics_paused, read_plot_seek_time, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction,
+    csv_export_label, draw_playhead_vline, heavy_analytics_notice_slot, heavy_analytics_paused,
+    read_plot_seek_time, section_header_with_csv, AnalyticsAction,
 };
 
 fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
@@ -134,34 +135,36 @@ pub(super) fn order_msd_section(
         if compact_button(ui, lang.tr(Msg::ResetMsdOrigin)).clicked() {
             *action = AnalyticsAction::ResetMsd;
         }
-        if ui
-            .add_enabled(
-                !cache.order_history.is_empty(),
-                egui::Button::new(RichText::new(lang.tr(Msg::OrderCsv)).size(11.0)).small(),
-            )
-            .clicked()
+        let order_csv_label =
+            csv_export_label(lang, Msg::OrderCsv, lang.tr(Msg::N4OrderParametersAndMsd));
+        if labeled_compact_button_enabled(
+            ui,
+            !cache.order_history.is_empty(),
+            RichText::new(lang.tr(Msg::OrderCsv)).size(11.0),
+            &order_csv_label,
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = AnalyticsAction::SaveOrderHistoryCsv;
         }
     });
-    if heavy_analytics_paused(cache.n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::MetricOrderParameter,
-            Msg::ClickComputeOrderToComputeManually,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(cache.n_particles),
+        lang,
+        Msg::MetricOrderParameter,
+        Msg::ClickComputeOrderToComputeManually,
+    );
 
     order_msd_summary_card(ui, lang, is_3d, cache);
 
     ui.vertical(|ui| {
-        ui.label(
+        labeled_slider(
+            ui,
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
                 .color(text_secondary()),
-        );
-        ui.add(
             Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
@@ -179,23 +182,33 @@ pub(super) fn order_msd_section(
             None => "—",
         };
         let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr(Msg::LinearFit));
-            for expression in [
-                format!("D = {:.5}", f.d),
-                format!("R^2 = {:.3}", f.r2),
-                format!("α = {alpha_txt}"),
-            ] {
-                formula_styled(ui, &expression, 13.5, emerald());
-            }
-            ui.label(regime);
-        })
-        .response
-        .on_hover_ui(|ui| {
-            ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
-            formula(ui, r"\mathrm{MSD} = 2dDt");
-            formula(ui, r"\mathrm{MSD} ∝ t^{α}");
-        });
+        let fit_label = format!(
+            "{} D = {:.5}, R^2 = {:.3}, α = {alpha_txt} ({regime})",
+            lang.tr(Msg::LinearFit),
+            f.d,
+            f.r2
+        );
+        crate::ui::glass::focusable_popover_group(
+            ui,
+            "msd_linear_fit",
+            &fit_label,
+            |ui| {
+                ui.label(lang.tr(Msg::LinearFit));
+                for expression in [
+                    format!("D = {:.5}", f.d),
+                    format!("R^2 = {:.3}", f.r2),
+                    format!("α = {alpha_txt}"),
+                ] {
+                    formula_styled(ui, &expression, 13.5, emerald());
+                }
+                ui.label(regime);
+            },
+            |ui| {
+                ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
+                formula(ui, r"\mathrm{MSD} = 2dDt");
+                formula(ui, r"\mathrm{MSD} ∝ t^{α}");
+            },
+        );
     }
     msd_and_order_plots(ui, lang, is_3d, cache, fit, action);
 }

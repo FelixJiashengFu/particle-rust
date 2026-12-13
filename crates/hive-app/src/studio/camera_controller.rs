@@ -178,7 +178,7 @@ impl CameraController {
             action,
             is_3d,
             aspect,
-            &mut state.chrome.follow_selected,
+            &mut state.runtime.follow_selected,
         ) {
             self.camera_glide = None;
             return;
@@ -192,9 +192,11 @@ impl CameraController {
             CameraAction::OrbitStep(..)
             | CameraAction::PanStep(..)
             | CameraAction::ZoomStep(..)
+            | CameraAction::RollStep(..)
+            | CameraAction::ResetRoll
             | CameraAction::ToggleOrthographic => unreachable!(),
         };
-        state.chrome.follow_selected = false;
+        state.runtime.follow_selected = false;
         self.frame_camera(state, layout, preset, true);
     }
 
@@ -214,7 +216,7 @@ impl CameraController {
         self.follow_free_region(state, layout.screen, dragging_panel);
         self.sync_projection(state);
         self.animate_camera(state, follow.snapshot, follow.live_particle, dt);
-        if state.chrome.auto_rotate || state.chrome.follow_selected || self.is_gliding() {
+        if state.chrome.auto_rotate || state.runtime.follow_selected || self.is_gliding() {
             ctx.request_repaint();
         }
     }
@@ -240,7 +242,7 @@ impl CameraController {
             self.camera
                 .orbit(-state.chrome.auto_rotate_speed.to_radians() * dt, 0.0);
         }
-        if state.chrome.follow_selected {
+        if state.runtime.follow_selected {
             let target = state.tool.selected_orig_id.and_then(|oid| {
                 // Prefer the live targeted readback over the (older) cached snapshot.
                 if let Some(lp) = live_particle.filter(|p| p.orig_id == oid) {
@@ -264,7 +266,7 @@ impl CameraController {
                         self.camera.target += (p - self.camera.target) * k;
                     }
                 }
-                None => state.chrome.follow_selected = false,
+                None => state.runtime.follow_selected = false,
             }
         }
     }
@@ -308,6 +310,18 @@ pub fn apply_camera_step(
         CameraAction::ZoomStep(steps) => {
             if steps != 0 {
                 camera.zoom(CAMERA_ZOOM_STEP_FACTOR.powi(-i32::from(steps)));
+            }
+            true
+        }
+        CameraAction::RollStep(steps) => {
+            if is_3d && steps != 0 {
+                camera.roll += f32::from(steps) * CAMERA_ORBIT_STEP_RAD;
+            }
+            true
+        }
+        CameraAction::ResetRoll => {
+            if is_3d {
+                camera.roll = 0.0;
             }
             true
         }
@@ -432,7 +446,7 @@ mod tests {
         let mut snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 4, 1);
         snap.positions[1] = [10.0, 12.0, 5.0];
         state.tool.selected_orig_id = Some(snap.orig_ids[1]);
-        state.chrome.follow_selected = true;
+        state.runtime.follow_selected = true;
         ctrl.camera.target = glam::Vec3::new(9.0, 12.0, 5.0);
         ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
         assert!(ctrl.camera.target.x > 9.0 && ctrl.camera.target.x < 10.0);
@@ -441,5 +455,86 @@ mod tests {
         snap.positions[1] = [100.0, 100.0, 5.0];
         ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
         assert_eq!(ctrl.camera.target, glam::Vec3::new(100.0, 100.0, 5.0));
+    }
+
+    #[test]
+    fn roll_step_and_reset_roll_respect_3d_follow_and_cancel_glide() {
+        let mut cam = Camera3D::for_box([100.0, 100.0, 100.0], true);
+        let mut follow = true;
+
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::RollStep(1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.roll - CAMERA_ORBIT_STEP_RAD).abs() < 1e-5);
+        assert!(follow);
+
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::RollStep(-1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!(cam.roll.abs() < 1e-5);
+        assert!(follow);
+
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::RollStep(2),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.roll - 2.0 * CAMERA_ORBIT_STEP_RAD).abs() < 1e-5);
+
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::ResetRoll,
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert_eq!(cam.roll, 0.0);
+        assert!(follow);
+
+        // 2D scenes ignore RollStep and ResetRoll.
+        let mut cam_2d = Camera3D::for_box([100.0, 100.0, 0.0], false);
+        assert!(apply_camera_step(
+            &mut cam_2d,
+            CameraAction::RollStep(1),
+            false,
+            1.5,
+            &mut follow
+        ));
+        assert_eq!(cam_2d.roll, 0.0);
+        assert!(follow);
+
+        // RollStep and ResetRoll cancel an active camera glide via handle_camera_action.
+        let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
+        let mut state =
+            StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
+        let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+        let mut ctrl = CameraController::new(box_arr, true);
+        state.chrome.glass.motion = true;
+        state.runtime.follow_selected = true;
+
+        ctrl.handle_camera_action(&mut state, None, CameraAction::Xy);
+        assert!(ctrl.is_gliding());
+        state.runtime.follow_selected = true;
+        ctrl.handle_camera_action(&mut state, None, CameraAction::RollStep(1));
+        assert!(!ctrl.is_gliding());
+        assert!((ctrl.camera.roll - CAMERA_ORBIT_STEP_RAD).abs() < 1e-5);
+        assert!(state.runtime.follow_selected);
+
+        ctrl.handle_camera_action(&mut state, None, CameraAction::Xy);
+        assert!(ctrl.is_gliding());
+        ctrl.camera.roll = CAMERA_ORBIT_STEP_RAD;
+        ctrl.handle_camera_action(&mut state, None, CameraAction::ResetRoll);
+        assert!(!ctrl.is_gliding());
+        assert_eq!(ctrl.camera.roll, 0.0);
     }
 }

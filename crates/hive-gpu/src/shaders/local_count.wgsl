@@ -4,26 +4,13 @@
 // #include "common/sim_types.wgsl"
 // #include "common_physics.wgsl"
 // #include "common/grid_neighbors.wgsl"
+// #include "common/tersoff.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles: array<ParticleGpu>;
 @group(0) @binding(2) var<storage, read_write> aux: array<AuxParticleGpu>;
 @group(0) @binding(3) var<storage, read> cell_offsets: array<u32>;
 @group(0) @binding(4) var<storage, read> cell_counts: array<u32>;
-
-fn tersoff_fc(r: f32, cutoff_r: f32, cutoff_d: f32) -> f32 {
-    let d = max(cutoff_d, 1e-5);
-    let lower = cutoff_r - d;
-    let upper = cutoff_r + d;
-    if (r <= lower) {
-        return 1.0;
-    } else if (r >= upper) {
-        return 0.0;
-    } else {
-        let arg = 1.57079632679 * (r - cutoff_r) / d;
-        return 0.5 - 0.5 * sin(arg);
-    }
-}
 
 @compute @workgroup_size(64, 1, 1)
 fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {

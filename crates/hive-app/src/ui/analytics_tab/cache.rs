@@ -1,9 +1,9 @@
 use egui_plot::PlotPoint;
 use hive_analytics::{
     density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
-    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker,
-    OrderMetrics, RdfResult, RdfShells, StructureFactor, ThermoHistory, ThermoPoint, ThermoSummary,
-    VelocityHistogram,
+    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, HydratedTrajectory,
+    MsdPoint, MsdTracker, OrderMetrics, RdfResult, RdfShells, StructureFactor, ThermoHistory,
+    ThermoPoint, ThermoSummary, VelocityHistogram,
 };
 use hive_core::ParticleSnapshot;
 
@@ -69,6 +69,8 @@ pub struct AnalyticsCache {
     pub order: Option<OrderMetrics>,
     /// `orig_id`s of the snapshot `order` was computed on, in its index order.
     pub order_orig_ids: Vec<u32>,
+    /// Primary order parameter (`q6` in 3D, `psi6` in 2D) indexed by `orig_id`, matching GPU upload.
+    pub order_by_orig_id: Vec<f32>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<hive_analytics::MaterialMorphology>,
     pub materials_pending: Option<u64>,
@@ -120,6 +122,7 @@ impl AnalyticsCache {
             msd_tracker: MsdTracker::new(),
             order: None,
             order_orig_ids: Vec::new(),
+            order_by_orig_id: Vec::new(),
             clusters: None,
             materials: None,
             materials_pending: None,
@@ -217,6 +220,14 @@ impl AnalyticsCache {
     /// Resets the MSD reference frame to `snapshot` and invalidates the cached diffusion fit.
     pub fn reset_msd(&mut self, snapshot: &ParticleSnapshot) {
         self.msd_tracker.reset(snapshot);
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+    }
+
+    /// Replaces the MSD tracker with a precomputed tracker (e.g. hydrated on a background
+    /// trajectory load) and invalidates the cached diffusion fit.
+    pub fn replace_msd_tracker(&mut self, tracker: MsdTracker) {
+        self.msd_tracker = tracker;
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
     }
@@ -339,9 +350,30 @@ impl AnalyticsCache {
                 }
             }
         }
+        let primary = if is_3d {
+            &order.per_particle_q6
+        } else {
+            &order.per_particle_psi6
+        };
+        let by_oid = OrderMetrics::values_by_ids(&orig_ids, primary);
         self.order = Some(order);
         self.order_orig_ids = orig_ids;
+        self.order_by_orig_id = by_oid;
         self.order_gen = self.order_gen.wrapping_add(1);
+    }
+
+    /// Returns the dense per-`orig_id` primary order parameter slice if order metrics are cached.
+    pub fn order_by_orig_id_slice(&self) -> Option<&[f32]> {
+        self.order
+            .as_ref()
+            .map(|_| self.order_by_orig_id.as_slice())
+    }
+
+    /// Looks up the cached primary order parameter (`q6` in 3D, `psi6` in 2D) for `orig_id`.
+    pub fn order_value_for(&self, orig_id: u32) -> Option<f32> {
+        self.order_by_orig_id_slice()?
+            .get(orig_id as usize)
+            .copied()
     }
 
     /// Drops order-history samples strictly after `max_time` (used when resuming live from a
@@ -413,6 +445,50 @@ impl AnalyticsCache {
         Some((e - e0) / e0.abs())
     }
 
+    /// Replaces thermo, MSD, and order histories with hydrated trajectory series, invalidates
+    /// derived caches, and returns the retained trajectory frames.
+    pub fn apply_hydrated_trajectory(
+        &mut self,
+        hydrated: HydratedTrajectory,
+    ) -> Vec<std::sync::Arc<ParticleSnapshot>> {
+        let HydratedTrajectory {
+            frames,
+            thermo_history,
+            kinetic_only_pressure_through_step,
+            msd_tracker,
+            order_history,
+            first_order,
+            first_order_complete,
+            ..
+        } = hydrated;
+
+        self.thermo_history = thermo_history;
+        self.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+        self.energy_reference = None;
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+
+        self.replace_msd_tracker(msd_tracker);
+
+        if !order_history.is_empty() {
+            self.order_history = order_history;
+            self.order_gen = self.order_gen.wrapping_add(1);
+        }
+        if first_order_complete {
+            if let (Some(ord), Some(first_frame)) = (first_order, frames.first()) {
+                self.set_order_precomputed(
+                    ord,
+                    first_frame.orig_ids.clone(),
+                    first_frame.sim_time,
+                    first_frame.is_3d,
+                    false,
+                );
+            }
+        }
+        frames
+    }
+
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
@@ -421,6 +497,7 @@ impl AnalyticsCache {
         self.msd_tracker.clear();
         self.order = None;
         self.order_orig_ids.clear();
+        self.order_by_orig_id.clear();
         self.clusters = None;
         self.materials = None;
         self.materials_pending = None;
@@ -462,6 +539,7 @@ impl AnalyticsCache {
         if !keep_order {
             self.order = None;
             self.order_orig_ids.clear();
+            self.order_by_orig_id.clear();
             self.order_gen = self.order_gen.wrapping_add(1);
         }
         if !keep_clusters {

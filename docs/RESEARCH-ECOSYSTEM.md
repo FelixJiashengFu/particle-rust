@@ -12,7 +12,7 @@
 
 | 上游与许可 | HIVE 里的用法 | 关键检查 |
 | --- | --- | --- |
-| [freud](https://github.com/glotzerlab/freud) · BSD-3-Clause | 用 [Hexatic 与 Steinhardt](https://freud.readthedocs.io/en/stable/modules/order.html) 分析二维膜和三维体相。用 [Direct](https://freud.readthedocs.io/en/stable/modules/diffraction.html#freud.diffraction.StaticStructureFactorDirect) 对照三维 Rust 散射。 | 同时报告邻域半径和合格率。两种散射实现的采样方向可能不同，[测试](../tools/test_native_scattering.py)按实际波矢对齐。二维另用粒子对求和。 |
+| [freud](https://github.com/glotzerlab/freud) · BSD-3-Clause | 用 [Hexatic 与 Steinhardt](https://freud.readthedocs.io/en/stable/modules/order.html) 分析二维膜和三维体相。用 [Direct](https://freud.readthedocs.io/en/stable/modules/diffraction.html#freud.diffraction.StaticStructureFactorDirect) 对照三维 Rust 散射。 | 同时报告邻域半径和合格率。两种散射实现的采样方向可能不同，[测试](../tests/python/test_native_scattering.py)按实际波矢对齐。二维另用粒子对求和。 |
 | [GSD](https://github.com/glotzerlab/gsd) · BSD-2-Clause | `local_order.py --gsd` 按 [HOOMD 格式](https://gsd.readthedocs.io/en/stable/python-module-gsd.hoomd.html)保留逐粒子取向序、配位数和原始 ID，便于空间着色。 | 通过 `particles/hive_id` 回查原帧。文件只含结构快照，缺少续算所需的质量、速度和跨盒计数。 |
 | [PyMBAR](https://github.com/choderalab/pymbar) · MIT | [时间序列模块](https://pymbar.readthedocs.io/en/stable/timeseries.html)估计舍弃段和统计低效因子，供 [sampling.py](../tools/sampling.py) 计算有效样本数和标准误。 | 同一观测量对照自动和固定窗口。强初态尖峰、恒定序列和缓慢弛豫均需复查。这条路径没有计算多态自由能。 |
 | [OpenMM](https://docs.openmm.org/latest/userguide/library/01_introduction.html#license) · Reference 平台与公共 API 为 MIT，GPU 平台为 LGPL | 用[独立 Reference 平台](../tools/openmm_check.py)复算[移力 LJ 示例](../tools/examples/shifted-lj.yml)对应的能量和力。 | 对齐周期边界、单位、截断、势能零点和力的符号。静态构型的一致性只验证指定相互作用，无法证明系综或长时间积分正确。 |

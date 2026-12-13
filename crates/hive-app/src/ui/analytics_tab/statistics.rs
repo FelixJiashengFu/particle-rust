@@ -2,11 +2,12 @@ use egui::{RichText, Slider, Ui};
 use hive_analytics::{Ensemble, SeriesStats, ThermoSummary};
 
 use crate::app_state::StudioState;
+use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::math::{formula, formula_styled};
+use crate::ui::math::{formula, formula_styled, formula_styled_focusable};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, scientific_notation, text_muted,
-    text_primary, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_slider, scientific_notation,
+    text_muted, text_primary, text_secondary,
 };
 
 use super::cache::AnalyticsCache;
@@ -19,13 +20,12 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.vertical(|ui| {
-        ui.label(
+        labeled_slider(
+            ui,
             RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)
                 .strong()
                 .color(text_secondary()),
-        );
-        ui.add(
             Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
@@ -87,32 +87,41 @@ fn statistics_cv_row(
         lang.tr(Msg::NotCanonicalIndicativeOnly)
     };
     let cv_color = if canonical { emerald() } else { amber() };
-    ui.horizontal_wrapped(|ui| {
-        formula_styled(
-            ui,
-            &format!(r"\frac{{C_V}}{{Nk_{{\mathrm{{B}}}}}} = {cv}"),
-            14.5,
-            cv_color,
-        );
-        ui.label(RichText::new(ens).size(11.0).color(cv_color));
-        if !warn.is_empty() {
-            ui.label(RichText::new(warn.trim()).size(11.0).color(amber()));
-        }
-    })
-    .response
-    .on_hover_ui(|ui| {
-        ui.label("NVT");
-        formula(
-            ui,
-            r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{⟨(δE)^2⟩}{N(k_{\mathrm{B}}T)^2}",
-        );
-        ui.label("NVE");
-        formula(
-            ui,
-            r"⟨(δK)^2⟩ = \frac{dN(k_{\mathrm{B}}T)^2}{2} (1 - \frac{dNk_{\mathrm{B}}}{2C_V})",
-        );
-        ui.label(lang.tr(Msg::TheBerendsenThermostatDampsEnergy));
-    });
+    let cv_label = if warn.is_empty() {
+        format!("C_V / (N k_B) = {cv} — {ens}")
+    } else {
+        format!("C_V / (N k_B) = {cv} — {ens} — {}", warn.trim())
+    };
+    glass::focusable_popover_group(
+        ui,
+        "statistics_cv_row",
+        &cv_label,
+        |ui| {
+            formula_styled(
+                ui,
+                &format!(r"\frac{{C_V}}{{Nk_{{\mathrm{{B}}}}}} = {cv}"),
+                14.5,
+                cv_color,
+            );
+            ui.label(RichText::new(ens).size(11.0).color(cv_color));
+            if !warn.is_empty() {
+                ui.label(RichText::new(warn.trim()).size(11.0).color(amber()));
+            }
+        },
+        |ui| {
+            ui.label("NVT");
+            formula(
+                ui,
+                r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{⟨(δE)^2⟩}{N(k_{\mathrm{B}}T)^2}",
+            );
+            ui.label("NVE");
+            formula(
+                ui,
+                r"⟨(δK)^2⟩ = \frac{dN(k_{\mathrm{B}}T)^2}{2} (1 - \frac{dNk_{\mathrm{B}}}{2C_V})",
+            );
+            ui.label(lang.tr(Msg::TheBerendsenThermostatDampsEnergy));
+        },
+    );
 }
 
 fn statistics_samples_and_copy(
@@ -124,32 +133,44 @@ fn statistics_samples_and_copy(
     kinetic_only_pressure_through_step: Option<u64>,
 ) {
     let g = sum.temperature.inefficiency.max(1.0);
-    ui.horizontal_wrapped(|ui| {
-        for (label, value) in [
-            (lang.tr(Msg::Samples), format!("n = {}", sum.temperature.n)),
-            (lang.tr(Msg::Inefficiency), format!("g ≈ {g:.1}")),
-            (
-                lang.tr(Msg::EffectiveSamples),
-                format!(
-                    r"n_{{\mathrm{{eff}}}} ≈ {:.0}",
-                    sum.temperature.n as f64 / g
+    let samples_label = format!(
+        "{} n = {}, {} g ≈ {g:.1}, {} n_eff ≈ {:.0}",
+        lang.tr(Msg::Samples),
+        sum.temperature.n,
+        lang.tr(Msg::Inefficiency),
+        lang.tr(Msg::EffectiveSamples),
+        sum.temperature.n as f64 / g
+    );
+    glass::focusable_popover_group(
+        ui,
+        "statistics_samples_row",
+        &samples_label,
+        |ui| {
+            for (label, value) in [
+                (lang.tr(Msg::Samples), format!("n = {}", sum.temperature.n)),
+                (lang.tr(Msg::Inefficiency), format!("g ≈ {g:.1}")),
+                (
+                    lang.tr(Msg::EffectiveSamples),
+                    format!(
+                        r"n_{{\mathrm{{eff}}}} ≈ {:.0}",
+                        sum.temperature.n as f64 / g
+                    ),
                 ),
-            ),
-        ] {
-            let item = format!(r"\text{{{label}}}\; {value}");
-            formula_styled(ui, &item, 12.5, text_secondary());
-        }
-    })
-    .response
-    .on_hover_ui(|ui| {
-        ui.label(lang.tr(Msg::TheStandardErrorOfTheMeanUsesFlyvbjerg));
-        formula(ui, r"n_{\mathrm{eff}} = \frac{n}{g}");
-    });
+            ] {
+                let item = format!(r"\text{{{label}}}\; {value}");
+                formula_styled(ui, &item, 12.5, text_secondary());
+            }
+        },
+        |ui| {
+            ui.label(lang.tr(Msg::TheStandardErrorOfTheMeanUsesFlyvbjerg));
+            formula(ui, r"n_{\mathrm{eff}} = \frac{n}{g}");
+        },
+    );
     if compact_button(ui, lang.tr(Msg::CopyAsTable))
         .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
         .clicked()
     {
-        let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let export_cfg = crate::export_helpers::export_config_from_ui(state, false);
         let provenance = crate::export_helpers::provenance_from_studio(
             state,
             &export_cfg,
@@ -183,7 +204,7 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
         ),
         (lang.tr(Msg::Press), "P", &sum.pressure),
     ];
-    if ui.available_width() < 286.0 {
+    if ui.available_width() < 340.0 {
         for (i, (name, symbol, st)) in rows.into_iter().enumerate() {
             if i > 0 {
                 ui.separator();
@@ -195,8 +216,9 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                     13.0,
                     text_primary(),
                 );
-                formula_styled(ui, &format_pm(st.mean, st.sem), 12.5, accent())
-                    .on_hover_text(lang.tr(Msg::MeanSem));
+                let mean_resp =
+                    formula_styled_focusable(ui, &format_pm(st.mean, st.sem), 12.5, accent());
+                glass::accessible_popover_text(ui, &mean_resp, lang.tr(Msg::MeanSem));
             });
             ui.horizontal_wrapped(|ui| {
                 formula_styled(
@@ -237,16 +259,19 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 );
                 formula_styled(ui, &format_pm(st.mean, st.sem), 12.5, accent());
                 formula_styled(ui, &format_short(st.std), 12.5, text_primary());
-                drift_readout(ui, lang, st, &format_short(st.drift));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    drift_readout(ui, lang, st, &format_short(st.drift));
+                });
                 ui.end_row();
             }
         });
 }
 
-fn drift_readout(ui: &mut Ui, lang: UiLang, st: &SeriesStats, expression: &str) {
+pub(super) fn drift_readout(ui: &mut Ui, lang: UiLang, st: &SeriesStats, expression: &str) {
     let significant = st.drift_err.is_some_and(|err| st.drift.abs() > 3.0 * err);
 
-    formula_styled(
+    let resp = formula_styled_focusable(
         ui,
         expression,
         12.5,
@@ -255,8 +280,25 @@ fn drift_readout(ui: &mut Ui, lang: UiLang, st: &SeriesStats, expression: &str) 
         } else {
             text_secondary()
         },
-    )
-    .on_hover_ui(|ui| {
+    );
+    if significant {
+        let badge = lang.tr(Msg::SignificantDriftBadge);
+        ui.label(
+            RichText::new(format!("⚠ {badge}"))
+                .size(10.5)
+                .strong()
+                .color(amber()),
+        );
+        glass::a11y_name(
+            &resp,
+            format!(
+                "{} — {badge}: {}",
+                format_short(st.drift),
+                lang.tr(Msg::SignificantDriftSuggestsTheSystemMayStill)
+            ),
+        );
+    }
+    glass::accessible_popover(ui, &resp, |ui| {
         let note = match st.drift_err {
             Some(err) => {
                 formula(

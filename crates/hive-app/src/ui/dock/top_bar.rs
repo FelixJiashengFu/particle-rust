@@ -100,7 +100,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     if icon(ui, Icon::Reset, false, &reset_tip) {
         *action = StudioAction::ResetSim;
     }
-    let recording = state.chrome.recording.is_some();
+    let recording = state.runtime.recording.is_some();
     let rec_tip = if recording {
         lang.tr(Msg::StopRecording)
     } else {
@@ -118,7 +118,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
         *action = StudioAction::ToggleRecording;
     }
     glass::hairline_v(ui, 30.0);
-    ui.label(
+    let passes_label = ui.label(
         RichText::new(lang.tr(Msg::Passes))
             .size(11.5)
             .color(text_secondary()),
@@ -127,11 +127,11 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     ui.spacing_mut().slider_width = 96.0;
     if ui
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
+        .labelled_by(passes_label.id)
         .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
         .changed()
+        && state.update_sim_overrides(|sim| sim.passes_per_frame = Some(passes))
     {
-        state.sim.overrides.sim.passes_per_frame = Some(passes);
-        state.recompute_effective();
         *action = StudioAction::PassesChanged;
     }
 }
@@ -224,7 +224,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     if icon(
         ui,
         Icon::Help,
-        state.chrome.help_open,
+        state.runtime.help_open,
         lang.tr(Msg::KeyboardShortcutsF1),
     ) {
         *action = StudioAction::ToggleHelp;

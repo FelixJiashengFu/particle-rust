@@ -3,7 +3,7 @@ use hive_core::builtin_presets;
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, SingleKeyShortcutMode, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::panels::PanelId;
 
 use super::modal::MAX_ROWS;
@@ -156,6 +156,18 @@ fn palette_includes_step_camera_particle_and_panel_actions_bilingually() {
         assert!(search(&all, "分割比例")
             .iter()
             .any(|e| matches!(e.action, StudioAction::AdjustSplit(1))));
+        assert!(search(&all, "roll clockwise")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::RollStep(1)))));
+        assert!(search(&all, "重置滚转")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::ResetRoll))));
+        assert!(search(&all, "reticle left")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::MoveBrushReticle(-1, 0))));
+        assert!(search(&all, "保持")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::ToggleBrushLatch)));
     }
 }
 
@@ -824,4 +836,118 @@ fn palette_search_input_paints_focus_ring_in_dark_and_light_themes() {
             "Command Palette search input should paint focus ring after tabbing back in {tone:?} theme"
         );
     }
+}
+
+#[test]
+fn palette_search_input_exposes_localized_accesskit_name_in_all_locales() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let state = test_state(lang);
+        let mut pal = PaletteState::default();
+        pal.open(&ctx);
+
+        let _ = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let out = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("palette accesskit update");
+
+        let inputs: Vec<Option<String>> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::TextInput)
+            .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update, n))
+            .collect();
+        let expected = lang.tr(Msg::SearchPresetsToolsColoringAndActions);
+        assert!(
+            inputs.contains(&Some(expected.to_string())),
+            "{lang:?}: missing palette search AccessKit name `{expected}` in {inputs:?}"
+        );
+        assert!(
+            inputs.iter().all(|n| n.is_some()),
+            "{lang:?}: unlabeled TextInput in palette: {inputs:?}"
+        );
+    }
+}
+
+#[test]
+fn palette_empty_state_emits_debounced_polite_live_status_without_per_frame_duplicates() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+    let state = test_state(UiLang::En);
+    let mut palette = PaletteState::default();
+    palette.open(&ctx);
+
+    let run_at = |time: f64, palette: &mut PaletteState| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_palette(ui.ctx(), screen, palette, &state);
+            },
+        );
+        out.textures_delta.clear();
+        out.platform_output
+            .accesskit_update
+            .expect("accesskit update")
+    };
+
+    // Warm up Area sizing pass and verify persistent empty Status node exists before typing.
+    let _ = run_at(0.0, &mut palette);
+    let up0 = run_at(0.02, &mut palette);
+    let status0 = up0
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+        .map(|(_, n)| n)
+        .expect("persistent Status node mounted");
+    assert_eq!(status0.live(), Some(egui::accesskit::Live::Polite));
+    assert!(status0.is_live_atomic());
+    assert_eq!(status0.label(), Some(""));
+
+    // Rapid query edits producing zero matches within 250ms debounce window do not announce yet.
+    palette.query = "zzz_no_match_1".to_string();
+    let up1 = run_at(0.05, &mut palette);
+    let status1 = up1
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+        .map(|(_, n)| n)
+        .expect("status node");
+    assert_eq!(status1.label(), Some(""));
+
+    palette.query = "zzz_no_match_12".to_string();
+    let up2 = run_at(0.15, &mut palette);
+    let status2 = up2
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+        .map(|(_, n)| n)
+        .expect("status node");
+    assert_eq!(status2.label(), Some(""));
+
+    // After 250ms settles, Status node announces "No matches" politely without stealing focus.
+    let focus_before = ctx.memory(|m| m.focused());
+    let up3 = run_at(0.35, &mut palette);
+    let status3 = up3
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+        .map(|(_, n)| n)
+        .expect("status node");
+    assert_eq!(status3.live(), Some(egui::accesskit::Live::Polite));
+    assert!(status3.is_live_atomic());
+    assert_eq!(status3.label(), Some("No matches"));
+    assert_eq!(ctx.memory(|m| m.focused()), focus_before);
 }

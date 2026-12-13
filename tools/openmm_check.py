@@ -2,12 +2,13 @@
 
 import argparse
 import csv
-from importlib.metadata import version
 import json
 import math
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
+
 from hive_xyz import frames
 
 
@@ -22,8 +23,7 @@ def _reference(frame, sigma, epsilon, rc):
     system.setDefaultPeriodicBoxVectors(*np.diag(sides))
     # https://docs.openmm.org/latest/api-python/generated/openmm.openmm.CustomNonbondedForce.html
     # Supply *only* energy. OpenMM differentiates it independently for each pair.
-    energy = ("4*eps*(u*(u-1)-c*(c-1)+6*(r/rc-1)*c*(2*c-1));"
-              "u=(sigma/r)^6; c=(sigma/rc)^6")
+    energy = "4*eps*(u*(u-1)-c*(c-1)+6*(r/rc-1)*c*(2*c-1));u=(sigma/r)^6; c=(sigma/rc)^6"
     force = mm.CustomNonbondedForce(energy)
     for key, value in (("eps", epsilon), ("sigma", sigma), ("rc", rc)):
         force.addGlobalParameter(key, value)
@@ -51,9 +51,19 @@ def audit(trajectory, thermo, *, sigma, epsilon, rc):
                 raise ValueError("duplicate thermo step")
             samples[step] = (float(row["time"]), float(row["potential_energy"]))
 
-    report = dict(openmm=version("openmm"), platform="Reference", sigma=sigma, epsilon=epsilon,
-                  rc=rc, units="reduced", passed=True, signal_frames=0, frames=[], max_abs_force_error=0.0,
-                  max_abs_energy_error=0.0)
+    report = dict(
+        openmm=version("openmm"),
+        platform="Reference",
+        sigma=sigma,
+        epsilon=epsilon,
+        rc=rc,
+        units="reduced",
+        passed=True,
+        signal_frames=0,
+        frames=[],
+        max_abs_force_error=0.0,
+        max_abs_energy_error=0.0,
+    )
     context = None
     for frame in frames(trajectory, ("pos", "force")):
         if context is None:
@@ -66,7 +76,7 @@ def audit(trajectory, thermo, *, sigma, epsilon, rc):
         if not math.isclose(time, frame.time, rel_tol=0, abs_tol=2e-8) or not math.isfinite(potential):
             raise ValueError(f"invalid energy or mismatched time at step {frame.step}")
         d = len(frame.box)
-        context.setPositions(np.pad(frame.vectors["pos"], ((0, 0), (0, 3-d))))
+        context.setPositions(np.pad(frame.vectors["pos"], ((0, 0), (0, 3 - d))))
         state = context.getState(energy=True, forces=True)
         ref = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
         force = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)[:, :d]
@@ -80,9 +90,17 @@ def audit(trajectory, thermo, *, sigma, epsilon, rc):
         if abs(ref) > 0.002 or np.max(np.abs(force)) > 0.002:
             report["signal_frames"] += 1
         report["passed"] &= ok
-        report["frames"].append(dict(step=frame.step, particles=len(frame.ids), passed=ok,
-                                     hive_energy=potential, reference_energy=ref,
-                                     max_abs_force_error=float(df.max()), abs_energy_error=de))
+        report["frames"].append(
+            dict(
+                step=frame.step,
+                particles=len(frame.ids),
+                passed=ok,
+                hive_energy=potential,
+                reference_energy=ref,
+                max_abs_force_error=float(df.max()),
+                abs_energy_error=de,
+            )
+        )
         report["max_abs_force_error"] = max(report["max_abs_force_error"], float(df.max()))
         report["max_abs_energy_error"] = max(report["max_abs_energy_error"], de)
     if context is None:

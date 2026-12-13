@@ -86,7 +86,7 @@ particle-hive-rs run presets/17_dynamic_ion_traps.yml --backend cpu --seed 42 \
   --steps 4000 --xyz-every 2 --out-xyz dense.xyz
 particle-hive-rs trajectory tracer-dynamics dense.xyz --species Li --start-step 3000 \
   --max-lag 100 > li-dynamics.csv
-python3 -m unittest discover -s tools -p 'test_tracer_dynamics.py'
+python3 -m unittest discover -s tests/python -p 'test_tracer_dynamics.py'
 ```
 
 [tracer_dynamics.py](../tools/tracer_dynamics.py) requires Python 3.10+, NumPy

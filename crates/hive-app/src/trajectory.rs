@@ -1,14 +1,32 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
-use glam::DVec3;
+
+use hive_analytics::contacts::{
+    contact_survival as compute_contacts, ContactSurvivalRow as ContactRow,
+};
+use hive_analytics::dynamics::{
+    tracer_dynamics as compute_dynamics, TracerDynamicsRow as DynamicsRow,
+};
 use hive_analytics::scattering::{direct_structure_factor, primary_peak_shell};
-use hive_analytics::trajectory::{Fields, Frame, Trajectory};
-use rayon::prelude::*;
+use hive_analytics::silicon::{
+    silicon_order as compute_silicon, SiliconFrameSummary as SiliconFrameRow, SiliconResult,
+};
+use hive_analytics::trajectory::{Fields, Trajectory};
+use hive_analytics::transport::{
+    charge_transport as compute_transport, ChargeTransportRow as TransportRow,
+};
+use hive_analytics::{
+    compute_rdf, dbscan_clusters, hydrate_trajectory, number_density, read_extended_xyz_frames,
+    structure_factor, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    CachedObservables, DensityProfile, RunProvenance, StructureFactor, TrajectoryHydrationOptions,
+};
+use hive_core::RuntimeOverrides;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -17,6 +35,15 @@ pub enum OutputFormat {
     Csv,
     Json,
 }
+
+use crate::cli::{AnalysisWindowArgs, MaterialsCliArgs};
+use crate::config_io::load_config_source;
+use crate::export_helpers::{
+    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
+    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
+    save_thermo_csv, save_velocity_csv, APP_VERSION,
+};
+use crate::orchestration::default_cluster_options;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
@@ -70,8 +97,62 @@ impl Window {
     }
 }
 
+#[derive(Debug, Clone, clap::Args)]
+pub struct BundleArgs {
+    /// Extended XYZ trajectory file (plain or gzipped, periodic or non-periodic)
+    pub trajectory: PathBuf,
+    /// Inclusive lower simulation step bound
+    #[arg(long)]
+    pub start_step: Option<u64>,
+    /// Inclusive upper simulation step bound
+    #[arg(long)]
+    pub stop_step: Option<u64>,
+    /// Optional YAML simulation configuration file to recover ensemble and species metadata
+    #[arg(long, value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+    #[command(flatten)]
+    pub analysis: AnalysisWindowArgs,
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+    /// Export run summary JSON path
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+    /// Export thermodynamics time-series CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
+    /// Export material morphology slab table CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Analysis {
+    /// Hydrate a saved Extended XYZ trajectory into standard summary.json and curve CSV bundles
+    Bundle(Box<BundleArgs>),
     /// Continuous pair survival and endpoint contact probabilities
     ContactSurvival {
         #[command(flatten)]
@@ -380,6 +461,7 @@ fn write_json_summary(
 
 pub fn run(analysis: Analysis) -> Result<()> {
     match analysis {
+        Analysis::Bundle(args) => run_bundle(*args),
         Analysis::ContactSurvival {
             window,
             tracer,
@@ -729,7 +811,12 @@ pub fn run(analysis: Analysis) -> Result<()> {
                     let validated = validate_replicates(&loaded, false, None)?;
                     let mut replicates = Vec::with_capacity(loaded.len());
                     for (path, data) in &loaded {
-                        let result = compute_silicon(data, &target_species, cutoff, per_site)?;
+                        let result = compute_silicon(
+                            data,
+                            &target_species,
+                            cutoff,
+                            per_site && !window.omit_curves,
+                        )?;
                         let scalars = silicon_scalars(&result.frames);
                         let curve = (!window.omit_curves).then(|| {
                             if per_site {
@@ -782,99 +869,8 @@ pub fn run(analysis: Analysis) -> Result<()> {
     }
 }
 
-fn check_radius(data: &Trajectory, radius: f64) -> Result<()> {
-    let limit = data.cell.to_array()[..data.dimensions]
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    ensure!(
-        radius > 0.0 && radius <= limit / 2.0,
-        "cutoff must be positive and at most half the shortest periodic length"
-    );
-    Ok(())
-}
-
-fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
-    dr - cell * (dr / cell).map(f64::round_ties_even)
-}
-
-fn ratio_opt(numerator: f64, denominator: f64) -> Result<Option<f64>> {
-    if denominator == 0.0 {
-        return Ok(None);
-    }
-    let value = numerator / denominator;
-    ensure!(value.is_finite(), "non-finite ratio");
-    Ok(Some(value))
-}
-
 fn fmt_opt_f64(value: Option<f64>) -> String {
     value.map_or_else(String::new, |v| v.to_string())
-}
-
-#[derive(Serialize)]
-struct ContactRow {
-    lag_frames: usize,
-    lag_time: f64,
-    origins: usize,
-    pair_origins: u64,
-    continuous_pairs: u64,
-    endpoint_pairs: u64,
-    survival: Option<f64>,
-    endpoint_probability: Option<f64>,
-}
-
-fn compute_contacts(
-    data: &Trajectory,
-    tracer: &str,
-    site: &str,
-    cutoff: f64,
-    max_lag: Option<usize>,
-) -> Result<Vec<ContactRow>> {
-    check_radius(data, cutoff)?;
-    ensure!(tracer != site, "choose two different species");
-    let left = data.species(tracer)?;
-    let right = data.species(site)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let history: Vec<_> = data
-        .frames
-        .par_iter()
-        .map(|frame| {
-            let mut pairs = HashSet::new();
-            for &i in &left {
-                for &j in &right {
-                    let dr = minimum_image(frame.positions[i] - frame.positions[j], data.cell);
-                    if dr.length_squared() <= cutoff * cutoff {
-                        pairs.insert((i, j));
-                    }
-                }
-            }
-            pairs
-        })
-        .collect();
-    let mut counts = vec![(0u64, 0u64, 0u64); max + 1];
-    for (origin, initial) in history.iter().enumerate() {
-        let mut alive = initial.clone();
-        for (current, (total, continuous, endpoint)) in history[origin..].iter().zip(&mut counts) {
-            alive.retain(|pair| current.contains(pair));
-            *total += initial.len() as u64;
-            *continuous += alive.len() as u64;
-            *endpoint += initial.intersection(current).count() as u64;
-        }
-    }
-    let mut rows = Vec::with_capacity(counts.len());
-    for (lag, (total, continuous, endpoint)) in counts.into_iter().enumerate() {
-        rows.push(ContactRow {
-            lag_frames: lag,
-            lag_time: lag as f64 * dt,
-            origins: history.len() - lag,
-            pair_origins: total,
-            continuous_pairs: continuous,
-            endpoint_pairs: endpoint,
-            survival: ratio_opt(continuous as f64, total as f64)?,
-            endpoint_probability: ratio_opt(endpoint as f64, total as f64)?,
-        });
-    }
-    Ok(rows)
 }
 
 fn write_contacts_csv(rows: &[ContactRow], out: &mut impl Write) -> Result<()> {
@@ -921,115 +917,6 @@ fn contact_scalars(rows: &[ContactRow], dt: f64) -> BTreeMap<String, Option<f64>
     scalars
 }
 
-fn charged_particles(data: &Trajectory, entries: &[String]) -> Result<Vec<(usize, f64)>> {
-    let mut mapping = HashMap::new();
-    for entry in entries {
-        let (name, raw) = entry
-            .split_once('=')
-            .context("expected --charge Species=value")?;
-        let q: f64 = raw.parse()?;
-        ensure!(
-            q.is_finite() && mapping.insert(name, q).is_none(),
-            "invalid or duplicate charge for {name}"
-        );
-    }
-    let mut ions = Vec::new();
-    let mut species = HashSet::new();
-    for (i, (_, name)) in data.identities.iter().enumerate() {
-        species.insert(name);
-        let &q = mapping
-            .get(name.as_str())
-            .with_context(|| format!("missing charge for {name}"))?;
-        if q != 0.0 {
-            ions.push((i, q));
-        }
-    }
-    ensure!(
-        species.len() == mapping.len() && !ions.is_empty(),
-        "supply charges for exactly the species present, including neutrals"
-    );
-    let net: f64 = ions.iter().map(|(_, q)| q).sum();
-    let total: f64 = ions.iter().map(|(_, q)| q.abs()).sum();
-    ensure!(
-        total.is_finite() && net.abs() <= 1e-12 * total,
-        "non-neutral cell"
-    );
-    Ok(ions)
-}
-
-#[derive(Serialize)]
-struct TransportRow {
-    lag_frames: usize,
-    lag_time: f64,
-    origins: usize,
-    dimensions: usize,
-    cell_measure: f64,
-    kbt: f64,
-    charged_particles: usize,
-    collective_msd: f64,
-    self_msd: f64,
-    distinct_msd: f64,
-    collective_over_self: Option<f64>,
-    sigma_collective_lag: Option<f64>,
-    sigma_self_lag: Option<f64>,
-}
-
-fn compute_transport(
-    data: &Trajectory,
-    charges: &[String],
-    kbt: f64,
-    max_lag: Option<usize>,
-) -> Result<Vec<TransportRow>> {
-    ensure!(
-        kbt.is_finite() && kbt > 0.0,
-        "kbt must be positive and finite"
-    );
-    let ions = charged_particles(data, charges)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let dim = data.dimensions;
-    let volume = data.cell.element_product();
-    let frames = &data.frames;
-    let mut rows = Vec::with_capacity(max);
-    for lag in 1..=max {
-        let origins = frames.len() - lag;
-        let time = lag as f64 * dt;
-        let mut collective = 0.0;
-        let mut independent = 0.0;
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            let mut moment = DVec3::ZERO;
-            for &(i, q) in &ions {
-                let displacement = (b.positions[i] - a.positions[i]) * q;
-                moment += displacement;
-                independent += displacement.length_squared();
-            }
-            collective += moment.length_squared();
-        }
-        collective /= origins as f64;
-        independent /= origins as f64;
-        let denom = 2.0 * dim as f64 * volume * kbt * time;
-        ensure!(
-            denom.is_finite() && denom > 0.0 && collective.is_finite() && independent.is_finite(),
-            "invalid transport result"
-        );
-        rows.push(TransportRow {
-            lag_frames: lag,
-            lag_time: time,
-            origins,
-            dimensions: dim,
-            cell_measure: volume,
-            kbt,
-            charged_particles: ions.len(),
-            collective_msd: collective,
-            self_msd: independent,
-            distinct_msd: collective - independent,
-            collective_over_self: ratio_opt(collective, independent)?,
-            sigma_collective_lag: ratio_opt(collective, denom)?,
-            sigma_self_lag: ratio_opt(independent, denom)?,
-        });
-    }
-    Ok(rows)
-}
-
 fn write_transport_csv(rows: &[TransportRow], out: &mut impl Write) -> Result<()> {
     writeln!(
         out,
@@ -1050,8 +937,8 @@ fn write_transport_csv(rows: &[TransportRow], out: &mut impl Write) -> Result<()
             row.self_msd,
             row.distinct_msd,
             fmt_opt_f64(row.collective_over_self),
-            fmt_opt_f64(row.sigma_collective_lag),
-            fmt_opt_f64(row.sigma_self_lag),
+            row.sigma_collective_lag,
+            row.sigma_self_lag,
         )?;
     }
     Ok(())
@@ -1062,10 +949,15 @@ fn transport_scalars(rows: &[TransportRow]) -> BTreeMap<String, Option<f64>> {
     let sigma_coll = mean_finite(
         &slice
             .iter()
-            .map(|r| r.sigma_collective_lag)
+            .map(|r| Some(r.sigma_collective_lag))
             .collect::<Vec<_>>(),
     );
-    let sigma_self = mean_finite(&slice.iter().map(|r| r.sigma_self_lag).collect::<Vec<_>>());
+    let sigma_self = mean_finite(
+        &slice
+            .iter()
+            .map(|r| Some(r.sigma_self_lag))
+            .collect::<Vec<_>>(),
+    );
     let haven_ratio = match (sigma_self, sigma_coll) {
         (Some(s), Some(c)) if c > 0.0 && (s / c).is_finite() => Some(s / c),
         _ => None,
@@ -1075,86 +967,6 @@ fn transport_scalars(rows: &[TransportRow]) -> BTreeMap<String, Option<f64>> {
     scalars.insert("plateau_sigma_self".into(), sigma_self);
     scalars.insert("haven_ratio".into(), haven_ratio);
     scalars
-}
-
-#[derive(Serialize)]
-struct DynamicsRow {
-    lag_frames: usize,
-    lag_time: f64,
-    origins: usize,
-    particles: usize,
-    dimensions: f64,
-    msd: f64,
-    fourth_moment: f64,
-    alpha2: Option<f64>,
-    vacf: f64,
-    normalized_vacf: Option<f64>,
-    diffusion_vacf_running: f64,
-    diffusion_msd_lag: Option<f64>,
-}
-
-fn compute_dynamics(
-    data: &Trajectory,
-    species: &str,
-    max_lag: Option<usize>,
-) -> Result<Vec<DynamicsRow>> {
-    let indices = data.species(species)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let frames = &data.frames;
-    let d = data.dimensions as f64;
-    let mut initial = 0.0;
-    let mut previous = 0.0;
-    let mut integral = 0.0;
-    let mut rows = Vec::with_capacity(max + 1);
-    for lag in 0..=max {
-        let time = lag as f64 * dt;
-        let origins = frames.len() - lag;
-        let samples = (indices.len() * origins) as f64;
-        let (mut msd, mut fourth, mut vacf) = (0.0, 0.0, 0.0);
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            for &i in &indices {
-                let r2 = a.positions[i].distance_squared(b.positions[i]);
-                msd += r2;
-                fourth += r2 * r2;
-                vacf += a.velocities[i].dot(b.velocities[i]);
-            }
-        }
-        msd /= samples;
-        fourth /= samples;
-        vacf /= samples;
-        if lag == 0 {
-            initial = vacf;
-        } else {
-            integral += (previous + vacf) * dt / (2.0 * d);
-        }
-        previous = vacf;
-        let alpha2 = if msd == 0.0 {
-            None
-        } else {
-            let value = d * fourth / ((d + 2.0) * msd.powi(2)) - 1.0;
-            ensure!(value.is_finite(), "invalid non-Gaussian parameter");
-            Some(value)
-        };
-        ensure!(
-            vacf.is_finite() && integral.is_finite() && fourth.is_finite(),
-            "invalid dynamics result"
-        );
-        rows.push(DynamicsRow {
-            lag_frames: lag,
-            lag_time: time,
-            origins,
-            particles: indices.len(),
-            dimensions: d,
-            msd,
-            fourth_moment: fourth,
-            alpha2,
-            vacf,
-            normalized_vacf: ratio_opt(vacf, initial)?,
-            diffusion_vacf_running: integral,
-            diffusion_msd_lag: ratio_opt(msd, 2.0 * d * time)?,
-        });
-    }
-    Ok(rows)
 }
 
 fn write_dynamics_csv(rows: &[DynamicsRow], out: &mut impl Write) -> Result<()> {
@@ -1209,179 +1021,6 @@ fn dynamics_scalars(rows: &[DynamicsRow]) -> BTreeMap<String, Option<f64>> {
     scalars.insert("vacf_running_diffusion".into(), vacf_running_diffusion);
     scalars.insert("peak_alpha2".into(), peak_alpha2);
     scalars
-}
-
-struct Site {
-    q: f64,
-    fourth: f64,
-    shell: HashSet<usize>,
-}
-
-fn tetrahedron(
-    frame: &Frame,
-    i: usize,
-    indices: &[usize],
-    cell: DVec3,
-    cutoff: f64,
-) -> Result<Site> {
-    let mut shell = HashSet::new();
-    // Keep just four neighbors in order. Scanning aligned IDs makes ties deterministic.
-    let mut nearest = [(f64::INFINITY, DVec3::ZERO); 4];
-    for &j in indices {
-        if j == i {
-            continue;
-        }
-        let dr = minimum_image(frame.positions[j] - frame.positions[i], cell);
-        let r2 = dr.length_squared();
-        ensure!(
-            r2.is_finite() && r2 > 0.0,
-            "invalid or coincident particles at step {}",
-            frame.step
-        );
-        if r2 < cutoff * cutoff {
-            shell.insert(j);
-        }
-        let rank = nearest.partition_point(|(distance, _)| *distance <= r2);
-        if rank < 4 {
-            nearest.copy_within(rank..3, rank + 1);
-            nearest[rank] = (r2, dr);
-        }
-    }
-    let directions = nearest.map(|(r2, dr)| dr / r2.sqrt());
-    let mut q = 1.0;
-    for (j, direction) in directions.iter().enumerate() {
-        for other in &directions[..j] {
-            q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
-        }
-    }
-    Ok(Site {
-        q,
-        fourth: nearest[3].0.sqrt(),
-        shell,
-    })
-}
-
-#[derive(Serialize)]
-struct SiliconFrameRow {
-    step: u64,
-    time: f64,
-    particles: f64,
-    mean_tetrahedral_q: f64,
-    mean_coordination: f64,
-    under_four_fraction: f64,
-    four_neighbors_fraction: f64,
-    over_four_fraction: f64,
-    previous_step: Option<u64>,
-    mean_gained: Option<f64>,
-    mean_lost: Option<f64>,
-}
-
-#[derive(Serialize)]
-struct SiliconSiteRow {
-    step: u64,
-    time: f64,
-    id: u64,
-    coordination: usize,
-    tetrahedral_q: f64,
-    fourth_distance: f64,
-    previous_step: Option<u64>,
-    gained: Option<usize>,
-    lost: Option<usize>,
-}
-
-struct SiliconResult {
-    frames: Vec<SiliconFrameRow>,
-    sites: Vec<SiliconSiteRow>,
-}
-
-fn compute_silicon(
-    data: &Trajectory,
-    species: &str,
-    cutoff: f64,
-    per_site: bool,
-) -> Result<SiliconResult> {
-    ensure!(
-        data.dimensions == 3,
-        "tetrahedral analysis requires a periodic 3D cell"
-    );
-    check_radius(data, cutoff)?;
-    let indices = data.species(species)?;
-    ensure!(indices.len() >= 5, "need at least four like neighbors");
-    let count = indices.len() as f64;
-    let mut frame_rows = Vec::with_capacity(data.frames.len());
-    let mut site_rows = Vec::new();
-    let mut previous: Vec<Site> = Vec::new();
-    let mut previous_step: Option<u64> = None;
-
-    for frame in &data.frames {
-        let sites: Vec<_> = indices
-            .par_iter()
-            .map(|&i| tetrahedron(frame, i, &indices, data.cell, cutoff))
-            .collect::<Result<_>>()?;
-        let mut gained = 0;
-        let mut lost = 0;
-        let mut bins = [0usize; 3];
-        let mut coordination = 0;
-        let mut order = 0.0;
-        for (k, site) in sites.iter().enumerate() {
-            let n = site.shell.len();
-            bins[if n < 4 {
-                0
-            } else if n == 4 {
-                1
-            } else {
-                2
-            }] += 1;
-            coordination += n;
-            order += site.q;
-            let exchange = previous.get(k).map(|prev| {
-                let new = site.shell.difference(&prev.shell).count();
-                let gone = prev.shell.difference(&site.shell).count();
-                gained += new;
-                lost += gone;
-                (new, gone)
-            });
-            if per_site {
-                site_rows.push(SiliconSiteRow {
-                    step: frame.step,
-                    time: frame.time,
-                    id: data.identities[indices[k]].0,
-                    coordination: n,
-                    tetrahedral_q: site.q,
-                    fourth_distance: site.fourth,
-                    previous_step,
-                    gained: exchange.map(|(a, _)| a),
-                    lost: exchange.map(|(_, b)| b),
-                });
-            }
-        }
-        let [under, four, over] = bins.map(|n| n as f64 / count);
-        let (mean_gained, mean_lost) = if previous.is_empty() {
-            (None, None)
-        } else {
-            (Some(gained as f64 / count), Some(lost as f64 / count))
-        };
-        frame_rows.push(SiliconFrameRow {
-            step: frame.step,
-            time: frame.time,
-            particles: count,
-            mean_tetrahedral_q: order / count,
-            mean_coordination: coordination as f64 / count,
-            under_four_fraction: under,
-            four_neighbors_fraction: four,
-            over_four_fraction: over,
-            previous_step,
-            mean_gained,
-            mean_lost,
-        });
-        previous_step = Some(frame.step);
-        previous = sites;
-    }
-
-    Ok(SiliconResult {
-        frames: frame_rows,
-        sites: site_rows,
-    })
 }
 
 fn write_silicon_csv(result: &SiliconResult, per_site: bool, out: &mut impl Write) -> Result<()> {
@@ -1742,5 +1381,1001 @@ mod tests {
         })
         .unwrap_err();
         assert!(csv_err.to_string().contains("single trajectory"));
+    }
+}
+
+fn run_bundle(args: BundleArgs) -> Result<()> {
+    let loaded_cfg = match &args.config {
+        Some(path) => Some(load_config_source(
+            Some(path.as_path()),
+            None,
+            "01_morse_liquids",
+        )?),
+        None => None,
+    };
+
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let fallback_name = args
+        .trajectory
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz");
+
+    let hydrated = hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(fallback_name),
+            config: loaded_cfg.as_ref().map(|c| &c.config),
+            start_step: args.start_step,
+            stop_step: args.stop_step,
+            thermo_capacity: None,
+            msd_capacity: None,
+            order_history_capacity: None,
+        },
+    )?;
+
+    let cfg = &hydrated.config;
+    let materials_opts = resolve_materials_options(cfg, &args.materials)?;
+
+    let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+
+    let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+        app_version: APP_VERSION.to_string(),
+        seed: 0,
+        preset_id: None,
+        config_path: args
+            .config
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| Some(args.trajectory.display().to_string())),
+        dt: cfg.simulation.dt,
+        backend: "trajectory".to_string(),
+        annealing: !cfg.annealing.is_empty(),
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
+    provenance.kinetic_only_pressure_through_step = hydrated.kinetic_only_pressure_through_step;
+
+    let final_snap = hydrated
+        .frames
+        .last()
+        .context("hydrated trajectory contains no frames")?;
+
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: cfg,
+        snapshot: final_snap,
+        thermo_history: &hydrated.thermo_history,
+        virial: 0.0,
+        msd_history: Some(hydrated.msd_tracker.history()),
+        msd_origin_time: Some(hydrated.msd_tracker.origin_time()),
+        order_history: Some(&hydrated.order_history),
+        wall_secs: None,
+        export_config: export_cfg.clone(),
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    if let Some(csv_path) = &args.out_csv {
+        save_thermo_csv(csv_path, &hydrated.thermo_history, &cfg.species_names())?;
+        println!("Wrote Thermodynamics CSV: {}", csv_path.display());
+    }
+
+    if let Some(speeds_path) = &args.out_speeds {
+        save_velocity_csv(speeds_path, &bundle.velocity_hist)?;
+        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+    }
+
+    let fallback_rdf = if (args.out_rdf.is_some() || args.out_sq.is_some()) && bundle.rdf.is_none()
+    {
+        Some(compute_rdf(
+            final_snap,
+            cfg,
+            export_cfg.params.rdf_r_max,
+            export_cfg.params.rdf_bins,
+        ))
+    } else {
+        None
+    };
+
+    if let Some(rdf_path) = &args.out_rdf {
+        if let Some(rdf) = bundle.rdf.as_ref().or(fallback_rdf.as_ref()) {
+            save_rdf_csv(rdf_path, rdf)?;
+            println!("Wrote RDF CSV: {}", rdf_path.display());
+        }
+    }
+
+    if let Some(msd_path) = &args.out_msd {
+        save_msd_csv(
+            msd_path,
+            hydrated.msd_tracker.history(),
+            &cfg.species_names(),
+        )?;
+        println!("Wrote MSD CSV: {}", msd_path.display());
+    }
+
+    if let Some(clusters_path) = &args.out_clusters {
+        let computed = if bundle.clusters.is_none() {
+            Some(dbscan_clusters(final_snap, &default_cluster_options(cfg)))
+        } else {
+            None
+        };
+        if let Some(cl) = bundle.clusters.as_ref().or(computed.as_ref()) {
+            save_clusters_csv(clusters_path, cl)?;
+            println!("Wrote Clusters CSV: {}", clusters_path.display());
+        }
+    }
+
+    if let Some(sq_path) = &args.out_sq {
+        let computed = if bundle.structure_factor.is_none() {
+            let rho = number_density(final_snap);
+            bundle
+                .rdf
+                .as_ref()
+                .or(fallback_rdf.as_ref())
+                .and_then(|rdf| {
+                    structure_factor(
+                        &rdf.r_bins,
+                        &rdf.total_gr,
+                        rho,
+                        final_snap.is_3d,
+                        export_cfg.params.sq_q_points,
+                    )
+                })
+                .unwrap_or(StructureFactor {
+                    q: Vec::new(),
+                    s: Vec::new(),
+                    peak: None,
+                })
+        } else {
+            StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            }
+        };
+        let sq = bundle.structure_factor.as_ref().unwrap_or(&computed);
+        save_structure_factor_csv(sq_path, sq)?;
+        println!("Wrote Structure Factor CSV: {}", sq_path.display());
+    }
+
+    if let Some(density_path) = &args.out_density {
+        let fallback = DensityProfile {
+            axis: export_cfg.params.density_axis,
+            centers: Vec::new(),
+            total: Vec::new(),
+            per_species: Vec::new(),
+            segregation: 0.0,
+        };
+        let prof = bundle.density_profile.as_ref().unwrap_or(&fallback);
+        save_density_profile_csv(density_path, prof)?;
+        println!("Wrote Density Profile CSV: {}", density_path.display());
+    }
+
+    if let Some(materials_path) = &args.out_materials {
+        resolve_and_save_materials_csv(
+            materials_path,
+            bundle.materials.as_ref(),
+            final_snap,
+            materials_opts,
+        )?;
+        println!("Wrote Materials CSV: {}", materials_path.display());
+    }
+
+    if let Some(json_path) = &args.out_json {
+        bundle.write_summary_json(json_path)?;
+        println!("Wrote Summary JSON: {}", json_path.display());
+    }
+
+    if let Some(out_dir) = &args.out_dir {
+        let manifest = bundle.write_bundle_dir(out_dir)?;
+        println!(
+            "Wrote Analytics Bundle ({} files): {}",
+            manifest.files.len(),
+            out_dir.display()
+        );
+    }
+
+    let first_step = hydrated.frames.first().map_or(0, |f| f.step);
+    let last_step = final_snap.step;
+    if let Some(latest) = hydrated.thermo_history.latest() {
+        println!(
+            "Hydrated {} frames (steps {first_step}..={last_step}) | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
+            hydrated.frames.len(),
+            latest.temperature,
+            latest.kinetic_energy,
+            latest.potential_energy,
+            latest.total_energy
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    use hive_analytics::{write_extended_xyz, OrderMetrics};
+    use hive_core::{
+        builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, BoundaryMode,
+        CpuSimulation, IntegratorMode, ThermostatMode,
+    };
+
+    use crate::cli::CompareArgs;
+    use crate::experiment::cmd_compare;
+    use crate::studio::analytics_controller::AnalyticsController;
+    use crate::studio::camera_controller::CameraController;
+    use crate::studio::replay::load_trajectory_from_path;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hive_traj_bundle_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write_fixture_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, n_frames: usize) {
+        let mut sim = CpuSimulation::new(cfg, 7);
+        for i in 0..n_frames {
+            if i > 0 {
+                sim.step(5);
+            }
+            let snap = sim.snapshot();
+            let ord = OrderMetrics {
+                psi4_global: 0.35 + 0.01 * i as f32,
+                psi6_global: 0.45 + 0.02 * i as f32,
+                q4_global: 0.25 + 0.01 * i as f32,
+                q6_global: 0.55 + 0.02 * i as f32,
+                per_particle_psi4: vec![0.35 + 0.01 * i as f32; snap.len()],
+                per_particle_psi6: vec![0.45 + 0.02 * i as f32; snap.len()],
+                per_particle_q4: vec![0.25 + 0.01 * i as f32; snap.len()],
+                per_particle_q6: vec![0.55 + 0.02 * i as f32; snap.len()],
+                ..Default::default()
+            };
+            write_extended_xyz(path, &snap, cfg, Some(&ord), None, i > 0)
+                .expect("write fixture frame");
+        }
+    }
+
+    fn default_bundle_args(trajectory: PathBuf) -> BundleArgs {
+        BundleArgs {
+            trajectory,
+            start_step: None,
+            stop_step: None,
+            config: None,
+            analysis: AnalysisWindowArgs::default(),
+            materials: MaterialsCliArgs::default(),
+            include_curves: false,
+            out_dir: None,
+            out_json: None,
+            out_csv: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+        }
+    }
+
+    #[test]
+    fn bundle_writes_full_bundle_for_periodic_and_non_periodic_gzipped_trajectories() {
+        let dir = temp_test_dir("periodic_and_nonperiodic");
+        let preset = &builtin_presets()[0];
+        let base_cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+
+        for (label, boundary) in [
+            ("periodic", BoundaryMode::Periodic),
+            ("nonperiodic", BoundaryMode::SoftWall),
+        ] {
+            let mut cfg = base_cfg.clone();
+            cfg.simulation.count = 24;
+            cfg.simulation.boundary = boundary;
+
+            let traj_path = dir.join(format!("{label}.xyz.gz"));
+            write_fixture_trajectory(&traj_path, &cfg, 6);
+
+            let out_dir = dir.join(format!("bundle_{label}"));
+            let mut args = default_bundle_args(traj_path);
+            args.out_dir = Some(out_dir.clone());
+            run(Analysis::Bundle(Box::new(args))).expect("run trajectory bundle");
+
+            assert!(out_dir.join("manifest.json").is_file());
+            assert!(out_dir.join("summary.json").is_file());
+            for csv in [
+                "thermodynamics.csv",
+                "velocity_histogram.csv",
+                "rdf.csv",
+                "structure_factor.csv",
+                "msd.csv",
+                "density_profile.csv",
+                "clusters.csv",
+                "order_history.csv",
+                "materials.csv",
+            ] {
+                assert!(
+                    out_dir.join(csv).is_file(),
+                    "missing {csv} in {label} bundle"
+                );
+            }
+
+            let summary: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(out_dir.join("summary.json")).expect("read summary"),
+            )
+            .expect("parse summary");
+            assert_eq!(summary["backend"], "trajectory");
+            assert_eq!(summary["provenance"]["backend"], "trajectory");
+            assert_eq!(
+                summary["provenance"]["kinetic_only_pressure_through_step"],
+                25
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_respects_window_materials_config_and_loads_in_compare() {
+        let dir = temp_test_dir("config_materials_compare");
+        let preset = find_preset("18_oled_host_guest").expect("oled preset");
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse oled preset");
+        cfg.simulation.count = 32;
+        cfg.simulation.boundary = BoundaryMode::SoftWall;
+        cfg.simulation.integrator = IntegratorMode::Langevin;
+        cfg.simulation.thermostat = ThermostatMode::Langevin;
+
+        let cfg_path = dir.join("run.yml");
+        fs::write(&cfg_path, serialize_yaml_config(&cfg).expect("yaml")).expect("write run.yml");
+
+        let traj_path = dir.join("droplet.xyz.gz");
+        write_fixture_trajectory(&traj_path, &cfg, 10);
+
+        let bundle_a = dir.join("bundle_a");
+        let mut args_a = default_bundle_args(traj_path.clone());
+        args_a.config = Some(cfg_path.clone());
+        args_a.analysis.equilibration_discard = 0.1;
+        args_a.analysis.msd_fit_skip = 0.1;
+        args_a.materials = MaterialsCliArgs {
+            materials_species_a: Some(cfg.particles[0].name.clone()),
+            materials_species_b: Some(cfg.particles[1].name.clone()),
+            materials_cutoff: Some(2.4),
+            materials_axis: Some("z".to_string()),
+            materials_slabs: Some(16),
+        };
+        args_a.include_curves = true;
+        args_a.out_dir = Some(bundle_a.clone());
+        args_a.out_json = Some(dir.join("summary_a.json"));
+        args_a.out_csv = Some(dir.join("thermo_a.csv"));
+        args_a.out_msd = Some(dir.join("msd_a.csv"));
+        args_a.out_speeds = Some(dir.join("speeds_a.csv"));
+        args_a.out_rdf = Some(dir.join("rdf_a.csv"));
+        args_a.out_sq = Some(dir.join("sq_a.csv"));
+        args_a.out_density = Some(dir.join("density_a.csv"));
+        args_a.out_clusters = Some(dir.join("clusters_a.csv"));
+        args_a.out_materials = Some(dir.join("materials_a.csv"));
+        run(Analysis::Bundle(Box::new(args_a))).expect("run bundle A");
+
+        for file in [
+            "summary_a.json",
+            "thermo_a.csv",
+            "msd_a.csv",
+            "speeds_a.csv",
+            "rdf_a.csv",
+            "sq_a.csv",
+            "density_a.csv",
+            "clusters_a.csv",
+            "materials_a.csv",
+        ] {
+            assert!(dir.join(file).is_file(), "expected {file}");
+        }
+
+        let bundle_b = dir.join("bundle_b");
+        let mut args_b = default_bundle_args(traj_path);
+        args_b.config = Some(cfg_path);
+        args_b.analysis.equilibration_discard = 0.4;
+        args_b.analysis.msd_fit_skip = 0.4;
+        args_b.materials.materials_cutoff = Some(3.2);
+        args_b.out_dir = Some(bundle_b.clone());
+        run(Analysis::Bundle(Box::new(args_b))).expect("run bundle B");
+
+        let sum_a: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(bundle_a.join("summary.json")).expect("read sum A"),
+        )
+        .expect("parse sum A");
+        let sum_b: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(bundle_b.join("summary.json")).expect("read sum B"),
+        )
+        .expect("parse sum B");
+
+        // Config provenance & ensemble preserved
+        assert_eq!(sum_a["integrator"], "Langevin");
+        assert_eq!(sum_a["thermostat"], "Langevin");
+        assert_eq!(sum_a["statistics"]["ensemble"], "nvt");
+        assert_eq!(sum_a["statistics"]["canonical_fluctuations"], true);
+        assert_eq!(
+            sum_a["provenance"]["analytics_params"]["stats_discard"],
+            0.1
+        );
+        assert_eq!(
+            sum_b["provenance"]["analytics_params"]["stats_discard"],
+            0.4
+        );
+        assert_eq!(sum_a["provenance"]["analytics_params"]["msd_fit_skip"], 0.1);
+        assert_eq!(sum_b["provenance"]["analytics_params"]["msd_fit_skip"], 0.4);
+        assert!(
+            (sum_a["provenance"]["analytics_params"]["materials"]["cutoff"]
+                .as_f64()
+                .unwrap()
+                - 2.4)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (sum_b["provenance"]["analytics_params"]["materials"]["cutoff"]
+                .as_f64()
+                .unwrap()
+                - 3.2)
+                .abs()
+                < 1e-5
+        );
+        assert_ne!(
+            sum_a["statistics"]["thermo"]["temperature"]["n"],
+            sum_b["statistics"]["thermo"]["temperature"]["n"]
+        );
+        assert!(sum_a["curves"].is_object());
+
+        // Downstream `compare` accepts generated bundles cleanly
+        let compare_json = dir.join("compare.json");
+        cmd_compare(CompareArgs {
+            all_conditions: false,
+            filter: vec![],
+            out_md: None,
+            top: None,
+            sort_by: Default::default(),
+            strict: false,
+            baseline: vec![bundle_a.join("summary.json")],
+            against: vec![bundle_b.join("summary.json")],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: Some(compare_json.clone()),
+            out_csv: None,
+        })
+        .expect("compare trajectory bundles");
+        assert!(compare_json.is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gui_replay_and_cli_bundle_hydration_produce_identical_series() {
+        let dir = temp_test_dir("gui_cli_parity");
+        let preset = &builtin_presets()[0];
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 16;
+
+        let traj_path = dir.join("parity.xyz");
+        write_fixture_trajectory(&traj_path, &cfg, 6);
+
+        // 1. Hydrate via GUI Studio replay
+        let mut state = crate::app_state::StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.into()),
+            None,
+            7,
+            UiLang::En,
+        )
+        .expect("init studio state");
+        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let sim = MockSimBackend::new(init_snap.clone());
+        let mut analytics = AnalyticsController::new(&state, init_snap, Default::default());
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        assert!(load_trajectory_from_path(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            &traj_path,
+        ));
+
+        // 2. Hydrate via shared path used by CLI `trajectory bundle`
+        let parsed = read_extended_xyz_frames(&traj_path).expect("read frames");
+        let hydrated = hydrate_trajectory(
+            parsed,
+            &TrajectoryHydrationOptions {
+                name: Some("parity.xyz"),
+                ..Default::default()
+            },
+        )
+        .expect("cli hydrate");
+
+        assert_eq!(
+            analytics.cache.thermo_history.points(),
+            hydrated.thermo_history.points()
+        );
+        assert_eq!(
+            analytics.cache.kinetic_only_pressure_through_step,
+            hydrated.kinetic_only_pressure_through_step
+        );
+        assert_eq!(
+            analytics.cache.msd_tracker.history(),
+            hydrated.msd_tracker.history()
+        );
+        assert_eq!(
+            analytics.cache.msd_tracker.origin_time(),
+            hydrated.msd_tracker.origin_time()
+        );
+        assert_eq!(analytics.cache.order_history, hydrated.order_history);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_rejects_empty_step_window_and_config_species_mismatch() {
+        let dir = temp_test_dir("errors");
+        let preset = &builtin_presets()[0];
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 12;
+
+        let traj_path = dir.join("err.xyz");
+        write_fixture_trajectory(&traj_path, &cfg, 4);
+
+        // Empty step window
+        let mut empty_args = default_bundle_args(traj_path.clone());
+        empty_args.start_step = Some(999);
+        empty_args.stop_step = Some(1500);
+        let err = run(Analysis::Bundle(Box::new(empty_args))).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("No trajectory frames fall within step window"));
+
+        // Mismatched species in --config (valid YAML config whose species don't match trajectory)
+        let mismatch_cfg = hive_core::SimulationConfig {
+            name: "mismatch".to_string(),
+            simulation: cfg.simulation.clone(),
+            particles: vec![hive_core::SpeciesSpec {
+                name: "UnrelatedSpecies".to_string(),
+                def: hive_core::ParticleDef::default(),
+            }],
+            ..hive_core::SimulationConfig::default()
+        };
+        let bad_cfg_path = dir.join("bad.yml");
+        fs::write(
+            &bad_cfg_path,
+            serialize_yaml_config(&mismatch_cfg).expect("yaml"),
+        )
+        .expect("write bad.yml");
+
+        let mut mismatch_args = default_bundle_args(traj_path);
+        mismatch_args.config = Some(bad_cfg_path);
+        let err = run(Analysis::Bundle(Box::new(mismatch_args))).unwrap_err();
+        assert!(err.to_string().contains("Config species mismatch"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod grid_parity_tests {
+    use super::*;
+    use glam::DVec3;
+    use hive_analytics::trajectory::{minimum_image, Frame};
+    use std::collections::HashSet;
+
+    fn contacts(
+        data: &Trajectory,
+        tracer: &str,
+        site: &str,
+        cutoff: f64,
+        max_lag: Option<usize>,
+        out: &mut impl Write,
+    ) -> Result<()> {
+        write_contacts_csv(&compute_contacts(data, tracer, site, cutoff, max_lag)?, out)
+    }
+
+    fn silicon(
+        data: &Trajectory,
+        species: &str,
+        cutoff: f64,
+        per_site: bool,
+        out: &mut impl Write,
+    ) -> Result<()> {
+        write_silicon_csv(
+            &compute_silicon(data, species, cutoff, per_site)?,
+            per_site,
+            out,
+        )
+    }
+
+    fn ratio(numerator: f64, denominator: f64) -> Result<String> {
+        if denominator == 0.0 {
+            return Ok(String::new());
+        }
+        let value = numerator / denominator;
+        ensure!(value.is_finite(), "non-finite ratio");
+        Ok(value.to_string())
+    }
+
+    fn brute_contacts(
+        data: &Trajectory,
+        tracer: &str,
+        site: &str,
+        cutoff: f64,
+        max_lag: Option<usize>,
+    ) -> Result<Vec<u8>> {
+        data.check_cutoff(cutoff)?;
+        ensure!(tracer != site, "choose two different species");
+        let left = data.species(tracer)?;
+        let right = data.species(site)?;
+        let (max, dt) = data.lag_grid(max_lag)?;
+        let history: Vec<_> = data
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut pairs = HashSet::new();
+                for &i in &left {
+                    for &j in &right {
+                        let dr = minimum_image(frame.positions[i] - frame.positions[j], data.cell);
+                        if dr.length_squared() <= cutoff * cutoff {
+                            pairs.insert((i, j));
+                        }
+                    }
+                }
+                pairs
+            })
+            .collect();
+        let mut counts = vec![(0u64, 0u64, 0u64); max + 1];
+        for (origin, initial) in history.iter().enumerate() {
+            let mut alive = initial.clone();
+            for (current, (total, continuous, endpoint)) in
+                history[origin..].iter().zip(&mut counts)
+            {
+                alive.retain(|pair| current.contains(pair));
+                *total += initial.len() as u64;
+                *continuous += alive.len() as u64;
+                *endpoint += initial.intersection(current).count() as u64;
+            }
+        }
+        let mut out = Vec::new();
+        writeln!(out, "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability")?;
+        for (lag, (total, continuous, endpoint)) in counts.into_iter().enumerate() {
+            writeln!(
+                out,
+                "{lag},{},{},{total},{continuous},{endpoint},{},{}",
+                lag as f64 * dt,
+                history.len() - lag,
+                ratio(continuous as f64, total as f64)?,
+                ratio(endpoint as f64, total as f64)?
+            )?;
+        }
+        Ok(out)
+    }
+
+    fn brute_silicon(
+        data: &Trajectory,
+        species: &str,
+        cutoff: f64,
+        per_site: bool,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            data.dimensions == 3,
+            "tetrahedral analysis requires a periodic 3D cell"
+        );
+        data.check_cutoff(cutoff)?;
+        let indices = data.species(species)?;
+        ensure!(indices.len() >= 5, "need at least four like neighbors");
+        let count = indices.len() as f64;
+        let mut out = Vec::new();
+        if per_site {
+            writeln!(
+                out,
+                "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
+            )?;
+        } else {
+            writeln!(out, "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost")?;
+        }
+        let mut previous: Vec<HashSet<usize>> = Vec::new();
+        let mut previous_step = String::new();
+        for frame in &data.frames {
+            let mut sites = Vec::with_capacity(indices.len());
+            for &i in &indices {
+                let mut shell = HashSet::new();
+                let mut nearest = [(f64::INFINITY, DVec3::ZERO); 4];
+                for &j in &indices {
+                    if j == i {
+                        continue;
+                    }
+                    let dr = minimum_image(frame.positions[j] - frame.positions[i], data.cell);
+                    let r2 = dr.length_squared();
+                    ensure!(
+                        r2.is_finite() && r2 > 0.0,
+                        "invalid or coincident particles at step {}",
+                        frame.step
+                    );
+                    if r2 < cutoff * cutoff {
+                        shell.insert(j);
+                    }
+                    let rank = nearest.partition_point(|(distance, _)| *distance <= r2);
+                    if rank < 4 {
+                        nearest.copy_within(rank..3, rank + 1);
+                        nearest[rank] = (r2, dr);
+                    }
+                }
+                let directions = nearest.map(|(r2, dr)| dr / r2.sqrt());
+                let mut q = 1.0;
+                for (j, direction) in directions.iter().enumerate() {
+                    for other in &directions[..j] {
+                        q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
+                    }
+                }
+                sites.push((q, nearest[3].0.sqrt(), shell));
+            }
+            let mut gained = 0;
+            let mut lost = 0;
+            let mut bins = [0usize; 3];
+            let mut coordination = 0;
+            let mut order = 0.0;
+            for (k, (q, fourth, shell)) in sites.iter().enumerate() {
+                let n = shell.len();
+                bins[if n < 4 {
+                    0
+                } else if n == 4 {
+                    1
+                } else {
+                    2
+                }] += 1;
+                coordination += n;
+                order += *q;
+                let exchange = previous.get(k).map(|prev| {
+                    let new = shell.difference(prev).count();
+                    let gone = prev.difference(shell).count();
+                    gained += new;
+                    lost += gone;
+                    (new, gone)
+                });
+                if per_site {
+                    let changes =
+                        exchange.map_or_else(|| ",".to_owned(), |(a, b)| format!("{a},{b}"));
+                    writeln!(
+                        out,
+                        "{},{},{},{n},{q},{fourth},{previous_step},{changes}",
+                        frame.step, frame.time, data.identities[indices[k]].0
+                    )?;
+                }
+            }
+            if !per_site {
+                let changes = if previous.is_empty() {
+                    ",".to_owned()
+                } else {
+                    format!("{},{}", gained as f64 / count, lost as f64 / count)
+                };
+                let [under, four, over] = bins.map(|n| n as f64 / count);
+                writeln!(
+                    out,
+                    "{},{},{count},{},{},{under},{four},{over},{previous_step},{changes}",
+                    frame.step,
+                    frame.time,
+                    order / count,
+                    coordination as f64 / count
+                )?;
+            }
+            previous_step = frame.step.to_string();
+            previous = sites.into_iter().map(|(_, _, shell)| shell).collect();
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn contacts_matches_brute_force_2d_and_3d_boundary_and_exact_cutoff() {
+        // 2D periodic cell with boundary-straddling and exact-cutoff pairs
+        let cell_2d = DVec3::new(10.0, 10.0, 1.0);
+        let cutoff = 2.0;
+        let data_2d = Trajectory {
+            dimensions: 2,
+            cell: cell_2d,
+            identities: vec![
+                (1, "Li".into()),
+                (2, "Li".into()),
+                (3, "O".into()),
+                (4, "O".into()),
+                (5, "O".into()),
+            ],
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.9, 9.9, 0.0), // straddles corner within cutoff
+                        DVec3::new(2.1, 0.1, 0.0), // exact cutoff = 2.0
+                        DVec3::new(-0.1, 10.1, 0.0), // unwrapped negative/overflow coord
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 10,
+                    time: 1.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.8, 9.8, 0.0),
+                        DVec3::new(2.100001, 0.1, 0.0), // just outside cutoff
+                        DVec3::new(5.0, 7.0, 0.0),      // exact cutoff from Li #2
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 20,
+                    time: 2.0,
+                    positions: vec![
+                        DVec3::new(0.1, 0.1, 0.0),
+                        DVec3::new(5.0, 5.0, 0.0),
+                        DVec3::new(9.9, 9.9, 0.0),
+                        DVec3::new(2.1, 0.1, 0.0),
+                        DVec3::new(5.0, 6.5, 0.0),
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+        let expected_2d = brute_contacts(&data_2d, "Li", "O", cutoff, None).unwrap();
+        let mut actual_2d = Vec::new();
+        contacts(&data_2d, "Li", "O", cutoff, None, &mut actual_2d).unwrap();
+        assert_eq!(actual_2d, expected_2d);
+
+        // 3D periodic cell with boundary-straddling and exact-cutoff pairs
+        let cell_3d = DVec3::new(12.0, 12.0, 12.0);
+        let data_3d = Trajectory {
+            dimensions: 3,
+            cell: cell_3d,
+            identities: vec![
+                (10, "Li".into()),
+                (20, "Li".into()),
+                (30, "O".into()),
+                (40, "O".into()),
+                (50, "O".into()),
+            ],
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(6.0, 6.0, 6.0),
+                        DVec3::new(10.0, 0.0, 0.0), // exact cutoff across x=0
+                        DVec3::new(11.5, 11.5, 11.5),
+                        DVec3::new(6.0, 6.0, 8.0), // exact cutoff along z
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 5,
+                    time: 0.5,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(6.0, 6.0, 6.0),
+                        DVec3::new(9.99, 0.0, 0.0),
+                        DVec3::new(11.5, 11.5, 11.5),
+                        DVec3::new(6.0, 6.0, 7.9),
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+        let expected_3d = brute_contacts(&data_3d, "Li", "O", cutoff, Some(1)).unwrap();
+        let mut actual_3d = Vec::new();
+        contacts(&data_3d, "Li", "O", cutoff, Some(1), &mut actual_3d).unwrap();
+        assert_eq!(actual_3d, expected_3d);
+    }
+
+    #[test]
+    fn silicon_matches_brute_force_ties_boundary_and_under_coordinated() {
+        // 3D periodic cell with:
+        // - equal-distance ties (6 equidistant neighbors on cubic axes at distance 2.0)
+        // - boundary-straddling neighbors across x/y/z = 0
+        // - exact-cutoff neighbor (excluded from shell because shell uses `< cutoff * cutoff`)
+        // - under-coordinated sparse site (0 neighbors inside cutoff=2.5, requiring expansion & fallback)
+        let cell = DVec3::new(24.0, 24.0, 24.0);
+        let cutoff = 2.5;
+        let data = Trajectory {
+            dimensions: 3,
+            cell,
+            identities: (0..10).map(|id| (id as u64 + 1, "Si".into())).collect(),
+            frames: vec![
+                Frame {
+                    step: 0,
+                    time: 0.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0), // center with 6-way tie at r=2.0
+                        DVec3::new(2.0, 0.0, 0.0),
+                        DVec3::new(22.0, 0.0, 0.0), // -2.0 across periodic face
+                        DVec3::new(0.0, 2.0, 0.0),
+                        DVec3::new(0.0, 22.0, 0.0),
+                        DVec3::new(0.0, 0.0, 2.0),
+                        DVec3::new(0.0, 0.0, 22.0),
+                        DVec3::new(2.5, 0.0, 0.0), // exact cutoff distance
+                        DVec3::new(12.0, 12.0, 12.0), // sparse site: no neighbors within cutoff
+                        DVec3::new(15.5, 12.0, 12.0), // 3.5 away from sparse site
+                    ],
+                    velocities: Vec::new(),
+                },
+                Frame {
+                    step: 10,
+                    time: 1.0,
+                    positions: vec![
+                        DVec3::new(0.0, 0.0, 0.0),
+                        DVec3::new(2.0, 0.0, 0.0),
+                        DVec3::new(21.4, 0.0, 0.0), // moved outside cutoff (lost)
+                        DVec3::new(0.0, 2.0, 0.0),
+                        DVec3::new(0.0, 22.0, 0.0),
+                        DVec3::new(0.0, 0.0, 2.0),
+                        DVec3::new(0.0, 0.0, 22.0),
+                        DVec3::new(2.4, 0.0, 0.0), // moved inside cutoff (gained)
+                        DVec3::new(12.0, 12.0, 12.0),
+                        DVec3::new(14.0, 12.0, 12.0), // moved inside cutoff of sparse site
+                    ],
+                    velocities: Vec::new(),
+                },
+            ],
+        };
+
+        for per_site in [false, true] {
+            let expected = brute_silicon(&data, "Si", cutoff, per_site).unwrap();
+            let mut actual = Vec::new();
+            silicon(&data, "Si", cutoff, per_site, &mut actual).unwrap();
+            assert_eq!(
+                String::from_utf8(actual).unwrap(),
+                String::from_utf8(expected).unwrap(),
+                "mismatch for per_site={per_site}"
+            );
+        }
+    }
+
+    #[test]
+    fn silicon_rejects_coincident_particles() {
+        let cell = DVec3::new(10.0, 10.0, 10.0);
+        let data = Trajectory {
+            dimensions: 3,
+            cell,
+            identities: (0..5).map(|id| (id as u64, "Si".into())).collect(),
+            frames: vec![Frame {
+                step: 42,
+                time: 0.42,
+                positions: vec![
+                    DVec3::new(1.0, 1.0, 1.0),
+                    DVec3::new(11.0, 1.0, 1.0), // periodically coincident with particle 0
+                    DVec3::new(3.0, 1.0, 1.0),
+                    DVec3::new(1.0, 3.0, 1.0),
+                    DVec3::new(1.0, 1.0, 3.0),
+                ],
+                velocities: Vec::new(),
+            }],
+        };
+        let mut out = Vec::new();
+        let err = silicon(&data, "Si", 2.5, false, &mut out).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid or coincident particles at step 42"
+        );
     }
 }

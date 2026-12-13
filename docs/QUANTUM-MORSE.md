@@ -12,7 +12,7 @@ python3 -m pip install pyscf==2.15.1 numpy scipy
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 python3 tools/quantum_morse.py --basis cc-pvdz --angstrom-per-unit 1 \
   --ev-per-energy-unit 1 > h2-fit.json
-python3 -m unittest discover -s tools -p 'test_quantum_morse.py' -v
+python3 -m unittest discover -s tests/python -p 'test_quantum_morse.py' -v
 ```
 
 At each of 27 separations from 0.48 to 4 Å, run restricted Hartree–Fock and

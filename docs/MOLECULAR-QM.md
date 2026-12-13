@@ -13,7 +13,7 @@ python3 tools/molecular_qm.py h2.xyz --basis sto-3g --modes > h2.json
 python3 tools/molecular_qm.py docs/phase-gallery/frames/ionic-film.xyz.gz \
   --step 50000 --ids 0 227 --element Na=Na --element Cl=Cl \
   --angstrom-per-unit 1 --method pbe --basis def2-svp > fragment.json
-python3 -m unittest discover -s tools -p 'test_molecular_qm.py' -v
+python3 -m unittest discover -s tests/python -p 'test_molecular_qm.py' -v
 ```
 
 **Interpretation.** The second command makes an illustrative assumption of 1 Å per
@@ -71,6 +71,6 @@ For the complete CPU suite, use Python 3.12 in a fresh Linux environment with Gi
 在 Linux 或 WSL 的 Python 3.12 虚拟环境中，从解压目录安装全部 CPU 测试依赖并运行测试。
 
 ```sh
-python -m pip install -r tools/requirements-test.txt
-OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m unittest discover -s tools -v
+python -m pip install -e ".[qm]"
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m unittest discover -s tests/python -v
 ```

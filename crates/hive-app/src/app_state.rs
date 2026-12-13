@@ -1,14 +1,15 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use hive_core::{
-    parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
+    parse_yaml_config, validate_config, RuntimeOverrides, SimSettingsOverrides, SimulationConfig,
+    ValidationLevel, ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
+    MAX_SPECIES_COUNT,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::history::PlaybackMode;
 use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::{Msg, UiLang};
@@ -154,7 +155,8 @@ impl InteractiveTool {
     }
 }
 
-/// Visual rendering preferences mirrored to `hive_gpu::VisualOptions`.
+/// Persistent visual rendering preferences mirrored to `hive_gpu::VisualOptions`.
+/// Carried across YAML reloads (except `show_bonds`, which follows the new config's bond rules).
 #[derive(Debug, Clone)]
 pub struct VisualSettingsState {
     pub color_mode: ColorModeChoice,
@@ -171,17 +173,47 @@ pub struct VisualSettingsState {
     pub show_grid: bool,
     /// Orthographic projection toggle mirrored to `Camera3D.orthographic`.
     pub orthographic: bool,
+}
+
+impl Default for VisualSettingsState {
+    fn default() -> Self {
+        Self {
+            color_mode: ColorModeChoice::Type,
+            colormap: ColormapChoice::Inferno,
+            sphere_scale: 1.0,
+            ambient: 0.25,
+            fog_strength: 0.14,
+            show_bonds: true,
+            bond_radius_scale: 1.0,
+            show_hidden_sites: false,
+            show_trails: false,
+            trail_length: 24,
+            show_box: true,
+            show_grid: false,
+            orthographic: false,
+        }
+    }
+}
+
+/// Per-simulation visual filters (scalar range lock, species visibility, cluster filter, slab).
+/// Reset whenever a new YAML configuration or trajectory is loaded.
+#[derive(Debug, Clone)]
+pub struct VisualFilterState {
     /// Lock the colormap to `[range_min, range_max]` instead of the live data range.
     pub range_lock: bool,
     pub range_min: f32,
     pub range_max: f32,
     /// 64-bit species visibility bitmask (bit `i` = 1 means species `i` is visible).
     pub species_visibility_mask: u64,
-    /// How particles outside the locked scalar range are filtered (`Off`, `Hide`, `Dim`).
+    /// How particles outside `[scalar_filter_min, scalar_filter_max]` are filtered (`Off`, `Hide`, `Dim`).
     pub scalar_filter_mode: hive_gpu::ScalarFilterMode,
-    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`) in Cluster mode.
+    /// Scalar metric evaluated by the independent scalar filter.
+    pub scalar_filter_metric: ColorModeChoice,
+    pub scalar_filter_min: f32,
+    pub scalar_filter_max: f32,
+    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`) in any color mode.
     pub hide_cluster_noise: bool,
-    /// Optional single cluster ID to isolate in Cluster mode.
+    /// Optional single cluster ID to isolate in any color mode.
     pub isolate_cluster_id: Option<u32>,
     /// Per-axis slab slice enable flags `[X, Y, Z]`.
     pub slab_enabled: [bool; 3],
@@ -191,7 +223,7 @@ pub struct VisualSettingsState {
     pub slab_max: [f32; 3],
 }
 
-impl VisualSettingsState {
+impl VisualFilterState {
     pub fn is_species_visible(&self, idx: usize) -> bool {
         if idx >= 64 {
             true
@@ -254,27 +286,17 @@ impl VisualSettingsState {
     }
 }
 
-impl Default for VisualSettingsState {
+impl Default for VisualFilterState {
     fn default() -> Self {
         Self {
-            color_mode: ColorModeChoice::Type,
-            colormap: ColormapChoice::Inferno,
-            sphere_scale: 1.0,
-            ambient: 0.25,
-            fog_strength: 0.14,
-            show_bonds: true,
-            bond_radius_scale: 1.0,
-            show_hidden_sites: false,
-            show_trails: false,
-            trail_length: 24,
-            show_box: true,
-            show_grid: false,
-            orthographic: false,
             range_lock: false,
             range_min: 0.0,
             range_max: 1.0,
             species_visibility_mask: u64::MAX,
             scalar_filter_mode: hive_gpu::ScalarFilterMode::Off,
+            scalar_filter_metric: ColorModeChoice::Speed,
+            scalar_filter_min: 0.0,
+            scalar_filter_max: 1.0,
             hide_cluster_noise: false,
             isolate_cluster_id: None,
             slab_enabled: [false; 3],
@@ -304,7 +326,7 @@ pub struct RecordingState {
     pub max_frames: u32,
 }
 
-/// Analytics panel controls and cached visualization flags.
+/// Persistent analytics panel display preferences carried across YAML reloads.
 #[derive(Debug, Clone)]
 pub struct AnalyticsUiState {
     pub show_ke: bool,
@@ -314,13 +336,7 @@ pub struct AnalyticsUiState {
     pub show_msqv: bool,
     pub show_pressure: bool,
     pub velocity_bins: usize,
-    pub rdf_r_max: f32,
     pub rdf_bins: usize,
-    pub rdf_show_pairs: bool,
-    pub dbscan_species: Option<usize>,
-    pub dbscan_radius: f32,
-    pub dbscan_min_points: usize,
-    pub dbscan_auto: bool,
     pub auto_order: bool,
     /// Thermo plot y-axis ignores start-up spikes.
     pub robust_y: bool,
@@ -328,16 +344,7 @@ pub struct AnalyticsUiState {
     pub stats_discard: f32,
     /// Share of the MSD's time span skipped (ballistic regime) before fitting D.
     pub msd_fit_skip: f32,
-    pub materials: hive_analytics::MaterialsOptions,
-    /// Density profile: axis (0 = x, 1 = y, 2 = z) and slabs.
-    pub density_axis: usize,
     pub density_bins: usize,
-    /// A section to scroll to (the quick-jump chips); consumed when reached.
-    pub jump_to: Option<u8>,
-    /// Active 2D analytics plot brush driving 3D particle highlighting.
-    pub active_brush: Option<ActivePlotBrush>,
-    /// Transient `(plot_id, start_x)` anchor while dragging a horizontal brush range.
-    pub brush_drag_anchor: Option<(u8, f64)>,
 }
 
 impl Default for AnalyticsUiState {
@@ -350,23 +357,60 @@ impl Default for AnalyticsUiState {
             show_msqv: false,
             show_pressure: false,
             velocity_bins: 32,
-            rdf_r_max: 16.0,
             rdf_bins: 80,
+            auto_order: true,
+            robust_y: true,
+            stats_discard: 0.2,
+            msd_fit_skip: 0.3,
+            density_bins: 40,
+        }
+    }
+}
+
+/// Per-simulation analytics parameters, section scroll target, and active 2D-to-3D plot brush.
+/// Reset whenever a new YAML configuration or trajectory is loaded.
+#[derive(Debug, Clone)]
+pub struct AnalyticsSimState {
+    pub rdf_r_max: f32,
+    pub rdf_show_pairs: bool,
+    pub dbscan_species: Option<usize>,
+    pub dbscan_radius: f32,
+    pub dbscan_min_points: usize,
+    pub dbscan_auto: bool,
+    pub materials: hive_analytics::MaterialsOptions,
+    /// Density profile axis (0 = x, 1 = y, 2 = z).
+    pub density_axis: usize,
+    /// A section to scroll to (the quick-jump chips); consumed when reached.
+    pub jump_to: Option<u8>,
+    /// Active 2D analytics plot brush driving 3D particle highlighting.
+    pub active_brush: Option<ActivePlotBrush>,
+    /// Transient `(plot_id, start_x)` anchor while dragging a horizontal brush range.
+    pub brush_drag_anchor: Option<(u8, f64)>,
+    /// Per-plot draft `(min, max)` bounds for the inline numeric brush controls.
+    pub velocity_brush_draft: (f64, f64),
+    pub cluster_brush_draft: (f64, f64),
+    pub density_brush_draft: (f64, f64),
+    pub materials_brush_draft: (f64, f64),
+}
+
+impl Default for AnalyticsSimState {
+    fn default() -> Self {
+        Self {
+            rdf_r_max: 16.0,
             rdf_show_pairs: true,
             dbscan_species: None,
             dbscan_radius: 3.6,
             dbscan_min_points: 3,
             dbscan_auto: false,
-            auto_order: true,
-            robust_y: true,
-            stats_discard: 0.2,
-            msd_fit_skip: 0.3,
             materials: hive_analytics::MaterialsOptions::default(),
             density_axis: 0,
-            density_bins: 40,
             jump_to: None,
             active_brush: None,
             brush_drag_anchor: None,
+            velocity_brush_draft: (0.0, 1.0),
+            cluster_brush_draft: (1.0, 2.0),
+            density_brush_draft: (0.0, 10.0),
+            materials_brush_draft: (0.0, 10.0),
         }
     }
 }
@@ -385,6 +429,7 @@ pub struct SimConfigState {
     pub base_config: SimulationConfig,
     pub effective_config: SimulationConfig,
     pub overrides: RuntimeOverrides,
+    pub accepted_overrides: RuntimeOverrides,
     pub seed: u64,
     pub annealing_enabled: bool,
     pub annealing_stages_dirty: bool,
@@ -397,6 +442,20 @@ pub struct ToolState {
     pub brush_strength: f32,
     pub spawn_species_idx: usize,
     pub selected_orig_id: Option<u32>,
+    /// Normalized viewport coordinates `[u, v]` in `[0, 1]^2` for the steerable brush reticle.
+    pub brush_cursor_uv: [f32; 2],
+    /// Whether a force brush is continuously latched on at the reticle.
+    pub brush_latched: bool,
+    /// Remaining frames for a single-trigger brush pulse (or `1` pending spawn trigger).
+    pub brush_pulse_frames: u8,
+}
+
+impl ToolState {
+    /// Stops any active keyboard/button brush actuation (latched hold or timed pulse).
+    pub fn clear_brush_actuation(&mut self) {
+        self.brush_latched = false;
+        self.brush_pulse_frames = 0;
+    }
 }
 
 /// Live YAML editor buffer and validation diagnostics.
@@ -408,6 +467,7 @@ pub struct YamlEditorState {
 }
 
 /// Frame timing, FPS smoothing, and adaptive passes-per-frame calibration.
+#[derive(Debug, Clone)]
 pub struct TimingState {
     pub fps_calibration: bool,
     pub target_fps: f32,
@@ -417,7 +477,8 @@ pub struct TimingState {
     pub last_frame_time: Option<Instant>,
 }
 
-/// Studio chrome: language, dockable panels, tabs, glass, overlays, recording, and toasts.
+/// Persistent Studio chrome: language, dockable panels, tabs, glass, turntable, shortcuts, and toasts.
+#[derive(Debug, Clone)]
 pub struct UiChromeState {
     pub lang: UiLang,
     /// Where the two panels and the tool rail are, and whether they are open.
@@ -429,32 +490,49 @@ pub struct UiChromeState {
     /// Turntable: the camera turns about the box at `auto_rotate_speed` degrees per second.
     pub auto_rotate: bool,
     pub auto_rotate_speed: f32,
+    pub single_key_shortcuts: SingleKeyShortcutMode,
+    pub glass: GlassPrefs,
+    pub toasts: Vec<Toast>,
+    pub next_toast_id: u64,
+    pub toast_prefs: ToastPrefs,
+}
+
+/// Per-simulation / transient runtime flags reset on YAML reload.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeStatusState {
     /// Keep the camera centred on the selected particle.
     pub follow_selected: bool,
     pub help_open: bool,
     pub lab_open: bool,
-    pub single_key_shortcuts: SingleKeyShortcutMode,
-    pub glass: GlassPrefs,
     pub recording: Option<RecordingState>,
-    pub toasts: Vec<Toast>,
-    pub next_toast_id: u64,
-    pub toast_prefs: ToastPrefs,
     /// The GPU simulation lock was poisoned (a panic mid-update): stepping is paused until
     /// "Reset simulation" clears the poison and reinitialises the engine.
     pub gpu_fault: bool,
 }
 
 /// Pure UI/simulation controller state independent of `wgpu` handles.
+///
+/// Partitioned into:
+/// - **Persistent interface group** (`chrome`, `visuals`, `analytics`, `appearance`, `timing`):
+///   carried structurally across YAML reloads by [`StudioState::carry_interface_to`].
+/// - **Per-simulation group** (`sim`, `tool`, `yaml`, `filters`, `analytics_sim`, `runtime`):
+///   re-initialized from each loaded YAML configuration or trajectory.
 pub struct StudioState {
-    pub sim: SimConfigState,
-    pub tool: ToolState,
-    pub yaml: YamlEditorState,
+    // Persistent interface state
     pub timing: TimingState,
     pub chrome: UiChromeState,
     pub visuals: VisualSettingsState,
     pub analytics: AnalyticsUiState,
     /// Theme, accent and backdrop.
     pub appearance: AppearanceState,
+
+    // Per-simulation state
+    pub sim: SimConfigState,
+    pub tool: ToolState,
+    pub yaml: YamlEditorState,
+    pub filters: VisualFilterState,
+    pub analytics_sim: AnalyticsSimState,
+    pub runtime: RuntimeStatusState,
 }
 
 impl StudioState {
@@ -529,6 +607,9 @@ impl StudioState {
             .as_array(cfg.simulation.three_dimensions);
         let visuals = VisualSettingsState {
             show_bonds: has_bonds,
+            ..Default::default()
+        };
+        let filters = VisualFilterState {
             slab_min: [0.0; 3],
             slab_max: [
                 box_arr[0].max(1.0),
@@ -541,19 +622,22 @@ impl StudioState {
         let default_params = hive_analytics::AnalyticsParams::for_config(&cfg);
         let analytics = AnalyticsUiState {
             velocity_bins: default_params.velocity_bins,
-            rdf_r_max: default_params.rdf_r_max,
             rdf_bins: default_params.rdf_bins,
+            stats_discard: default_params.stats_discard as f32,
+            msd_fit_skip: default_params.msd_fit_skip as f32,
+            density_bins: default_params.density_bins,
+            ..Default::default()
+        };
+        let analytics_sim = AnalyticsSimState {
+            rdf_r_max: default_params.rdf_r_max,
             dbscan_species: default_params
                 .dbscan_species_filter
                 .as_ref()
                 .and_then(|v| v.first().copied().map(|id| id as usize)),
             dbscan_radius: default_params.dbscan_radius,
             dbscan_min_points: default_params.dbscan_min_points,
-            stats_discard: default_params.stats_discard as f32,
-            msd_fit_skip: default_params.msd_fit_skip as f32,
             materials: default_params.materials.unwrap_or_default(),
             density_axis: default_params.density_axis,
-            density_bins: default_params.density_bins,
             ..Default::default()
         };
 
@@ -564,33 +648,6 @@ impl StudioState {
             .clamp(1, MAX_PASSES_PER_FRAME);
 
         Ok(Self {
-            sim: SimConfigState {
-                paused: false,
-                playback_mode: PlaybackMode::Live,
-                replay_speed: 1.0,
-                replay_loop: false,
-                active_preset_id: preset_id,
-                active_file_path: file_path,
-                effective_config,
-                base_config: cfg,
-                overrides: RuntimeOverrides::default(),
-                seed,
-                annealing_enabled,
-                annealing_stages_dirty: false,
-            },
-            tool: ToolState {
-                active_tool: InteractiveTool::Orbit,
-                brush_radius: (box_min * 0.14).clamp(4.0, 40.0),
-                brush_strength: 25.0,
-                spawn_species_idx: 0,
-                selected_orig_id: None,
-            },
-            yaml: YamlEditorState {
-                text: yaml_text,
-                dirty: false,
-                parse_error: None,
-                validation,
-            },
             timing: TimingState {
                 fps_calibration: false,
                 target_fps: 60.0,
@@ -607,20 +664,49 @@ impl StudioState {
                 theme_filter: None,
                 auto_rotate: false,
                 auto_rotate_speed: 12.0,
-                follow_selected: false,
-                help_open: false,
-                lab_open: false,
                 single_key_shortcuts: SingleKeyShortcutMode::default(),
                 glass: GlassPrefs::default(),
-                recording: None,
                 toasts: Vec::new(),
                 next_toast_id: 0,
                 toast_prefs: ToastPrefs::default(),
-                gpu_fault: false,
             },
             visuals,
             analytics,
             appearance: AppearanceState::default(),
+            sim: SimConfigState {
+                paused: false,
+                playback_mode: PlaybackMode::Live,
+                replay_speed: 1.0,
+                replay_loop: false,
+                active_preset_id: preset_id,
+                active_file_path: file_path,
+                effective_config,
+                base_config: cfg,
+                overrides: RuntimeOverrides::default(),
+                accepted_overrides: RuntimeOverrides::default(),
+                seed,
+                annealing_enabled,
+                annealing_stages_dirty: false,
+            },
+            tool: ToolState {
+                active_tool: InteractiveTool::Orbit,
+                brush_radius: (box_min * 0.14).clamp(4.0, 40.0),
+                brush_strength: 25.0,
+                spawn_species_idx: 0,
+                selected_orig_id: None,
+                brush_cursor_uv: [0.5, 0.5],
+                brush_latched: false,
+                brush_pulse_frames: 0,
+            },
+            yaml: YamlEditorState {
+                text: yaml_text,
+                dirty: false,
+                parse_error: None,
+                validation,
+            },
+            filters,
+            analytics_sim,
+            runtime: RuntimeStatusState::default(),
         })
     }
 
@@ -632,6 +718,13 @@ impl StudioState {
     /// Resets all runtime parameter overrides back to YAML defaults.
     pub fn reset_all_overrides(&mut self) {
         self.sim.overrides.clear();
+        // Keep the accepted snapshot until the engine confirms this reset.
+        self.recompute_effective();
+    }
+
+    /// Rolls `sim.overrides` and `sim.effective_config` back to the last engine-accepted snapshot.
+    pub fn rollback_overrides(&mut self) {
+        self.sim.overrides = self.sim.accepted_overrides.clone();
         self.recompute_effective();
     }
 
@@ -659,26 +752,69 @@ impl StudioState {
         }
         let mut next = self.sim.overrides.clone();
         next.params.insert(path.to_string(), value);
-        self.try_param_overrides(next)
+        self.commit_overrides_or_report(next)
     }
 
     /// Clears a single parameter override back to its base YAML value.
     pub fn clear_param_override(&mut self, path: &str) -> bool {
         let mut next = self.sim.overrides.clone();
-        next.params.remove(path).is_some() && self.try_param_overrides(next)
+        next.params.remove(path).is_some() && self.commit_overrides_or_report(next)
     }
 
-    // Reject e.g. a cutoff beyond the neighbor grid before Studio and the
-    // simulation engine can start displaying different parameter values.
-    fn try_param_overrides(&mut self, next: RuntimeOverrides) -> bool {
+    /// Applies a mutation to `overrides.sim`, validates it, and commits on success.
+    /// On validation failure, leaves state unchanged, shows a localized error toast, and returns false.
+    pub fn update_sim_overrides(&mut self, edit: impl FnOnce(&mut SimSettingsOverrides)) -> bool {
+        let mut next = self.sim.overrides.clone();
+        edit(&mut next.sim);
+        if next == self.sim.overrides {
+            return false;
+        }
+        self.commit_overrides_or_report(next)
+    }
+
+    /// Validates `next` against `base_config` via `hive_core::ensure_valid_config`, updating
+    /// `sim.overrides` and `sim.effective_config` only on success.
+    pub fn try_commit_overrides(&mut self, next: RuntimeOverrides) -> Result<(), String> {
         let effective = self.sim.base_config.apply_overrides(&next);
         if let Err(error) = hive_core::ensure_valid_config(&effective) {
             log::warn!("Invalid live parameter change: {error}");
-            return false;
+            return Err(error.to_string());
+        }
+        if let Some((path, &value)) = next.params.iter().find(|(_, v)| !v.is_finite()) {
+            let msg = format!("`{path}` must be a finite number (got {value}).");
+            log::warn!("Invalid live parameter change: {msg}");
+            return Err(msg);
         }
         self.sim.overrides = next;
         self.sim.effective_config = effective;
-        true
+        Ok(())
+    }
+
+    /// Validates and commits `next`, surfacing any validation error via a localized toast.
+    pub fn commit_overrides_or_report(&mut self, next: RuntimeOverrides) -> bool {
+        match self.try_commit_overrides(next) {
+            Ok(()) => true,
+            Err(error) => {
+                self.report_override_error(Msg::InvalidLiveParameter, &error);
+                false
+            }
+        }
+    }
+
+    /// Reports a localized override rejection toast, coalescing consecutive errors with the
+    /// same prefix so continuous slider drags do not flood the toast queue.
+    pub fn report_override_error(&mut self, prefix_msg: Msg, detail: &str) {
+        let prefix = self.chrome.lang.tr(prefix_msg);
+        let text = format!("{prefix}: {detail}");
+        if let Some(last) = self.chrome.toasts.last_mut() {
+            if last.kind == ToastKind::Error && last.text.starts_with(prefix) {
+                last.text = text;
+                last.elapsed = Duration::ZERO;
+                last.dismissed = false;
+                return;
+            }
+        }
+        self.set_status(text, true);
     }
 
     /// Re-runs live YAML parsing + `validate_config` as the user edits the YAML buffer.
@@ -725,53 +861,20 @@ impl StudioState {
         );
     }
 
-    /// Carries the interface (not the simulation) over to a state built from new YAML.
+    /// Carries the persistent interface state (not per-simulation state) over to a state
+    /// built from new YAML.
     pub fn carry_interface_to(&self, next: &mut StudioState) {
         next.sim.replay_speed = self.sim.replay_speed;
         next.sim.replay_loop = self.sim.replay_loop;
-        next.chrome.panels = self.chrome.panels;
+        next.chrome = self.chrome.clone();
         next.appearance = self.appearance.clone();
-        next.chrome.theme_filter = self.chrome.theme_filter;
-        next.chrome.left_tab = self.chrome.left_tab;
-        next.chrome.right_tab = self.chrome.right_tab;
-        next.timing.fps_calibration = self.timing.fps_calibration;
-        next.timing.target_fps = self.timing.target_fps;
-        next.chrome.auto_rotate = self.chrome.auto_rotate;
-        next.chrome.auto_rotate_speed = self.chrome.auto_rotate_speed;
-        next.chrome.single_key_shortcuts = self.chrome.single_key_shortcuts;
-        next.chrome.glass = self.chrome.glass;
-        next.chrome.toasts = self.chrome.toasts.clone();
-        next.chrome.next_toast_id = self.chrome.next_toast_id;
-        next.chrome.toast_prefs = self.chrome.toast_prefs;
-        next.timing.frame_count = self.timing.frame_count;
-        next.timing.last_frame_time = self.timing.last_frame_time;
-        next.timing.fps_smoothed = self.timing.fps_smoothed;
+        next.timing = self.timing.clone();
+        next.timing.sims_per_sec = 0.0;
         let show_bonds = next.visuals.show_bonds;
-        let slab_max = next.visuals.slab_max;
         next.visuals = self.visuals.clone();
         // Bonds follow the new configuration: on when it defines bond rules.
         next.visuals.show_bonds = show_bonds;
-        next.visuals.range_lock = false;
-        next.visuals.species_visibility_mask = u64::MAX;
-        next.visuals.scalar_filter_mode = hive_gpu::ScalarFilterMode::Off;
-        next.visuals.hide_cluster_noise = false;
-        next.visuals.isolate_cluster_id = None;
-        next.visuals.reset_slab(slab_max);
-        next.analytics.active_brush = None;
-        next.analytics.brush_drag_anchor = None;
-        next.analytics.velocity_bins = self.analytics.velocity_bins;
-        next.analytics.rdf_bins = self.analytics.rdf_bins;
-        next.analytics.auto_order = self.analytics.auto_order;
-        next.analytics.show_ke = self.analytics.show_ke;
-        next.analytics.show_pe = self.analytics.show_pe;
-        next.analytics.show_tot = self.analytics.show_tot;
-        next.analytics.show_temp = self.analytics.show_temp;
-        next.analytics.show_msqv = self.analytics.show_msqv;
-        next.analytics.show_pressure = self.analytics.show_pressure;
-        next.analytics.robust_y = self.analytics.robust_y;
-        next.analytics.stats_discard = self.analytics.stats_discard;
-        next.analytics.msd_fit_skip = self.analytics.msd_fit_skip;
-        next.analytics.density_bins = self.analytics.density_bins;
+        next.analytics = self.analytics.clone();
     }
 
     /// Updates smoothed FPS, sims/sec, and optional FPS calibration on `passes_per_frame`.
@@ -801,18 +904,18 @@ impl StudioState {
                         .max((current as f32 * 0.92) as u32)
                         .max(1);
                     if next != current {
-                        self.sim.overrides.sim.passes_per_frame = Some(next);
-                        self.recompute_effective();
-                        passes_changed = true;
+                        let mut candidate = self.sim.overrides.clone();
+                        candidate.sim.passes_per_frame = Some(next);
+                        passes_changed = self.try_commit_overrides(candidate).is_ok();
                     }
                 } else if self.timing.fps_smoothed > self.timing.target_fps * 1.12
                     && current < MAX_PASSES_PER_FRAME
                 {
                     let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
-                        self.sim.overrides.sim.passes_per_frame = Some(next);
-                        self.recompute_effective();
-                        passes_changed = true;
+                        let mut candidate = self.sim.overrides.clone();
+                        candidate.sim.passes_per_frame = Some(next);
+                        passes_changed = self.try_commit_overrides(candidate).is_ok();
                     }
                 }
             }
@@ -1000,7 +1103,7 @@ mod tests {
         assert!(replay.yaml_can_apply());
         // The analytics defaults come from the same code path as a YAML load.
         assert_eq!(replay.analytics.rdf_bins, live.analytics.rdf_bins);
-        assert_eq!(replay.visuals.slab_max, live.visuals.slab_max);
+        assert_eq!(replay.filters.slab_max, live.filters.slab_max);
     }
 
     #[test]
@@ -1035,8 +1138,99 @@ mod tests {
         assert!(state.set_param_override(path, 2.1));
         assert!(!state.set_param_override(path, 3.0));
         assert_eq!(state.current_param_value(path, 0.0), 2.1);
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0]
+            .text
+            .starts_with(UiLang::En.tr(Msg::InvalidLiveParameter)));
         assert!(state.clear_param_override(path));
         assert_eq!(state.current_param_value(path, 0.0), 2.5);
+    }
+
+    #[test]
+    fn reject_periodic_boundary_when_shifted_lj_cutoff_exceeds_half_box() {
+        let yaml = r#"
+simulation:
+  count: 8
+  minGridSize: 5.0
+  dT: 0.002
+  boundary: soft_wall
+  threeDimensions: true
+  size: { width: 6.0, height: 6.0, depth: 6.0 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, mass: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 3.5 }
+"#;
+        let mut state = StudioState::from_yaml(yaml, None, None, 7, UiLang::En).unwrap();
+        assert_eq!(
+            state.sim.effective_config.simulation.boundary,
+            hive_core::BoundaryMode::SoftWall
+        );
+
+        let accepted = state.update_sim_overrides(|sim| {
+            sim.boundary = Some(hive_core::BoundaryMode::Periodic);
+        });
+        assert!(
+            !accepted,
+            "periodic boundary with rc >= 0.5 * L must be rejected"
+        );
+        assert!(state.sim.overrides.sim.boundary.is_none());
+        assert_eq!(
+            state.sim.effective_config.simulation.boundary,
+            hive_core::BoundaryMode::SoftWall
+        );
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0]
+            .text
+            .starts_with(UiLang::En.tr(Msg::InvalidLiveParameter)));
+
+        // Subsequent valid edit continues to apply normally.
+        assert!(state.update_sim_overrides(|sim| sim.dt = Some(0.004)));
+        assert!((state.sim.effective_config.simulation.dt - 0.004).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reject_non_finite_unclamped_sim_overrides_and_coalesce_drag_toasts() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        let orig_v2 = state.sim.effective_config.simulation.target_velocity;
+        let orig_strength = state
+            .sim
+            .effective_config
+            .simulation
+            .target_velocity_strength;
+        let orig_gamma = state.sim.effective_config.simulation.langevin_gamma;
+
+        assert!(!state.update_sim_overrides(|sim| sim.target_velocity = Some(f32::NAN)));
+        assert!(
+            !state.update_sim_overrides(|sim| sim.target_velocity_strength = Some(f32::INFINITY))
+        );
+        assert!(!state.update_sim_overrides(|sim| sim.langevin_gamma = Some(f32::NEG_INFINITY)));
+        assert!(!state.set_param_override("simulation.targetVelocity", f32::NAN));
+
+        assert!(state.sim.overrides.is_empty());
+        assert_eq!(
+            state.sim.effective_config.simulation.target_velocity,
+            orig_v2
+        );
+        assert_eq!(
+            state
+                .sim
+                .effective_config
+                .simulation
+                .target_velocity_strength,
+            orig_strength
+        );
+        assert_eq!(
+            state.sim.effective_config.simulation.langevin_gamma,
+            orig_gamma
+        );
+        // Repeated invalid edits coalesce into a single error toast rather than flooding.
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
     }
 
     #[test]
@@ -1187,16 +1381,25 @@ mod tests {
         old.chrome.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
         old.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
-        old.chrome.recording = Some(RecordingState {
+        old.runtime.recording = Some(RecordingState {
             dir: PathBuf::from("/tmp/rec"),
             every: 2,
             frames_written: 12,
             frame_counter: 24,
             max_frames: 600,
         });
+        old.runtime.follow_selected = true;
+        old.filters.range_lock = true;
+        old.filters.species_visibility_mask = 1;
+        old.filters.hide_cluster_noise = true;
+        old.filters.isolate_cluster_id = Some(2);
+        old.filters.slab_enabled = [true, false, false];
+        old.analytics_sim.active_brush = Some(ActivePlotBrush::Velocity { min: 0.1, max: 2.0 });
+        old.analytics_sim.brush_drag_anchor = Some((0, 1.0));
         old.set_status("hello", false);
         old.chrome.toast_prefs.timeout_scale = 5.0;
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
+        let expected_slab_max = next.filters.slab_max;
         old.carry_interface_to(&mut next);
         assert_eq!(next.chrome.panels.workbench.width, 300.0);
         assert_eq!(next.appearance.theme_id, "linen");
@@ -1207,9 +1410,18 @@ mod tests {
         assert_eq!(next.chrome.toasts.len(), 1);
         assert_eq!(next.chrome.toast_prefs.timeout_scale, 5.0);
         assert!(
-            next.chrome.recording.is_none(),
+            next.runtime.recording.is_none(),
             "active recording must not be carried across YAML reloads"
         );
+        assert!(!next.runtime.follow_selected);
+        assert!(!next.filters.range_lock);
+        assert_eq!(next.filters.species_visibility_mask, u64::MAX);
+        assert!(!next.filters.hide_cluster_noise);
+        assert_eq!(next.filters.isolate_cluster_id, None);
+        assert_eq!(next.filters.slab_enabled, [false; 3]);
+        assert_eq!(next.filters.slab_max, expected_slab_max);
+        assert_eq!(next.analytics_sim.active_brush, None);
+        assert_eq!(next.analytics_sim.brush_drag_anchor, None);
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }
 

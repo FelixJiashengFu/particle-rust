@@ -1,25 +1,27 @@
 """Search for a first-order saddle and trace the mass-weighted IRC in both directions."""
 
+import sys
 from contextlib import redirect_stdout
 from importlib.metadata import version
 from pathlib import Path
-import sys
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, reference, run_cli, solve, staged_outputs
-
-
-def gradient(mf, args):
-    g = mf.nuc_grad_method()
-    if args.method != "hf":
-        g.grid_response = True
-    return g
+from molecular_qm import (
+    geometry,
+    metadata,
+    nuclear_gradient,
+    parser,
+    reference,
+    run_cli,
+    solve,
+    staged_outputs,
+)
 
 
 def evaluate(args, symbols, xyz):
     mf = solve(reference(args, symbols, xyz))
-    grad = gradient(mf, args).kernel()
+    grad = nuclear_gradient(mf, args.method).kernel()
     if not np.isfinite(grad).all():
         raise RuntimeError("non-finite gradient")
     return mf, grad, float(np.linalg.norm(grad, axis=1).max())
@@ -27,6 +29,7 @@ def evaluate(args, symbols, xyz):
 
 def modes(mf):
     from pyscf.hessian.thermo import harmonic_analysis
+
     vibration = harmonic_analysis(mf.mol, mf.Hessian().kernel(), imaginary_freq=False)
     freq = vibration["freq_wavenumber"]
     if not len(freq) or not np.isfinite(freq).all():
@@ -37,7 +40,7 @@ def modes(mf):
 def follow(args, symbols, xyz, saddle, mode, sign):
     root = np.sqrt(saddle.mol.atom_mass_list(isotope_avg=True))[:, None]
     energy = float(saddle.e_tot)
-    distance = 0.
+    distance = 0.0
     records = []
     left_saddle = False
     # dq/ds = -grad_q E / |grad_q E|, q = sqrt(m) x.
@@ -64,8 +67,14 @@ def follow(args, symbols, xyz, saddle, mode, sign):
             return dict(status="stalled", points=records)
         distance += ds
         xyz, energy = trial, float(mf.e_tot)
-        records.append(dict(s_angstrom_sqrt_u=sign * distance, xyz_angstrom=xyz.tolist(),
-                            energy_eh=energy, max_force_eh_per_bohr=maximum))
+        records.append(
+            dict(
+                s_angstrom_sqrt_u=sign * distance,
+                xyz_angstrom=xyz.tolist(),
+                energy_eh=energy,
+                max_force_eh_per_bohr=maximum,
+            )
+        )
         # A small first displacement can still satisfy the force tolerance on
         # the downhill side of the saddle. Track departure before classifying
         # another negative-curvature stationary point as an endpoint.
@@ -75,8 +84,11 @@ def follow(args, symbols, xyz, saddle, mode, sign):
             freq, _ = modes(mf)
             stable = bool(np.all(freq > 0))
             if stable or left_saddle or maximum == 0:
-                return dict(status="minimum" if stable else "nonminimum",
-                            endpoint_cm_inverse=freq.tolist(), points=records)
+                return dict(
+                    status="minimum" if stable else "nonminimum",
+                    endpoint_cm_inverse=freq.tolist(),
+                    points=records,
+                )
         descent = -grad / root
         tangent = descent / np.linalg.norm(descent)
     return dict(status="step_limit", points=records)
@@ -94,12 +106,20 @@ def calculate(args):
         initial = xyz.copy()
         if not args.verify_only:
             from pyscf.geomopt import geometric_solver
+
             start = solve(reference(args, symbols, xyz))
             with redirect_stdout(sys.stderr):
                 ok, mol = geometric_solver.kernel(
-                    gradient(start, args), transition=True, hessian=True, coordsys="cart",
-                    frequency=False, assert_convergence=True, maxsteps=args.max_steps,
-                    convergence_grms=2e-5, convergence_gmax=3e-5)
+                    nuclear_gradient(start, args.method),
+                    transition=True,
+                    hessian=True,
+                    coordsys="cart",
+                    frequency=False,
+                    assert_convergence=True,
+                    maxsteps=args.max_steps,
+                    convergence_grms=2e-5,
+                    convergence_gmax=3e-5,
+                )
             if not ok:
                 raise RuntimeError("saddle optimization did not converge")
             xyz = mol.atom_coords(unit="Angstrom")
@@ -111,14 +131,22 @@ def calculate(args):
             raise ValueError("expected exactly one imaginary mode of magnitude >= 20 cm^-1")
         mode = modes_xyz[np.argmin(freq)]
         report = metadata(args, ids, saddle)
-        report.update(geometric_version=None if args.verify_only else version("geometric"),
-                      initial_xyz_angstrom=initial.tolist(), max_force_eh_per_bohr=maximum,
-                      wavenumbers_cm_inverse=freq.tolist(), unstable_mode_per_sqrt_u=mode.tolist(),
-                      masses_u=saddle.mol.atom_mass_list(isotope_avg=True).tolist())
+        report.update(
+            geometric_version=None if args.verify_only else version("geometric"),
+            initial_xyz_angstrom=initial.tolist(),
+            max_force_eh_per_bohr=maximum,
+            wavenumbers_cm_inverse=freq.tolist(),
+            unstable_mode_per_sqrt_u=mode.tolist(),
+            masses_u=saddle.mol.atom_mass_list(isotope_avg=True).tolist(),
+        )
         if args.irc_steps:
             paths = [follow(args, symbols, xyz, saddle, mode, sign) for sign in (-1, 1)]
-            report.update(irc=paths, ds_angstrom_sqrt_u=args.ds, endpoint_tol_eh_per_bohr=args.force_tol,
-                          both_minima=all(path["status"] == "minimum" for path in paths))
+            report.update(
+                irc=paths,
+                ds_angstrom_sqrt_u=args.ds,
+                endpoint_tol_eh_per_bohr=args.force_tol,
+                both_minima=all(path["status"] == "minimum" for path in paths),
+            )
         if args.out:
             with stage["out"].open("x", encoding="utf-8") as out:
                 print(len(ids), file=out)

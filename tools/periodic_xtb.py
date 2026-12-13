@@ -1,8 +1,8 @@
 """Periodic GFN-xTB labels and optional classical force errors for 3D HIVE cells."""
 
 import argparse
-from importlib.metadata import version
 import json
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -46,9 +46,15 @@ def evaluate(frame, args):
     from tblite.interface import Calculator
 
     box = frame.box * scale
-    calc = Calculator(args.method, numbers, xyz / BOHR_ANGSTROM,
-                      lattice=np.diag(box / BOHR_ANGSTROM), periodic=np.ones(3, dtype=bool),
-                      charge=0.0, uhf=0)
+    calc = Calculator(
+        args.method,
+        numbers,
+        xyz / BOHR_ANGSTROM,
+        lattice=np.diag(box / BOHR_ANGSTROM),
+        periodic=np.ones(3, dtype=bool),
+        charge=0.0,
+        uhf=0,
+    )
     calc.set("verbosity", 0)
     calc.set("accuracy", 0.01)
     calc.set("temperature", 0.00095)
@@ -61,22 +67,40 @@ def evaluate(frame, args):
     if orders.shape != (len(numbers), len(numbers)) or not np.isfinite(orders).all():
         raise ValueError("unexpected bond-order matrix")
     i, j = np.where(np.triu(orders, 1) >= args.bond_threshold)
-    pairs = [dict(ids=[int(frame.ids[a]), int(frame.ids[b])], order=float(orders[a, b]))
-             for a, b in zip(i, j)]
-    atoms = [dict(id=int(idx), atomic_number=int(z), xyz_angstrom=r.tolist(),
-                  force_ev_per_angstrom=f.tolist(), charge_e=float(q))
-             for idx, z, r, f, q in zip(frame.ids, numbers, xyz, force, charges, strict=True)]
-    output = dict(step=frame.step, time_model=frame.time, tblite_version=version("tblite"),
-                  method=args.method, electronic_temperature_eh=0.00095,
-                  angstrom_per_unit=scale, box_angstrom=box.tolist(),
-                  energy_ev=float(result.get("energy")) * HARTREE_EV,
-                  atoms=atoms, bond_threshold=args.bond_threshold, pairs=pairs)
+    pairs = [
+        dict(ids=[int(frame.ids[a]), int(frame.ids[b])], order=float(orders[a, b])) for a, b in zip(i, j)
+    ]
+    atoms = [
+        dict(
+            id=int(idx),
+            atomic_number=int(z),
+            xyz_angstrom=r.tolist(),
+            force_ev_per_angstrom=f.tolist(),
+            charge_e=float(q),
+        )
+        for idx, z, r, f, q in zip(frame.ids, numbers, xyz, force, charges, strict=True)
+    ]
+    output = dict(
+        step=frame.step,
+        time_model=frame.time,
+        tblite_version=version("tblite"),
+        method=args.method,
+        electronic_temperature_eh=0.00095,
+        angstrom_per_unit=scale,
+        box_angstrom=box.tolist(),
+        energy_ev=float(result.get("energy")) * HARTREE_EV,
+        atoms=atoms,
+        bond_threshold=args.bond_threshold,
+        pairs=pairs,
+    )
     if energy_scale is not None:
         reference = frame.vectors["force"] * (energy_scale / scale)
         diff = force - reference
-        output.update(ev_per_energy_unit=energy_scale,
-                      force_component_rmse_ev_per_angstrom=float(np.sqrt(np.mean(diff**2))),
-                      max_force_error_ev_per_angstrom=float(np.linalg.norm(diff, axis=1).max()))
+        output.update(
+            ev_per_energy_unit=energy_scale,
+            force_component_rmse_ev_per_angstrom=float(np.sqrt(np.mean(diff**2))),
+            max_force_error_ev_per_angstrom=float(np.linalg.norm(diff, axis=1).max()),
+        )
     return output
 
 

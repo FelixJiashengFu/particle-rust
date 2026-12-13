@@ -27,10 +27,15 @@ def advance(position, velocity, force, mass, dt, point):
 
 def frame(stream, ids, symbols, x, v, f, record):
     from pyscf.data import nist
+
     print(len(ids), file=stream)
-    print('Properties=species:S:1:pos:R:3:id:I:1:vel_angstrom_fs:R:3:forces:R:3',
-          'pbc="F F F"', f'Step={record["step"]} time_fs={record["time_fs"]:.12g}',
-          f'energy={record["potential_eh"] * nist.HARTREE2EV:.15g}', file=stream)
+    print(
+        "Properties=species:S:1:pos:R:3:id:I:1:vel_angstrom_fs:R:3:forces:R:3",
+        'pbc="F F F"',
+        f"Step={record['step']} time_fs={record['time_fs']:.12g}",
+        f"energy={record['potential_eh'] * nist.HARTREE2EV:.15g}",
+        file=stream,
+    )
     for idx, s, r, vel, force in zip(ids, symbols, x, v, f, strict=True):
         print(s, *r, idx, *vel, *force, file=stream)
 
@@ -45,6 +50,7 @@ def calculate(args):
         if len(ids) < 2:
             raise ValueError("need at least two atoms")
         from pyscf.data import nist
+
         engine = Engine(args)
         initial, force = engine.evaluate(symbols, xyz)
         potential = float(initial.e_tot)
@@ -75,20 +81,42 @@ def calculate(args):
                 drift = total - baseline
                 if args.max_drift is not None and abs(drift) > args.max_drift:
                     raise RuntimeError(f"energy drift limit exceeded at step {i}: {drift} Eh")
-                record = dict(step=i, time_fs=i * args.dt_fs, potential_eh=potential,
-                              kinetic_eh=kinetic, total_eh=total, drift_eh=drift,
-                              temperature_k=2 * kinetic / (kb * dof),
-                              momentum_au=np.sum(mass * v, axis=0).tolist())
+                record = dict(
+                    step=i,
+                    time_fs=i * args.dt_fs,
+                    potential_eh=potential,
+                    kinetic_eh=kinetic,
+                    total_eh=total,
+                    drift_eh=drift,
+                    temperature_k=2 * kinetic / (kb * dof),
+                    momentum_au=np.sum(mass * v, axis=0).tolist(),
+                )
                 records.append(record)
-                frame(stream, ids, symbols, x * nist.BOHR, v * nist.BOHR / fs_per_au,
-                      force * nist.HARTREE2EV / nist.BOHR, record)
+                frame(
+                    stream,
+                    ids,
+                    symbols,
+                    x * nist.BOHR,
+                    v * nist.BOHR / fs_per_au,
+                    force * nist.HARTREE2EV / nist.BOHR,
+                    record,
+                )
         # Publish only complete trajectories, with exclusive destination creation.
         stage.publish()
-    result.update(backend=engine.info, ensemble="NVE", masses_u=masses.tolist(),
-                  seed=args.seed, initial_temperature_k=args.temperature, dt_fs=args.dt_fs,
-                  degrees_of_freedom=dof, steps=args.steps, scf_calls=engine.calls,
-                  trajectory=args.out.name, records=records,
-                  max_abs_drift_eh=max(abs(r["drift_eh"]) for r in records))
+    result.update(
+        backend=engine.info,
+        ensemble="NVE",
+        masses_u=masses.tolist(),
+        seed=args.seed,
+        initial_temperature_k=args.temperature,
+        dt_fs=args.dt_fs,
+        degrees_of_freedom=dof,
+        steps=args.steps,
+        scf_calls=engine.calls,
+        trajectory=args.out.name,
+        records=records,
+        max_abs_drift_eh=max(abs(r["drift_eh"]) for r in records),
+    )
     return result
 
 
@@ -103,7 +131,7 @@ def command():
     cli = backend_options(parser(__doc__, modes=False))
     cli.add_argument("--steps", type=int, required=True)
     cli.add_argument("--dt-fs", type=float, default=0.1)
-    cli.add_argument("--temperature", type=float, default=300., help="initial kelvin only")
+    cli.add_argument("--temperature", type=float, default=300.0, help="initial kelvin only")
     cli.add_argument("--seed", type=int, default=42)
     cli.add_argument("--max-drift", type=positive, help="abort above this absolute energy drift in Eh")
     cli.add_argument("--out", type=Path, required=True, help="new nonperiodic Extended XYZ")

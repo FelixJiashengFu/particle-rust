@@ -185,13 +185,14 @@ fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
             } else {
                 wash(10)
             };
-            ui.add(
+            let resp = ui.add(
                 egui::Button::new(RichText::new(label).size(12.0).color(fg))
                     .fill(fill)
                     .stroke(Stroke::new(1.0, if on { accent() } else { border() }))
                     .corner_radius(11),
-            )
-            .clicked()
+            );
+            glass::a11y_selected(&resp, egui::Role::Button, on, label);
+            resp.clicked()
         };
         if chip(ui, lang.tr(Msg::All), filter.is_none()) {
             *filter = None;

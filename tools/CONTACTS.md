@@ -19,7 +19,7 @@ particle-hive-rs run presets/17_dynamic_ion_traps.yml --backend cpu --seed 42 \
   --steps 12000 --xyz-every 100 --out-xyz traps.xyz
 particle-hive-rs trajectory contact-survival traps.xyz --tracer Li --site Site --cutoff 2.6 \
   --start-step 3000 --max-lag 30 > contacts.csv
-python3 -m unittest discover -s tools -v
+python3 -m unittest discover -s tests/python -v
 ```
 
 At each origin, take all tracer–site pairs within the cutoff (minimum image,

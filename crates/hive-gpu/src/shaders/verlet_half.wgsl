@@ -4,6 +4,8 @@
 
 // #include "common/sim_types.wgsl"
 // #include "common_physics.wgsl"
+// #include "common/grid_neighbors.wgsl"
+// #include "common/numeric.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;
@@ -17,17 +19,12 @@ fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let oid = particles[id].p_meta.y;
-    let cid = cluster_by_orig[oid];
-    particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
-}
-
-fn wrap_periodic(x: f32, size: f32) -> f32 {
-    let s = max(size, 1e-3);
-    var w = x - floor(x / s) * s;
-    if (w >= s) {
-        w -= s;
+    if (oid < arrayLength(&cluster_by_orig)) {
+        let cid = cluster_by_orig[oid];
+        particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
+    } else {
+        particles[id].p_meta.z = 0xFFFFFFFFu;
     }
-    return clamp(w, 0.0, s - 1e-6);
 }
 
 fn reflect_axis(position: f32, velocity: f32, size: f32) -> vec2<f32> {
@@ -52,37 +49,6 @@ fn reflect_axis(position: f32, velocity: f32, size: f32) -> vec2<f32> {
         }
     }
     return vec2<f32>(clamp(p, 1e-5, s - 1e-5), v);
-}
-
-fn is_finite_f32(x: f32) -> bool {
-    return (bitcast<u32>(x) & 0x7F800000u) != 0x7F800000u;
-}
-
-fn is_finite_vec3(v: vec3<f32>) -> bool {
-    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
-}
-
-fn clamp_vec3_finite(v: vec3<f32>, max_len: f32) -> vec3<f32> {
-    if (!is_finite_vec3(v)) {
-        return vec3<f32>(0.0, 0.0, 0.0);
-    }
-    let max_comp = max(abs(v.x), max(abs(v.y), abs(v.z)));
-    if (max_comp == 0.0) {
-        return v;
-    }
-    let scaled = v / max_comp;
-    let s_len = length(scaled);
-    let len = s_len * max_comp;
-    if (!is_finite_f32(len)) {
-        if (s_len > 0.0 && is_finite_f32(s_len)) {
-            return (scaled / s_len) * max_len;
-        }
-        return vec3<f32>(0.0, 0.0, 0.0);
-    }
-    if (len > max_len) {
-        return (scaled / s_len) * max_len;
-    }
-    return v;
 }
 
 fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
@@ -180,10 +146,10 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bz = max(uniforms.box_size.z, 1e-3);
 
     if (boundary == 0u) {
-        pos.x = wrap_periodic(pos.x, bx);
-        pos.y = wrap_periodic(pos.y, by);
+        pos.x = grid_wrap_coord(pos.x, bx);
+        pos.y = grid_wrap_coord(pos.y, by);
         if (is_3d) {
-            pos.z = wrap_periodic(pos.z, bz);
+            pos.z = grid_wrap_coord(pos.z, bz);
         }
     } else if (boundary == 2u) {
         let rx = reflect_axis(pos.x, vel.x, bx);

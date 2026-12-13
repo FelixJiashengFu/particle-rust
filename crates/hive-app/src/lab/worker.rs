@@ -1,6 +1,7 @@
 //! One owned job per laboratory. A single terminal message bounds the queue.
 //! Replacing the lab cancels the old generation and drops its receiver.
 use super::study::{self, Observation, Plan, Study};
+use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{ensure, Result};
 use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
 use std::path::PathBuf;
@@ -83,12 +84,14 @@ pub fn preview(
     let mut sim = CpuSimulation::try_new(cfg, seed)?;
     let initial = sim.snapshot();
     let mut done = 0;
-    while done < steps {
-        ensure!(progress(done.into(), steps.into()), "Cancelled");
-        let batch = (steps - done).min(16);
-        sim.step(batch);
-        done += batch;
-    }
+    step_cpu_cancellable(
+        &mut sim,
+        u64::from(steps),
+        CANCELLABLE_STEP_CHUNK,
+        &mut done,
+        u64::from(steps),
+        progress,
+    )?;
     Ok(Output::Frame(Box::new(Observation::from_snapshot(
         &sim.snapshot(),
         Some(&initial),
@@ -105,9 +108,12 @@ pub fn captured(frame: &ParticleSnapshot, plan: &Plan) -> Result<Output> {
 pub fn experiment(
     cfg: &SimulationConfig,
     plan: Plan,
+    provenance: super::provenance::ProvenanceInput,
     progress: &dyn Fn(u64, u64) -> bool,
 ) -> Result<Output> {
-    Ok(Output::Run(Arc::new(study::run(cfg, plan, progress)?)))
+    Ok(Output::Run(Arc::new(study::run_with_provenance(
+        cfg, plan, provenance, progress,
+    )?)))
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 // #include "common/sim_types.wgsl"
 // #include "common_physics.wgsl"
 // #include "common/render_types.wgsl"
+// #include "common/visibility.wgsl"
 // #include "common/grid_neighbors.wgsl"
 
 struct DrawIndirectArgsAtomic {
@@ -20,62 +21,13 @@ struct DrawIndirectArgsAtomic {
 @group(0) @binding(5) var<storage, read> cell_counts: array<u32>;
 @group(0) @binding(6) var<storage, read_write> bond_instances: array<BondInstanceGpu>;
 @group(0) @binding(7) var<storage, read_write> bond_indirect: DrawIndirectArgsAtomic;
+@group(0) @binding(8) var<storage, read> particle_colors: array<vec4<f32>>;
 
-fn species_visible(tid: u32) -> bool {
-    if (tid >= 64u) {
-        return true;
-    }
-    if (tid < 32u) {
-        return ((visual.filter_meta.x >> tid) & 1u) != 0u;
-    }
-    return ((visual.filter_meta.y >> (tid - 32u)) & 1u) != 0u;
-}
-
-fn in_slab(pos: vec3<f32>) -> bool {
-    let mask = (visual.filter_meta.z >> 4u) & 7u;
-    if ((mask & 1u) != 0u && (pos.x < visual.slab_min.x || pos.x > visual.slab_max.x)) {
-        return false;
-    }
-    if ((mask & 2u) != 0u && (pos.y < visual.slab_min.y || pos.y > visual.slab_max.y)) {
-        return false;
-    }
-    if ((mask & 4u) != 0u && (pos.z < visual.slab_min.z || pos.z > visual.slab_max.z)) {
-        return false;
-    }
-    return true;
-}
-
-fn particle_culled(p: ParticleGpu) -> bool {
+fn particle_culled(idx: u32, p: ParticleGpu) -> bool {
     if (p.pos_radius.w <= 0.0 && visual.modes.w == 0u) {
         return true;
     }
-    if (!species_visible(p.p_meta.x) || !in_slab(p.pos_radius.xyz)) {
-        return true;
-    }
-    let flags = visual.filter_meta.z;
-    let cid = p.p_meta.z;
-    if (((flags >> 2u) & 1u) != 0u && cid == 0xFFFFFFFFu) {
-        return true;
-    }
-    if (((flags >> 3u) & 1u) != 0u && cid != visual.filter_meta.w) {
-        return true;
-    }
-    // Scalar Hide mode for particle-resident metrics (Speed=1, Force=2, PotentialEnergy=3).
-    if ((flags & 3u) == 1u) {
-        let mode = visual.modes.x;
-        if (mode == 1u || mode == 2u || mode == 3u) {
-            var val = p.force_pot.w;
-            if (mode == 1u) {
-                val = length(p.vel_inv_mass.xyz);
-            } else if (mode == 2u) {
-                val = length(p.force_pot.xyz);
-            }
-            if (val < visual.filter_bounds.x || val > visual.filter_bounds.y) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return particle_colors[idx].a <= 0.0;
 }
 
 @compute @workgroup_size(1, 1, 1)
@@ -97,7 +49,7 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let pi = particles[id];
-    if (particle_culled(pi)) {
+    if (particle_culled(id, pi)) {
         return;
     }
     let is_3d = uniforms.counts.z != 0u;
@@ -113,6 +65,9 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let pos_i = pi.pos_radius.xyz;
     let type_i = pi.p_meta.x;
+    if (type_i >= num_species) {
+        return;
+    }
     let cell = grid_cell_coord(pos_i, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
@@ -133,14 +88,18 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                         continue;
                     }
                     let pj = particles[j];
-                    if (particle_culled(pj)) {
+                    if (particle_culled(j, pj)) {
                         continue;
                     }
-                    let entry = pair_table[type_i * num_species + pj.p_meta.x];
-                    if (entry.p_meta.z == 0u) {
+                    let type_j = pj.p_meta.x;
+                    if (type_i >= num_species || type_j >= num_species) {
                         continue;
                     }
-                    let cutoff = entry.bond_params.x;
+                    let pair_idx = type_i * num_species + type_j;
+                    if (pair_table[pair_idx].p_meta.z == 0u) {
+                        continue;
+                    }
+                    let cutoff = pair_table[pair_idx].bond_params.x;
                     if (cutoff <= 0.0) {
                         continue;
                     }
@@ -161,10 +120,13 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
                             b_pos_a.z = 0.0;
                             b_pos_b.z = 0.0;
                         }
+                        let bond_radius = pair_table[pair_idx].bond_params.y;
+                        let bond_style = pair_table[pair_idx].p_meta.y;
+                        let bond_color = pair_table[pair_idx].bond_color;
                         bond_instances[slot] = BondInstanceGpu(
-                            vec4<f32>(b_pos_a, entry.bond_params.y * rad_scale),
-                            vec4<f32>(b_pos_b, bitcast<f32>(entry.p_meta.y)),
-                            entry.bond_color
+                            vec4<f32>(b_pos_a, bond_radius * rad_scale),
+                            vec4<f32>(b_pos_b, bitcast<f32>(bond_style)),
+                            bond_color
                         );
                     }
                 }

@@ -482,7 +482,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(replay_node.label(), Some("Replaying"));
 
     // Recording frame 1 -> announces "Recording" once; frame 2 keeps identical label
-    state.chrome.recording = Some(RecordingState {
+    state.runtime.recording = Some(RecordingState {
         dir: PathBuf::from("/tmp"),
         every: 1,
         frames_written: 1,
@@ -499,7 +499,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(rec1_node.live(), Some(egui::accesskit::Live::Polite));
     assert_eq!(rec1_node.label(), Some("Recording"));
 
-    state.chrome.recording.as_mut().unwrap().frames_written = 2;
+    state.runtime.recording.as_mut().unwrap().frames_written = 2;
     let rec2 = run_status(&state, PlaybackMode::Live);
     let (rec2_id, rec2_node) = rec2
         .nodes
@@ -514,8 +514,8 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     );
 
     // GPU fault -> Role::Alert, Live::Assertive on the same stable node ID
-    state.chrome.recording = None;
-    state.chrome.gpu_fault = true;
+    state.runtime.recording = None;
+    state.runtime.gpu_fault = true;
     let fault = run_status(&state, PlaybackMode::Live);
     let (fault_id, fault_node) = fault
         .nodes
@@ -526,4 +526,170 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(fault_node.live(), Some(egui::accesskit::Live::Assertive));
     assert!(fault_node.is_live_atomic());
     assert_eq!(fault_node.label(), Some("GPU fault · Reset to recover"));
+}
+
+#[test]
+fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let mut state = test_state(lang);
+        state.tool.active_tool = InteractiveTool::Attract;
+        let layout = test_layout();
+
+        for ortho in [false, true] {
+            state.visuals.orthographic = ortho;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            let mut last_update = None;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+                        let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+                        let _ = show_camera_pill(ui.ctx(), &state, &layout, false);
+                    },
+                );
+                out.textures_delta.clear();
+                last_update = out.platform_output.accesskit_update;
+            }
+            let update = last_update.expect("dock accesskit update");
+
+            let slider_names: Vec<Option<String>> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::Slider)
+                .map(|(_, n)| theme::accesskit_resolved_name(&update, n))
+                .collect();
+            assert!(
+                slider_names.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled Slider in dock: {slider_names:?}"
+            );
+            let resolved: Vec<&str> = slider_names.iter().filter_map(|n| n.as_deref()).collect();
+            for msg in [Msg::Passes, Msg::Radius, Msg::Strength2] {
+                let expected = lang.tr(msg);
+                assert!(
+                    resolved.contains(&expected),
+                    "{lang:?}: missing dock slider `{expected}` in {resolved:?}"
+                );
+            }
+
+            let ortho_label = lang.tr(Msg::Ortho);
+            let (_, ortho_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(ortho_label))
+                .unwrap_or_else(|| panic!("{lang:?}: missing Ortho button `{ortho_label}`"));
+            let expected_toggled = if ortho {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            };
+            assert_eq!(
+                ortho_node.toggled(),
+                Some(expected_toggled),
+                "{lang:?}: Ortho button toggled state mismatch for ortho={ortho}"
+            );
+        }
+    }
+}
+
+#[test]
+fn layout_menu_dock_and_rail_selectables_emit_unique_labels_and_toggled_state() {
+    use crate::ui::panels::RailSide;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+    let dock_sides = [
+        (DockSide::Left, Msg::Left),
+        (DockSide::Right, Msg::Right),
+        (DockSide::Top, Msg::PositionTop),
+        (DockSide::Bottom, Msg::PositionBottom),
+        (DockSide::Float, Msg::Float),
+    ];
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+        let mut state = test_state(lang);
+        state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Left;
+        state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Bottom;
+        state.chrome.panels.rail = RailSide::Right;
+
+        let trigger = lang.tr(Msg::LayoutMenu);
+        let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+            egui::Area::new(Id::unique("test_layout_menu_selectables"))
+                .fixed_pos(Pos2::new(20.0, 20.0))
+                .show(ctx, |ui| {
+                    let mut action = StudioAction::None;
+                    layout_menu(ui, &mut state, &mut action);
+                });
+        });
+
+        let mut seen = HashSet::new();
+        for panel_id in PanelId::ALL {
+            let active_side = state.chrome.panels.get(panel_id).side;
+            for (side, msg) in dock_sides {
+                let short = lang.tr(msg);
+                let expected_label = format!("{}: {short}", panel_id.label(lang));
+                assert!(
+                    expected_label.contains(short),
+                    "{lang:?}: Label in Name violated for {expected_label:?}"
+                );
+                assert!(seen.insert(expected_label.clone()));
+                let matches: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some(expected_label.as_str()))
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "{lang:?}: expected 1 dock selectable labeled {expected_label:?}, found {}",
+                    matches.len()
+                );
+                assert_eq!(
+                    matches[0].1.toggled(),
+                    Some(if side == active_side {
+                        egui::accesskit::Toggled::True
+                    } else {
+                        egui::accesskit::Toggled::False
+                    })
+                );
+            }
+        }
+
+        for (rail_side, msg) in [(RailSide::Left, Msg::Left), (RailSide::Right, Msg::Right)] {
+            let short = lang.tr(msg);
+            let expected_label = format!("{}: {short}", lang.tr(Msg::ToolRail));
+            assert!(
+                expected_label.contains(short),
+                "{lang:?}: Label in Name violated for {expected_label:?}"
+            );
+            assert!(seen.insert(expected_label.clone()));
+            let matches: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some(expected_label.as_str()))
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{lang:?}: expected 1 rail selectable labeled {expected_label:?}, found {}",
+                matches.len()
+            );
+            assert_eq!(
+                matches[0].1.toggled(),
+                Some(if rail_side == RailSide::Right {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                })
+            );
+        }
+    }
 }

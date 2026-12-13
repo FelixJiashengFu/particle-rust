@@ -2,6 +2,7 @@
 
 from argparse import Namespace
 from pathlib import Path
+
 import numpy as np
 
 from molecular_qm import geometry, parser, run_cli, staged_outputs
@@ -10,7 +11,7 @@ from qm_engine import Engine, backend_options
 
 def calculator(engine):
     from ase.calculators.calculator import Calculator, all_changes
-    from ase.units import Hartree, Bohr
+    from ase.units import Bohr, Hartree
 
     class Molecular(Calculator):
         implemented_properties = ["energy", "forces"]
@@ -25,8 +26,16 @@ def calculator(engine):
 
 def endpoints(args):
     ids, symbols, a = geometry(args)
-    other = Namespace(**{**vars(args), "input": args.product, "step": None, "element": None,
-                         "ids": None, "angstrom_per_unit": None})
+    other = Namespace(
+        **{
+            **vars(args),
+            "input": args.product,
+            "step": None,
+            "element": None,
+            "ids": None,
+            "angstrom_per_unit": None,
+        }
+    )
     _, second, b = geometry(other)
     if symbols != second or len(ids) < 2 or not np.isfinite([a, b]).all():
         raise ValueError("supply finite endpoints with matching ordered elements")
@@ -76,7 +85,7 @@ def calculate(args):
         if energy[peak] <= max(energy[0], energy[-1]):
             raise RuntimeError("no interior barrier above both endpoints")
         coords = np.array([im.positions for im in images])
-        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(coords, axis=0), axis=(1, 2)))]
+        arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(coords, axis=0), axis=(1, 2)))]
         if args.peak:
             with stage["peak"].open("x", encoding="utf-8") as out:
                 print(len(ids), file=out)
@@ -84,13 +93,27 @@ def calculate(args):
                 for s, r in zip(symbols, coords[peak], strict=True):
                     print(s, *r, file=out)
             stage.publish()
-    return dict(pyscf_version=pyscf.__version__, ase_version=ase.__version__, backend=engine.info,
-                method=args.method, basis=args.basis, charge=args.charge, multiplicity=args.multiplicity,
-                ids=ids, symbols=symbols, scf_calls=engine.calls, stages=stages,
-                interpolation=args.interpolate, endpoint_max_force_ev_per_angstrom=ends,
-                peak_index=peak, forward_barrier_ev=float(energy[peak] - energy[0]),
-                reverse_barrier_ev=float(energy[peak] - energy[-1]), energy_ev=energy.tolist(),
-                arc_angstrom=arc.tolist(), xyz_angstrom=coords.tolist())
+    return dict(
+        pyscf_version=pyscf.__version__,
+        ase_version=ase.__version__,
+        backend=engine.info,
+        method=args.method,
+        basis=args.basis,
+        charge=args.charge,
+        multiplicity=args.multiplicity,
+        ids=ids,
+        symbols=symbols,
+        scf_calls=engine.calls,
+        stages=stages,
+        interpolation=args.interpolate,
+        endpoint_max_force_ev_per_angstrom=ends,
+        peak_index=peak,
+        forward_barrier_ev=float(energy[peak] - energy[0]),
+        reverse_barrier_ev=float(energy[peak] - energy[-1]),
+        energy_ev=energy.tolist(),
+        arc_angstrom=arc.tolist(),
+        xyz_angstrom=coords.tolist(),
+    )
 
 
 def command():

@@ -1,17 +1,19 @@
-use egui::{Color32, DragValue, RichText, Ui};
+use egui::{DragValue, RichText, Ui};
 use egui_plot::{Legend, Line, Plot};
 use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
 
 use super::analytics_tab::{
-    apply_distribution_slider_response, brush_status_row, draw_brush_band, read_horizontal_brush,
-    section_header_with_csv, AnalyticsAction, AnalyticsCache, DistributionTarget,
+    apply_distribution_slider_response, axis_selectable_label, brush_status_row, draw_brush_band,
+    read_horizontal_brush, section_header_with_csv, AnalyticsAction, AnalyticsCache, BrushBarSpec,
+    BrushKind, DistributionTarget,
 };
 use super::glass;
 use super::i18n::UiLang;
-use super::math::{formula, formula_styled};
+use super::math::{formula, formula_styled_focusable};
 use super::theme::{
-    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, rose, text_muted,
+    accent, amber, amber_dim, card_frame, labeled_combo_box, labeled_selectable, pill_badge,
+    plot_series, rose, text_muted,
 };
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::Msg;
@@ -26,7 +28,7 @@ pub(super) fn materials_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    let current_options = state.analytics.materials;
+    let current_options = state.analytics_sim.materials;
     let matching = cache
         .materials
         .as_ref()
@@ -53,7 +55,7 @@ pub(super) fn materials_section(
         ui,
         lang,
         result,
-        result.options != state.analytics.materials,
+        result.options != state.analytics_sim.materials,
     );
     composition_profile(ui, lang, state, result);
 }
@@ -70,13 +72,13 @@ fn materials_controls(
         let changed_a = species_picker(
             ui,
             "A",
-            &mut state.analytics.materials.species_a,
+            &mut state.analytics_sim.materials.species_a,
             &config.particles,
         );
         let changed_b = species_picker(
             ui,
             "B",
-            &mut state.analytics.materials.species_b,
+            &mut state.analytics_sim.materials.species_b,
             &config.particles,
         );
         if changed_a || changed_b {
@@ -90,7 +92,7 @@ fn materials_controls(
         let label = ui.label(lang.tr(Msg::ContactCutoff));
         let resp = ui
             .add(
-                DragValue::new(&mut state.analytics.materials.cutoff)
+                DragValue::new(&mut state.analytics_sim.materials.cutoff)
                     .speed(0.05)
                     .range(f32::MIN_POSITIVE..=f32::MAX),
             )
@@ -99,7 +101,7 @@ fn materials_controls(
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(lang.tr(Msg::ProfileAxis));
-        let old_axis = state.analytics.materials.axis;
+        let old_axis = state.analytics_sim.materials.axis;
         for (i, axis) in AXES
             .iter()
             .enumerate()
@@ -109,16 +111,24 @@ fn materials_controls(
                 2
             })
         {
-            if ui
-                .selectable_value(&mut state.analytics.materials.axis, i, *axis)
-                .changed()
+            let axis_label =
+                axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, axis);
+            if labeled_selectable(
+                ui,
+                state.analytics_sim.materials.axis == i,
+                *axis,
+                &axis_label,
+            )
+            .clicked()
+                && state.analytics_sim.materials.axis != i
             {
+                state.analytics_sim.materials.axis = i;
                 if matches!(
-                    state.analytics.active_brush,
+                    state.analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics.density_axis
+                        if axis == old_axis && axis != state.analytics_sim.density_axis
                 ) {
-                    state.analytics.active_brush = None;
+                    state.analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Materials,
@@ -128,10 +138,20 @@ fn materials_controls(
         }
         let label = ui.label(lang.tr(Msg::Slabs));
         let resp = ui
-            .add(DragValue::new(&mut state.analytics.materials.bins).range(2..=400))
+            .add(DragValue::new(&mut state.analytics_sim.materials.bins).range(2..=400))
             .labelled_by(label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
+    let computing_status = if cache.materials_pending.is_some() {
+        lang.tr(Msg::Computing)
+    } else {
+        ""
+    };
+    glass::a11y_live_status(
+        ui,
+        ui.make_persistent_id("materials_computing_status"),
+        computing_status,
+    );
     if ui
         .add_enabled(
             cache.materials_pending.is_none(),
@@ -164,7 +184,9 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
             .color(text_muted()),
         );
         if is_stale {
-            pill_badge(ui, lang.tr(Msg::StaleUpdating), amber(), amber_dim());
+            let stale_text = lang.tr(Msg::StaleUpdating);
+            let badge_resp = pill_badge(ui, stale_text, amber(), amber_dim());
+            glass::a11y_live_region(&badge_resp, false, stale_text);
         }
     });
     card_frame(false).show(ui, |ui| {
@@ -175,21 +197,21 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
         ui.label(lang.tr(Msg::MeanCoordination));
         ui.horizontal_wrapped(|ui| {
             let value = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |z| format!("{z:.3}"));
-            formula_styled(
+            let z_ab = formula_styled_focusable(
                 ui,
                 &format!("Z_{{AB}}={}", value(result.coordination_a)),
                 15.0,
                 accent(),
-            )
-            .on_hover_text(lang.tr(Msg::BNeighborsPerAParticle));
+            );
+            glass::accessible_popover_text(ui, &z_ab, lang.tr(Msg::BNeighborsPerAParticle));
             if result.options.species_a != result.options.species_b {
-                formula_styled(
+                let z_ba = formula_styled_focusable(
                     ui,
                     &format!("Z_{{BA}}={}", value(result.coordination_b)),
                     15.0,
                     accent(),
-                )
-                .on_hover_text(lang.tr(Msg::ANeighborsPerBParticle));
+                );
+                glass::accessible_popover_text(ui, &z_ba, lang.tr(Msg::ANeighborsPerBParticle));
             }
         });
         if let (Some(n), Some(largest)) = (result.aggregate_count, result.largest_aggregate) {
@@ -204,11 +226,11 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
             ui.horizontal_wrapped(|ui| {
                 ui.label(lang.tr(Msg::ProfileOverlap));
                 if let Some(value) = result.overlap {
-                    formula_styled(ui, &format!("O={value:.3}"), 15.0, accent()).on_hover_ui(
-                        |ui| {
-                            formula(ui, r"O=\sum_i \mathrm{min}(p_{A,i},p_{B,i})");
-                        },
-                    );
+                    let overlap_resp =
+                        formula_styled_focusable(ui, &format!("O={value:.3}"), 15.0, accent());
+                    glass::accessible_popover(ui, &overlap_resp, |ui| {
+                        formula(ui, r"O=\sum_i \mathrm{min}(p_{A,i},p_{B,i})");
+                    });
                 } else {
                     ui.label("—");
                 }
@@ -254,7 +276,7 @@ fn composition_profile(
         1 => "Y",
         _ => "Z",
     };
-    let active_mat_brush = match state.analytics.active_brush {
+    let active_mat_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -263,8 +285,13 @@ fn composition_profile(
     brush_status_row(
         ui,
         lang,
-        active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
-        &mut state.analytics.active_brush,
+        BrushBarSpec {
+            id_salt: "materials_brush",
+            kind: BrushKind::Density { axis: cur_axis },
+            active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        },
+        &mut state.analytics_sim.materials_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let bin_half_w = if !result.bins_a.is_empty() {
         (result.axis_length / result.bins_a.len() as f64) * 0.5
@@ -284,13 +311,13 @@ fn composition_profile(
                     &result.species_a_name,
                     &result.bins_a,
                     result.count_a,
-                    Color32::from_rgb(55, 161, 207),
+                    plot_series(0),
                 ),
                 (
                     &result.species_b_name,
                     &result.bins_b,
                     result.count_b,
-                    Color32::from_rgb(222, 138, 69),
+                    plot_series(1),
                 ),
             ];
             let series_count = if result.options.species_a == result.options.species_b {
@@ -325,10 +352,11 @@ fn composition_profile(
     if let Some((lo, hi)) = read_horizontal_brush(
         &resp,
         MATERIALS_BRUSH_PLOT_ID,
-        &mut state.analytics.brush_drag_anchor,
+        &mut state.analytics_sim.brush_drag_anchor,
         bin_half_w,
     ) {
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+        state.analytics_sim.materials_brush_draft = (lo, hi);
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,
@@ -361,12 +389,12 @@ mod tests {
         let snap = sim.snapshot();
 
         let mut cache = AnalyticsCache::new();
-        let initial_opts = state.analytics.materials;
+        let initial_opts = state.analytics_sim.materials;
         cache.materials = Some(materials_morphology(&snap, initial_opts).expect("materials"));
 
         // Edit cutoff so cached result becomes stale; section 8 must keep the previous result visible.
-        state.analytics.materials.cutoff += 0.5;
-        state.analytics.jump_to = Some(8);
+        state.analytics_sim.materials.cutoff += 0.5;
+        state.analytics_sim.jump_to = Some(8);
 
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -377,7 +405,7 @@ mod tests {
         out.textures_delta.clear();
 
         // Jump anchor was consumed inside the unified analytics ScrollArea.
-        assert_eq!(state.analytics.jump_to, None);
+        assert_eq!(state.analytics_sim.jump_to, None);
         assert!(cache.materials.is_some());
     }
 
@@ -400,12 +428,12 @@ mod tests {
         let mut cache = AnalyticsCache::new();
         cache.set_density(&snap, 0, 20);
         cache.materials =
-            Some(materials_morphology(&snap, state.analytics.materials).expect("materials"));
+            Some(materials_morphology(&snap, state.analytics_sim.materials).expect("materials"));
 
         // Materials uses axis 1 (Y) while density_section uses axis 0 (X); brushing on Y must survive.
-        state.analytics.density_axis = 0;
-        state.analytics.materials.axis = 1;
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+        state.analytics_sim.density_axis = 0;
+        state.analytics_sim.materials.axis = 1;
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: 1,
             min: 2.0,
             max: 6.0,
@@ -420,7 +448,7 @@ mod tests {
         out.textures_delta.clear();
 
         assert_eq!(
-            state.analytics.active_brush,
+            state.analytics_sim.active_brush,
             Some(ActivePlotBrush::Density {
                 axis: 1,
                 min: 2.0,
@@ -574,8 +602,8 @@ particles:
         ctx.enable_accesskit();
         let mut state = test_state();
         let cache = AnalyticsCache::new();
-        assert_eq!(state.analytics.materials.species_a, 0);
-        assert_eq!(state.analytics.materials.species_b, 1);
+        assert_eq!(state.analytics_sim.materials.species_a, 0);
+        assert_eq!(state.analytics_sim.materials.species_b, 1);
 
         // Open species B combobox ("Guest") and select "Solvent" (index 2).
         let _ = run_materials_frame(&ctx, &mut state, &cache, vec![]);
@@ -585,7 +613,7 @@ particles:
         let (_, popup_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
         let solvent_opt = find_node_center(&popup_out, "Solvent").expect("Solvent option");
         let _ = run_materials_frame(&ctx, &mut state, &cache, click_events(solvent_opt));
-        assert_eq!(state.analytics.materials.species_b, 2);
+        assert_eq!(state.analytics_sim.materials.species_b, 2);
 
         // Click "Analyze latest snapshot" and verify AnalyticsAction::ComputeMaterials.
         let (_, out2) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
@@ -602,10 +630,10 @@ particles:
         let mut cache = AnalyticsCache::new();
 
         // Distinct species (A != B)
-        state.analytics.materials.species_a = 0;
-        state.analytics.materials.species_b = 1;
+        state.analytics_sim.materials.species_a = 0;
+        state.analytics_sim.materials.species_b = 1;
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 500,
             sim_time: 2.5,
             dimensions: 3,
@@ -629,9 +657,9 @@ particles:
         assert!(!out_distinct.shapes.is_empty());
 
         // Same species (A == B) with aggregates
-        state.analytics.materials.species_b = 0;
+        state.analytics_sim.materials.species_b = 0;
         cache.materials = Some(MaterialMorphology {
-            options: state.analytics.materials,
+            options: state.analytics_sim.materials,
             step: 600,
             sim_time: 3.0,
             dimensions: 3,
@@ -653,5 +681,251 @@ particles:
         });
         let (_, out_same) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
         assert!(!out_same.shapes.is_empty());
+    }
+
+    #[test]
+    fn materials_computing_and_stale_emit_polite_live_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let mut cache = AnalyticsCache::new();
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics_sim.materials,
+            step: 100,
+            sim_time: 1.0,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Guest".into(),
+            count_a: 10,
+            count_b: 10,
+            pair_count: 20,
+            coordination_a: Some(2.0),
+            coordination_b: Some(2.0),
+            aggregate_count: None,
+            largest_aggregate: None,
+            overlap: Some(0.5),
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![5, 5],
+            bins_b: vec![5, 5],
+        });
+
+        // Mark pending computation AND make cached options stale.
+        cache.materials_pending = Some(1);
+        state.analytics_sim.materials.cutoff += 0.5;
+
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let has_polite_status = |expected: &str| {
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Status
+                    && n.live() == Some(egui::accesskit::Live::Polite)
+                    && n.is_live_atomic()
+                    && n.label() == Some(expected)
+            })
+        };
+        assert!(
+            has_polite_status(UiLang::En.tr(Msg::Computing)),
+            "Computing status must emit polite live region"
+        );
+        assert!(
+            has_polite_status(UiLang::En.tr(Msg::StaleUpdating)),
+            "StaleUpdating pill_badge must emit polite live region"
+        );
+    }
+
+    #[test]
+    fn materials_scientific_popovers_support_focus_ring_hover_popup_persistence_and_escape() {
+        let mut state = test_state();
+        state.analytics_sim.materials.species_a = 0;
+        state.analytics_sim.materials.species_b = 1;
+        let mut cache = AnalyticsCache::new();
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics_sim.materials,
+            step: 200,
+            sim_time: 2.0,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Guest".into(),
+            count_a: 60,
+            count_b: 40,
+            pair_count: 180,
+            coordination_a: Some(3.0),
+            coordination_b: Some(4.5),
+            aggregate_count: None,
+            largest_aggregate: None,
+            overlap: Some(0.75),
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![15, 20, 15, 10],
+            bins_b: vec![5, 15, 15, 5],
+        });
+
+        let targets = [
+            ("Z_(AB)=3.000", UiLang::En.tr(Msg::BNeighborsPerAParticle)),
+            ("Z_(BA)=4.500", UiLang::En.tr(Msg::ANeighborsPerBParticle)),
+            ("O=0.750", "min"),
+        ];
+
+        for (trigger_substr, popup_substr) in targets {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            // Baseline frame: find trigger widget id and center.
+            let (_, base_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+            let base_shapes = base_out.shapes.len();
+            let update = base_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit update");
+            let (trigger_ak_id, trigger_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label()
+                        .or_else(|| n.value())
+                        .is_some_and(|l| l.contains(trigger_substr))
+                })
+                .unwrap_or_else(|| panic!("missing trigger containing `{trigger_substr}`"));
+            let b = trigger_node.bounds().expect("trigger bounds");
+            let trigger_center = egui::pos2(
+                ((b.x0 + b.x1) * 0.5) as f32 / base_out.pixels_per_point,
+                ((b.y0 + b.y1) * 0.5) as f32 / base_out.pixels_per_point,
+            );
+
+            // Hover trigger -> popover opens and shows expected content.
+            let hover_ev = vec![egui::Event::PointerMoved(trigger_center)];
+            let _ = run_materials_frame(&ctx, &mut state, &cache, hover_ev.clone());
+            let (_, hover_out) = run_materials_frame(&ctx, &mut state, &cache, hover_ev);
+            let hover_up = hover_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("hover update");
+            let popup_node = hover_up
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                })
+                .map(|(_, n)| n)
+                .unwrap_or_else(|| panic!("popover `{popup_substr}` did not open on hover"));
+            let pb = popup_node.bounds().expect("popup bounds");
+            let popup_center = egui::pos2(
+                ((pb.x0 + pb.x1) * 0.5) as f32 / hover_out.pixels_per_point,
+                ((pb.y0 + pb.y1) * 0.5) as f32 / hover_out.pixels_per_point,
+            );
+
+            // Move pointer onto popup rect -> stays open (SCR39 / F95).
+            let (_, over_popup_out) = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::PointerMoved(popup_center)],
+            );
+            let over_up = over_popup_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("over popup update");
+            assert!(
+                over_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "popover `{popup_substr}` must stay open while pointer is over popup"
+            );
+
+            // Move pointer away -> closes.
+            let _ = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+            );
+
+            // Tab through controls until this trigger receives keyboard focus.
+            let mut focused_trigger = None;
+            for _ in 0..40 {
+                let _ = run_materials_frame(
+                    &ctx,
+                    &mut state,
+                    &cache,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                if let Some(fid) = ctx.memory(|m| m.focused()) {
+                    if fid.accesskit_id() == *trigger_ak_id {
+                        focused_trigger = Some(fid);
+                        break;
+                    }
+                }
+            }
+            let focused_id = focused_trigger
+                .unwrap_or_else(|| panic!("trigger `{trigger_substr}` was not reachable by Tab"));
+
+            // Next frame with focus: focus ring painted and popover open.
+            let (_, focused_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+            assert!(
+                focused_out.shapes.len() > base_shapes,
+                "focused `{trigger_substr}` should paint focus ring and popover"
+            );
+            let focused_up = focused_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("focused update");
+            assert!(
+                focused_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "popover `{popup_substr}` must open on keyboard focus"
+            );
+
+            // Press Escape -> dismisses popover without moving keyboard focus.
+            let (_, esc_out) = run_materials_frame(
+                &ctx,
+                &mut state,
+                &cache,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(focused_id),
+                "Escape must keep focus on `{trigger_substr}`"
+            );
+            let esc_up = esc_out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("esc update");
+            assert!(
+                !esc_up.nodes.iter().any(|(_, n)| {
+                    n.label().is_some_and(|l| l.contains(popup_substr))
+                        || n.value().is_some_and(|v| v.contains(popup_substr))
+                }),
+                "Escape must dismiss popover `{popup_substr}`"
+            );
+        }
     }
 }

@@ -29,17 +29,25 @@ def curve(positions, charges, volume, kbt, grid):
     moment = np.einsum("tnd,n->td", positions - positions[0], charges)
     for lag, time in enumerate(grid[1:], 1):
         change = moment[lag:] - moment[:-lag]
-        collective = np.mean(np.sum(change ** 2, axis=1))
+        collective = np.mean(np.sum(change**2, axis=1))
         dr = positions[lag:] - positions[:-lag]
-        independent = np.einsum("tnd,tnd,n->", dr, dr, charges ** 2) / len(dr)
+        independent = np.einsum("tnd,tnd,n->", dr, dr, charges**2) / len(dr)
         denominator = 2 * dim * volume * kbt * time
-        yield dict(lag_frames=lag, lag_time=time, origins=len(dr), dimensions=dim,
-                   cell_measure=volume, kbt=kbt, charged_particles=len(charges),
-                   collective_msd=collective, self_msd=independent,
-                   distinct_msd=collective - independent,
-                   collective_over_self=collective / independent if independent else None,
-                   sigma_collective_lag=collective / denominator,
-                   sigma_self_lag=independent / denominator)
+        yield dict(
+            lag_frames=lag,
+            lag_time=time,
+            origins=len(dr),
+            dimensions=dim,
+            cell_measure=volume,
+            kbt=kbt,
+            charged_particles=len(charges),
+            collective_msd=collective,
+            self_msd=independent,
+            distinct_msd=collective - independent,
+            collective_over_self=collective / independent if independent else None,
+            sigma_collective_lag=collective / denominator,
+            sigma_self_lag=independent / denominator,
+        )
 
 
 def analyze(selected, args):
@@ -60,7 +68,12 @@ def analyze(selected, args):
 
 if __name__ == "__main__":
     cli = parser(__doc__)
-    cli.add_argument("--charge", action="append", required=True, metavar="Species=q",
-                     help="repeat once per species, including neutral beads")
+    cli.add_argument(
+        "--charge",
+        action="append",
+        required=True,
+        metavar="Species=q",
+        help="repeat once per species, including neutral beads",
+    )
     cli.add_argument("--kbt", required=True, type=float, help="thermal energy in model units")
     run(cli, ("unwrapped_pos",), analyze)

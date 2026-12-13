@@ -1,0 +1,177 @@
+"""Check offline report linkage and missing-data behavior."""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import _paths  # noqa: F401
+from research_report import write_report
+
+
+class ResearchReportTests(unittest.TestCase):
+    def setUp(self):
+        td = TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.directory = Path(td.name)
+        self.diagnostics = dict(column="potential_energy", detect=True, runs=[], replicas=None)
+
+    def add_run(self, seed, dim=2, missing=False):
+        name = f"seed-{seed}"
+        self.diagnostics["runs"].append(
+            dict(
+                file=name + ".csv",
+                t0_step=0,
+                n=8,
+                retained=8,
+                mean=1,
+                g=None,
+                n_eff=None,
+                sem=None,
+                warnings=["constant"],
+            )
+        )
+        (self.directory / f"{name}.csv").write_text(
+            "step,potential_energy\n" + "".join(f"{i},1\n" for i in range(8)), encoding="utf-8"
+        )
+        (self.directory / f"{name}-sk.csv").write_text("k_mean,s_k\n0.5,1\n", encoding="utf-8")
+        key = "mean_abs_psi6" if dim == 2 else "mean_q6"
+        with (self.directory / f"{name}-order.csv").open("w", encoding="utf-8") as f:
+            print("step,dimensions,particles,cutoff,min_neighbors,qualified_fraction," + key, file=f)
+            for step in (0, 3, 6):
+                value = "0," if missing or step == 3 else "0.5,0.9"
+                print(f"{step},{dim},12,2,3,{value}", file=f)
+
+    def render(self):
+        (self.directory / "diagnostics.json").write_text(json.dumps(self.diagnostics), encoding="utf-8")
+        return write_report(self.directory).read_text(encoding="utf-8")
+
+    def test_two_replicas_and_gaps(self):
+        self.add_run(17)
+        self.add_run(42)
+        self.diagnostics["replicas"] = dict(
+            rhat=1.61, common_start_step=2, warnings=["check_replica_agreement"]
+        )
+        page = self.render()
+        self.assertEqual(page.count('role="img"'), 4)
+        self.assertIn("1.61", page)
+        self.assertIn("Check replica agreement", page)
+        self.assertIn("Constant series", page)
+        self.assertIn("ψ₆", page)
+        # A blank middle frame breaks the line into two disjoint points.
+        self.assertIn("M90.00,108.00M510.00,108.00", page)
+        self.assertIn('href="seed-42.gsd"', page)
+        self.assertIn('href="seed-17-sk.csv"', page)
+        self.assertIn('href="SHA256SUMS.txt"', page)
+        self.assertNotIn("http", page.replace("http-equiv", ""))
+        with self.assertRaises(FileExistsError):
+            self.render()
+
+    def test_openmm_reports_pass_fail_and_not_run(self):
+        for seed in (17, 42, 73):
+            self.add_run(seed, dim=3)
+            if seed != 73:
+                result = dict(
+                    max_abs_force_error=0.000427,
+                    max_abs_energy_error=0.4 if seed == 42 else 0.00011,
+                    passed=seed == 17,
+                )
+                (self.directory / f"seed-{seed}-openmm.json").write_text(json.dumps(result), encoding="utf-8")
+        self.diagnostics["replicas"] = dict(rhat=None, common_start_step=0, warnings=["constant"])
+        page = self.render()
+        self.assertIn("Seed 17 · 通过 / PASS", page)
+        self.assertIn("Seed 42 · 未通过 / FAIL", page)
+        self.assertIn("Seed 73 · 未对照 / Not run", page)
+        self.assertIn("0.000427", page)
+        self.assertIn("0.00011", page)
+        self.assertIn('href="seed-42-openmm.json"', page)
+        self.assertNotIn('href="seed-73-openmm.json"', page)
+
+    def test_no_qualified_bulk_sites(self):
+        self.add_run(0, dim=3, missing=True)
+        self.diagnostics["runs"][0]["warnings"].append("<script>bad()</script>")
+        page = self.render()
+        self.assertIn("No qualifying sites", page)
+        self.assertIn("q₆", page)
+        self.assertNotIn("<script>", page)
+        self.assertIn("One run", page)
+
+    def test_reject_unsafe_filenames_and_nonfinite_data(self):
+        self.add_run(17)
+        (run,) = self.diagnostics["runs"]
+        run["file"] = "../seed-17.csv"
+        with self.assertRaisesRegex(ValueError, "CSV name"):
+            self.render()
+        run["file"] = "seed-17.csv"
+        run["mean"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "finite"):
+            self.render()
+        self.assertFalse((self.directory / "index.html").exists())
+
+    def test_multi_observable_and_sk_window_caption(self):
+        self.add_run(17, dim=3)
+        self.add_run(42, dim=3)
+        for seed in (17, 42):
+            (self.directory / f"seed-{seed}-sk.csv").write_text(
+                "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,6,12,3,1.42\n",
+                encoding="utf-8",
+            )
+        self.diagnostics["column"] = "temperature"
+        self.diagnostics["sk_start_step"] = 200
+        self.diagnostics["sk_window_mode"] = "manual"
+        self.diagnostics["warnings"] = ["short_sk_window"]
+        self.diagnostics["replicas"] = dict(rhat=1.005, common_start_step=40, common_n=6, warnings=[])
+        self.diagnostics["observables"] = {
+            "potential_energy": dict(
+                column="potential_energy",
+                source="thermo",
+                detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=dict(rhat=1.005, common_start_step=40, common_n=6, warnings=[]),
+            ),
+            "mean_q6": dict(
+                column="mean_q6",
+                source="order",
+                dimensions=3,
+                detect=True,
+                runs=[
+                    dict(
+                        file="seed-17-order.csv",
+                        t0_step=0,
+                        n=3,
+                        retained=3,
+                        mean=0.9,
+                        g=None,
+                        n_eff=None,
+                        sem=None,
+                        warnings=["short_tail"],
+                    ),
+                    dict(
+                        file="seed-42-order.csv",
+                        t0_step=0,
+                        n=3,
+                        retained=3,
+                        mean=0.88,
+                        g=None,
+                        n_eff=None,
+                        sem=None,
+                        warnings=["short_tail"],
+                    ),
+                ],
+                replicas=dict(rhat=None, common_start_step=0, common_n=3, warnings=["short_tail"]),
+                ensemble_mean=0.89,
+                ensemble_sem=0.01,
+            ),
+        }
+        page = self.render()
+        self.assertIn("Multi-observable summary", page)
+        self.assertIn("mean_q6", page)
+        self.assertIn("step ≥ 200", page)
+        self.assertIn("6 帧 / frames", page)
+        self.assertNotIn("Full window, k ≠ 0", page)
+        self.assertIn("fell back to latest frame", page)
+        self.assertNotIn("http", page.replace("http-equiv", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

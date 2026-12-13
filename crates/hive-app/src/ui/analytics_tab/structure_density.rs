@@ -6,14 +6,17 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, emerald, emerald_dim, pill_badge, strong, text_muted, text_secondary,
+    accent, amber, amber_dim, emerald, emerald_dim, labeled_selectable, labeled_slider, pill_badge,
+    plot_series, strong, text_muted, text_secondary,
 };
 
-use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+use super::brush::{
+    brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
+};
 use super::cache::AnalyticsCache;
 use super::{
-    apply_distribution_slider_response, heavy_analytics_paused, section_header_with_csv,
-    show_heavy_analytics_notice, AnalyticsAction, DistributionTarget, PAIR_PALETTE,
+    apply_distribution_slider_response, axis_selectable_label, heavy_analytics_notice_slot,
+    heavy_analytics_paused, section_header_with_csv, AnalyticsAction, DistributionTarget,
 };
 
 /// `S(q)` from `g(r)`, with its main peak.
@@ -33,14 +36,13 @@ pub(super) fn structure_section(
     ) {
         *action = AnalyticsAction::SaveStructureFactorCsv;
     }
-    if heavy_analytics_paused(cache.n_particles) {
-        show_heavy_analytics_notice(
-            ui,
-            lang,
-            Msg::StructureFactor2,
-            Msg::RefreshItInTheRadialDistributionSection,
-        );
-    }
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(cache.n_particles),
+        lang,
+        Msg::StructureFactor2,
+        Msg::RefreshItInTheRadialDistributionSection,
+    );
     let Some(sq) = &cache.structure else {
         if !heavy_analytics_paused(cache.n_particles) {
             ui.label(
@@ -52,23 +54,31 @@ pub(super) fn structure_section(
         return;
     };
     if let Some((q, s)) = sq.peak {
-        ui.horizontal_wrapped(|ui| {
-            for expression in [
-                format!("q^* = {q:.3}"),
-                format!("S(q^*) = {s:.2}"),
-                format!(
-                    r"\frac{{2π}}{{q^*}} = {:.3}",
-                    2.0 * std::f64::consts::PI / q
-                ),
-            ] {
-                formula_styled(ui, &expression, 13.0, text_secondary());
-            }
-        })
-        .response
-        .on_hover_ui(|ui| {
-            ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
-            formula(ui, "S(q^*) ≈ 2.8");
-        });
+        let peak_label = format!(
+            "q* = {q:.3}, S(q*) = {s:.2}, 2π/q* = {:.3}",
+            2.0 * std::f64::consts::PI / q
+        );
+        crate::ui::glass::focusable_popover_group(
+            ui,
+            "structure_factor_peak",
+            &peak_label,
+            |ui| {
+                for expression in [
+                    format!("q^* = {q:.3}"),
+                    format!("S(q^*) = {s:.2}"),
+                    format!(
+                        r"\frac{{2π}}{{q^*}} = {:.3}",
+                        2.0 * std::f64::consts::PI / q
+                    ),
+                ] {
+                    formula_styled(ui, &expression, 13.0, text_secondary());
+                }
+            },
+            |ui| {
+                ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
+                formula(ui, "S(q^*) ≈ 2.8");
+            },
+        );
     }
     let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
     let peak = sq.peak;
@@ -103,7 +113,7 @@ pub(super) fn density_section(
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N7DensityProfile),
-        Some(match state.analytics.density_axis {
+        Some(match state.analytics_sim.density_axis {
             1 => "ρ(y)",
             2 => "ρ(z)",
             _ => "ρ(x)",
@@ -136,19 +146,24 @@ fn density_controls(
         );
         let axes: &[&str] = if is_3d { &["x", "y", "z"] } else { &["x", "y"] };
         for (k, name) in axes.iter().enumerate() {
-            if ui
-                .selectable_label(state.analytics.density_axis == k, *name)
-                .clicked()
-                && state.analytics.density_axis != k
+            let axis_label = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, name);
+            if labeled_selectable(
+                ui,
+                state.analytics_sim.density_axis == k,
+                *name,
+                &axis_label,
+            )
+            .clicked()
+                && state.analytics_sim.density_axis != k
             {
-                let old_axis = state.analytics.density_axis;
-                state.analytics.density_axis = k;
+                let old_axis = state.analytics_sim.density_axis;
+                state.analytics_sim.density_axis = k;
                 if matches!(
-                    state.analytics.active_brush,
+                    state.analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics.materials.axis
+                        if axis == old_axis && axis != state.analytics_sim.materials.axis
                 ) {
-                    state.analytics.active_brush = None;
+                    state.analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Density,
@@ -159,8 +174,7 @@ fn density_controls(
     });
     ui.vertical(|ui| {
         let mut bins = state.analytics.density_bins as u32;
-        ui.label(lang.tr(Msg::SlabsUnit));
-        let resp = ui.add(Slider::new(&mut bins, 8..=120));
+        let resp = labeled_slider(ui, lang.tr(Msg::SlabsUnit), Slider::new(&mut bins, 8..=120));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
         }
@@ -215,8 +229,8 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             )
         })
         .collect();
-    let cur_axis = state.analytics.density_axis;
-    let active_dens_brush = match state.analytics.active_brush {
+    let cur_axis = state.analytics_sim.density_axis;
+    let active_dens_brush = match state.analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -230,8 +244,13 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
     brush_status_row(
         ui,
         lang,
-        active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
-        &mut state.analytics.active_brush,
+        BrushBarSpec {
+            id_salt: "density_brush",
+            kind: BrushKind::Density { axis: cur_axis },
+            active_label: active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        },
+        &mut state.analytics_sim.density_brush_draft,
+        &mut state.analytics_sim.active_brush,
     );
     let bin_half_w = if d.centers.len() >= 2 {
         (d.centers[1] - d.centers[0]).abs() * 0.5
@@ -251,20 +270,21 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             );
             if species.len() > 1 {
                 for (i, (name, pts)) in species.into_iter().enumerate() {
-                    plot_ui.line(
-                        Line::new(name, PlotPoints::new(pts))
-                            .color(PAIR_PALETTE[i % PAIR_PALETTE.len()]),
-                    );
+                    plot_ui.line(Line::new(name, PlotPoints::new(pts)).color(plot_series(i)));
                 }
             }
             if let Some((lo, hi)) = active_dens_brush {
                 draw_brush_band(plot_ui, lo, hi);
             }
         });
-    if let Some((lo, hi)) =
-        read_horizontal_brush(&resp, 2, &mut state.analytics.brush_drag_anchor, bin_half_w)
-    {
-        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+    if let Some((lo, hi)) = read_horizontal_brush(
+        &resp,
+        2,
+        &mut state.analytics_sim.brush_drag_anchor,
+        bin_half_w,
+    ) {
+        state.analytics_sim.density_brush_draft = (lo, hi);
+        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,

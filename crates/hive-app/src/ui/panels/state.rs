@@ -35,6 +35,31 @@ impl PanelId {
     }
 }
 
+/// Localized panel-scoped action label (e.g. `"Workbench: Narrower (Alt+Left)"`).
+pub fn panel_action_label(id: PanelId, lang: UiLang, msg: Msg) -> String {
+    format!("{}: {}", id.label(lang), lang.tr(msg))
+}
+
+/// Localized panel-scoped reset-size label matching the panel's current dock side.
+pub fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
+    let panel = id.label(lang);
+    match (lang, kind) {
+        (UiLang::En, DockSide::Left | DockSide::Right) => format!("Reset {panel} width"),
+        (UiLang::En, DockSide::Top | DockSide::Bottom) => format!("Reset {panel} height"),
+        (UiLang::En, DockSide::Float) => format!("Reset {panel} floating size"),
+        (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
+        (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
+        (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
+        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
+            panel_action_label(id, lang, Msg::ResetPanelWidth)
+        }
+        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
+            panel_action_label(id, lang, Msg::ResetPanelHeight)
+        }
+        (UiLang::Uk, DockSide::Float) => panel_action_label(id, lang, Msg::ResetFloatingSize),
+    }
+}
+
 /// Where a panel lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

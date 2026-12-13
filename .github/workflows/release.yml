@@ -100,6 +100,34 @@ jobs:
       - name: Run full workspace and Lavapipe GPU tests
         run: cargo test --locked --workspace
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+
+      - name: Verify Python tools (lint, format, types, unit tests)
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          MPLBACKEND: Agg
+        run: |
+          set -euo pipefail
+          source .venv/bin/activate
+          ruff check tools tests/python
+          ruff format --check tools tests/python
+          mypy tools
+          python -m unittest discover -s tests/python -v
+
   build:
     name: Build (${{ matrix.platform }})
     needs: verify
@@ -295,14 +323,42 @@ jobs:
           Copy-Item -Recurse "presets" "$stage\presets"
           Copy-Item -Recurse "docs" "$stage\docs"
           Copy-Item -Recurse "tools" "$stage\tools"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$stage\tools\.gitignore"
+          Get-ChildItem -Path "$stage\tools" -Recurse -Force -Include "__pycache__", "*.pyc", "*.pyo", "test_*.py" | Remove-Item -Recurse -Force
           Copy-Item -Recurse ".agents" "$stage\.agents"
           New-Item -ItemType Directory -Path "$stage\tests" | Out-Null
           Copy-Item -Recurse "tests\fixtures" "$stage\tests\fixtures"
           Copy-Item "crates/hive-app/assets/fonts/OFL.txt" "$stage\LXGW-WenKai-OFL.txt"
-          Copy-Item "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
+          Copy-Item "pyproject.toml", "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           $zipPath = "dist\$pkgName.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+          } finally {
+            $zip.Dispose()
+          }
+          $forbidden = $entries | Where-Object {
+            $_ -match '(^|/)__pycache__(/|$)' -or
+            $_ -match '(^|/)tools/\.gitignore$' -or
+            $_ -match '(^|/)tools/test_[^/]+\.py$' -or
+            $_ -match '\.py[co]$'
+          }
+          if ($forbidden) {
+            throw "Release archive contains forbidden files:`n$($forbidden -join "`n")"
+          }
+          $toolScripts = @($entries | Where-Object { $_ -match '^[^/]+/tools/[^/]+\.py$' })
+          $expectedScripts = @(Get-ChildItem -File tools/*.py | Where-Object { $_.Name -notlike 'test_*' } | ForEach-Object { "$pkgName/tools/$($_.Name)" })
+          if (-not $expectedScripts.Count -or (Compare-Object $expectedScripts $toolScripts)) {
+            throw "Archive tools differ from the production scripts"
+          }
+          foreach ($required in @("$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
+            if ($entries -notcontains $required) {
+              throw "Release archive is missing required entry: $required"
+            }
+          }
 
       - name: Package Unix archive
         if: runner.os != 'Windows'
@@ -331,14 +387,41 @@ jobs:
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
           cp -R presets docs tools .agents "${STAGE}/"
+          rm -f "${STAGE}/tools/.gitignore"
+          find "${STAGE}/tools" -name "__pycache__" -type d -exec rm -rf {} +
+          find "${STAGE}/tools" \( -name "*.pyc" -o -name "*.pyo" -o -name "test_*.py" \) -delete
           mkdir -p "${STAGE}/tests"
           cp -R tests/fixtures "${STAGE}/tests/"
           cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
-          cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp pyproject.toml README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           if [ "$RUNNER_OS" = macOS ]; then
             bash .github/scripts/macos-bundle.sh "$STAGE" "${TAG#v}"
           fi
           COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
+          python3 - "dist/${PKG_NAME}.tar.gz" "$PKG_NAME" <<'PY'
+          import posixpath, re, sys, tarfile
+          from pathlib import Path
+
+          archive, pkg = sys.argv[1], sys.argv[2]
+          with tarfile.open(archive, "r:gz") as tf:
+              names = [posixpath.normpath(m.name) for m in tf.getmembers()]
+          forbidden = [
+              n for n in names
+              if re.search(r"(^|/)__pycache__(/|$)", n)
+              or re.search(r"(^|/)tools/\.gitignore$", n)
+              or re.search(r"(^|/)tools/test_[^/]+\.py$", n)
+              or re.search(r"\.py[co]$", n)
+          ]
+          if forbidden:
+              raise SystemExit(f"Release archive contains forbidden files: {forbidden}")
+          tool_scripts = [n for n in names if re.fullmatch(rf"{re.escape(pkg)}/tools/[^/]+\.py", n)]
+          expected = [f"{pkg}/tools/{p.name}" for p in Path("tools").glob("*.py") if not p.name.startswith("test_")]
+          if not expected or sorted(tool_scripts) != sorted(expected):
+              raise SystemExit("Archive tools differ from the production scripts")
+          for required in (f"{pkg}/pyproject.toml", f"{pkg}/tools/examples/shifted-lj.yml"):
+              if required not in names:
+                  raise SystemExit(f"Release archive is missing required entry: {required}")
+          PY
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

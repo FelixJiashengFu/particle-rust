@@ -204,8 +204,8 @@ fn failed_reload_overrides_and_upload_preserve_gpu_state_and_spatial_hash() {
     let mut live_overrides = RuntimeOverrides::default();
     live_overrides.sim.dt = Some(0.0015);
     live_overrides.sim.target_velocity = Some(1.25);
-    sim.update_overrides(&live_overrides);
-    ctrl.update_overrides(&live_overrides);
+    sim.update_overrides(&live_overrides).unwrap();
+    ctrl.update_overrides(&live_overrides).unwrap();
 
     let expected_cells = sim.total_cells();
     let expected_cached = sim.prefix_sum_cached_count();
@@ -249,7 +249,8 @@ fn failed_reload_overrides_and_upload_preserve_gpu_state_and_spatial_hash() {
     bad_ov
         .params
         .insert("simulation.minGridSize".to_string(), 4.0);
-    sim.update_overrides(&bad_ov);
+    sim.update_overrides(&bad_ov)
+        .expect_err("invalid dt must fail");
     assert_eq!(sim.overrides(), &live_overrides);
     assert_eq!(sim.total_cells(), expected_cells);
     assert_eq!(sim.prefix_sum_cached_count(), expected_cached);

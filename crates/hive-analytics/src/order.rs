@@ -88,10 +88,18 @@ pub struct OrderMetrics {
 impl OrderMetrics {
     /// Remaps any snapshot-ordered `values` slice into persistent `orig_id`-indexed order.
     pub fn values_by_orig_id(snapshot: &ParticleSnapshot, values: &[f32]) -> Vec<f32> {
-        let len = bounded_orig_id_len(snapshot);
+        Self::remap(&snapshot.orig_ids, values, bounded_orig_id_len(snapshot))
+    }
+
+    /// Build a bounded lookup for detached trajectory IDs, matching GPU upload limits.
+    pub fn values_by_ids(ids: &[u32], values: &[f32]) -> Vec<f32> {
+        Self::remap(ids, values, crate::spatial::bounded_id_len(ids, ids.len()))
+    }
+
+    fn remap(ids: &[u32], values: &[f32], len: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; len];
         for (idx, &val) in values.iter().enumerate() {
-            let oid = snapshot.orig_ids.get(idx).copied().unwrap_or(idx as u32) as usize;
+            let oid = ids.get(idx).copied().unwrap_or(idx as u32) as usize;
             if oid < out.len() {
                 out[oid] = val;
             }
@@ -149,16 +157,25 @@ pub fn compute_order_metrics(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -
 /// Computes only the primary global order scalar (`q6_global` in 3D, `psi6_global` in 2D)
 /// without allocating per-particle buffers or evaluating `l = 4` harmonics.
 pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -> f32 {
+    compute_primary_global_order_with_cutoff(snapshot, cutoff).0
+}
+
+/// Returns the measured order and the neighbor cutoff used. A time series can
+/// reuse the estimate between refreshes without computing a separate RDF.
+pub fn compute_primary_global_order_with_cutoff(
+    snapshot: &ParticleSnapshot,
+    cutoff: Option<f32>,
+) -> (f32, Option<f32>) {
     let n = snapshot.len();
     if n < 2 {
-        return 0.0;
+        return (0.0, None);
     }
 
     let active_indices: Vec<usize> = (0..n)
         .filter(|&i| is_finite_pos(snapshot.positions[i], snapshot.is_3d))
         .collect();
     if active_indices.len() < 2 {
-        return 0.0;
+        return (0.0, None);
     }
 
     let (cutoff, estimated_grid) = match cutoff {
@@ -166,7 +183,7 @@ pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<
         _ => estimate_first_shell_cutoff(snapshot, &active_indices),
     };
     if cutoff <= 0.0 || !cutoff.is_finite() {
-        return 0.0;
+        return (0.0, None);
     }
 
     let min_neighbors = DEFAULT_MIN_NEIGHBORS.max(1);
@@ -177,7 +194,7 @@ pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<
     let cutoff_sq = (cutoff as f64) * (cutoff as f64);
     let denom = active_indices.len() as f64;
 
-    if snapshot.is_3d {
+    let primary = if snapshot.is_3d {
         let (global_c6, global_s6) = active_indices
             .par_iter()
             .fold(
@@ -225,7 +242,8 @@ pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<
             .reduce(|| (0.0f64, 0.0f64), |(ra, ia), (rb, ib)| (ra + rb, ia + ib));
 
         (sum_re6.hypot(sum_im6) / denom) as f32
-    }
+    };
+    (primary, Some(cutoff))
 }
 
 /// Computes order metrics with optional species filtering and explicit or automatic cutoff.
@@ -964,9 +982,9 @@ mod tests {
             box_size,
             is_3d,
             boundary,
-            species_names: vec!["A".to_string()],
-            species_masses: vec![1.0],
-            species_radii: vec![0.5],
+            species_names: vec!["A".to_string()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![0.5].into(),
         }
     }
 

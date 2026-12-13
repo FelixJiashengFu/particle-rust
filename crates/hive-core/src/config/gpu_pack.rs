@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use crate::gpu_types::{
-    PairInteractionGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, INDIV_ELECTRIC, INDIV_GRAVITY,
-    INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX, PAIR_BUCKINGHAM, PAIR_GAUSSIAN,
-    PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE, PAIR_STILLINGER_WEBER,
-    PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
+    sw_triplet_index, PairInteractionGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu,
+    SwTripletGpu, INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
+    PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE,
+    PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
 };
+use crate::potentials::{EXP_CLAMP_MAX, EXP_CLAMP_MIN, R_SAFE_MIN};
 
 use super::reflection::{get_param_any, get_param_opt, normalize_ident};
 use super::schema::{ForceKind, SimulationConfig};
@@ -317,22 +318,32 @@ impl SimulationConfig {
             let sw_cos_theta0 =
                 get_param_any(&rule.params, &["cosTheta0", "cos_theta0"], -1.0 / 3.0);
 
-            for a in 0..n {
-                for b in 0..n {
-                    let matches = match &rule.triplet {
-                        None => true,
-                        Some([t0, t1, _]) => {
-                            let (s_a, s_b) = (&self.particles[a].name, &self.particles[b].name);
-                            (s_a == t0 && s_b == t1) || (s_a == t1 && s_b == t0)
-                        }
-                    };
-                    if matches {
-                        let entry = &mut table[self.pair_index(a, b)];
+            match &rule.triplet {
+                None => {
+                    for entry in &mut table {
                         entry.meta[0] |= PAIR_STILLINGER_WEBER;
                         entry.sw_two = sw_two;
                         entry.sw_three = sw_three;
                         entry.sw_angle[0] = sw_gamma;
                         entry.sw_angle[1] = sw_cos_theta0;
+                    }
+                }
+                Some([t0, t1, t2]) => {
+                    if let (Some(i0), Some(i1), Some(i2)) = (
+                        self.species_index(t0),
+                        self.species_index(t1),
+                        self.species_index(t2),
+                    ) {
+                        for arm in [i1, i2] {
+                            for idx in symmetric_pair_indices(n, i0, arm) {
+                                let entry = &mut table[idx];
+                                entry.meta[0] |= PAIR_STILLINGER_WEBER;
+                                entry.sw_two = sw_two;
+                                entry.sw_three = sw_three;
+                                entry.sw_angle[0] = sw_gamma;
+                                entry.sw_angle[1] = sw_cos_theta0;
+                            }
+                        }
                     }
                 }
             }
@@ -346,6 +357,100 @@ impl SimulationConfig {
                 entry.meta[2] = 1;
                 entry.bond_params = [bond.cutoff, bond.radius, 0.0, 0.0];
                 entry.bond_color = bond.color;
+            }
+        }
+
+        // Precompute Yukawa energy shift, Mie normalization constant, and pair-level max_cutoff_sq
+        // in unused padding lanes without altering the 240-byte PairInteractionGpu ABI.
+        for entry in &mut table {
+            let flags = entry.meta[0];
+            if flags == 0 {
+                continue;
+            }
+            if flags & PAIR_YUKAWA != 0 {
+                let strength = entry.yukawa_harm[0];
+                let kappa = entry.yukawa_harm[1].max(0.0);
+                let cutoff = entry.yukawa_harm[2];
+                entry.harm_gauss[3] = if cutoff > 0.0 {
+                    strength * (-kappa * cutoff).clamp(-60.0, 0.0).exp() / cutoff
+                } else {
+                    0.0
+                };
+            }
+            if flags & PAIR_MIE != 0 {
+                let (n, m) = sanitize_mie_exponents(entry.mie_gauss[2], entry.mie_gauss[3]);
+                entry.mie_gauss[2] = n;
+                entry.mie_gauss[3] = m;
+                entry.gaussian[3] = compute_mie_normalization(n, m);
+            }
+            entry.morse[3] = compute_pair_max_cutoff_sq(entry);
+        }
+
+        Ok(table)
+    }
+
+    pub fn to_gpu_sw_triplets(&self) -> Vec<SwTripletGpu> {
+        self.try_to_gpu_sw_triplets()
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Builds the symmetric `n * n * (n + 1) / 2` Stillinger-Weber 3-body angular triplet table
+    /// indexed by `(apex, min(arm_a, arm_b), max(arm_a, arm_b))`.
+    /// Returns an empty table for pairwise-only models to avoid cubic storage.
+    pub fn try_to_gpu_sw_triplets(&self) -> anyhow::Result<Vec<SwTripletGpu>> {
+        let n = self.particles.len();
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        if n > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "Species count ({n}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
+            );
+        }
+        if !self.has_stillinger_weber() {
+            return Ok(Vec::new());
+        }
+        let arm_pairs = n
+            .checked_mul(n.checked_add(1).ok_or_else(|| {
+                anyhow::anyhow!("SW triplet table size overflow for {n} species.")
+            })?)
+            .ok_or_else(|| anyhow::anyhow!("SW triplet table size overflow for {n} species."))?
+            / 2;
+        let total = n
+            .checked_mul(arm_pairs)
+            .ok_or_else(|| anyhow::anyhow!("SW triplet table size overflow for {n} species."))?;
+        let mut table = Vec::new();
+        table.try_reserve_exact(total).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to allocate SW triplet table for {n} species ({total} entries): {e}"
+            )
+        })?;
+        table.resize(total, SwTripletGpu::default());
+
+        for rule in &self.three_body {
+            if rule.kind != ForceKind::StillingerWeber {
+                continue;
+            }
+            let epsilon = get_param_any(&rule.params, &["epsilon"], 1.0);
+            let lambda = get_param_any(&rule.params, &["lambda"], 21.0);
+            let cos_theta0 = get_param_any(&rule.params, &["cosTheta0", "cos_theta0"], -1.0 / 3.0);
+            let entry = SwTripletGpu {
+                params: [epsilon, lambda, cos_theta0, 1.0],
+            };
+
+            match &rule.triplet {
+                None => {
+                    table.fill(entry);
+                }
+                Some([t0, t1, t2]) => {
+                    if let (Some(i0), Some(i1), Some(i2)) = (
+                        self.species_index(t0),
+                        self.species_index(t1),
+                        self.species_index(t2),
+                    ) {
+                        table[sw_triplet_index(i0, i1, i2, n)] = entry;
+                    }
+                }
             }
         }
 
@@ -371,6 +476,102 @@ impl SimulationConfig {
                 })
             })
             .collect()
+    }
+}
+
+fn sanitize_mie_exponents(n: f32, m: f32) -> (f32, f32) {
+    if (n - m).abs() < 1e-3 || n <= 0.0 || m <= 0.0 {
+        (12.0, 6.0)
+    } else {
+        (n, m)
+    }
+}
+
+fn compute_mie_normalization(n: f32, m: f32) -> f32 {
+    (n / (n - m))
+        * ((m / (n - m)) * (n / m).ln())
+            .clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX)
+            .exp()
+}
+
+fn compute_pair_max_cutoff_sq(entry: &PairInteractionGpu) -> f32 {
+    let flags = entry.meta[0];
+    if flags == 0 {
+        return 0.0;
+    }
+    // Any unbounded potential disables early cutoff rejection.
+    if flags & (PAIR_MORSE | PAIR_BUCKINGHAM | PAIR_MIE | PAIR_GAUSSIAN) != 0 {
+        return 0.0;
+    }
+
+    let mut max_r = 0.0f32;
+    let mut has_finite = false;
+
+    if flags & PAIR_LENNARD_JONES != 0 {
+        let rc = entry.harm_gauss[2];
+        if rc > 0.0 && rc.is_finite() {
+            max_r = max_r.max(rc);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_TERSOFF_SIMPLE != 0 {
+        let upper = entry.tersoff_b[2] + entry.tersoff_b[3].max(1e-5);
+        if upper > 0.0 && upper.is_finite() {
+            max_r = max_r.max(upper);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_YUKAWA != 0 {
+        let cutoff = entry.yukawa_harm[2];
+        if cutoff > 0.0 && cutoff.is_finite() {
+            max_r = max_r.max(cutoff);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_WCA != 0 {
+        // 2^(1/6) = 1.122462048309373, matching potentials::wca and eval_wca.
+        let r_cut = 1.122_462_1 * entry.lj_wca[2];
+        if r_cut > 0.0 && r_cut.is_finite() {
+            max_r = max_r.max(r_cut);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_HARMONIC != 0 {
+        let cutoff = entry.harm_gauss[1];
+        if cutoff > 0.0 && cutoff.is_finite() {
+            max_r = max_r.max(cutoff);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+    if flags & PAIR_STILLINGER_WEBER != 0 {
+        let sig = entry.sw_two[1].max(R_SAFE_MIN);
+        let r_cut = entry.sw_two[2] * sig;
+        if r_cut > 0.0 && r_cut.is_finite() {
+            max_r = max_r.max(r_cut);
+            has_finite = true;
+        } else {
+            return 0.0;
+        }
+    }
+
+    if !has_finite {
+        return 0.0;
+    }
+    let max_sq = max_r * max_r;
+    if max_sq.is_finite() {
+        max_sq
+    } else {
+        0.0
     }
 }
 

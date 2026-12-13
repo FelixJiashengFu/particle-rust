@@ -15,7 +15,7 @@ use crate::analytics_worker::{
 use crate::ui::i18n::Msg;
 
 use crate::app_state::{RightTab, StudioState};
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::history::{PlaybackMode, SnapshotHistory};
 use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
@@ -91,10 +91,11 @@ pub struct AnalyticsController {
 
 impl AnalyticsController {
     pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
+        let snap = Arc::new(snap);
         let mut cache = AnalyticsCache::new();
         populate_initial_analytics(&mut cache, state, &snap, stats);
         let mut history = SnapshotHistory::default();
-        history.push(snap.clone());
+        history.push(Arc::clone(&snap));
         let (worker, worker_fault_detail) = match AnalyticsWorker::try_new() {
             Ok(worker) => (Some(worker), None),
             Err(err) => {
@@ -109,7 +110,7 @@ impl AnalyticsController {
             worker_fault_notified: None,
             worker_fault_detail,
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
-            cached_snapshot: Some(Arc::new(snap)),
+            cached_snapshot: Some(snap),
             snapshot_gen: 1,
             last_refreshed_snapshot_gen: 1,
             cached_legend_range: None,
@@ -171,10 +172,10 @@ impl AnalyticsController {
         state.set_status(msg, true);
     }
 
-    /// Points the worker at `generation`, using the cached snapshot as the MSD origin.
-    pub fn attach_generation(&self, generation: u64) {
+    /// Points the worker at `sim_epoch`, using the cached snapshot as the MSD origin.
+    pub fn attach_epoch(&self, sim_epoch: u64) {
         if let (Some(worker), Some(snap)) = (&self.worker, &self.cached_snapshot) {
-            worker.reset_for_generation(generation, Arc::clone(snap));
+            worker.reset_for_epoch(sim_epoch, Arc::clone(snap));
         }
     }
 
@@ -186,7 +187,7 @@ impl AnalyticsController {
         state: &StudioState,
         snap: Arc<ParticleSnapshot>,
         stats: GpuStatsOut,
-        generation: u64,
+        sim_epoch: u64,
     ) {
         self.inspected_particle = None;
         self.distribution_debouncer.clear();
@@ -216,11 +217,11 @@ impl AnalyticsController {
             self.worker_fault_detail = None;
         }
         if let Some(worker) = &self.worker {
-            worker.reset_for_generation(generation, Arc::clone(&snap));
+            worker.reset_for_epoch(sim_epoch, Arc::clone(&snap));
         }
         // A fresh run starts a fresh timeline.
         self.history.clear();
-        self.history.push((*snap).clone());
+        self.history.push(Arc::clone(&snap));
         self.replay_temperature = None;
         self.set_cached_snapshot(snap);
         self.last_refreshed_snapshot_gen = self.snapshot_gen;
@@ -228,9 +229,9 @@ impl AnalyticsController {
 
     /// Live frames feed the rewind buffer at its capture stride; frames shown while replaying
     /// never do (they are already in the buffer).
-    fn capture_for_history(&mut self, state: &StudioState, snap: &ParticleSnapshot) {
+    fn capture_for_history(&mut self, state: &StudioState, snap: &Arc<ParticleSnapshot>) {
         if Self::is_live(state) && self.history.should_capture(snap.step) {
-            self.history.push(snap.clone());
+            self.history.push(Arc::clone(snap));
         }
     }
 
@@ -289,15 +290,15 @@ impl AnalyticsController {
     /// The live data range of the current colour mode, cached per snapshot, order
     /// generation and colour mode.
     pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
-        let v = &state.visuals;
-        if v.range_lock {
-            return LegendRange::Locked(v.range_min, v.range_max);
-        }
-        let mode = v.color_mode;
+        let v = &state.filters;
+        let mode = state.visuals.color_mode;
         match mode {
             ColorModeChoice::Type => return LegendRange::Species,
             ColorModeChoice::Cluster => return LegendRange::Discrete,
             _ => {}
+        }
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
         }
         let key = (self.snapshot_gen, self.cache.order_gen, mode);
         if let Some((cached_key, cached_range)) = self.cached_legend_range {
@@ -334,28 +335,31 @@ impl AnalyticsController {
 
     fn build_analytics_options(state: &StudioState) -> AnalyticsJobOptions {
         let analytics_visible = Self::is_analytics_visible(state);
+        let need_order_filter = state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            && state.filters.scalar_filter_metric == ColorModeChoice::Order;
         let need_order = (state.analytics.auto_order && analytics_visible)
             || state.visuals.color_mode == ColorModeChoice::Order
+            || need_order_filter
             || state.tool.selected_orig_id.is_some();
         AnalyticsJobOptions {
             analytics_visible,
             velocity_bins: state.analytics.velocity_bins.max(8),
-            rdf_r_max: state.analytics.rdf_r_max,
+            rdf_r_max: state.analytics_sim.rdf_r_max,
             rdf_bins: state.analytics.rdf_bins,
-            density_axis: state.analytics.density_axis,
+            density_axis: state.analytics_sim.density_axis,
             density_bins: state.analytics.density_bins,
             need_order,
-            dbscan_auto: state.analytics.dbscan_auto,
-            dbscan_species: state.analytics.dbscan_species,
-            dbscan_radius: state.analytics.dbscan_radius,
-            dbscan_min_points: state.analytics.dbscan_min_points,
+            dbscan_auto: state.analytics_sim.dbscan_auto,
+            dbscan_species: state.analytics_sim.dbscan_species,
+            dbscan_radius: state.analytics_sim.dbscan_radius,
+            dbscan_min_points: state.analytics_sim.dbscan_min_points,
             order_cutoff: None,
         }
     }
 
-    fn current_generation(state: &mut StudioState, sim: &dyn SimulationBackend) -> Option<u64> {
-        match sim.buffer_generation() {
-            Ok(g) => Some(g),
+    fn current_epoch(state: &mut StudioState, sim: &dyn SimulationBackend) -> Option<u64> {
+        match sim.sim_epoch() {
+            Ok(epoch) => Some(epoch),
             Err(err) => {
                 sim.report_lock_error(state, &err);
                 None
@@ -384,9 +388,9 @@ impl AnalyticsController {
         }
         let worker = self.worker.as_ref().filter(|w| !w.is_disconnected())?;
         let snapshot = self.cached_snapshot.clone()?;
-        let buffer_generation = Self::current_generation(state, sim)?;
+        let sim_epoch = Self::current_epoch(state, sim)?;
         worker.submit(AnalyticsJob::Targeted {
-            buffer_generation,
+            sim_epoch,
             snapshot,
             config: state.sim.effective_config.clone(),
             options: AnalyticsJobOptions {
@@ -395,11 +399,11 @@ impl AnalyticsController {
             },
             targets,
         });
-        Some(buffer_generation)
+        Some(sim_epoch)
     }
 
     /// Polls non-blocking GPU readbacks, drains completed background analytics results
-    /// (discarding any stale generations), and flushes debounced slider refreshes.
+    /// (discarding any stale epochs), and flushes debounced slider refreshes.
     pub fn poll_async_readbacks_and_worker(
         &mut self,
         state: &mut StudioState,
@@ -412,17 +416,18 @@ impl AnalyticsController {
                 return;
             }
         };
-        let current_gen = polled.buffer_generation;
+        let current_buf_gen = polled.buffer_generation;
+        let current_epoch = polled.sim_epoch;
         if self
             .cache
             .materials_pending
-            .is_some_and(|generation| generation != current_gen)
+            .is_some_and(|epoch| epoch != current_epoch)
         {
             self.cache.materials_pending = None;
         }
 
         if let Some(lp) = polled.particle {
-            if lp.buffer_generation == current_gen
+            if lp.buffer_generation == current_buf_gen
                 && Some(lp.orig_id) == state.tool.selected_orig_id
             {
                 self.inspected_particle = Some(lp);
@@ -430,7 +435,7 @@ impl AnalyticsController {
         }
 
         if let Some(raw) = polled.snapshot {
-            if raw.buffer_generation == current_gen {
+            if raw.buffer_generation == current_buf_gen {
                 self.last_stats = raw.stats;
                 if let Some(worker) = self.worker.as_ref().filter(|w| !w.is_disconnected()) {
                     let job_options = AnalyticsJobOptions {
@@ -440,11 +445,11 @@ impl AnalyticsController {
                     let extra_targets = TargetedFlags {
                         materials: (job_options.analytics_visible
                             && !heavy_analytics_paused(raw.particles.len()))
-                        .then_some(state.analytics.materials),
+                        .then_some(state.analytics_sim.materials),
                         ..Default::default()
                     };
                     worker.submit(AnalyticsJob::FullSnapshot {
-                        buffer_generation: raw.buffer_generation,
+                        sim_epoch: current_epoch,
                         step: raw.step,
                         sim_time: raw.sim_time,
                         stats: raw.stats,
@@ -478,7 +483,7 @@ impl AnalyticsController {
                     break;
                 }
                 AnalyticsWorkerPoll::JobPanicked(fault) => {
-                    if fault.buffer_generation != current_gen {
+                    if fault.sim_epoch != current_epoch {
                         continue;
                     }
                     if fault.materials_requested {
@@ -491,7 +496,7 @@ impl AnalyticsController {
                 }
                 AnalyticsWorkerPoll::Result(res) => {
                     let res = *res;
-                    if res.buffer_generation != current_gen {
+                    if res.sim_epoch != current_epoch {
                         continue;
                     }
                     if let Some(snap) = res.snapshot {
@@ -537,10 +542,8 @@ impl AnalyticsController {
                     if let Some(density) = res.density {
                         self.cache.set_density_profile(density);
                     }
-                    let still_current = || {
-                        sim.buffer_generation()
-                            .is_ok_and(|g| g == res.buffer_generation)
-                    };
+                    let still_current =
+                        || sim.sim_epoch().is_ok_and(|epoch| epoch == res.sim_epoch);
                     if let Some(ord_res) = res.order {
                         if still_current() {
                             if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
@@ -610,6 +613,25 @@ impl AnalyticsController {
         }
     }
 
+    /// Dispatches background cluster and/or order computation when a user enables those filters.
+    pub fn on_filter_analytics_needed(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        need_clusters: bool,
+        need_order: bool,
+    ) {
+        let n_particles = self.cached_snapshot.as_ref().map_or(0, |s| s.len());
+        let targets = TargetedFlags {
+            clusters: need_clusters && !heavy_analytics_paused(n_particles),
+            order: need_order,
+            ..Default::default()
+        };
+        if !targets.is_empty() {
+            self.dispatch_targeted(state, sim, targets);
+        }
+    }
+
     /// Handles an analytics UI action. Returns the export dialog the user asked for, if any
     /// and if there is data to export.
     pub fn handle_analytics_action(
@@ -624,7 +646,7 @@ impl AnalyticsController {
                 self.cache.clear_thermo();
             }
             AnalyticsAction::RefreshDistribution { target, debounced } => {
-                let materials = Some(state.analytics.materials);
+                let materials = Some(state.analytics_sim.materials);
                 if debounced {
                     self.distribution_debouncer
                         .schedule(target, materials, Instant::now());
@@ -635,10 +657,10 @@ impl AnalyticsController {
             }
             AnalyticsAction::ResetMsd => {
                 if let Some(snap) = self.cached_snapshot.clone() {
-                    if let Some(gen_id) = Self::current_generation(state, sim) {
+                    if let Some(epoch) = Self::current_epoch(state, sim) {
                         self.cache.reset_msd(&snap);
                         if let Some(worker) = &self.worker {
-                            worker.reset_msd(gen_id, snap);
+                            worker.reset_msd(epoch, snap);
                         }
                     }
                 }
@@ -675,7 +697,7 @@ impl AnalyticsController {
                             state,
                             sim,
                             TargetedFlags {
-                                materials: Some(state.analytics.materials),
+                                materials: Some(state.analytics_sim.materials),
                                 ..Default::default()
                             },
                         );
@@ -696,7 +718,7 @@ impl AnalyticsController {
                     .cache
                     .materials
                     .as_ref()
-                    .filter(|r| r.options == state.analytics.materials)
+                    .filter(|r| r.options == state.analytics_sim.materials)
                     .map(|_| DialogKind::ExportMaterialsCsv);
             }
             AnalyticsAction::SaveClustersCsv => {
@@ -750,14 +772,17 @@ impl AnalyticsController {
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
+        let cluster_filter_active =
+            state.filters.hide_cluster_noise || state.filters.isolate_cluster_id.is_some();
         TargetedFlags {
             velocity: options.analytics_visible,
             rdf: options.analytics_visible && within_limit,
             density: options.analytics_visible,
             order: options.need_order && within_limit,
-            clusters: options.dbscan_auto && options.analytics_visible && within_limit,
+            clusters: ((options.dbscan_auto && options.analytics_visible) || cluster_filter_active)
+                && within_limit,
             materials: (options.analytics_visible && within_limit)
-                .then_some(state.analytics.materials),
+                .then_some(state.analytics_sim.materials),
         }
     }
 
@@ -773,7 +798,7 @@ impl AnalyticsController {
             || self.cache.order_orig_ids != snap.orig_ids;
         TargetedFlags {
             order: within_limit && (self.cache.order.is_none() || stale),
-            clusters: state.analytics.dbscan_auto
+            clusters: state.analytics_sim.dbscan_auto
                 && within_limit
                 && (self.cache.clusters.is_none() || stale),
             ..Default::default()
@@ -851,7 +876,7 @@ impl AnalyticsController {
             .as_ref()
             .is_some_and(AnalyticsWorker::needs_poll)
             || (worker_active && self.distribution_debouncer.has_pending());
-        let async_pending = (!state.chrome.gpu_fault && worker_pending)
+        let async_pending = (!state.runtime.gpu_fault && worker_pending)
             || sim.has_inflight_readbacks().unwrap_or(false);
         if async_pending {
             ctx.request_repaint();
@@ -913,14 +938,14 @@ fn populate_initial_analytics(
     cache.n_particles = snap.len();
     cache.set_density(
         snap,
-        state.analytics.density_axis,
+        state.analytics_sim.density_axis,
         state.analytics.density_bins,
     );
     if !heavy_analytics_paused(snap.len()) {
         let rdf = compute_rdf(
             snap,
             &state.sim.effective_config,
-            state.analytics.rdf_r_max,
+            state.analytics_sim.rdf_r_max,
             state.analytics.rdf_bins,
         );
         cache.set_rdf(rdf, snap);
@@ -928,7 +953,7 @@ fn populate_initial_analytics(
             let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
             cache.set_order(ord, snap);
         }
-        if let Ok(mat) = materials_morphology(snap, state.analytics.materials) {
+        if let Ok(mat) = materials_morphology(snap, state.analytics_sim.materials) {
             cache.materials = Some(mat);
             cache.materials_error = None;
         }
@@ -1007,7 +1032,7 @@ mod tests {
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = RightTab::Analytics;
         state.analytics.auto_order = true;
-        state.analytics.dbscan_auto = true;
+        state.analytics_sim.dbscan_auto = true;
 
         let t = AnalyticsController::step_refresh_targets(&state, 25);
         assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
@@ -1050,21 +1075,20 @@ mod tests {
 
         ctrl.capture_for_history(
             &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1),
+            &Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1)),
         );
         assert_eq!(ctrl.history.len(), 1, "inside the stride: skipped");
 
-        ctrl.capture_for_history(
-            &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride),
-        );
+        let captured = Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride));
+        ctrl.capture_for_history(&state, &captured);
         assert_eq!(ctrl.history.len(), 2);
         assert_eq!(ctrl.history.last_step(), Some(stride));
+        assert!(Arc::ptr_eq(&ctrl.history.current().unwrap(), &captured));
 
         state.sim.playback_mode = PlaybackMode::Replay;
         ctrl.capture_for_history(
             &state,
-            &MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5),
+            &Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5)),
         );
         assert_eq!(ctrl.history.len(), 2, "replayed frames are not re-captured");
     }
@@ -1080,20 +1104,21 @@ mod tests {
             GpuStatsOut::default(),
         );
         ctrl.history
-            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+            .push(Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 50)));
         ctrl.replay_temperature = Some(1.0);
         assert_eq!(ctrl.history.len(), 2);
 
-        ctrl.restart_analytics(
-            &state,
-            Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0)),
-            GpuStatsOut::default(),
-            2,
-        );
+        let restarted = Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0));
+        ctrl.restart_analytics(&state, Arc::clone(&restarted), GpuStatsOut::default(), 2);
 
         assert_eq!(ctrl.history.len(), 1);
         assert_eq!(ctrl.history.cursor(), 0);
         assert!(ctrl.replay_temperature.is_none());
+        assert!(Arc::ptr_eq(&ctrl.history.current().unwrap(), &restarted));
+        assert!(Arc::ptr_eq(
+            ctrl.cached_snapshot.as_ref().unwrap(),
+            &restarted
+        ));
     }
 
     #[test]
@@ -1108,7 +1133,7 @@ mod tests {
             GpuStatsOut::default(),
         );
         ctrl.history
-            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+            .push(Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 50)));
         let live = ctrl.telemetry(&state, 50, 0.1, 12);
         assert_eq!(live.timeline.mode, PlaybackMode::Live);
         assert_eq!(live.timeline.frame_count, 2);
@@ -1165,6 +1190,35 @@ mod tests {
         assert_eq!(
             legend_range_from_iter(ColorModeChoice::Energy, [f32::NAN, f32::INFINITY]),
             LegendRange::Unknown
+        );
+    }
+
+    #[test]
+    fn legend_range_returns_species_and_discrete_even_when_range_lock_is_true() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, crate::ui::i18n::UiLang::En)
+                .expect("preset");
+        let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            8,
+            0,
+        );
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        state.filters.range_lock = true;
+        state.filters.range_min = 0.5;
+        state.filters.range_max = 2.5;
+
+        state.visuals.color_mode = ColorModeChoice::Type;
+        assert_eq!(analytics.legend_range(&state), LegendRange::Species);
+
+        state.visuals.color_mode = ColorModeChoice::Cluster;
+        assert_eq!(analytics.legend_range(&state), LegendRange::Discrete);
+
+        state.visuals.color_mode = ColorModeChoice::Speed;
+        assert_eq!(
+            analytics.legend_range(&state),
+            LegendRange::Locked(0.5, 2.5)
         );
     }
 
@@ -1296,10 +1350,10 @@ mod tests {
         let snapshot = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 11);
         let backend = MockSimBackend::new(snapshot.clone());
         let mut ctrl = AnalyticsController::new(&state, snapshot, GpuStatsOut::default());
-        let requested = state.analytics.materials;
+        let requested = state.analytics_sim.materials;
         ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
         assert!(ctrl.cache.materials_pending.is_some());
-        state.analytics.materials.cutoff *= 2.;
+        state.analytics_sim.materials.cutoff *= 2.;
         let deadline = Instant::now() + Duration::from_secs(5);
         while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
             ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
@@ -1316,16 +1370,16 @@ mod tests {
             ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
             None
         );
-        state.analytics.materials = requested;
+        state.analytics_sim.materials = requested;
         assert_eq!(
             ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
             Some(DialogKind::ExportMaterialsCsv)
         );
-        ctrl.cache.materials_pending = Some(backend.buffer_generation().unwrap().wrapping_add(1));
+        ctrl.cache.materials_pending = Some(backend.sim_epoch().unwrap().wrapping_add(1));
         ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
         assert!(
             ctrl.cache.materials_pending.is_none(),
-            "a replaced buffer cannot leave a pending request stuck"
+            "a reset simulation epoch cannot leave a pending request stuck"
         );
     }
 
@@ -1347,7 +1401,7 @@ mod tests {
         let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
         let backend = MockSimBackend::new(init_snap.clone());
         let mut ctrl = AnalyticsController::new(&state, init_snap, GpuStatsOut::default());
-        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+        ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
 
         ctrl.dispatch_targeted(
             &mut state,
@@ -1404,7 +1458,7 @@ mod tests {
         state.chrome.right_tab = RightTab::Analytics;
 
         let targets = AnalyticsController::step_refresh_targets(&state, 64);
-        assert_eq!(targets.materials, Some(state.analytics.materials));
+        assert_eq!(targets.materials, Some(state.analytics_sim.materials));
 
         let heavy_targets = AnalyticsController::step_refresh_targets(&state, 50_000);
         assert_eq!(heavy_targets.materials, None);
@@ -1418,10 +1472,10 @@ mod tests {
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 24, 5);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
-        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+        ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
 
-        state.analytics.materials.cutoff = 2.75;
-        state.analytics.materials.bins = 12;
+        state.analytics_sim.materials.cutoff = 2.75;
+        state.analytics_sim.materials.bins = 12;
         ctrl.handle_analytics_action(
             &mut state,
             &backend,
@@ -1437,7 +1491,7 @@ mod tests {
                 .cache
                 .materials
                 .as_ref()
-                .is_some_and(|m| m.options == state.analytics.materials)
+                .is_some_and(|m| m.options == state.analytics_sim.materials)
             {
                 break;
             }
@@ -1448,7 +1502,7 @@ mod tests {
             .materials
             .as_ref()
             .expect("updated materials morphology");
-        assert_eq!(updated.options, state.analytics.materials);
+        assert_eq!(updated.options, state.analytics_sim.materials);
         assert_eq!(updated.step, 5);
     }
 
@@ -1472,7 +1526,7 @@ mod tests {
             }
             execute_job(job)
         }));
-        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+        ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
 
         // First ComputeMaterials panics in worker_loop.
         ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
@@ -1582,7 +1636,7 @@ mod tests {
         let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
         ctrl.worker = Some(AnalyticsWorker::disconnected_for_test());
         ctrl.worker_fault_notified = Some(WorkerFaultNotice::JobPanicked);
-        ctrl.cache.materials_pending = Some(backend.buffer_generation().expect("generation"));
+        ctrl.cache.materials_pending = Some(backend.sim_epoch().expect("sim_epoch"));
 
         assert!(
             !ctrl.worker.as_ref().unwrap().is_busy(),
@@ -1619,8 +1673,8 @@ mod tests {
         assert!(ctrl.worker_fault_notified == Some(WorkerFaultNotice::Unavailable));
 
         // Restarting analytics spawns a replacement worker and clears the one-time fault flag.
-        let next_gen = backend.buffer_generation().expect("generation");
-        ctrl.restart_analytics(&state, Arc::new(snap), GpuStatsOut::default(), next_gen);
+        let next_epoch = backend.sim_epoch().expect("sim_epoch");
+        ctrl.restart_analytics(&state, Arc::new(snap), GpuStatsOut::default(), next_epoch);
         assert!(ctrl.worker.as_ref().is_some_and(|w| !w.is_disconnected()));
         assert!(ctrl.worker_fault_notified.is_none());
 
@@ -1711,8 +1765,8 @@ mod tests {
         let snap1 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 40);
         let backend = MockSimBackend::new(snap0.clone());
         let mut ctrl = AnalyticsController::new(&state, snap0, GpuStatsOut::default());
-        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
-        ctrl.history.push(snap1);
+        ctrl.attach_epoch(backend.sim_epoch().expect("epoch"));
+        ctrl.history.push(Arc::new(snap1));
 
         // Scrub while Analytics is hidden: distributions are cleared and snapshot_gen advances.
         crate::studio::replay::seek_to_frame(&mut state, &backend, &mut ctrl, 1);
@@ -1746,5 +1800,229 @@ mod tests {
         assert!(ctrl.cache.velocity_hist.is_some());
         assert!(ctrl.cache.density.is_some());
         assert_eq!(ctrl.cache.materials.as_ref().map(|m| m.step), Some(40));
+    }
+
+    #[test]
+    fn spawn_reallocation_preserves_msd_continuity_diffusion_fit_and_csv() {
+        use hive_core::{init_particles, AuxParticleGpu, ParticleGpu};
+        use hive_gpu::{build_particle_snapshot, RawSnapshotReadback};
+
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let mut init = init_particles(&state.sim.effective_config, 7);
+        let initial_count = init.particles.len();
+        assert!(
+            initial_count >= 96,
+            "built-in preset should have >= 96 particles"
+        );
+        let snap0 = build_particle_snapshot(
+            init.particles.clone(),
+            init.aux.clone(),
+            &state.sim.effective_config,
+            0,
+            0.0,
+        );
+        let backend = MockSimBackend::new(snap0.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap0, GpuStatsOut::default());
+        ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
+
+        let push_frame = |ctrl: &mut AnalyticsController,
+                          state: &mut StudioState,
+                          backend: &MockSimBackend,
+                          step: u64,
+                          sim_time: f64,
+                          particles: &[ParticleGpu],
+                          aux: &[AuxParticleGpu],
+                          expected_len: usize| {
+            backend.enqueue_async_snapshot(RawSnapshotReadback {
+                buffer_generation: backend.current_buffer_generation(),
+                step,
+                sim_time,
+                stats: GpuStatsOut::default(),
+                particles: particles.to_vec(),
+                aux: aux.to_vec(),
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ctrl.cache.msd_tracker.history().len() < expected_len && Instant::now() < deadline
+            {
+                ctrl.poll_async_readbacks_and_worker(state, backend);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(ctrl.cache.msd_tracker.history().len(), expected_len);
+        };
+
+        // Pre-spawn frames with monotonic displacement growth along X: dx = 1, 2, 3 -> MSD = 1, 4, 9.
+        for (idx, (step, time)) in [(10u64, 0.1), (20, 0.2), (30, 0.3)].into_iter().enumerate() {
+            for aux in &mut init.aux {
+                aux.unwrapped_local[0] += 1.0;
+            }
+            push_frame(
+                &mut ctrl,
+                &mut state,
+                &backend,
+                step,
+                time,
+                &init.particles,
+                &init.aux,
+                idx + 1,
+            );
+        }
+
+        // Simulate GPU buffer reallocation caused by spawn_particle: buffer_generation bumps,
+        // sim_epoch stays unchanged, and a new particle with a fresh orig_id is appended.
+        let epoch_before = backend.sim_epoch().unwrap();
+        let buf_gen_before = backend.current_buffer_generation();
+        let buf_gen_after = backend.simulate_spawn_reallocation();
+        assert_ne!(buf_gen_after, buf_gen_before);
+        assert_eq!(backend.sim_epoch().unwrap(), epoch_before);
+
+        init.particles.push(ParticleGpu {
+            pos_radius: [4.0, 4.0, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, initial_count as u32, u32::MAX, 0],
+        });
+        init.aux.push(AuxParticleGpu {
+            unwrapped_local: [4.0, 4.0, 0.0, 0.0],
+        });
+
+        // Post-spawn frames: original particles continue displacing (dx = 4, 5, 6 -> MSD = 16, 25, 36).
+        for (offset, (step, time)) in [(40u64, 0.4), (50, 0.5), (60, 0.6)].into_iter().enumerate() {
+            for aux in &mut init.aux[..initial_count] {
+                aux.unwrapped_local[0] += 1.0;
+            }
+            push_frame(
+                &mut ctrl,
+                &mut state,
+                &backend,
+                step,
+                time,
+                &init.particles,
+                &init.aux,
+                4 + offset,
+            );
+        }
+
+        let msd_values: Vec<f32> = ctrl
+            .cache
+            .msd_tracker
+            .history()
+            .iter()
+            .map(|p| p.msd)
+            .collect();
+        assert_eq!(msd_values.len(), 6);
+        for (actual, expected) in msd_values.iter().zip([1.0f32, 4.0, 9.0, 16.0, 25.0, 36.0]) {
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "expected continuous MSD {expected}, got {actual} (series: {msd_values:?})"
+            );
+        }
+        assert_eq!(ctrl.cache.msd_tracker.origin_time(), 0.0);
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let fit = ctrl
+            .cache
+            .diffusion_fit(is_3d, 0.0)
+            .expect("diffusion fit should remain valid across spawn reallocation");
+        assert!(
+            fit.d > 0.0,
+            "diffusion coefficient must stay positive across spawn reallocation"
+        );
+    }
+
+    #[test]
+    fn spawn_reallocation_keeps_inflight_materials_job_alive_while_reset_discards_it() {
+        use std::sync::mpsc;
+
+        use crate::analytics_worker::execute_job;
+
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 24, 5);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        ctrl.worker = Some(AnalyticsWorker::with_executor_for_test(move |job| {
+            let _ = started_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+            execute_job(job)
+        }));
+        ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
+
+        // 1. Start ComputeMaterials and wait until it is in-flight on the worker thread.
+        ctrl.cache.materials = None;
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        let pending_epoch = ctrl
+            .cache
+            .materials_pending
+            .expect("materials_pending should be set");
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker started first materials job");
+
+        // 2. Simulate spawn reallocation while the job is in flight.
+        let buf_gen_before = backend.current_buffer_generation();
+        let buf_gen_after = backend.simulate_spawn_reallocation();
+        assert_ne!(buf_gen_after, buf_gen_before);
+        assert_eq!(backend.sim_epoch().unwrap(), pending_epoch);
+
+        // Polling must NOT prematurely clear materials_pending.
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert_eq!(
+            ctrl.cache.materials_pending,
+            Some(pending_epoch),
+            "spawn reallocation must not cancel in-flight ComputeMaterials"
+        );
+
+        // Release the worker and verify the result arrives cleanly.
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(
+            ctrl.cache.materials.is_some(),
+            "ComputeMaterials result must populate cache after spawn reallocation"
+        );
+
+        // 3. Now start another ComputeMaterials job and perform a real simulation reset
+        // (reload_config) while it is in flight: pending must clear and stale result must drop.
+        ctrl.cache.materials = None;
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker started second materials job");
+
+        let _ = backend
+            .reload_config(
+                &state.sim.effective_config,
+                &hive_core::RuntimeOverrides::default(),
+                2,
+            )
+            .expect("reload");
+        assert_ne!(backend.sim_epoch().unwrap(), pending_epoch);
+
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(
+            ctrl.cache.materials_pending.is_none(),
+            "simulation reset must clear stale materials_pending"
+        );
+
+        release_tx.send(()).unwrap();
+        while ctrl.worker.as_ref().unwrap().is_busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(
+            ctrl.cache.materials.is_none(),
+            "stale ComputeMaterials result from prior sim_epoch must be discarded"
+        );
     }
 }

@@ -1,0 +1,115 @@
+use hive_analytics::sweep::{
+    sweep_run_filename, sweep_run_materials_filename, SweepCondition as ManifestCondition,
+    SweepManifest, SWEEP_SUMMARY_FILENAME,
+};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use hive_analytics::{
+    ensemble_stats, format_csv_field, to_finite_json_value, write_finite_json_pretty,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+    EnsembleStats, ExportCaveats, MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
+};
+use hive_core::{ensure_valid_config, RuntimeOverrides, SimulationConfig};
+use hive_gpu::GpuSimulation;
+use rayon::prelude::*;
+use serde_json::{json, Value};
+
+use crate::cli::{
+    AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, CompareArgs, CompareSortBy, SweepArgs,
+};
+use crate::export_helpers::{
+    resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
+    save_thermo_csv, APP_VERSION,
+};
+use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
+use crate::study_bundle::{
+    publish_staged_dir, seal_bundle, sha256_file, validate_output_dir, write_manifest_json,
+    ConditionRef, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
+    STUDY_SCHEMA_V2,
+};
+
+use crate::config_io::{
+    parse_and_validate_set_overrides, parse_finite_f32, validate_and_canonicalize_path,
+    validate_unique_seeds,
+};
+use hive_analytics::{
+    compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables,
+    ObservableComparison,
+};
+#[cfg(test)]
+use hive_analytics::{
+    comparison::{classify_observable_tier, ObservableTier},
+    ComparisonStats, SemSource,
+};
+mod caveats;
+mod compare;
+mod grid;
+mod manifest;
+mod sweep;
+use caveats::*;
+pub use compare::cmd_compare;
+use grid::*;
+use manifest::*;
+pub use sweep::cmd_sweep;
+/// Maximum byte size allowed for a single JSON summary or sweep manifest file in `compare`.
+pub const MAX_SUMMARY_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+fn ensure_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create directory {}", parent.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads a JSON summary or sweep manifest file from disk while enforcing `MAX_SUMMARY_JSON_BYTES`,
+/// rejecting non-regular files and oversized inputs without exhausting memory.
+fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
+    let meta = fs::metadata(path)
+        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?;
+    if !meta.is_file() {
+        bail!("{label} JSON `{}` is not a regular file.", path.display());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("failed to open {label} JSON `{}`", path.display()))?;
+    if !file
+        .metadata()
+        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?
+        .is_file()
+    {
+        bail!("{label} JSON `{}` is not a regular file.", path.display());
+    }
+    let mut buf = Vec::new();
+    let limit = (MAX_SUMMARY_JSON_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
+    if buf.len() > MAX_SUMMARY_JSON_BYTES {
+        bail!(
+            "{label} JSON `{}` exceeds maximum allowed size of {} bytes.",
+            path.display(),
+            MAX_SUMMARY_JSON_BYTES
+        );
+    }
+    String::from_utf8(buf)
+        .with_context(|| format!("{label} JSON `{}` is not valid UTF-8", path.display()))
+}
+
+#[cfg(test)]
+mod tests;
