@@ -94,7 +94,19 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
 
 /// Only comparison rows use null for an unavailable uncertainty estimate.
 fn is_optional_comparison_sem(path: &str) -> bool {
-    path.strip_prefix("observables[")
+    let obs_path = if let Some(rest) = path.strip_prefix("comparisons[") {
+        let Some((cond_idx, after)) = rest.split_once("].") else {
+            return false;
+        };
+        if cond_idx.parse::<usize>().is_err() {
+            return false;
+        }
+        after
+    } else {
+        path
+    };
+    obs_path
+        .strip_prefix("observables[")
         .and_then(|s| s.split_once("]."))
         .is_some_and(|(index, field)| {
             index.parse::<usize>().is_ok()
@@ -2552,5 +2564,48 @@ Ne tagB 4.0 5.0 6.0 0.5 0.6 0.7 0.8 99
         assert_eq!(sanitize_csv_header("'=1+1", "species_0"), "col_=1+1");
         assert_eq!(sanitize_csv_header("=1+1-=1+1", "pair_0"), "col_=1+1-=1+1");
         assert_eq!(sanitize_csv_header("a,\n=2+2", "species_0"), "a_=2+2");
+    }
+
+    #[test]
+    fn validate_json_value_allows_multi_condition_comparison_null_sems() {
+        let valid = serde_json::json!({
+            "sweep_dir": "results/sweep",
+            "baseline_condition": 0,
+            "comparisons": [
+                {
+                    "condition_index": 1,
+                    "observables": [
+                        {
+                            "observable": "thermodynamics.temperature",
+                            "baseline": { "n": 1, "mean": 1.0, "std": 0.0, "sem": null, "min": 1.0, "max": 1.0 },
+                            "candidate": { "n": 1, "mean": 2.0, "std": 0.0, "sem": null, "min": 2.0, "max": 2.0 },
+                            "delta": 1.0,
+                            "rel_delta": 1.0,
+                            "combined_sem": null,
+                            "z_score": null
+                        }
+                    ]
+                }
+            ]
+        });
+        validate_json_value(&valid, "", None).expect("multi-condition comparison JSON should pass");
+
+        let invalid = serde_json::json!({
+            "comparisons": [
+                {
+                    "condition_index": 1,
+                    "observables": [
+                        {
+                            "observable": "thermodynamics.temperature",
+                            "baseline": { "mean": null }
+                        }
+                    ]
+                }
+            ]
+        });
+        assert!(
+            validate_json_value(&invalid, "", None).is_err(),
+            "unexpected null mean in multi-condition comparison should be rejected"
+        );
     }
 }

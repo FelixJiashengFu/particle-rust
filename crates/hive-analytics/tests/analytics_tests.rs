@@ -2789,8 +2789,9 @@ fn csv_writers_neutralize_formula_prefixes_and_delimiters() {
         "@SUM(A1)".into(),
         "\t=cmd".into(),
         "\r=evil,\n\"q\"".into(),
-    ];
-    snap.species_masses = vec![1.0; 6];
+    ]
+    .into();
+    snap.species_masses = vec![1.0; 6].into();
     let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
     let mut hist = ThermoHistory::new(8);
     let mut pt = compute_thermo(&snap, &cfg, 0.0);
@@ -2863,7 +2864,7 @@ fn csv_writers_neutralize_formula_prefixes_and_delimiters() {
         [8.; 3],
     );
     ms.types = vec![0, 1];
-    ms.species_names = vec!["=1+1".into(), "+a,\"b\"\nc".into()];
+    ms.species_names = vec!["=1+1".into(), "+a,\"b\"\nc".into()].into();
     let m = materials_morphology(
         &ms,
         MaterialsOptions {

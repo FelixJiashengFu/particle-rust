@@ -17,6 +17,41 @@ fn parse_window_fraction(s: &str) -> Result<f64, String> {
     Ok(if v == 0.0 { 0.0 } else { v })
 }
 
+fn parse_positive_usize(s: &str) -> Result<usize, String> {
+    let v: usize = s
+        .parse()
+        .map_err(|_| format!("invalid positive integer `{s}`"))?;
+    if v == 0 {
+        return Err("value must be >= 1".to_string());
+    }
+    Ok(v)
+}
+
+/// Sort mode for `compare` observable rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CompareSortBy {
+    /// Sort alphabetically by observable name (default)
+    #[default]
+    Name,
+    /// Sort by descending |z_score|
+    AbsZ,
+    /// Sort by descending |delta|
+    AbsDelta,
+    /// Sort by descending |rel_delta|
+    AbsRelDelta,
+}
+
+impl CompareSortBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::AbsZ => "abs-z",
+            Self::AbsDelta => "abs-delta",
+            Self::AbsRelDelta => "abs-rel-delta",
+        }
+    }
+}
+
 /// Largest `--width` / `--height` accepted for rendered images (the GPU may cap it lower).
 pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
 
@@ -488,6 +523,14 @@ pub struct SweepArgs {
     #[arg(long, default_value_t = false)]
     pub out_materials: bool,
 
+    /// Embed raw curve arrays directly inside each per-run summary JSON under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+
+    /// Write a full per-run analytics bundle directory (`run_cXXX_sY/`) with curve CSVs and `manifest.json`
+    #[arg(long, default_value_t = false)]
+    pub out_bundles: bool,
+
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
 
@@ -505,7 +548,8 @@ pub struct CompareArgs {
     #[arg(
         long = "against",
         value_name = "CANDIDATE_PATH",
-        required = true,
+        required_unless_present = "all_conditions",
+        conflicts_with = "all_conditions",
         num_args = 1..
     )]
     pub against: Vec<PathBuf>,
@@ -515,12 +559,28 @@ pub struct CompareArgs {
     pub baseline_condition: Option<usize>,
 
     /// Condition index to select when candidate includes a multi-condition sweep directory
-    #[arg(long, value_name = "INDEX")]
+    #[arg(long, value_name = "INDEX", conflicts_with = "all_conditions")]
     pub against_condition: Option<usize>,
 
     /// Explicitly allow pooling all conditions from a multi-condition sweep directory
-    #[arg(long, default_value_t = false)]
+    #[arg(long, default_value_t = false, conflicts_with = "all_conditions")]
     pub pool_conditions: bool,
+
+    /// Compare every non-baseline condition in a sweep directory against `--baseline-condition` (default: 0)
+    #[arg(long, default_value_t = false)]
+    pub all_conditions: bool,
+
+    /// Filter observables by case-insensitive substring or glob pattern (repeatable; matches any)
+    #[arg(long = "filter", value_name = "PATTERN")]
+    pub filter: Vec<String>,
+
+    /// Sort order for displayed and exported observable rows
+    #[arg(long, value_enum, default_value_t = CompareSortBy::Name)]
+    pub sort_by: CompareSortBy,
+
+    /// Limit displayed and exported rows to the top N after filtering and sorting
+    #[arg(long, value_name = "N", value_parser = parse_positive_usize)]
+    pub top: Option<usize>,
 
     /// Optional output path for JSON comparison report
     #[arg(long, value_name = "PATH")]
@@ -529,6 +589,10 @@ pub struct CompareArgs {
     /// Optional output path for CSV comparison table
     #[arg(long, value_name = "PATH")]
     pub out_csv: Option<PathBuf>,
+
+    /// Optional output path for GitHub-flavored Markdown comparison table
+    #[arg(long, value_name = "PATH")]
+    pub out_md: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1278,6 +1342,8 @@ mod tests {
                 assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
                 assert_eq!(s.materials.materials_slabs, Some(16));
                 assert!(s.out_materials);
+                assert!(!s.include_curves);
+                assert!(!s.out_bundles);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -1321,5 +1387,121 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_sweep_curve_and_bundle_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "01_morse_liquids",
+            "--out-dir",
+            "results/sweep_curves",
+            "--include-curves",
+            "--out-bundles",
+        ])
+        .expect("parse sweep curve and bundle flags");
+        match cli.command {
+            Some(Command::Sweep(s)) => {
+                assert!(s.include_curves);
+                assert!(s.out_bundles);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_compare_filter_sort_top_md_and_all_conditions() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "compare",
+            "results/sweep",
+            "--all-conditions",
+            "--baseline-condition",
+            "1",
+            "--filter",
+            "order_parameters",
+            "--filter",
+            "*rdf_shells*",
+            "--sort-by",
+            "abs-z",
+            "--top",
+            "15",
+            "--out-md",
+            "report.md",
+            "--out-json",
+            "report.json",
+            "--out-csv",
+            "report.csv",
+        ])
+        .expect("parse compare --all-conditions");
+        match cli.command {
+            Some(Command::Compare(c)) => {
+                assert_eq!(c.baseline, vec![PathBuf::from("results/sweep")]);
+                assert!(c.against.is_empty());
+                assert!(c.all_conditions);
+                assert_eq!(c.baseline_condition, Some(1));
+                assert_eq!(
+                    c.filter,
+                    vec!["order_parameters".to_string(), "*rdf_shells*".to_string()]
+                );
+                assert_eq!(c.sort_by, CompareSortBy::AbsZ);
+                assert_eq!(c.top, Some(15));
+                assert_eq!(c.out_md, Some(PathBuf::from("report.md")));
+                assert_eq!(c.out_json, Some(PathBuf::from("report.json")));
+                assert_eq!(c.out_csv, Some(PathBuf::from("report.csv")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Verify all sort modes parse
+        for (raw, expected) in [
+            ("name", CompareSortBy::Name),
+            ("abs-z", CompareSortBy::AbsZ),
+            ("abs-delta", CompareSortBy::AbsDelta),
+            ("abs-rel-delta", CompareSortBy::AbsRelDelta),
+        ] {
+            let cli_sort = Cli::try_parse_from([
+                "particle-hive-rs",
+                "compare",
+                "a.json",
+                "--against",
+                "b.json",
+                "--sort-by",
+                raw,
+            ])
+            .expect("parse compare --sort-by");
+            match cli_sort.command {
+                Some(Command::Compare(c)) => assert_eq!(c.sort_by, expected),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+
+        // Reject missing --against when --all-conditions is not set
+        assert!(Cli::try_parse_from(["particle-hive-rs", "compare", "results/sweep"]).is_err());
+
+        // Reject --against alongside --all-conditions
+        assert!(Cli::try_parse_from([
+            "particle-hive-rs",
+            "compare",
+            "results/sweep",
+            "--all-conditions",
+            "--against",
+            "other"
+        ])
+        .is_err());
+
+        // Reject --top 0
+        assert!(Cli::try_parse_from([
+            "particle-hive-rs",
+            "compare",
+            "a.json",
+            "--against",
+            "b.json",
+            "--top",
+            "0"
+        ])
+        .is_err());
     }
 }
