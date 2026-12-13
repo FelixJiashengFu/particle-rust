@@ -1,10 +1,10 @@
-# Particle/Dance v0.11.0 完整使用指南
+# Particle/Dance v0.12.0 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-dance`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-dance` 换为 `.\particle-dance.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 
-发行包同时提供 `particle-dance` 和旧命令 `particle-hive-rs`，两者运行同一版本。源码构建的二进制名仍为 `particle-hive-rs`，已有的 YAML、HIVE 轨迹、`HIVE_BIN` 和偏好设置继续可用。
+发行包同时提供 `particle-dance` 和旧命令 `particle-hive-rs`，两者运行同一版本。源码构建的二进制名仍为 `particle-hive-rs`，已有的 YAML、HIVE 轨迹、`HIVE_BIN` 和外观及布局设置继续可用。
 
 ## 安装与启动
 
@@ -30,6 +30,8 @@ sudo apt-get install -y libxkbcommon-x11-0
 macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
 
 ## 第一次完整操作
+
+启动后，点击右上角的 **EN** 即可切换到中文。也可以在启动命令中加入 `--lang zh`。
 
 ```sh
 ./particle-dance presets
@@ -136,7 +138,7 @@ macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行�
 | --- | --- |
 | `--preset ID` | 初始内置预设，默认为 `01_morse_liquids`。 |
 | `--lab` | 打开材料实验室，无模型时默认载入 21 石墨烯。 |
-| `--lang zh\|en\|uk` | 指定中文、英文或乌克兰语，覆盖保存的语言或系统语言。 |
+| `--lang en\|zh\|uk\|fr\|de` | 为本次会话选择英文、中文、乌克兰语、法语或德语。默认英文。 |
 | `--fresh` | 忽略已保存的界面偏好，并且不覆盖它们。 |
 | `--theme ID` | 启动主题；用 `themes` 列出。GUI 遇到未知主题会记录警告。 |
 | `--layout NAME` | `classic`、`mirrored`、`bottom-drawer`、`stacked-right`、`floating`、`focus`。 |
@@ -372,7 +374,9 @@ Space 或播放按钮切换暂停／运行；`.` 前进一步；`R` 根据当前
 
 拖动面板握柄靠近边缘可停靠，移开可悬浮；面向场景的边缘可以调整大小。同一边缘的两个面板共享可移动分隔线。快速向边缘甩动可收起为展开标签。`[`／`]` 切换两个面板；Alt+方向键调整活动面板尺寸；Alt+`,`／Alt+`.` 调整共享分隔比例。布局与面板操作也可从命令面板执行。
 
-外观提供主题、明暗色调（`T`）、强调色、自定义背景、透明度和动效偏好。这些属于界面设置，与模拟 YAML 分开保存。恢复不方便的旧布局时可使用 `--fresh`。三语切换适用于 GUI；命令行帮助和许多命令行诊断仍为英文。GUI 嵌入仓库内的 `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf`（霞鹜文楷，SIL Open Font License，见同目录 `OFL.txt`）。语言按钮依次循环 **EN → 中文 → УКР → EN**，也可启动时使用 `--lang en`、`--lang zh`、`--lang uk`；`uk` 表示乌克兰语。
+外观提供主题、明暗色调（`T`）、强调色、自定义背景、透明度和动效偏好。这些属于界面设置，与模拟 YAML 分开保存。恢复不方便的旧布局时可使用 `--fresh`。命令行帮助和部分底层诊断仍为英文。GUI 嵌入仓库内的 `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf`（霞鹜文楷，SIL Open Font License，见同目录 `OFL.txt`）。
+
+每次启动默认显示英文。点击右上角的 **EN**，按 **EN → 中文 → УКР → FR → DE → EN** 循环切换。悬停时，提示始终以 **Switch language** 开头，并列出五种语言的本地名称。如需直接进入法语或德语界面，请使用 `gui --lang fr` 或 `gui --lang de`。
 
 单字符快捷键支持“启用”“需要 Alt”“禁用”三种模式。“需要 Alt”为工具、播放、重置、适配等字符快捷键增加 Alt；逗号回退只在普通“启用”模式有直接键位，因为 Alt+逗号用于调整分隔线。文本框输入期间不触发字符快捷键。`Ctrl/⌘ K`、`Ctrl/⌘ O`、`Ctrl/⌘ S`、`Ctrl/⌘ Shift+S`、`F1` 不受单字符模式影响。`Ctrl/⌘ O` 打开 YAML／轨迹，`Ctrl/⌘ S` 打开 YAML 保存对话框，`Ctrl/⌘ Shift+S` 保存完整工作室截图。
 

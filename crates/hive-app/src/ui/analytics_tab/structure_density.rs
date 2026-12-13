@@ -203,6 +203,8 @@ fn density_segregation_row(ui: &mut Ui, lang: UiLang, d: &DensityProfile) {
             &match lang {
                 UiLang::Zh => format!("分离度 {seg:.2}"),
                 UiLang::En => format!("segregation {seg:.2}"),
+                UiLang::Fr => format!("ségrégation {seg:.2}"),
+                UiLang::De => format!("Entmischung {seg:.2}"),
                 UiLang::Uk => format!("Розділення {seg:.2}"),
             },
             fg,

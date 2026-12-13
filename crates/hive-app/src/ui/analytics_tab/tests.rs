@@ -175,7 +175,7 @@ fn narrow_statistics_fit_inside_the_card_in_every_language() {
     summary.pressure.drift = -1.03e-6;
     let ctx = egui::Context::default();
     crate::ui::theme::install_fonts(&ctx, Default::default());
-    for lang in [UiLang::Zh, UiLang::En, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let mut frame = ctx.run_ui(Default::default(), |ui| {
             ui.set_width(212.0);
             statistics_grid(ui, lang, &summary);
@@ -472,7 +472,7 @@ fn dbscan_species_combo_links_accesskit_label() {
 
 #[test]
 fn analytics_sliders_link_accesskit_labels_in_all_locales() {
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let preset = &hive_core::builtin_presets()[0];
         let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
         let mut cache = populated_analytics_cache();
@@ -542,7 +542,7 @@ fn analytics_sliders_link_accesskit_labels_in_all_locales() {
 
 #[test]
 fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         for width in [260.0, 280.0, 320.0, 420.0] {
             let preset = hive_core::find_preset("18_oled_host_guest").unwrap();
             let mut state =
@@ -723,7 +723,7 @@ fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_l
     use std::collections::HashSet;
 
     let preset = &hive_core::builtin_presets()[0];
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
         let mut cache = AnalyticsCache::new();
@@ -844,7 +844,7 @@ fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_l
 #[test]
 fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state() {
     let preset = &hive_core::builtin_presets()[0];
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
         state.sim.effective_config.simulation.three_dimensions = true;
@@ -1170,7 +1170,7 @@ fn drift_readout_shows_non_color_cue_and_accesskit_significance_only_above_three
         ..significant_stats
     };
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let badge = lang.tr(Msg::SignificantDriftBadge);
         let ctx_sig = egui::Context::default();
         ctx_sig.enable_accesskit();

@@ -45,6 +45,8 @@ pub(super) fn heavy_analytics_notice_text(lang: UiLang, metric: Msg, hint: Msg) 
         UiLang::En => format!(
             "Automatic {metric_text} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_text}"
         ),
+        UiLang::Fr => format!("Au-delà de {HEAVY_ANALYTICS_LIMIT} particules, la mise à jour automatique est suspendue ({metric_text}). {hint_text}"),
+        UiLang::De => format!("Bei mehr als {HEAVY_ANALYTICS_LIMIT} Teilchen pausiert die automatische Aktualisierung ({metric_text}). {hint_text}"),
         UiLang::Uk => format!(
             "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({metric_text}) призупинено. {hint_text}"
         ),

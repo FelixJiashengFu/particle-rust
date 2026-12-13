@@ -206,7 +206,7 @@ fn example_renders_offline_in_every_locale() {
     use crate::ui::i18n::UiLang;
     let mut panel = view::Panel::new(None, None);
     let ctx = egui::Context::default();
-    for mut l in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for mut l in UiLang::ALL {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

@@ -41,7 +41,10 @@ footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
 </style>
 </head><body><main>
 <header><div class="brand"><svg width="32" height="31" viewBox="0 0 32 31" aria-hidden="true"><path d="M4 20 15 6l12 10-8 10Z" fill="none" stroke="#72979e" stroke-width="1.6"/><g fill="#006c65"><circle cx="15" cy="6" r="5"/><circle cx="5" cy="20" r="4"/><circle cx="19" cy="26" r="4"/></g><circle cx="27" cy="16" r="4.5" fill="#cf6636"/></svg>Particle/Dance</div>
-<select id="lang" aria-label="Language · 语言 · Мова"><option value="en">English</option><option value="zh">简体中文</option><option value="uk">Українська</option></select></header>
+<select id="lang" aria-label="Switch language" title="Switch language (English / 中文 / Українська / Français / Deutsch)" autocomplete="off">
+<option lang="en" value="en">English</option><option lang="zh" value="zh">简体中文</option>
+<option lang="uk" value="uk">Українська</option><option lang="fr" value="fr">Français</option><option lang="de" value="de">Deutsch</option>
+</select></header>
 <h1 data-t="title"></h1><p id="meta"></p>
 <section class="card">
 <div class="row"><span id="now" aria-live="polite"></span><span id="index"></span></div>
@@ -66,31 +69,54 @@ footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
 <footer><p data-t="reference"></p><p data-t="warning"></p></footer>
 </main>
 <script type="application/json" id="data"><!--DATA--></script>
+<!-- Each row follows the language selector order: en, zh, uk, fr, de. -->
+<script id="translations" type="application/json">
+{
+ "title":["Contact mixing over time","轨迹中的接触与混合","Змішування частинок у часі","Évolution du mélange par contacts","Kontaktmischung im Zeitverlauf"],
+ "frame":["Frame","帧","Кадр","Image","Frame"],
+ "step":["Step","步数","Крок","Pas","Schritt"],
+ "time":["Time","时间","Час","Temps","Zeit"],
+ "unlike":["Unlike contacts","异类接触占比","Різнотипні контакти","Contacts entre espèces","Kontakte zwischen Arten"],
+ "random":["Random labels","随机参考","Випадкові мітки","Référence aléatoire","Zufallsreferenz"],
+ "ratio":["Observed / random","实测 / 随机","Виміряне / випадкове","Mesure / référence","Messwert / Referenz"],
+ "largest":["Largest domain","最大同类畴","Найбільший домен","Plus grand domaine","Größte Domäne"],
+ "domains":["Number of domains","同类畴数量","Кількість доменів","Nombre de domaines","Anzahl der Domänen"],
+ "observed":["Observed","实测","Виміряне","Mesure","Messwert"],
+ "pairs":["Contact pairs","接触对","Контактні пари","Paires en contact","Kontaktpaare"],
+ "pair":["Pair","物种对","Пара","Paire","Paar"],
+ "count":["Contacts","接触数","Контакти","Contacts","Kontakte"],
+ "enrichment":["Enrichment","富集倍数","Збагачення","Enrichissement","Anreicherung"],
+ "species":["Composition","物种组成","Склад","Composition","Zusammensetzung"],
+ "name":["Species","物种","Вид","Espèce","Art"],
+ "particles":["Particles","粒子数","Частинки","Particules","Teilchen"],
+ "prev":["Previous frame","上一帧","Попередній кадр","Image précédente","Vorheriger Frame"],
+ "next":["Next frame","下一帧","Наступний кадр","Image suivante","Nächster Frame"],
+ "back":["Previous pairs","上一页物种对","Попередні пари","Paires précédentes","Vorherige Paare"],
+ "more":["More pairs","下一页物种对","Наступні пари","Paires suivantes","Weitere Paare"],
+ "cutoff":["Periodic cell · strict cutoff","周期盒 · 严格截断","Періодична комірка · строгий поріг","Cellule périodique · seuil strict","Periodische Zelle · strikte Abstandsgrenze"],
+ "domainNote":["A domain connects particles of one species through like contacts. Isolated particles count as singletons.",
+  "同一物种的粒子通过近邻接触相连，构成一个畴。孤立粒子各自算一个畴。",
+  "Домен об’єднує частинки одного виду через контакти. Ізольована частинка утворює окремий домен.",
+  "Un domaine regroupe des particules de même espèce reliées par des contacts. Chaque particule isolée forme son propre domaine.",
+  "Eine Domäne besteht aus Teilchen derselben Art, die über Kontakte verbunden sind. Jedes isolierte Teilchen bildet eine eigene Domäne."],
+ "reference":["Each pair is counted once. The reference randomly permutes labels at fixed composition. Enrichment equals the observed share divided by its reference share.",
+  "每对粒子只计一次。随机参考保持各物种数量不变，随机打乱标签。富集倍数等于接触占比除以相应的随机参考值。",
+  "Кожну пару враховано один раз. Еталон перемішує мітки за незмінного складу. Збагачення дорівнює відношенню виміряної частки до еталонної.",
+  "Chaque paire est comptée une seule fois. La référence permute les étiquettes au hasard, à composition constante. L’enrichissement est le rapport entre la fraction mesurée et la fraction de référence.",
+  "Jedes Paar zählt einmal. Für die Referenz werden die Artzuordnungen bei gleichbleibender Zusammensetzung zufällig vertauscht. Die Anreicherung ist der gemessene Anteil geteilt durch den Referenzanteil."],
+ "warning":["A dash marks an undefined value. The result depends on cutoff and does not by itself establish phase separation.",
+  "横线表示无法计算。结果取决于截断半径，仅凭接触统计无法判定相分离。",
+  "Риска позначає невизначене значення. Результат залежить від порогу і сам по собі не доводить розділення фаз.",
+  "Un tiret indique une valeur indéfinie. Le résultat dépend du rayon de coupure et ne suffit pas à démontrer une séparation de phases.",
+  "Ein Strich kennzeichnet einen undefinierten Wert. Das Ergebnis hängt vom Grenzradius ab und belegt für sich allein keine Phasentrennung."]
+}
+</script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), data=JSON.parse($("data").textContent), frames=data.frames, names=data.species;
-const translations={
- title:["Contact mixing over time","轨迹中的接触与混合","Змішування частинок у часі"],
- frame:["Frame","帧","Кадр"],step:["Step","步数","Крок"],time:["Time","时间","Час"],
- unlike:["Unlike contacts","异类接触占比","Різнотипні контакти"],random:["Random labels","随机参考","Випадкові мітки"],
- ratio:["Observed / random","实测 / 随机","Виміряне / випадкове"],largest:["Largest domain","最大同类畴","Найбільший домен"],
- domains:["Number of domains","同类畴数量","Кількість доменів"],
- observed:["Observed","实测","Виміряне"],pairs:["Contact pairs","接触对","Контактні пари"],
- pair:["Pair","物种对","Пара"],count:["Contacts","接触数","Контакти"],enrichment:["Enrichment","富集倍数","Збагачення"],
- species:["Composition","物种组成","Склад"],name:["Species","物种","Вид"],particles:["Particles","粒子数","Частинки"],
- prev:["Previous frame","上一帧","Попередній кадр"],next:["Next frame","下一帧","Наступний кадр"],
- back:["Previous pairs","上一页物种对","Попередні пари"],more:["More pairs","下一页物种对","Наступні пари"],
- cutoff:["Periodic cell · strict cutoff","周期盒 · 严格截断","Періодична комірка · строгий поріг"],
- domainNote:["A domain connects particles of one species through like contacts. Isolated particles count as singletons.",
- "同一物种的粒子通过近邻接触相连，构成一个畴。孤立粒子各自算一个畴。","Домен об’єднує частинки одного виду через контакти. Ізольована частинка утворює окремий домен."],
- reference:["Each pair is counted once. The reference randomly permutes labels at fixed composition. Enrichment equals the observed share divided by its reference share.",
- "每对粒子只计一次。随机参考保持各物种数量不变，随机打乱标签。富集倍数等于接触占比除以相应的随机参考值。","Кожну пару враховано один раз. Еталон перемішує мітки за незмінного складу. Збагачення дорівнює відношенню виміряної частки до еталонної."],
- warning:["A dash marks an undefined value. The result depends on cutoff and does not by itself establish phase separation.",
- "横线表示无法计算。结果取决于截断半径，仅凭接触统计无法判定相分离。","Риска позначає невизначене значення. Результат залежить від порогу і сам по собі не доводить розділення фаз."]
-};
-const locale=navigator.language.slice(0,2);
-$("lang").value=["en","zh","uk"].includes(locale)?locale:"en";
-const t=key=>translations[key][["en","zh","uk"].indexOf($("lang").value)];
+const translations=JSON.parse($("translations").textContent);
+$("lang").value="en";
+const t=key=>translations[key][$("lang").selectedIndex];
 const pct=v=>v==null?"—":(v*100).toFixed(3)+"%", ratio=v=>v==null?"—":v.toFixed(3)+"×";
 let i=frames.length-1, page=0;
 const pages=Math.ceil(frames[0].pairs.length/50), last=frames.length-1;
@@ -165,6 +191,7 @@ function show(){
 }
 function translate(){
  document.documentElement.lang=$("lang").value;
+ document.title="Particle/Dance · "+t("title");
  document.querySelectorAll("[data-t]").forEach(e=>e.textContent=t(e.dataset.t));
  for(const id of ["frame","prev","next","back","more"])$(id).setAttribute("aria-label",t(id));
  $("mode").setAttribute("aria-label",t("title"));

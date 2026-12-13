@@ -30,7 +30,6 @@ rayon.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
-sys-locale = "0.3.2"
 tempfile = "3"
 ureq = { version = "3", default-features = false }
 

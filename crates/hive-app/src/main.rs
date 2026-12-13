@@ -40,8 +40,7 @@ fn main() -> anyhow::Result<()> {
                     "01_morse_liquids"
                 },
             )?;
-            let lang = cli.gui.lang.map(|l| l.to_ui_lang());
-            StudioApp::launch(loaded, cli.gui, lang)
+            StudioApp::launch(loaded, cli.gui)
         }
         Some(Command::Gui(gui_args)) => {
             let loaded = load_config_source(
@@ -53,8 +52,7 @@ fn main() -> anyhow::Result<()> {
                     "01_morse_liquids"
                 },
             )?;
-            let lang = gui_args.lang.map(|l| l.to_ui_lang());
-            StudioApp::launch(loaded, gui_args, lang)
+            StudioApp::launch(loaded, gui_args)
         }
         Some(Command::Run(args)) => headless::cmd_run(*args),
         Some(Command::Analyze(args)) => headless::cmd_analyze(*args),

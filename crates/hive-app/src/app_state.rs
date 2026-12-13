@@ -931,7 +931,6 @@ impl StudioState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
-    pub lang: Option<String>,
     pub panels: PanelPrefs,
     pub appearance: AppearanceState,
     pub left_tab: u8,
@@ -953,7 +952,6 @@ impl Default for UiPrefs {
     fn default() -> Self {
         let v = VisualSettingsState::default();
         Self {
-            lang: None,
             panels: PanelPrefs::default(),
             appearance: AppearanceState::default(),
             left_tab: 0,
@@ -984,11 +982,6 @@ impl UiPrefs {
 
     pub fn from_state(state: &StudioState) -> Self {
         Self {
-            lang: Some(match state.chrome.lang {
-                UiLang::Zh => "zh".into(),
-                UiLang::En => "en".into(),
-                UiLang::Uk => "uk".into(),
-            }),
             panels: state.chrome.panels,
             appearance: state.appearance.clone(),
             left_tab: match state.chrome.left_tab {
@@ -1013,16 +1006,6 @@ impl UiPrefs {
             fps_calibration: state.timing.fps_calibration,
             target_fps: state.timing.target_fps,
             single_key_shortcuts: state.chrome.single_key_shortcuts,
-        }
-    }
-
-    /// The saved language, if any.
-    pub fn saved_lang(&self) -> Option<UiLang> {
-        match self.lang.as_deref() {
-            Some("zh") => Some(UiLang::Zh),
-            Some("en") => Some(UiLang::En),
-            Some("uk") => Some(UiLang::Uk),
-            _ => None,
         }
     }
 
@@ -1292,19 +1275,19 @@ interactions:
         let json = serde_json::to_string(&prefs).unwrap();
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);
-        assert_eq!(back.saved_lang(), Some(UiLang::Zh));
-        state.chrome.lang = UiLang::Uk;
-        let uk_json = serde_json::to_string(&UiPrefs::from_state(&state)).unwrap();
-        assert_eq!(
-            serde_json::from_str::<UiPrefs>(&uk_json)
-                .unwrap()
-                .saved_lang(),
-            Some(UiLang::Uk)
-        );
+        assert!(serde_json::to_value(&back).unwrap().get("lang").is_none());
         assert_eq!(back.single_key_shortcuts, SingleKeyShortcutMode::RequireAlt);
 
         let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
-        back.apply_to(&mut fresh);
+        // Pre-0.12 preferences can still restore the layout without overriding the session language.
+        let mut legacy = serde_json::to_value(&back).unwrap();
+        legacy["lang"] = "zh".into();
+        let legacy: UiPrefs = serde_json::from_value(legacy).unwrap();
+        legacy.apply_to(&mut fresh);
+        assert_eq!(fresh.chrome.lang, UiLang::En);
+        fresh.chrome.lang = UiLang::Fr;
+        legacy.apply_to(&mut fresh);
+        assert_eq!(fresh.chrome.lang, UiLang::Fr);
         assert_eq!(fresh.chrome.panels.workbench.width, 420.0);
         assert_eq!(
             fresh.chrome.panels.inspector.side,
@@ -1358,7 +1341,6 @@ interactions:
             "legacy JSON without single_key_shortcuts defaults to Enabled"
         );
         assert_eq!(fresh.chrome.toast_prefs, ToastPrefs::default());
-        assert_eq!(UiPrefs::default().saved_lang(), None);
 
         // Out-of-range and NaN toast_prefs values are sanitized.
         let mut garbage = UiPrefs::default();

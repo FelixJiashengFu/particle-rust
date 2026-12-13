@@ -137,7 +137,11 @@ impl Panel {
                     ui.heading(lang.tr(Msg::ZaoOpen));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         back = ui.button(lang.tr(Msg::LabBack)).clicked();
-                        if ui.button(lang.toggle_label()).clicked() {
+                        if ui
+                            .button(lang.toggle_label())
+                            .on_hover_text(UiLang::SWITCH_HINT)
+                            .clicked()
+                        {
                             *lang = lang.toggle();
                         }
                     });

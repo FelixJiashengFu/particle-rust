@@ -20,8 +20,8 @@ pub(super) struct CatalogCtx {
 
 impl CatalogCtx {
     pub(super) fn both(&self, msg: Msg) -> (String, String) {
-        let mut alts = Vec::with_capacity(2);
-        for alt in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let mut alts = Vec::with_capacity(UiLang::ALL.len() - 1);
+        for alt in UiLang::ALL {
             if alt != self.lang {
                 alts.push(alt.tr(msg));
             }
@@ -72,7 +72,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         StudioAction::TogglePlay,
         play.0,
         group_action,
-        cx.shortcut_mode.format_hint("Space"),
+        cx.shortcut_mode.format_hint(cx.lang.tr(Msg::KeySpace)),
         play.1,
     ));
     let e = cx.both(Msg::StepForward);

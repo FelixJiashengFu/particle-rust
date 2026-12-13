@@ -121,16 +121,21 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
             let cl_txt = match lang {
                 UiLang::Zh => format!("{} 个簇", cl.num_clusters),
                 UiLang::En => format!("{} clusters", cl.num_clusters),
+                UiLang::Fr => format!("Amas : {}", cl.num_clusters),
+                UiLang::De => format!("{} Cluster", cl.num_clusters),
                 UiLang::Uk => format!("Кластерів: {}", cl.num_clusters),
             };
             let noise_txt = match lang {
                 UiLang::Zh => format!("{} 噪声", cl.noise_count),
                 UiLang::En => format!("{} noise", cl.noise_count),
+                UiLang::Fr => format!("Bruit : {}", cl.noise_count),
+                UiLang::De => format!("Rauschen: {}", cl.noise_count),
                 UiLang::Uk => format!("Шумових точок: {}", cl.noise_count),
             };
             let max_txt = match lang {
                 UiLang::Zh => format!("最大 {}", cl.largest_cluster),
                 UiLang::En => format!("max {}", cl.largest_cluster),
+                UiLang::Fr | UiLang::De => format!("max. {}", cl.largest_cluster),
                 UiLang::Uk => format!("макс. {}", cl.largest_cluster),
             };
             pill_badge(ui, &cl_txt, accent(), accent_dim());
@@ -140,6 +145,8 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         let mean_txt = match lang {
             UiLang::Zh => format!("平均簇规模: {:.2}", cl.mean_size),
             UiLang::En => format!("Mean cluster size: {:.2}", cl.mean_size),
+            UiLang::Fr => format!("Taille moyenne des amas : {:.2}", cl.mean_size),
+            UiLang::De => format!("Mittlere Clustergröße: {:.2}", cl.mean_size),
             UiLang::Uk => format!("Середній розмір кластера: {:.2}", cl.mean_size),
         };
         ui.label(

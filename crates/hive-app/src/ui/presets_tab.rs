@@ -104,7 +104,7 @@ fn preset_meta_cache() -> &'static [PresetCardMeta] {
 /// Cache all display languages so a language switch keeps search results stable.
 fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
     let mut text = format!("{} {force_summary}", preset.id);
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let (title, summary) = preset_text(lang, preset.id, preset.name, preset.summary);
         text.push_str(&format!(" {title} {summary}"));
     }
@@ -309,11 +309,7 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                 let force = match meta.force_summary.as_str() {
                     "stillinger_weber" => "SW",
                     "lennardJones" => "LJ",
-                    "free gas" => match lang {
-                        UiLang::Zh => "自由气体",
-                        UiLang::Uk => "вільний газ",
-                        UiLang::En => "free gas",
-                    },
+                    "free gas" => lang.tr(Msg::FreeGas),
                     "yaml" => "YAML",
                     _ => &meta.force_summary,
                 };
@@ -422,7 +418,7 @@ mod tests {
             assert_eq!(meta.has_bonds, !cfg.bond_rules.is_empty());
             assert!(matches_query(meta, &query_terms(meta.preset.id)));
             assert!(matches_query(meta, &query_terms("   ")));
-            for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            for lang in UiLang::ALL {
                 let (title, summary) =
                     preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
                 assert!(matches_query(meta, &query_terms(title)));

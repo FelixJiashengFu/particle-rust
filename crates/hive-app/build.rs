@@ -10,7 +10,13 @@ use serde::Deserializer;
 /// Registered Studio locales: `(generated_const_name, catalog_filename)`.
 /// Adding a new locale requires adding its JSON file under `locales/`, one entry here,
 /// and one variant in `UiLang`.
-const LOCALES: &[(&str, &str)] = &[("EN", "en.json"), ("ZH", "zh.json"), ("UK", "uk.json")];
+const LOCALES: &[(&str, &str)] = &[
+    ("EN", "en.json"),
+    ("ZH", "zh.json"),
+    ("UK", "uk.json"),
+    ("FR", "fr.json"),
+    ("DE", "de.json"),
+];
 
 /// Semantic keys allowed to keep the English string verbatim in non-English locales
 /// (typeface names, scientific colormap identifiers, etc.).
@@ -27,6 +33,79 @@ const PASS_THROUGH_KEYS: &[&str] = &[
     "interface_font_xiaowei",
     "rdf",
 ];
+
+// Cognates, proper names and standard notation may match English in a particular
+// locale. Keep these exceptions scoped so other catalogs still reject copied text.
+fn shared_terms(locale: &str) -> &'static [&'static str] {
+    match locale {
+        "FR" => &[
+            "action",
+            "auto",
+            "berendsen",
+            "brush_max",
+            "brush_min",
+            "extended_xyz",
+            "force",
+            "h",
+            "iso",
+            "jade",
+            "lab_conditions",
+            "lab_coord",
+            "lab_map",
+            "langevin",
+            "langevin_baoab",
+            "local",
+            "maxwell_boltzmann",
+            "msd",
+            "notifications",
+            "ortho",
+            "particle_position",
+            "passes",
+            "pause",
+            "position",
+            "press",
+            "range_max",
+            "range_min",
+            "rose",
+            "spoken_fx",
+            "spoken_fy",
+            "spoken_fz",
+            "stat_max",
+            "stat_min",
+            "stats",
+            "studio",
+            "temp",
+            "texture_strength",
+            "theme_graphite_name",
+            "theme_group_texture",
+            "theme_terrazzo_name",
+            "thermo",
+            "thermostat",
+            "tool_vortex",
+            "violet",
+            "zao_dimensions",
+            "zao_port",
+            "zoom_plus",
+        ],
+        "DE" => &[
+            "berendsen",
+            "cluster",
+            "cluster_radius",
+            "extended_xyz",
+            "h",
+            "integrator",
+            "langevin",
+            "langevin_baoab",
+            "msd",
+            "radius",
+            "studio",
+            "temp",
+            "thermostat",
+            "zao_port",
+        ],
+        _ => &[],
+    }
+}
 
 fn main() {
     generate_i18n_catalog();
@@ -184,10 +263,13 @@ fn generate_i18n_catalog() {
                 !value.trim().is_empty(),
                 "locale catalog `{filename}` has empty translation for key `{key}`"
             );
-            if const_name != "EN" && value == &base_map[key] && !pass_through.contains(key.as_str())
+            if const_name != "EN"
+                && value == &base_map[key]
+                && !pass_through.contains(key.as_str())
+                && !shared_terms(const_name).contains(&key.as_str())
             {
                 panic!(
-                    "locale catalog `{filename}` leaves key `{key}` untranslated (identical to `{base_file}`: {value:?}); translate it or add `{key}` to PASS_THROUGH_KEYS if intentional"
+                    "locale catalog `{filename}` leaves key `{key}` untranslated (identical to `{base_file}`: {value:?}); translate it or document the shared term for this locale"
                 );
             }
         }

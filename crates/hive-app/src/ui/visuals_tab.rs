@@ -135,6 +135,8 @@ fn filters_section(
                 UiLang::Zh => format!("{active_count} 项生效"),
                 UiLang::Uk => format!("Активно: {active_count}"),
                 UiLang::En => format!("{active_count} active"),
+                UiLang::Fr => format!("Actifs : {active_count}"),
+                UiLang::De => format!("{active_count} aktiv"),
             };
             pill_badge(ui, &badge, amber(), amber_dim());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -184,16 +186,8 @@ fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Optio
     });
     if state.filters.hide_cluster_noise || state.filters.isolate_cluster_id.is_some() {
         let hint = match clusters {
-            None => Some(match lang {
-                UiLang::Zh => "正在后台计算 DBSCAN 团簇…",
-                UiLang::Uk => "Обчислення кластерів DBSCAN у фоні…",
-                UiLang::En => "Computing DBSCAN clusters in background…",
-            }),
-            Some(cl) if cl.num_clusters == 0 => Some(match lang {
-                UiLang::Zh => "当前 DBSCAN 参数下未检测到团簇（可在分析标签页调整半径）",
-                UiLang::Uk => "Кластерів не знайдено за поточних параметрів DBSCAN (налаштуйте радіус в Аналітиці)",
-                UiLang::En => "No clusters detected with current DBSCAN settings (adjust radius in Analytics)",
-            }),
+            None => Some(lang.tr(Msg::DbscanComputing)),
+            Some(cl) if cl.num_clusters == 0 => Some(lang.tr(Msg::DbscanEmpty)),
             Some(_) => None,
         };
         if let Some(text) = hint {
@@ -422,11 +416,7 @@ fn viewport_section(ui: &mut Ui, state: &mut StudioState) {
     let ortho_label = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::OrthographicProjectionO).to_string()
     } else {
-        let ortho_base = match lang {
-            UiLang::Zh => "正交投影",
-            UiLang::Uk => "Ортографічна проєкція",
-            UiLang::En => "Orthographic projection",
-        };
+        let ortho_base = lang.tr(Msg::OrthoProjection);
         shortcut_mode.format_tooltip(ortho_base, "O")
     };
     ui.checkbox(&mut state.visuals.orthographic, ortho_label)
@@ -468,6 +458,8 @@ fn fps_calibration_section(ui: &mut Ui, state: &mut StudioState) {
     let perf_txt = match lang {
         UiLang::Zh => format!("当前 {fps:.1} FPS · {passes} 步/帧"),
         UiLang::En => format!("Now {fps:.1} FPS · {passes} passes/frame"),
+        UiLang::Fr => format!("{fps:.1} i/s · {passes} passes/image"),
+        UiLang::De => format!("{fps:.1} FPS · {passes} Schritte/Bild"),
         UiLang::Uk => format!("Зараз {fps:.1} FPS · кроків на кадр: {passes}"),
     };
     ui.label(
@@ -753,7 +745,7 @@ particles:
 
     #[test]
     fn visuals_drag_values_and_sliders_expose_accesskit_names_in_all_locales() {
-        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for lang in UiLang::ALL {
             let preset = &hive_core::builtin_presets()[0];
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");

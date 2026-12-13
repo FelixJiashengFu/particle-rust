@@ -75,7 +75,7 @@ fn button_center(out: &egui::FullOutput, label_contains: &str) -> Option<Pos2> {
 }
 
 #[test]
-fn top_bar_dispatches_play_and_palette_actions() {
+fn top_bar_dispatches_play_language_and_palette_actions() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let screen = test_screen();
@@ -97,6 +97,12 @@ fn top_bar_dispatches_play_and_palette_actions() {
     });
     assert!(matches!(action, StudioAction::TogglePlay));
 
+    let lang_pos = button_center(&out, "EN").expect("English language switch");
+    let _ = run_frame(&ctx, screen, click_events(lang_pos), |c| {
+        action = show_top_bar(c, &mut state, &layout);
+    });
+    assert!(matches!(action, StudioAction::ToggleLanguage));
+
     let search_pos = button_center(&out, "Search").expect("Search button bounds");
     let _ = run_frame(&ctx, screen, click_events(search_pos), |c| {
         action = show_top_bar(c, &mut state, &layout);
@@ -110,7 +116,7 @@ fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
     use crate::ui::theme::{apply_palette, install_fonts};
     use crate::ui::themes::{InterfaceFont, Palette};
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let reported_preset = builtin_presets()
             .iter()
             .find(|preset| preset.id == "18_oled_host_guest")
@@ -195,7 +201,7 @@ fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
     use crate::ui::theme::{apply_palette, install_fonts};
     use crate::ui::themes::{InterfaceFont, Palette};
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         for rail in [RailSide::Left, RailSide::Right] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();

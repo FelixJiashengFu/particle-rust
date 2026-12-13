@@ -214,7 +214,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
                     "增大工作台占比 (Alt+.)",
                     "重置分割比例为 50%",
                 ],
-                UiLang::Uk => unreachable!(),
+                _ => unreachable!(),
             };
             assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
         }
@@ -259,7 +259,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
                     "检视器: 加高 (Alt+↑)",
                     "重置检视器浮动尺寸",
                 ],
-                UiLang::Uk => unreachable!(),
+                _ => unreachable!(),
             };
             assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
         }
@@ -313,7 +313,7 @@ fn camera_pill_navigate_step_buttons_have_24px_targets_and_unique_accesskit_labe
                 "选择上一个粒子 (Shift+N)",
                 "选择下一个粒子 (N)",
             ],
-            UiLang::Uk => unreachable!(),
+            _ => unreachable!(),
         };
         assert_buttons_present_unique_and_sized(&update, &expected, 34.0, 26.0, &forbidden);
     }
@@ -531,7 +531,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
 #[test]
 fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let mut state = test_state(lang);
         state.tool.active_tool = InteractiveTool::Attract;
         let layout = test_layout();
@@ -611,7 +611,7 @@ fn layout_menu_dock_and_rail_selectables_emit_unique_labels_and_toggled_state() 
         (DockSide::Float, Msg::Float),
     ];
 
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+    for lang in UiLang::ALL {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());

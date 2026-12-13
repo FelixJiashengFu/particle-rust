@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -16,7 +16,7 @@ button:hover,a:hover,button[aria-pressed=true]{background:var(--aqua);color:#082
 #cases{display:flex;gap:7px;flex-wrap:wrap}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;align-items:stretch}
 section{padding:18px;background:var(--card);border:1px solid var(--line);border-radius:15px;min-width:0;margin-top:16px}
 .pair section{margin-top:0;display:flex;flex-direction:column}.sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}.value{font-size:24px;font-weight:650;color:var(--aqua)}
-#conditions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}#conditions div{padding:12px 15px;background:#151f34;border-radius:9px}
+#conditions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}#conditions div{overflow-wrap:anywhere;padding:12px 15px;background:#151f34;border-radius:9px}
 .diag-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;padding:12px 15px;background:#121d32;border:1px solid var(--line);border-radius:12px}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.02em}
 .badge.ok{background:rgba(104,223,211,.15);color:#68dfd3;border:1px solid rgba(104,223,211,.45)}
@@ -38,7 +38,10 @@ footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min
 </head>
 <body>
 <main>
-<header><div class="brand" id="brand"></div><button id="language" type="button">English</button></header>
+<header><div class="brand" id="brand"></div><select id="language" aria-label="Switch language" title="Switch language (English / 中文 / Українська / Français / Deutsch)" autocomplete="off">
+<option lang="en" value="en">English</option><option lang="zh" value="zh">简体中文</option>
+<option lang="uk" value="uk">Українська</option><option lang="fr" value="fr">Français</option><option lang="de" value="de">Deutsch</option>
+</select></header>
 <h1 id="title"></h1>
 <div class="small" id="protocol"></div>
 <nav><div id="cases"></div><button type="button" id="yaml"></button></nav>
@@ -62,51 +65,176 @@ footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min
 <footer><div id="interpret"></div><div id="about"></div><div class="prov-box" id="provenance"></div></footer>
 </main>
 <script id="data" type="application/json">__HIVE_DATA__</script>
+<!-- Each row follows the language selector order: en, zh, uk, fr, de. -->
+<script id="translations" type="application/json">
+{
+ "lab":["Materials lab","材料实验室","Лабораторія матеріалів","Laboratoire de matériaux","Materiallabor"],
+ "protocol":["{conditions} conditions × {seeds} seeds × {samples} samples · CPU · {steps} steps, discard first {discard} · baseline #{baseIdx}",
+  "{conditions} 组条件 × {seeds} 个种子 × {samples} 采样帧 · CPU · {steps} 步，舍弃前 {discard} 步 · 基线 #{baseIdx}",
+  "Умови: {conditions} × початкові значення: {seeds} × вибірки: {samples} · CPU · Кроки: {steps}, відкинуто перші {discard} · Базовий варіант №{baseIdx}",
+  "{conditions} conditions × {seeds} graines × {samples} échantillons · CPU · {steps} pas, dont les {discard} premiers sont exclus · référence nº {baseIdx}",
+  "{conditions} Bedingungen × {seeds} Startwerte × {samples} Stichproben · CPU · {steps} Schritte, erste {discard} verworfen · Referenz Nr. {baseIdx}"],
+ "metrics":[["Coordination","Off target %","Mean distance","Distance SD","Angle RMS °","Displacement RMS","Mean D²min","Temperature","Potential per site"],
+  ["平均配位数","配位偏离率 %","平均近邻距离","距离标准差","键角均方根偏差 °","均方根位移","平均非仿射残差","温度","单粒子势能"],
+  ["Координаційне число","Відхилення від цілі, %","Середня відстань","Станд. відхилення відстані","СКВ кута, °","СКВ зміщення","Середнє D²min","Температура","Потенціальна енергія на частинку"],
+  ["Coordinence","Hors cible (%)","Distance moyenne","Écart type des distances","Écart RMS des angles (°)","Déplacement RMS","D²min moyen","Température","Énergie potentielle par site"],
+  ["Koordinationszahl","Zielabweichung (%)","Mittlerer Abstand","Standardabweichung der Abstände","Winkelabweichung (RMS, °)","Verschiebung (RMS)","Mittleres D²min","Temperatur","Potenzielle Energie pro Platz"]],
+ "paint":[["Species","Coordination","Displacement","D²min","Lost neighbors"],
+  ["物种","配位数","位移","非仿射残差","丢失近邻"],
+  ["Вид","Координаційне число","Зміщення","D²min","Втрачені сусіди"],
+  ["Espèce","Coordinence","Déplacement","D²min","Voisins perdus"],
+  ["Art","Koordinationszahl","Verschiebung","D²min","Verlorene Nachbarn"]],
+ "seed":["Seed","种子","Початкове значення","Graine","Startwert"],
+ "baseline":["baseline","基线","базовий варіант","référence","Referenz"],
+ "step":["step {n}","第 {n} 步","крок {n}","pas {n}","Schritt {n}"],
+ "change":["Change vs #{baseIdx}","相对基线 #{baseIdx} 变化","Зміна відносно №{baseIdx}","Écart par rapport au nº {baseIdx}","Änderung zu Nr. {baseIdx}"],
+ "equilibrated":["Equilibrated","已平衡","У рівновазі","À l’équilibre","Im Gleichgewicht"],
+ "drift":["drift > 3σ","漂移 > 3σ","дрейф > 3σ","dérive > 3σ","Drift > 3σ"],
+ "perSeed":["samples/seed","样本/种子","вибірок на початкове значення","échantillons/graine","Stichproben/Startwert"],
+ "lowPower":["With {count} seeds, the smallest possible two-sided exact sign-test p-value is {p}. At least 6 seeds are needed to reach p < 0.05.",
+  "当前仅 {count} 个种子，双侧精确符号检验最小可达 p = {p}。至少需要 6 个种子才能达到 p < 0.05。",
+  "Для {count} початкових значень найменше можливе p двобічного точного критерію знаків дорівнює {p}. Щоб отримати p < 0,05, потрібно не менше 6 початкових значень.",
+  "Avec {count} graines, la plus petite valeur p possible du test exact bilatéral des signes est {p}. Il faut au moins 6 graines pour atteindre p < 0,05.",
+  "Bei {count} Startwerten beträgt der kleinstmögliche p-Wert des exakten zweiseitigen Vorzeichentests {p}. Für p < 0,05 sind mindestens 6 Startwerte nötig."],
+ "multipleTests":["Holm–Bonferroni adjustment covers {count} comparisons of conditions and observables.",
+  "已对 {count} 项条件与观测量的配对比较进行 Holm–Bonferroni 校正。",
+  "Поправка Голма — Бонферроні охоплює порівняння пар умов і спостережуваних величин, усього {count}.",
+  "La correction de Holm–Bonferroni porte sur {count} comparaisons de conditions et de grandeurs observées.",
+  "Die Holm-Bonferroni-Korrektur umfasst {count} Vergleiche von Bedingungen und Messgrößen."],
+ "mismatch":["Largest mean off-target fraction across conditions: {value}%. Check coordination before interpreting angle changes.",
+  "各条件平均配位偏离率最高为 {value}%。比较键角前，请检查近邻数的变化。",
+  "Найбільша середня частка відхилень від цільової координації становить {value}%. Перш ніж тлумачити зміни кутів, перевірте координацію.",
+  "La fraction moyenne de sites hors cible atteint {value} % selon les conditions. Vérifiez la coordinence avant d’interpréter les variations d’angle.",
+  "Der mittlere Anteil der Plätze mit abweichender Koordinationszahl beträgt je nach Bedingung bis zu {value} %. Prüfen Sie die Koordinationszahl, bevor Sie Winkeländerungen interpretieren."],
+ "no_target_coordination":["No target coordination","未设定目标配位数","Цільове координаційне число не вказано","Coordinence cible non définie","Keine Zielkoordinationszahl festgelegt"],
+ "no_reference_angle":["No reference angle","未设定参考角度","Опорний кут не вказано","Angle de référence non défini","Kein Referenzwinkel festgelegt"],
+ "no_valid_fits":["No valid fits","无有效拟合","Немає коректних наближень","Aucun ajustement valide","Keine gültigen Anpassungen"],
+ "partial_missing_fits":["Some fits are missing","部分拟合缺失","Частина наближень відсутня","Certains ajustements manquent","Einige Anpassungen fehlen"],
+ "validCoverage":["{frames} valid frames, {seeds} complete seeds.",
+  "{frames} 有效帧，{seeds} 完整种子。",
+  "Коректні кадри: {frames}, повні серії: {seeds}.",
+  "Images valides : {frames}, graines complètes : {seeds}.",
+  "Gültige Frames: {frames}, vollständige Läufe: {seeds}."],
+ "coverage":["Active condition coverage: {frames} frames · {seeds} seeds.",
+  "当前条件有效读数：{frames} 帧 · {seeds} 种子。",
+  "Поточна умова: кадри {frames} · початкові значення {seeds}.",
+  "Condition active : {frames} images · {seeds} graines.",
+  "Aktuelle Bedingung: {frames} Frames · {seeds} Startwerte."],
+ "rings":["Orange rings mark off-target counts",
+  "橙圈标出偏离目标配位数的粒子",
+  "Помаранчеві кільця позначають відхилення від цільової координації",
+  "Les cercles orange indiquent les écarts à la coordinence cible",
+  "Orange Ringe markieren abweichende Koordinationszahlen"],
+ "colorRange":["Blue → orange","蓝 → 橙","Синій → помаранчевий","Bleu → orange","Blau → Orange"],
+ "allSpecies":["All species","全部物种","Усі види","Toutes les espèces","Alle Arten"],
+ "provenance":["Execution provenance","运行溯源","Відомості про запуск","Détails de l’exécution","Angaben zum Programmlauf"],
+ "current":["Current model","当前模型","Поточна модель","Modèle actuel","Aktuelles Modell"],
+ "insufficient_samples":["Insufficient samples","样本数不足","Недостатньо вибірок","Échantillons insuffisants","Zu wenige Stichproben"],
+ "significant_drift":["Significant drift","存在显著漂移","Значний дрейф","Dérive significative","Signifikante Drift"],
+ "low_effective_samples":["Low n_eff","有效样本数偏低","Низьке n_eff","n_eff faible","Niedriges n_eff"],
+ "high_rhat":["R̂ > 1.01","副本间 R̂ > 1.01","R̂ > 1,01","R̂ > 1,01","R̂ > 1,01"],
+ "non_finite":["Non-finite values","存在非有限值","Нескінченні або невизначені значення","Valeurs non finies","Nicht endliche Werte"],
+ "short_tail":["Short tail","尾部样本过短","Закороткий хвіст ряду","Fin de série trop courte","Zu kurzer Endabschnitt"],
+ "constant":["Constant series","序列恒定","Сталий ряд","Série constante","Konstante Reihe"],
+ "identical_series":["Identical replicas","副本序列相同","Однакові репліки","Répliques identiques","Identische Replikate"],
+ "zero_within_variance":["Zero within-variance","链内方差为零","Нульова дисперсія всередині ланцюга","Variance intra-chaîne nulle","Keine Varianz innerhalb der Kette"],
+ "condition":["Condition","条件","Умова","Condition","Bedingung"],
+ "mean":["Mean ± SEM","均值 ± SEM","Середнє ± SEM","Moyenne ± SEM","Mittelwert ± SEM"],
+ "ci":["95% t-CI","95% 置信区间","95 % ДІ (t)","IC à 95 % (t)","95%-KI (t)"],
+ "signP":["Sign p","符号检验 p","p критерію знаків","p du test des signes","p (Vorzeichentest)"],
+ "holmP":["Holm p","Holm p","p за Голмом","p de Holm","Holm-p"],
+ "valid":["Valid frames / seeds","有效帧 / 种子","Коректні кадри / початкові значення","Images valides / graines","Gültige Frames / Startwerte"],
+ "equilibration":["Equilibration","平衡状态","Рівновага","Équilibration","Äquilibrierung"],
+ "check":["Check","需检查","Перевірити","À vérifier","Prüfen"],
+ "noObservations":["No valid observations","当前设置下没有可用读数","Немає коректних спостережень","Aucune observation valide","Keine gültigen Messwerte"],
+ "select":["Select a site for neighbors and local deformation.",
+  "点选粒子查看近邻与局部形变。",
+  "Виберіть частинку, щоб переглянути її сусідів і локальну деформацію.",
+  "Sélectionnez un site pour voir ses voisins et la déformation locale.",
+  "Wählen Sie einen Platz, um Nachbarn und lokale Verformung anzuzeigen."],
+ "noValues":["No finite values for this mode","当前着色模式暂无可用数值","Для цього режиму немає скінченних значень","Aucune valeur finie pour ce mode","Keine endlichen Werte in diesem Modus"],
+ "periodic":["Periodic systems only","仅周期模型支持","Лише для періодичних систем","Systèmes périodiques uniquement","Nur für periodische Systeme"],
+ "noPeaks":["No reciprocal peaks available","无可显示的倒空间峰","Піків в оберненому просторі немає","Aucun pic dans l’espace réciproque","Keine Maxima im reziproken Raum"],
+ "checkEquilibration":["Check equilibration","需检查平衡","Перевірте рівновагу","Vérifier l’équilibre","Gleichgewicht prüfen"],
+ "outlier":["Example outlier","示例帧偏离均值","Приклад є викидом","Image atypique","Beispiel ist ein Ausreißer"],
+ "inEnsemble":["Example within ensemble","示例帧在系综范围内","Приклад у межах ансамблю","Image dans la plage de l’ensemble","Beispiel im Bereich des Ensembles"],
+ "schema":["Schema","模式版本","Схема","Schéma","Schema"],
+ "binary":["Binary","程序版本","Версія програми","Version du programme","Programmversion"],
+ "utc":["UTC time","UTC 时间","Час UTC","Heure UTC","UTC-Zeit"],
+ "platform":["Platform","平台","Платформа","Plateforme","Plattform"],
+ "origin":["Origin","来源","Походження","Origine","Herkunft"],
+ "source":["Source","预设 / 配置","Джерело","Source","Quelle"],
+ "inMemory":["In-memory config","内置配置","Конфігурація в пам’яті","Configuration en mémoire","Konfiguration im Arbeitsspeicher"],
+ "hash":["Config SHA-256","配置 SHA-256","SHA-256 конфігурації","SHA-256 de la configuration","SHA-256 der Konfiguration"],
+ "args":["CLI args","命令行参数","Аргументи командного рядка","Arguments de la ligne de commande","Kommandozeilenargumente"],
+ "save":["Save condition YAML","下载所选条件 YAML","Зберегти YAML вибраної умови","Enregistrer la condition en YAML","Bedingung als YAML speichern"],
+ "response":["Parameter response","参数响应","Відгук на зміну параметра","Réponse au paramètre","Einfluss des Parameters"],
+ "observable":["Observable","观测量","Спостережувана величина","Grandeur observée","Messgröße"],
+ "single":["Single condition","单组实验","Одна умова","Condition unique","Einzelbedingung"],
+ "paired":["Paired SEM","配对标准误","Парна SEM","SEM appariée","Gepaarter SEM"],
+ "errors":["Error bars show SEM across seeds. Each trajectory is averaged over time first. Missing local fits are never imputed.",
+  "误差线为种子间标准误。各列先在每条轨迹内取时间均值，再跨种子平均。缺失拟合不插补。",
+  "Смуги похибок показують SEM за початковими значеннями. Кожну траєкторію спочатку усереднено за часом. Пропущені локальні наближення не заповнюються.",
+  "Les barres d’erreur représentent l’erreur type de la moyenne (SEM) entre graines. On calcule d’abord la moyenne temporelle de chaque trajectoire. Les ajustements locaux manquants ne sont pas imputés.",
+  "Die Fehlerbalken zeigen den Standardfehler des Mittelwerts (SEM) über die Startwerte. Jede Trajektorie wird zuerst über die Zeit gemittelt. Fehlende lokale Anpassungen werden nicht ersetzt."],
+ "real":["Real space","实空间","Прямий простір","Espace réel","Realraum"],
+ "reciprocal":["Reciprocal section","倒空间截面","Переріз оберненого простору","Coupe de l’espace réciproque","Schnitt im reziproken Raum"],
+ "hover":["Hover for intensity. Origin excluded. ±k shown symmetrically.",
+  "移动指针读取峰值。已排除零模，±k 镜像显示。",
+  "Наведіть вказівник, щоб переглянути інтенсивність. Початок координат виключено, ±k показано симетрично.",
+  "Survolez un pic pour lire son intensité. L’origine est exclue et ±k sont affichés symétriquement.",
+  "Bewegen Sie den Mauszeiger über ein Maximum, um die Intensität abzulesen. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."],
+ "interpret":["Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.",
+  "结构图只展示首个种子的最后一帧。局部形变以该次运行的初始近邻为参考。配位偏离是几何筛选结果，不能单独确认晶体缺陷。",
+  "Карти показують останній кадр для першого початкового значення. Локальну деформацію визначено відносно початкової оболонки сусідів. За самими відхиленнями координації неможливо встановити дефекти кристала.",
+  "Les cartes montrent la dernière image de la première graine. La déformation locale est calculée par rapport à la couche initiale de voisins. Les écarts de coordinence ne suffisent pas à identifier des défauts cristallins.",
+  "Die Karten zeigen den letzten Frame des ersten Laufs. Die lokale Verformung bezieht sich auf dessen anfängliche Nachbarschale. Abweichende Koordinationszahlen allein belegen keine Kristalldefekte."],
+ "about":["Reduced units. Live equilibration badges above evaluate post-discard batch drift, Flyvbjerg–Petersen statistical inefficiency, and cross-seed split R̂.",
+  "数据使用约化单位。上方实时平衡诊断基于舍弃区间后的批级热力学漂移、Flyvbjerg–Petersen 统计非效率与跨种子 R̂。",
+  "Використано зведені одиниці. Після відкидання початкових кроків діагностика рівноваги враховує дрейф за блоками, статистичну неефективність за Флювб’єргом — Петерсеном і розщеплене R̂ між запусками.",
+  "Unités réduites. Après exclusion des premiers pas, le diagnostic d’équilibre évalue la dérive par blocs, l’inefficacité statistique de Flyvbjerg–Petersen et le R̂ calculé sur les demi-chaînes des différentes graines.",
+  "Reduzierte Einheiten. Nach Ausschluss der ersten Schritte berücksichtigt die Gleichgewichtsdiagnose die Drift pro Block, die statistische Ineffizienz nach Flyvbjerg–Petersen und das geteilte R̂ über die Startwerte hinweg."]
+}
+</script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
 const D=JSON.parse($('data').textContent);
-let en=!navigator.language.toLowerCase().startsWith('zh'),selected=0,site=null;
-const T=(zh,eng)=>en?eng:zh;
+let selected=0,site=null;
+$('language').value='en';
+const translations=JSON.parse($('translations').textContent);
+function t(key,values){
+ const message=translations[key][$('language').selectedIndex];
+ return values?message.replace(/{(\w+)}/g,(_,name)=>values[name]):message;
+}
 const text=(id,value)=>{$(id).textContent=value};
 const fmt=n=>Number.isFinite(n)?Number(n.toPrecision(6)).toString():'–';
 const fmtP=n=>Number.isFinite(n)?(n<1e-4?n.toExponential(2):Number(n.toPrecision(4)).toString()):'–';
 const choices=(el,items,pick=0)=>el.replaceChildren(...items.map((s,i)=>new Option(s,String(i),false,i===pick)));
 const palette=['#64dfce','#ffb35e','#a88dff','#ff788b','#8fc3ff','#e9eb97'];
-const names=()=>T(['平均配位数','配位偏离率 %','平均近邻距离','距离标准差','键角均方根偏差 °','均方根位移','平均非仿射残差','温度','单粒子势能'],
-['Coordination','Off target %','Mean distance','Distance SD','Angle RMS °','Displacement RMS','Mean D²min','Temperature','Potential per site']);
+const names=()=>t('metrics');
 const suggested={'Link-Guest.De':0,'Cs-Br.k':5,'Cr-Ni.epsilon':2};
 let metric=Object.entries(suggested).find(([suffix])=>D.parameter?.endsWith(suffix))?.[1]??(D.cases[0].metrics[4].stats?4:3);
 if(!D.cases[0].metrics[metric].stats)metric=0;
 const baseIdx=D.baseline??0;
-const label=i=>D.cases[i].value==null?T('当前模型','Current model'):fmt(D.cases[i].value);
+const label=i=>D.cases[i].value==null?t('current'):fmt(D.cases[i].value);
 const amount=s=>s?fmt(s.mean)+' ± '+fmt(s.sem):'–';
 const fmtCi=ci=>Array.isArray(ci)&&ci.length===2?'['+fmt(ci[0])+', '+fmt(ci[1])+']':'–';
 const make=(tag,value)=>{let el=document.createElement(tag);el.textContent=value;return el};
 const badge=(cls,value)=>{const b=make('span',value);b.className='badge '+cls;return b};
 function choose(i){selected=i;site=null;render()}
 function button(i){
- const tag=i===baseIdx&&D.cases.length>1?label(i)+T(' (基线)',' (baseline)'):label(i);
+ const tag=i===baseIdx&&D.cases.length>1?label(i)+' ('+t('baseline')+')':label(i);
  const b=make('button',tag);b.type='button';b.setAttribute('aria-pressed',String(selected===i));b.onclick=()=>choose(i);return b;
 }
 function warnText(code){
- const map={
-  insufficient_samples:T('样本数不足','Insufficient samples'),
-  significant_drift:T('存在显著漂移','Significant drift'),
-  low_effective_samples:T('有效样本数偏低','Low n_eff'),
-  high_rhat:T('副本间 R̂ > 1.01','R̂ > 1.01'),
-  short_tail:T('尾部样本过短','Short tail'),
-  constant:T('序列恒定','Constant series'),
-  identical_series:T('副本序列相同','Identical replicas'),
-  zero_within_variance:T('链内方差为零','Zero within-variance'),
- };
- return map[code]||code;
+ return Object.hasOwn(translations,code)?t(code):code;
 }
 function table(){
  const root=$('summary');root.replaceChildren();
  const h=root.createTHead().insertRow();
- const vs=T('相对基线 #'+baseIdx+' 变化 ± SEM','Change vs #'+baseIdx+' ± SEM');
- [T('条件','Condition'),T('均值 ± SEM','Mean ± SEM'),vs,T('95% 置信区间','95% t-CI'),T('符号检验 p','Sign p'),T('Holm p','Holm p'),T('有效帧 / 种子','Valid frames / seeds'),T('平衡状态','Equilibration'),...D.seeds.map(s=>T('种子 ','Seed ')+s)].forEach(v=>h.append(make('th',v)));
+ const vs=t('change',{baseIdx})+' ± SEM';
+ [t('condition'),t('mean'),vs,t('ci'),t('signP'),t('holmP'),t('valid'),t('equilibration'),...D.seeds.map(s=>t('seed')+' '+s)].forEach(v=>h.append(make('th',v)));
  const body=root.createTBody();
  D.cases.forEach((c,i)=>{
   const s=c.metrics[metric],row=body.insertRow();row.classList.toggle('active',i===selected);
@@ -114,7 +242,7 @@ function table(){
   const cov=s.validFrames+'/'+s.totalFrames+' ('+s.validSeeds+'/'+s.totalSeeds+')';
   [amount(s.stats),amount(s.paired),fmtCi(s.ci95),fmtP(s.signTestP),fmtP(s.holmP),cov].forEach(t=>row.insertCell().textContent=t);
   const eqCell=row.insertCell();
-  eqCell.append(badge(c.equilibration?.equilibrated?'ok':'warn',c.equilibration?.equilibrated?T('已平衡','Equilibrated'):T('需检查','Check')));
+  eqCell.append(badge(c.equilibration?.equilibrated?'ok':'warn',c.equilibration?.equilibrated?t('equilibrated'):t('check')));
   s.means.map(fmt).forEach(t=>row.insertCell().textContent=t);
  });
 }
@@ -133,7 +261,7 @@ function canvas(id){
 function chart(){
  const {el,w,h,line,dot,label:write}=canvas('plot');
  const series=D.cases.map(c=>c.metrics[metric].stats), valid=series.filter(Boolean);
- if(!valid.length){write(T('当前设置下没有可用读数','No valid observations'),14,35);el.onclick=null;return}
+ if(!valid.length){write(t('noObservations'),14,35);el.onclick=null;return}
  let lo=Math.min(...valid.map(s=>s.mean-(s.sem||0))),hi=Math.max(...valid.map(s=>s.mean+(s.sem||0)));
  const pad=Math.max((hi-lo)*.16,Math.abs(lo)*.002,1e-9);
  lo-=pad;hi+=pad;
@@ -200,8 +328,8 @@ function real(){
   for(const j of q.neighbors||[])dot(...xy[j],radius+2,palette[0],true);
   dot(...xy[site],radius+4,'#fff',true);
  }
- text('details',q?'#'+q.id+' · '+m.species[q.kind]+'    z = '+fmt(q.neighbors?.length)+'    |Δr| = '+fmt(q.shift)+'    D²min = '+fmt(q.d2_min)+'    det F − 1 = '+fmt(q.dilation):T('点选粒子查看近邻与局部形变。','Select a site for neighbors and local deformation.'));
- text('legend',!mode?m.species.join(' · ')+(m.probe.target!=null?T('　·　橙圈标出偏离目标配位数的粒子','   Orange rings mark off-target counts'):''):hasFinite?T('蓝 → 橙  ','Blue → orange  ')+fmt(lo)+' – '+fmt(hi):T('当前着色模式暂无可用数值','No finite values for this mode'));
+ text('details',q?'#'+q.id+' · '+m.species[q.kind]+'    z = '+fmt(q.neighbors?.length)+'    |Δr| = '+fmt(q.shift)+'    D²min = '+fmt(q.d2_min)+'    det F − 1 = '+fmt(q.dilation):t('select'));
+ text('legend',!mode?m.species.join(' · ')+(m.probe.target!=null?' · '+t('rings'):''):hasFinite?t('colorRange')+'  '+fmt(lo)+' – '+fmt(hi):t('noValues'));
  el.onclick=e=>{
   let best=16;site=null;
   xy.forEach(([x,y],i)=>{const d=Math.hypot(x-e.offsetX,y-e.offsetY);if(d<best){site=i;best=d}});
@@ -211,12 +339,12 @@ function real(){
 function reciprocal(){
  const {el,w,h,line,dot,label:write}=canvas('fourier');
  const {plane:g,map:m}=D.cases[selected].example;
- if(!g){write(T('仅周期模型支持','Periodic systems only'),15,32);text('order','');text('peak','');el.onpointermove=null;return}
+ if(!g){write(t('periodic'),15,32);text('order','');text('peak','');el.onpointermove=null;return}
  const [dx,dy]=g.spacing,n=g.order,r=Math.min((w-34)/dx,(h-34)/dy)/(2*n);
  if(!g.points||!g.points.length){
-  write(T('无可显示的倒空间峰','No reciprocal peaks available'),15,32);
+  write(t('noPeaks'),15,32);
   text('peak','–');el.onpointermove=null;
-  text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??T('全部物种','All species')));
+  text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??t('allSpecies')));
   return;
  }
  const scale=x=>$('log').checked?Math.log1p(x):x;
@@ -242,20 +370,20 @@ function reciprocal(){
   let best=10;
   for(const a of points){const d=Math.hypot(a.x-e.offsetX,a.y-e.offsetY);if(d<best){show(a.u,a.v,a.intensity);best=d}}
  };
- text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??T('全部物种','All species')));
+ text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??t('allSpecies')));
 }
 function renderEquilibration(c){
  const box=$('equilibration');box.replaceChildren();
  const eq=c.equilibration;
  if(!eq)return;
- box.append(badge(eq.equilibrated?'ok':'warn',eq.equilibrated?T('已平衡','Equilibrated'):T('需检查平衡','Check equilibration')));
+ box.append(badge(eq.equilibrated?'ok':'warn',eq.equilibrated?t('equilibrated'):t('checkEquilibration')));
  const obsSummary=(lbl,o)=>{
   if(!o)return '';
   const parts=[lbl+': g='+fmt(o.mean_g),'n_eff='+fmt(o.min_n_eff),'R̂='+fmt(o.rhat)];
-  if(o.any_drift_significant)parts.push(T('漂移显著','drift > 3σ'));
+  if(o.any_drift_significant)parts.push(t('drift'));
   return parts.join(', ');
  };
- const meta=make('span',[obsSummary('T',eq.temperature),obsSummary('U/N',eq.potential_per_site),T('样本/种子='+eq.samples_per_seed,'samples/seed='+eq.samples_per_seed)].join('   ·   '));
+ const meta=make('span',[obsSummary('T',eq.temperature),obsSummary('U/N',eq.potential_per_site),t('perSeed')+'='+eq.samples_per_seed].join('   ·   '));
  meta.className='diag-meta';
  box.append(meta);
  for(const w of eq.warnings||[]){
@@ -267,16 +395,10 @@ function renderPower(){
  if(!p){el.textContent='';return}
  const notes=[];
  if(p.low_seed_power){
-  notes.push(T(
-   '功效提示：当前仅 '+p.seed_count+' 个种子，双侧符号检验最小可达 p = '+fmtP(p.min_sign_test_p)+'（无法达到 p < 0.05）；显著性检验至少需要 6 个种子。',
-   'Low-power warning: with '+p.seed_count+' seeds, the minimum two-sided exact sign-test p-value is '+fmtP(p.min_sign_test_p)+' (cannot reach p < 0.05; use ≥ 6 seeds for significance testing).'
-  ));
+  notes.push(t('lowPower',{count:p.seed_count,p:fmtP(p.min_sign_test_p)}));
  }
  if(p.multiple_testing){
-  notes.push(T(
-   '多重检验：已跨 '+p.comparisons_tested+' 项条件-观测量配对比较计算 Holm–Bonferroni 校正 p 值。',
-   'Multiple testing: Holm–Bonferroni adjusted p-values are computed across '+p.comparisons_tested+' tested condition-metric comparisons.'
-  ));
+  notes.push(t('multipleTests',{count:p.comparisons_tested}));
  }
  el.textContent=notes.join('  ');
 }
@@ -287,29 +409,32 @@ function renderOutlier(c){
  const key=D.metrics[metric];
  const activeZ=o.per_metric_z?.[key];
  if(o.is_outlier){
-  box.append(badge('warn',T('示例帧偏离均值','Example outlier')+' · |z|_max = '+fmt(o.max_abs_z)+' ('+(o.worst_metric||'')+')'));
+  // The serialized metric names differ from the report keys for these two observables.
+  const worstKey=({angle_rms:'angle_rms_deg',energy_per_site:'potential_per_site'})[o.worst_metric]??o.worst_metric;
+  const worstName=names()[D.metrics.indexOf(worstKey)]??worstKey;
+  box.append(badge('warn',t('outlier')+' · |z|_max = '+fmt(o.max_abs_z)+(worstName?' ('+worstName+')':'')));
  }else if(Number.isFinite(activeZ)){
-  box.append(badge('ok',T('示例帧在系综范围内','Example within ensemble')+' · z = '+fmt(activeZ)));
+  box.append(badge('ok',t('inEnsemble')+' · z = '+fmt(activeZ)));
  }
 }
 function renderProvenance(){
  const box=$('provenance');box.replaceChildren();
  const p=D.provenance;
  if(!p)return;
- const title=make('strong',T('运行溯源 · Provenance','Execution provenance'));
+ const title=make('strong',t('provenance'));
  box.append(title);
  const grid=make('div','');grid.className='prov-grid';
  const items=[
-  [T('模式版本','Schema'),p.schema_version],
-  [T('程序版本','Binary'),p.binary_version],
-  [T('UTC 时间','UTC time'),p.timestamp_utc],
-  [T('平台','Platform'),p.target_platform],
-  [T('来源','Origin'),p.origin],
-  [T('预设 / 配置','Source'),p.source_preset||p.source_config_path||T('内置配置','In-memory config')],
-  [T('配置 SHA-256','Config SHA-256'),p.input_config_sha256],
+  [t('schema'),p.schema_version],
+  [t('binary'),p.binary_version],
+  [t('utc'),p.timestamp_utc],
+  [t('platform'),p.target_platform],
+  [t('origin'),p.origin],
+  [t('source'),p.source_preset||p.source_config_path||t('inMemory')],
+  [t('hash'),p.input_config_sha256],
  ];
  if(Array.isArray(p.cli_args)&&p.cli_args.length){
-  items.push([T('命令行参数','CLI args'),p.cli_args.join(' ')]);
+  items.push([t('args'),p.cli_args.join(' ')]);
  }
  for(const [k,v] of items){
   const cell=make('div','');
@@ -320,40 +445,43 @@ function renderProvenance(){
 }
 function render(){
  const c=D.cases[selected],m=c.example.map,row=c.metrics[metric];
- document.documentElement.lang=en?'en':'zh-CN';
- text('brand','Particle/Dance   /   '+D.version+'   ·   '+T('材料实验室','MATERIALS LAB'));
- text('language',T('English','简体中文'));text('title',D.name);
- text('protocol',D.cases.length+T(' 组条件',' conditions')+'   ×   '+D.seeds.length+T(' 个种子',' seeds')+'   ×   '+D.samples+T(' 采样帧',' samples')+'   ·   CPU   ·   '+D.steps+T(' 步，舍弃前 ',' steps, discard first ')+D.discard+'   ·   '+T('基线 #','baseline #')+baseIdx);
+ document.documentElement.lang=$('language').value;
+ document.title='Particle/Dance · '+t('lab');
+ text('brand','Particle/Dance   /   '+D.version+'   ·   '+t('lab').toUpperCase());
+ text('title',D.name);
+ text('protocol',t('protocol',{conditions:D.cases.length,seeds:D.seeds.length,samples:D.samples,steps:D.steps,discard:D.discard,baseIdx}));
  $('cases').replaceChildren(...D.cases.map((_,i)=>button(i)));
- text('yaml',T('下载所选条件 YAML','Save condition YAML'));
+ text('yaml',t('save'));
  renderEquilibration(c);
  renderPower();
- text('warning',D.peakMismatch?T('各条件平均配位偏离率最高为 ','Largest mean off-target fraction across conditions: ')+fmt(D.peakMismatch)+T('%。比较键角前，请检查近邻数的变化。','%. Check coordination before interpreting angle changes.'):'');
- text('charttitle',T('参数响应','Parameter response'));
- text('metriclabel',T('观测量','Observable'));
- text('parameter',D.parameter||T('单组实验','Single condition'));
+ text('warning',D.peakMismatch?t('mismatch',{value:fmt(D.peakMismatch)}):'');
+ text('charttitle',t('response'));
+ text('metriclabel',t('observable'));
+ text('parameter',D.parameter||t('single'));
  choices($('metric'),names(),metric);
  const target=names()[metric];
  const data=[
   [target,fmt(row.stats?.mean)],
-  [T('相对基线 #'+baseIdx+' 变化','Change vs #'+baseIdx),fmt(row.paired?.mean)],
-  [T('配对标准误','Paired SEM'),fmt(row.paired?.sem)],
-  [T('符号检验 p / Holm p','Sign p / Holm p'),fmtP(row.signTestP)+' / '+fmtP(row.holmP)],
+  [t('change',{baseIdx}),fmt(row.paired?.mean)],
+  [t('paired'),fmt(row.paired?.sem)],
+  [t('signP')+' / '+t('holmP'),fmtP(row.signTestP)+' / '+fmtP(row.holmP)],
  ];
  $('conditions').replaceChildren(...data.map(([k,v])=>{const d=make('div','');d.append(make('span',k),document.createElement('br'),make('strong',v));d.lastChild.className='value';return d}));
- text('coverage',row.collapseReason?T('指标缺失说明：','Metric collapsed: ')+row.collapseReason+' · '+row.validFrames+'/'+row.totalFrames+T(' 有效帧，',' valid frames, ')+row.validSeeds+'/'+row.totalSeeds+T(' 完整种子。',' complete seeds.'):T('当前条件有效读数：','Active condition coverage: ')+row.validFrames+'/'+row.totalFrames+T(' 帧 · ',' frames · ')+row.validSeeds+'/'+row.totalSeeds+T(' 种子。',' seeds.'));
- text('sem',T('误差线为种子间标准误。各列先在每条轨迹内取时间均值，再跨种子平均。缺失拟合不插补。','Error bars show SEM across seeds. Each trajectory is averaged over time first. Missing local fits are never imputed.'));
- text('real',T('实空间','Real space'));text('reciprocal',T('倒空间截面','Reciprocal section'));
- choices($('paint'),T(['物种','配位数','位移','非仿射残差','丢失近邻'],['Species','Coordination','Displacement','D²min','Lost neighbors']),Number($('paint').value));
- text('frame',T('种子 ','Seed ')+D.seeds[0]+'   ·   '+T('第 ','step ')+m.step+T(' 步','')+'   ·   r < '+fmt(m.probe.cutoff)+'   ·   '+(m.species[m.probe.center]??'*')+' → '+(m.species[m.probe.neighbor]??'*'));
+ const reason=row.collapseReason?.split(' ')[0];
+ const coverage={frames:row.validFrames+'/'+row.totalFrames,seeds:row.validSeeds+'/'+row.totalSeeds};
+ text('coverage',reason?(Object.hasOwn(translations,reason)?t(reason):row.collapseReason)+' · '+t('validCoverage',coverage):t('coverage',coverage));
+ text('sem',t('errors'));
+ text('real',t('real'));text('reciprocal',t('reciprocal'));
+ choices($('paint'),t('paint'),Number($('paint').value));
+ text('frame',t('seed')+' '+D.seeds[0]+'   ·   '+t('step',{n:m.step})+'   ·   r < '+fmt(m.probe.cutoff)+'   ·   '+(m.species[m.probe.center]??'*')+' → '+(m.species[m.probe.neighbor]??'*'));
  renderOutlier(c);
- text('fourierhelp',c.example.plane?T('移动指针读取峰值。已排除零模，±k 镜像显示。','Hover for intensity. Origin excluded. ±k shown symmetrically.'):'');
- text('interpret',T('结构图只展示首个种子的最后一帧。局部形变以该次运行的初始近邻为参考。配位偏离是几何筛选结果，不能单独确认晶体缺陷。','Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.'));
- text('about',T('数据使用约化单位。上方实时平衡诊断基于舍弃区间后的批级热力学漂移、Flyvbjerg–Petersen 统计非效率与跨种子 R̂。','Reduced units. Live equilibration badges above evaluate post-discard batch drift, Flyvbjerg–Petersen statistical inefficiency, and cross-seed split R̂.'));
+ text('fourierhelp',c.example.plane?t('hover'):'');
+ text('interpret',t('interpret'));
+ text('about',t('about'));
  renderProvenance();
  table();chart();real();reciprocal();
 }
-$('language').onclick=()=>{en=!en;render()};
+$('language').onchange=render;
 $('metric').onchange=e=>{metric=Number(e.target.value);render()};
 $('paint').onchange=real;$('log').onchange=reciprocal;
 $('yaml').onclick=()=>{

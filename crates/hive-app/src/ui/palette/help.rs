@@ -10,7 +10,7 @@ use super::search::{trap_modal_focus, ModalFocusState};
 
 /// Builds the rows for the keyboard shortcut sheet according to the active single-key mode.
 pub fn help_rows(mode: SingleKeyShortcutMode, lang: UiLang) -> Vec<(String, Msg)> {
-    let mut candidates = keyboard_help_rows(mode);
+    let mut candidates = keyboard_help_rows(mode, lang);
     candidates.extend(pointer_help_rows(lang));
     candidates
         .into_iter()
@@ -18,19 +18,21 @@ pub fn help_rows(mode: SingleKeyShortcutMode, lang: UiLang) -> Vec<(String, Msg)
         .collect()
 }
 
-fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
+fn keyboard_help_rows(mode: SingleKeyShortcutMode, lang: UiLang) -> Vec<(String, Msg)> {
     let alt = if cfg!(target_os = "macos") {
         "Option"
     } else {
         "Alt"
     };
+    let enter = lang.tr(Msg::KeyEnter);
+    let escape = if lang == UiLang::Fr { "Échap" } else { "Esc" };
     let help_key = match mode {
         SingleKeyShortcutMode::Enabled => "F1  ?".to_string(),
         SingleKeyShortcutMode::RequireAlt => "F1  Alt+?".to_string(),
         SingleKeyShortcutMode::Disabled => "F1".to_string(),
     };
     vec![
-        (mode.format_hint("Space"), Msg::PlayPause),
+        (mode.format_hint(lang.tr(Msg::KeySpace)), Msg::PlayPause),
         (
             if mode == SingleKeyShortcutMode::Enabled {
                 ".".to_string()
@@ -50,8 +52,8 @@ fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
         (mode.format_hint("R"), Msg::ResetSimulation),
         (mode.format_pair_hint("1", "8", " – "), Msg::SwitchTool),
         ("← → ↑ ↓".to_string(), Msg::HelpBrushReticleMove),
-        ("Enter  /  ⇧ Enter".to_string(), Msg::HelpBrushApplyOrHold),
-        ("Esc".to_string(), Msg::ClearSelectionClose),
+        (format!("{enter}  /  ⇧ {enter}"), Msg::HelpBrushApplyOrHold),
+        (escape.to_string(), Msg::ClearSelectionClose),
         ("Ctrl/⌘ K".to_string(), Msg::CommandPalette),
         ("Ctrl/⌘ L".to_string(), Msg::LabName),
         (help_key, Msg::ThisSheet),
@@ -87,6 +89,11 @@ fn pointer_help_rows(lang: UiLang) -> Vec<(String, Msg)> {
         "Alt"
     };
     let left_drag = lang.tr(Msg::LeftDrag);
+    let shift = match lang {
+        UiLang::Fr => "Maj",
+        UiLang::De => "Umschalt",
+        _ => "Shift",
+    };
     vec![
         (
             left_drag.to_string(),
@@ -97,10 +104,10 @@ fn pointer_help_rows(lang: UiLang) -> Vec<(String, Msg)> {
             Msg::PanOrOrbitWithA3dBrush,
         ),
         (lang.tr(Msg::MiddleDrag).to_string(), Msg::PanCamera),
-        (format!("Shift + {left_drag}"), Msg::PanCamera),
+        (format!("{shift} + {left_drag}"), Msg::PanCamera),
         (format!("{alt} + {left_drag}"), Msg::DragUpOrDownToZoom),
         (
-            format!("Shift + {alt} + {left_drag}"),
+            format!("{shift} + {alt} + {left_drag}"),
             Msg::DragLeftOrRightToRotateInTheScreenPlane,
         ),
         (lang.tr(Msg::MouseWheel).to_string(), Msg::ZoomBrushRadius),
@@ -109,30 +116,15 @@ fn pointer_help_rows(lang: UiLang) -> Vec<(String, Msg)> {
             Msg::SlideToPanPinchToZoomTwistToRotateIn,
         ),
         (
-            match lang {
-                UiLang::Zh => "拖入 .yml/.xyz",
-                UiLang::Uk => "Перетягніть .yml/.xyz",
-                UiLang::En => "Drop .yml/.xyz",
-            }
-            .to_string(),
+            lang.tr(Msg::HelpDrop).to_string(),
             Msg::LoadDroppedYamlOrXyz,
         ),
         (
-            match lang {
-                UiLang::Zh => "面板手柄",
-                UiLang::Uk => "Захоплення",
-                UiLang::En => "Grip",
-            }
-            .to_string(),
+            lang.tr(Msg::HelpGrip).to_string(),
             Msg::DragAPanelsGripDockToAnyEdgeOrFloat,
         ),
         (
-            match lang {
-                UiLang::Zh => "轻甩面板",
-                UiLang::Uk => "Смахнути",
-                UiLang::En => "Flick",
-            }
-            .to_string(),
+            lang.tr(Msg::HelpFlick).to_string(),
             Msg::FlickAPanelToAnEdgePutItAway,
         ),
     ]
@@ -267,11 +259,7 @@ fn help_mode_bar(
 }
 
 fn help_scroll_region_label(lang: UiLang) -> &'static str {
-    match lang {
-        UiLang::En => "Keyboard shortcuts and gestures list",
-        UiLang::Zh => "快捷键与手势列表",
-        UiLang::Uk => "Список клавіатурних скорочень і жестів",
-    }
+    lang.tr(Msg::HelpShortcutsList)
 }
 
 fn help_rows_scroll(

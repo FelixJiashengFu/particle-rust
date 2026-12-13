@@ -49,7 +49,7 @@ fn parse_gui_subcommand_flags() {
                 g.screenshot,
                 Some(PathBuf::from("docs/assets/studio_gui.png"))
             );
-            assert!(g.lang.is_none());
+            assert_eq!(g.lang, UiLang::En);
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -57,14 +57,22 @@ fn parse_gui_subcommand_flags() {
 
 #[test]
 fn parse_gui_lang_override() {
-    for (arg, lang) in [("zh", UiLang::Zh), ("en", UiLang::En), ("uk", UiLang::Uk)] {
+    let default = Cli::try_parse_from(["particle-dance"]).unwrap();
+    assert_eq!(default.gui.lang, UiLang::En);
+    for (arg, lang) in [
+        ("en", UiLang::En),
+        ("zh", UiLang::Zh),
+        ("uk", UiLang::Uk),
+        ("fr", UiLang::Fr),
+        ("de", UiLang::De),
+    ] {
         let cli = Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", arg]).unwrap();
         let Some(Command::Gui(gui)) = cli.command else {
             panic!("expected the gui subcommand");
         };
-        assert_eq!(gui.lang.unwrap().to_ui_lang(), lang);
+        assert_eq!(gui.lang, lang);
         let cli = Cli::try_parse_from(["particle-hive-rs", "--lang", arg]).unwrap();
-        assert_eq!(cli.gui.lang.unwrap().to_ui_lang(), lang);
+        assert_eq!(cli.gui.lang, lang);
     }
 }
 

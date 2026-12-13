@@ -240,6 +240,8 @@ particles:
             (UiLang::En, "M (hidden)"),
             (UiLang::Zh, "M (隐藏)"),
             (UiLang::Uk, "M (приховано)"),
+            (UiLang::Fr, "M (masqué)"),
+            (UiLang::De, "M (ausgeblendet)"),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();

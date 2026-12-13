@@ -12,35 +12,19 @@ use crate::ui::visuals_tab::srgb_edit;
 use super::pattern_label;
 
 fn glow_color_a11y_name(lang: UiLang) -> &'static str {
-    match lang {
-        UiLang::En => "Glow colour",
-        UiLang::Zh => "光晕颜色",
-        UiLang::Uk => "Колір сяйва",
-    }
+    lang.tr(Msg::GlowColor)
 }
 
 fn glow_opacity_a11y_name(lang: UiLang) -> &'static str {
-    match lang {
-        UiLang::En => "Glow opacity",
-        UiLang::Zh => "光晕不透明度",
-        UiLang::Uk => "Непрозорість сяйва",
-    }
+    lang.tr(Msg::GlowOpacity)
 }
 
 fn pattern_color_a11y_name(lang: UiLang) -> &'static str {
-    match lang {
-        UiLang::En => "Pattern colour",
-        UiLang::Zh => "图案颜色",
-        UiLang::Uk => "Колір візерунка",
-    }
+    lang.tr(Msg::PatternColor)
 }
 
 fn pattern_opacity_a11y_name(lang: UiLang) -> &'static str {
-    match lang {
-        UiLang::En => "Pattern opacity",
-        UiLang::Zh => "图案不透明度",
-        UiLang::Uk => "Непрозорість візерунка",
-    }
+    lang.tr(Msg::PatternOpacity)
 }
 
 pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
