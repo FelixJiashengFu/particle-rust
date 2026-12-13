@@ -411,7 +411,7 @@ mod tests {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
         state.tool.selected_orig_id = Some(0);
-        state.visuals.color_mode = crate::cli::ColorModeChoice::Speed;
+        state.visuals.color_mode = crate::choices::ColorModeChoice::Speed;
         let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
             &state.sim.effective_config,
             4,
@@ -489,6 +489,9 @@ mod tests {
             },
         ]);
         assert_eq!(act, InspectAction::IsolateCluster(2));
-        assert_eq!(state.visuals.color_mode, crate::cli::ColorModeChoice::Speed);
+        assert_eq!(
+            state.visuals.color_mode,
+            crate::choices::ColorModeChoice::Speed
+        );
     }
 }

@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn build_visual_options_preserves_cluster_and_scalar_filters_across_all_color_modes() {
-        use crate::cli::ColorModeChoice;
+        use crate::choices::ColorModeChoice;
         use crate::ui::i18n::UiLang;
         use hive_gpu::{ColorMode, ScalarFilterMode};
 

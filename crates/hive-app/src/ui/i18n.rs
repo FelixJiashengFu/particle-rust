@@ -1,7 +1,7 @@
 use hive_core::{BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};
 
 use crate::app_state::InteractiveTool;
-use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::choices::{ColorModeChoice, ColormapChoice};
 
 include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 

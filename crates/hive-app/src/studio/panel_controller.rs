@@ -4,7 +4,7 @@ use hive_core::{parse_yaml_config, serialize_yaml_config, PresetInfo};
 
 use crate::actions::StudioAction;
 use crate::app_state::{LeftTab, RightTab, StudioState};
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction};
 use crate::ui::annealing_tab::show_annealing_tab;

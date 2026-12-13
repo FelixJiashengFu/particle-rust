@@ -1,6 +1,6 @@
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::SingleKeyShortcutMode;
-use crate::cli::ColorModeChoice;
+use crate::choices::ColorModeChoice;
 use crate::ui::i18n::Msg;
 use crate::ui::i18n::{color_mode_label, UiLang};
 use crate::ui::panels::{DockSide, LayoutPreset, PanelId};

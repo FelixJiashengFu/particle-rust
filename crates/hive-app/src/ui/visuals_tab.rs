@@ -6,7 +6,7 @@ use hive_analytics::ClusterResult;
 use hive_gpu::ScalarFilterMode;
 
 use crate::app_state::StudioState;
-use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::ui::glass;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
