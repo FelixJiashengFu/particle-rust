@@ -10,13 +10,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hive_analytics::{compute_thermo, read_extended_xyz_frames_with_budget};
+use hive_analytics::{
+    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget,
+    TrajectoryHydrationOptions,
+};
 use hive_core::{ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
 use crate::cli::ColorModeChoice;
-use crate::history::{config_from_trajectory_frame, PlaybackMode};
+use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::sync_overrides_to_gpu;
@@ -300,25 +303,43 @@ pub fn load_trajectory_from_path(
             Ok(frames) => frames,
             Err(e) => return failed(state, format!("{e:#}")),
         };
-    let frame_count = parsed_frames.len();
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("trajectory.xyz")
         .to_string();
-    let cfg = config_from_trajectory_frame(&parsed_frames[0].snapshot, name);
-    let mut new_state =
-        match StudioState::from_config(cfg, Some(path.to_path_buf()), state.sim.seed, lang) {
-            Ok(s) => s,
-            Err(e) => return failed(state, format!("{e:#}")),
-        };
+    let hydrated = match hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(&name),
+            config: None,
+            start_step: None,
+            stop_step: None,
+            thermo_capacity: Some(analytics.cache.thermo_history.capacity()),
+            msd_capacity: None,
+            order_history_capacity: Some(1024),
+        },
+    ) {
+        Ok(h) => h,
+        Err(e) => return failed(state, format!("{e:#}")),
+    };
+    let frame_count = hydrated.frames.len();
+    let mut new_state = match StudioState::from_config(
+        hydrated.config.clone(),
+        Some(path.to_path_buf()),
+        state.sim.seed,
+        lang,
+    ) {
+        Ok(s) => s,
+        Err(e) => return failed(state, format!("{e:#}")),
+    };
 
     // GPU first: reload config and upload frame zero atomically so a failure leaves
     // both the running simulation and interface state untouched.
     let stats = match sim.reload_config_with_snapshot(
         &new_state.sim.effective_config,
         &RuntimeOverrides::default(),
-        &parsed_frames[0].snapshot,
+        &hydrated.frames[0],
     ) {
         Ok(Ok(stats)) => stats,
         Ok(Err(err)) => return failed(state, format!("{err:#}")),
@@ -341,73 +362,11 @@ pub fn load_trajectory_from_path(
     state.chrome.follow_selected = false;
     state.chrome.recording = None;
 
-    let mut frames = Vec::with_capacity(frame_count);
-    let mut frame_orders = Vec::with_capacity(frame_count);
-    let first_order_complete = parsed_frames[0].order_complete;
-    for parsed in parsed_frames {
-        frames.push(parsed.snapshot);
-        frame_orders.push(parsed.order);
-    }
-
-    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
-
-    // Hydrate thermodynamic time series across all loaded frames.
-    analytics.cache.clear_thermo();
-    for (index, frame) in frames.iter().enumerate() {
-        let point = compute_thermo(frame, &state.sim.effective_config, 0.0);
-        if index == 0 {
-            analytics.replay_temperature = Some(point.temperature);
-        }
-        analytics.cache.push_thermo(point);
-    }
-
-    analytics.cache.kinetic_only_pressure_through_step =
-        analytics.cache.thermo_history.latest().map(|p| p.step);
-
-    // Hydrate MSD series from frame 0 as the reference origin across all loaded frames.
-    analytics.cache.reset_msd(&frames[0]);
-    analytics.cache.sample_msd(&frames[0]);
-    for frame in &frames[1..] {
-        analytics.cache.sample_msd(frame);
-    }
-
-    // Seed order_history from embedded per-frame order columns when present.
-    if frame_orders.iter().any(Option::is_some) {
-        analytics.cache.order_history.clear();
-        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
-            if let Some(ord) = maybe_ord {
-                let value = if frame.is_3d {
-                    ord.q6_global
-                } else {
-                    ord.psi6_global
-                } as f64;
-                if value.is_finite()
-                    && analytics
-                        .cache
-                        .order_history
-                        .last()
-                        .is_none_or(|p| frame.sim_time > p[0])
-                {
-                    analytics.cache.order_history.push([frame.sim_time, value]);
-                    if analytics.cache.order_history.len() > 1024 {
-                        let excess = analytics.cache.order_history.len() - 1024;
-                        analytics.cache.order_history.drain(0..excess);
-                    }
-                }
-            }
-        }
-        if first_order_complete {
-            if let Some(ord) = frame_orders[0].clone() {
-                analytics.cache.set_order_precomputed(
-                    ord,
-                    frames[0].orig_ids.clone(),
-                    frames[0].sim_time,
-                    frames[0].is_3d,
-                    false,
-                );
-            }
-        }
-    }
+    let first_frame = hydrated.frames[0].clone();
+    let first_temperature = hydrated.first_temperature;
+    analytics.restart_analytics(state, Arc::new(first_frame), stats, generation);
+    analytics.replay_temperature = Some(first_temperature);
+    let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
 
     analytics.history.load_trajectory(frames);
     analytics.on_color_mode_changed(state, sim);

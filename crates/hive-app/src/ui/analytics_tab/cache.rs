@@ -1,9 +1,9 @@
 use egui_plot::PlotPoint;
 use hive_analytics::{
     density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
-    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker,
-    OrderMetrics, RdfResult, RdfShells, StructureFactor, ThermoHistory, ThermoPoint, ThermoSummary,
-    VelocityHistogram,
+    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, HydratedTrajectory,
+    MsdPoint, MsdTracker, OrderMetrics, RdfResult, RdfShells, StructureFactor, ThermoHistory,
+    ThermoPoint, ThermoSummary, VelocityHistogram,
 };
 use hive_core::ParticleSnapshot;
 
@@ -411,6 +411,52 @@ impl AnalyticsCache {
             return None;
         }
         Some((e - e0) / e0.abs())
+    }
+
+    /// Replaces thermo, MSD, and order histories with hydrated trajectory series, invalidates
+    /// derived caches, and returns the retained trajectory frames.
+    pub fn apply_hydrated_trajectory(
+        &mut self,
+        hydrated: HydratedTrajectory,
+    ) -> Vec<ParticleSnapshot> {
+        let HydratedTrajectory {
+            frames,
+            thermo_history,
+            kinetic_only_pressure_through_step,
+            msd_tracker,
+            order_history,
+            first_order,
+            first_order_complete,
+            ..
+        } = hydrated;
+
+        self.thermo_history = thermo_history;
+        self.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+        self.energy_reference = None;
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+
+        self.msd_tracker = msd_tracker;
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+
+        if !order_history.is_empty() {
+            self.order_history = order_history;
+            self.order_gen = self.order_gen.wrapping_add(1);
+        }
+        if first_order_complete {
+            if let (Some(ord), Some(first_frame)) = (first_order, frames.first()) {
+                self.set_order_precomputed(
+                    ord,
+                    first_frame.orig_ids.clone(),
+                    first_frame.sim_time,
+                    first_frame.is_3d,
+                    false,
+                );
+            }
+        }
+        frames
     }
 
     pub fn clear_all(&mut self) {
