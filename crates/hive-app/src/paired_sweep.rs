@@ -1,12 +1,61 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::pipeline::ExportCaveats;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+const MAX_JSON_BYTES: usize = 1024 * 1024;
+
+fn open_regular_file(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)
+            .with_context(|| format!("failed to inspect `{}`", path.display()))?;
+        ensure!(
+            meta.file_type().is_file(),
+            "expected regular file `{}`",
+            path.display()
+        );
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("failed to open `{}`", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("failed to inspect `{}`", path.display()))?;
+    ensure!(
+        meta.file_type().is_file(),
+        "expected regular file `{}`",
+        path.display()
+    );
+    Ok(file)
+}
+
+fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let file = open_regular_file(path)?;
+    let mut buf = Vec::new();
+    let limit = (MAX_JSON_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read `{}`", path.display()))?;
+    ensure!(
+        buf.len() <= MAX_JSON_BYTES,
+        "JSON file `{}` exceeds maximum allowed size of {MAX_JSON_BYTES} bytes",
+        path.display()
+    );
+    serde_json::from_slice(&buf).with_context(|| format!("invalid JSON in `{}`", path.display()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,12 +227,8 @@ fn read_condition<'a>(
     for run in manifest.runs.iter().filter(|r| r.condition_index == index) {
         let name = format!("run_c{index:03}_s{}.json", run.seed);
         let path = args.folder.join(&name);
-        ensure!(
-            run.file == name && !path.is_symlink(),
-            "expected local run {name}"
-        );
-        let data: Value = serde_json::from_reader(BufReader::new(File::open(&path)?))
-            .with_context(|| format!("invalid run {name}"))?;
+        ensure!(run.file == name, "expected local run {name}");
+        let data: Value = read_json_file(&path).with_context(|| format!("invalid run {name}"))?;
         let origin = &data["provenance"];
         ensure!(
             origin["seed"].as_u64() == Some(run.seed)
@@ -466,8 +511,7 @@ fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
         ensure!(seen_metrics.insert(m.as_str()), "duplicate metric {m}");
     }
 
-    let file = File::open(args.folder.join("sweep_summary.json"))?;
-    let manifest: Manifest = serde_json::from_reader(BufReader::new(file))?;
+    let manifest: Manifest = read_json_file(&args.folder.join("sweep_summary.json"))?;
     let seeds: BTreeSet<_> = manifest.seeds.iter().copied().collect();
     ensure!(
         seeds.len() >= 2 && seeds.len() == manifest.seeds.len(),
@@ -630,6 +674,64 @@ mod tests {
     use hive_analytics::pipeline::DriftSignificance;
     use tempfile::TempDir;
 
+    fn write_valid_sweep(dir: &Path) {
+        let seeds = [1u64, 2u64];
+        let mut conditions = Vec::new();
+        let mut runs = Vec::new();
+        for (idx, vals) in [(0usize, [10.0, 20.0]), (1usize, [11.0, 23.0])] {
+            conditions.push(json!({
+                "condition_index": idx,
+                "params": { "b": idx }
+            }));
+            for (seed, val) in seeds.into_iter().zip(vals) {
+                let filename = format!("run_c{idx:03}_s{seed}.json");
+                runs.push(json!({
+                    "condition_index": idx,
+                    "seed": seed,
+                    "file": filename
+                }));
+                let run_data = json!({
+                    "step": 10,
+                    "provenance": {
+                        "seed": seed,
+                        "overrides": {
+                            "params": { "a": 1, "b": idx }
+                        }
+                    },
+                    "thermodynamics": {
+                        "temperature": val
+                    }
+                });
+                fs::write(dir.join(&filename), serde_json::to_vec(&run_data).unwrap()).unwrap();
+            }
+        }
+        let manifest = json!({
+            "steps": 10,
+            "seeds": seeds,
+            "fixed_overrides": { "a": 1 },
+            "conditions": conditions,
+            "runs": runs
+        });
+        fs::write(
+            dir.join("sweep_summary.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn make_args(folder: &Path) -> Args {
+        Args {
+            folder: folder.to_path_buf(),
+            baseline: 0,
+            candidate: vec![1],
+            all_conditions: false,
+            metric: vec!["thermodynamics.temperature".to_string()],
+            out: None,
+            fail_on_caveats: false,
+            p_adjust: PAdjustMethod::Holm,
+        }
+    }
+
     fn write_fixture_sweep(
         dir: &std::path::Path,
         caveat_overrides: &BTreeMap<(usize, u64), Value>,
@@ -723,6 +825,83 @@ mod tests {
         assert_eq!(sign_test(5000, 5000), Some(1.0));
         assert_eq!(sign_test(0, 1100), Some(0.0));
         assert!((sign_test(600, 400).unwrap() - 2.728464156065976e-10).abs() < 1e-22);
+    }
+
+    #[test]
+    fn valid_sweep_directory_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        write_valid_sweep(dir.path());
+        let (report, _) = compare(&make_args(dir.path())).expect("valid sweep should succeed");
+        assert_eq!(report["summary"]["n"], 2);
+        assert_eq!(report["summary"]["mean_delta"], 2.0);
+    }
+
+    #[test]
+    fn rejects_non_regular_manifest_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        write_valid_sweep(dir.path());
+        let manifest_path = dir.path().join("sweep_summary.json");
+        fs::remove_file(&manifest_path).unwrap();
+        fs::create_dir(&manifest_path).unwrap();
+        let err = compare(&make_args(dir.path())).expect_err("directory manifest must fail");
+        assert!(format!("{err:#}").contains("regular file"));
+    }
+
+    #[test]
+    fn rejects_oversized_manifest_and_run_json() {
+        let dir = tempfile::tempdir().unwrap();
+        write_valid_sweep(dir.path());
+
+        let pad = "A".repeat(MAX_JSON_BYTES + 1);
+        let oversized_run = json!({
+            "step": 10,
+            "provenance": {
+                "seed": 1,
+                "overrides": { "params": { "a": 1, "b": 0 } }
+            },
+            "thermodynamics": { "temperature": 10.0 },
+            "padding": pad
+        });
+        fs::write(
+            dir.path().join("run_c000_s1.json"),
+            serde_json::to_vec(&oversized_run).unwrap(),
+        )
+        .unwrap();
+        let run_err = compare(&make_args(dir.path())).expect_err("oversized run must fail");
+        assert!(format!("{run_err:#}").contains("exceeds maximum allowed size"));
+
+        let dir2 = tempfile::tempdir().unwrap();
+        write_valid_sweep(dir2.path());
+        let mut oversized_manifest = fs::read(dir2.path().join("sweep_summary.json")).unwrap();
+        oversized_manifest.resize(MAX_JSON_BYTES + 1, b' ');
+        fs::write(dir2.path().join("sweep_summary.json"), oversized_manifest).unwrap();
+        let manifest_err =
+            compare(&make_args(dir2.path())).expect_err("oversized manifest must fail");
+        assert!(format!("{manifest_err:#}").contains("exceeds maximum allowed size"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_manifest_and_run_files() {
+        use std::os::unix::fs::symlink;
+
+        let ext = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        write_valid_sweep(dir.path());
+
+        // Symlinked sweep_summary.json must be rejected.
+        let ext_manifest = ext.path().join("ext_summary.json");
+        fs::rename(dir.path().join("sweep_summary.json"), &ext_manifest).unwrap();
+        symlink(&ext_manifest, dir.path().join("sweep_summary.json")).unwrap();
+        assert!(compare(&make_args(dir.path())).is_err());
+
+        // Restore regular manifest and symlink a run file instead.
+        fs::remove_file(dir.path().join("sweep_summary.json")).unwrap();
+        fs::rename(&ext_manifest, dir.path().join("sweep_summary.json")).unwrap();
+        let ext_run = ext.path().join("ext_run.json");
+        fs::rename(dir.path().join("run_c000_s1.json"), &ext_run).unwrap();
+        symlink(&ext_run, dir.path().join("run_c000_s1.json")).unwrap();
+        assert!(compare(&make_args(dir.path())).is_err());
     }
 
     #[test]
