@@ -136,7 +136,7 @@ fn palette_search_bar(
     lang: UiLang,
     focus_ring: &mut Vec<Id>,
 ) {
-    ui.horizontal(|ui| {
+    let bar = ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), text_secondary());
         let edit = egui::TextEdit::singleline(&mut palette.query)
@@ -158,7 +158,11 @@ fn palette_search_bar(
                 .monospace()
                 .color(text_muted()),
         );
+        resp
     });
+    let bar_rect = bar.response.rect.expand2(Vec2::new(4.0, 3.0));
+    let painter = ui.painter_at(bar_rect.expand(4.0));
+    glass::paint_focus_ring_rect(&painter, &bar.inner, bar_rect, 10.0);
 }
 
 #[allow(clippy::too_many_arguments)]

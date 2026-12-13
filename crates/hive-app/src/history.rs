@@ -95,17 +95,14 @@ impl SnapshotHistory {
         self.max_bytes
     }
 
-    #[allow(dead_code)]
     pub fn stride(&self) -> u64 {
         self.stride
     }
 
-    #[allow(dead_code)]
     pub fn set_stride(&mut self, stride: u64) {
         self.stride = stride;
     }
 
-    #[allow(dead_code)]
     pub fn set_max_bytes(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes.max(1024);
         self.evict_to_budget();
@@ -235,6 +232,24 @@ impl SnapshotHistory {
         } else {
             None
         }
+    }
+
+    /// Returns the index of the buffered frame whose `sim_time` is closest to `target_time`.
+    pub fn nearest_frame_for_time(&self, target_time: f64) -> Option<usize> {
+        if self.frames.is_empty() || !target_time.is_finite() {
+            return None;
+        }
+        let mut best: Option<(usize, f64)> = None;
+        for (idx, frame) in self.frames.iter().enumerate() {
+            if !frame.sim_time.is_finite() {
+                continue;
+            }
+            let dist = (frame.sim_time - target_time).abs();
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best = Some((idx, dist));
+            }
+        }
+        best.map(|(idx, _)| idx)
     }
 }
 
@@ -404,5 +419,41 @@ mod tests {
         assert_eq!(cfg.simulation.count, 5);
         assert!(cfg.simulation.three_dimensions);
         assert_eq!(cfg.particles.len(), 1);
+    }
+
+    #[test]
+    fn nearest_frame_for_time_picks_closest_buffered_frame() {
+        let mut hist = SnapshotHistory::default();
+        assert_eq!(hist.nearest_frame_for_time(0.5), None);
+
+        // sim_time values: 0.0, 0.1, 0.25, 0.6
+        for step in [0, 10, 25, 60] {
+            hist.push(make_snap(step, 4));
+        }
+
+        assert_eq!(hist.nearest_frame_for_time(f64::NAN), None);
+        assert_eq!(hist.nearest_frame_for_time(f64::INFINITY), None);
+        assert_eq!(hist.nearest_frame_for_time(-1.0), Some(0));
+        assert_eq!(hist.nearest_frame_for_time(0.0), Some(0));
+        assert_eq!(hist.nearest_frame_for_time(0.09), Some(1));
+        assert_eq!(hist.nearest_frame_for_time(0.18), Some(2));
+        assert_eq!(hist.nearest_frame_for_time(0.45), Some(3));
+        assert_eq!(hist.nearest_frame_for_time(99.0), Some(3));
+    }
+
+    #[test]
+    fn set_max_bytes_immediately_evicts_excess_frames() {
+        let single_bytes = estimate_snapshot_bytes(&make_snap(0, 100));
+        let mut hist = SnapshotHistory::new(single_bytes * 6, 10);
+        for s in 0..5 {
+            hist.push(make_snap(s * 10, 100));
+        }
+        assert_eq!(hist.len(), 5);
+
+        let smaller = single_bytes * 2 + 64;
+        hist.set_max_bytes(smaller);
+        assert!(hist.len() <= 2);
+        assert!(hist.bytes_used() <= smaller);
+        assert_eq!(hist.max_bytes(), smaller);
     }
 }
