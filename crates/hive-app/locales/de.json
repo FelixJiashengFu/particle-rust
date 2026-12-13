@@ -563,7 +563,7 @@
   "preset_16_electrolyte_concentrated_summary": "Konzentrierte Lösung eines Li-ähnlichen Salzes bei gleicher Temperatur und Dichte zum Vergleich von Assoziation und Solvatation",
   "preset_17_dynamic_ion_traps_name": "17 · Ionenfang an beweglichen Bindungsstellen (2D)",
   "preset_17_dynamic_ion_traps_summary": "Die Affinität beweglicher Bindungsstellen variieren und Kontakte sowie Verschiebung Li-ähnlicher Tracer über ein festes Zeitintervall vergleichen",
-  "preset_18_oled_host_guest_name": "18 · Wirt-Gast-Dispersion in der OLED (3D)",
+  "preset_18_oled_host_guest_name": "18 · OLED-Wirt-Gast-System (3D)",
   "preset_18_oled_host_guest_summary": "Die Anziehung zwischen Wirt und Gast variieren und die Verteilung der Gäste sowie die Wirt-Gast-Koordination vergleichen",
   "preset_19_oled_bilayer_interface_name": "19 · Grenzfläche von OLED-Transportschichten (3D)",
   "preset_19_oled_bilayer_interface_summary": "Die Grenzflächenbildung zwischen Transportschichten bei entgegengesetzten Präparationskräften entlang der y-Achse verfolgen",
