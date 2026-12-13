@@ -21,6 +21,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::bonds::summarize_bonds;
     use crate::clustering::{dbscan_clusters, ClusterOptions};
     use crate::materials::{materials_morphology, MaterialsOptions};
     use crate::order::compute_order_metrics;
@@ -85,6 +86,8 @@ mod tests {
         cached_clusters.num_clusters = 1234;
         let mut cached_materials = materials_morphology(&snap, mat_opts).expect("materials");
         cached_materials.pair_count = 98765;
+        let mut cached_bonds = summarize_bonds(&snap, &cfg);
+        cached_bonds.total_bonds = 54321;
 
         // Set particle guard smaller than snap.len() to prove cache hits bypass recomputation.
         export_cfg.params.max_heavy_particles = 4;
@@ -110,7 +113,7 @@ mod tests {
                 order: Some(&cached_order),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
-                bonds: None,
+                bonds: Some(&cached_bonds),
             },
             force_recompute: false,
         });
@@ -118,6 +121,7 @@ mod tests {
         assert_eq!(bundle.rdf.as_ref().unwrap().total_gr[0], 999.25);
         assert_eq!(bundle.order.as_ref().unwrap().psi6_global, 0.777);
         assert_eq!(bundle.clusters.as_ref().unwrap().num_clusters, 1234);
+        assert_eq!(bundle.bonds.as_ref().unwrap().total_bonds, 54321);
         assert_eq!(bundle.materials.as_ref().unwrap().pair_count, 98765);
         assert!(bundle.caveats.omitted_observables.is_empty());
         assert!(bundle.caveats.omitted_reason.is_none());
@@ -158,7 +162,6 @@ mod tests {
                 step: Some(snap.step.saturating_add(1)),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
-                bonds: None,
                 ..Default::default()
             },
             force_recompute: false,
@@ -183,7 +186,6 @@ mod tests {
                 step: Some(snap.step),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
-                bonds: None,
                 ..Default::default()
             },
             force_recompute: false,
@@ -223,7 +225,6 @@ mod tests {
                 step: Some(snap.step),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
-                bonds: None,
                 ..Default::default()
             },
             force_recompute: false,
@@ -259,7 +260,9 @@ mod tests {
         assert!(bundle.structure_factor.is_none());
         assert!(bundle.order.is_none());
         assert!(bundle.clusters.is_none());
+        assert!(bundle.bonds.is_none());
         assert!(bundle.materials.is_none());
+        assert!(bundle.materials_pairs.is_empty());
         assert!(bundle.density_profile.is_some());
         assert_eq!(
             bundle.caveats.omitted_observables,
@@ -268,7 +271,9 @@ mod tests {
                 "structure_factor",
                 "order_metrics",
                 "clusters",
-                "materials_morphology"
+                "bonds",
+                "materials_morphology",
+                "materials_pairs"
             ]
         );
         assert!(bundle

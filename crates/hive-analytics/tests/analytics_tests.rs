@@ -2912,11 +2912,13 @@ fn csv_writers_neutralize_formula_prefixes_and_delimiters() {
     assert!(!thermo_lines[0].contains(",=1+1_msqv"));
     assert_eq!(
         thermo_lines[0],
-        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,col_=1+1_msqv,col_+2+2_msqv,col_-3+3_msqv,col_@SUM(A1)_msqv,col_=cmd_msqv,col_=evil_q_msqv"
+        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,col_=1+1_msqv,col_+2+2_msqv,col_-3+3_msqv,col_@SUM(A1)_msqv,col_=cmd_msqv,col_=evil_q_msqv,col_=1+1_count,col_+2+2_count,col_-3+3_count,col_@SUM(A1)_count,col_=cmd_count,col_=evil_q_count"
     );
     // Negative numeric cells must NOT be prefixed with single quote.
     let data_cols: Vec<&str> = thermo_lines[1].split(',').collect();
     assert_eq!(data_cols[3], "-1.250000");
+    assert_eq!(data_cols.len(), thermo_lines[0].split(',').count());
+    assert_eq!(&data_cols[14..], &["1"; 6]);
 
     // 2. RDF CSV: formula-prefixed pair headers are neutralized.
     let rdf = RdfResult {
@@ -4142,10 +4144,36 @@ fn electrolyte_exports_species_msd_pair_shells_bonds_and_multi_pair_materials() 
     );
 
     let mat_csv = std::fs::read_to_string(dir.join("materials.csv")).expect("materials.csv");
-    assert!(mat_csv.contains("\"Cation\"") && mat_csv.contains("\"Anion\""));
-    assert!(mat_csv.contains("\"Solvent\""));
-    // 3 pairs * 24 default slabs + 1 header = 73 lines
-    assert_eq!(mat_csv.lines().count(), 3 * 24 + 1);
+    // All three pairs use simple identifiers. Escaping with embedded delimiters
+    // and newlines is covered separately by the formula-neutralization fixture.
+    let mut rows = mat_csv.lines();
+    let header: Vec<&str> = rows.next().expect("materials header").split(',').collect();
+    assert_eq!(
+        &header[4..8],
+        &["species_a_id", "species_a", "species_b_id", "species_b"]
+    );
+    assert_eq!(&header[18..20], &["slabs", "slab_index"]);
+    assert_eq!(&header[22..], &["slab_count_a", "slab_count_b"]);
+    assert_eq!(bundle.materials_pairs.len(), 3);
+    for pair in &bundle.materials_pairs {
+        assert_eq!(pair.options.bins, 24);
+        for i in 0..pair.options.bins {
+            let fields: Vec<&str> = rows.next().expect("one row per slab").split(',').collect();
+            assert_eq!(fields.len(), header.len());
+            assert_eq!(fields[4], pair.options.species_a.to_string());
+            assert_eq!(fields[5], pair.species_a_name);
+            assert_eq!(fields[6], pair.options.species_b.to_string());
+            assert_eq!(fields[7], pair.species_b_name);
+            assert_eq!(fields[9], pair.count_a.to_string());
+            assert_eq!(fields[10], pair.count_b.to_string());
+            assert_eq!(fields[11], pair.pair_count.to_string());
+            assert_eq!(fields[18], "24");
+            assert_eq!(fields[19], i.to_string());
+            assert_eq!(fields[22], pair.bins_a[i].to_string());
+            assert_eq!(fields[23], pair.bins_b[i].to_string());
+        }
+    }
+    assert!(rows.next().is_none(), "unexpected extra material rows");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
