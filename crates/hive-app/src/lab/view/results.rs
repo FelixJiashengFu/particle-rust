@@ -90,8 +90,11 @@ impl Laboratory {
                     c.trials[0].seed
                 ));
             }
-            if self.changed {
+            if self.analysis_changed || self.model_changed {
                 ui.colored_label(amber(), l.tr(Msg::LabChanged));
+            }
+            if cond.is_some() && self.model_changed {
+                ui.colored_label(amber(), l.tr(Msg::LabModelOverride));
             }
         });
         ui.add_space(8.);
@@ -373,7 +376,8 @@ impl Laboratory {
         ui.horizontal_wrapped(|ui| {
             if ui.button(l.tr(Msg::LabExample)).clicked() {
                 self.show_example = true;
-                self.changed = false;
+                self.model_changed = false;
+                self.analysis_changed = false;
                 self.scan = false;
                 self.ruler.0.clear();
             }

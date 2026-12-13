@@ -230,3 +230,141 @@ fn invalid_cell_edits_are_rejected_without_rewriting_the_input() {
         assert!(bad.apply(&sheet).is_err());
     }
 }
+
+#[test]
+fn near_one_fractional_sites_stay_strictly_inside_box_and_survive_crystal_edits() {
+    use hive_core::crystal::CrystalEdit;
+    use hive_core::{CellSite, InitialCell};
+
+    // Case 1: 0.99999994 (1.0f32.next_down()) with repeat = 2 in both 2D and 3D.
+    // In 2D, box_arr[2] == 0.0 must stay +0.0 rather than becoming 0.0f32.next_down().
+    for (preset_id, three_d, site_at, repeat, species) in [
+        (
+            "21",
+            false,
+            [0.99999994_f32, 0.99999994_f32, 0.0],
+            [2, 2, 1],
+            "C",
+        ),
+        (
+            "22",
+            true,
+            [0.99999994_f32, 0.99999994_f32, 0.99999994_f32],
+            [2, 2, 2],
+            "Mo",
+        ),
+    ] {
+        let mut cfg = model(preset_id);
+        assert_eq!(cfg.simulation.three_dimensions, three_d);
+        cfg.simulation.initial_cell = Some(InitialCell {
+            repeat,
+            sites: vec![CellSite {
+                at: site_at,
+                species: Some(species.to_string()),
+            }],
+        });
+        cfg.simulation.count = repeat[0] * repeat[1] * repeat[2];
+
+        let box_dims = [
+            cfg.simulation.size.width,
+            cfg.simulation.size.height,
+            if three_d {
+                cfg.simulation.size.depth
+            } else {
+                0.0
+            },
+        ];
+        let init = try_init_particles(&cfg, 7).unwrap();
+        assert_eq!(init.particles.len(), cfg.simulation.count as usize);
+        for p in &init.particles {
+            for axis in 0..3 {
+                let coord = p.pos_radius[axis];
+                if box_dims[axis] > 0.0 {
+                    assert!(
+                        (0.0..box_dims[axis]).contains(&coord),
+                        "preset {preset_id} axis {axis}: {coord} not in [0, {})",
+                        box_dims[axis]
+                    );
+                } else {
+                    assert_eq!(coord, 0.0);
+                    assert!(coord.is_sign_positive());
+                }
+            }
+        }
+
+        let edit = CrystalEdit {
+            edits: 1,
+            from: Some(species.to_string()),
+            ..Default::default()
+        };
+        let edited = edit.apply(&cfg).unwrap();
+        ValidatedConfig::try_from(edited.clone()).unwrap();
+        let edited_cell = edited.simulation.initial_cell.as_ref().unwrap();
+        assert_eq!(edited_cell.sites.len(), (cfg.simulation.count - 1) as usize);
+        for site in &edited_cell.sites {
+            for (axis, &coord) in site.at.iter().enumerate() {
+                assert!(
+                    (0.0..1.0).contains(&coord),
+                    "edited site axis {axis}: {coord} not in [0, 1)"
+                );
+            }
+            if !three_d {
+                assert_eq!(site.at[2], 0.0);
+                assert!(site.at[2].is_sign_positive());
+            }
+        }
+        let edited_init = try_init_particles(&edited, 7).unwrap();
+        for p in &edited_init.particles {
+            for axis in 0..3 {
+                let coord = p.pos_radius[axis];
+                if box_dims[axis] > 0.0 {
+                    assert!((0.0..box_dims[axis]).contains(&coord));
+                } else {
+                    assert_eq!(coord, 0.0);
+                    assert!(coord.is_sign_positive());
+                }
+            }
+        }
+    }
+
+    // Case 2: 0.999999523 with repeat = 11 in a 29.0 box (previously exceeded 29.0 in f32).
+    let mut cfg = model("22");
+    cfg.simulation.size.width = 29.0;
+    cfg.simulation.initial_cell = Some(InitialCell {
+        repeat: [11, 1, 1],
+        sites: vec![CellSite {
+            at: [0.999_999_5_f32, 0.25, 0.5],
+            species: Some("Mo".to_string()),
+        }],
+    });
+    cfg.simulation.count = 11;
+
+    let init = try_init_particles(&cfg, 11).unwrap();
+    assert_eq!(init.particles.len(), 11);
+    for p in &init.particles {
+        assert!(
+            (0.0..29.0).contains(&p.pos_radius[0]),
+            "x={} must be strictly inside [0, 29.0)",
+            p.pos_radius[0]
+        );
+        assert!((0.0..cfg.simulation.size.height).contains(&p.pos_radius[1]));
+        assert!((0.0..cfg.simulation.size.depth).contains(&p.pos_radius[2]));
+    }
+
+    let edit = CrystalEdit {
+        edits: 1,
+        from: Some("Mo".to_string()),
+        ..Default::default()
+    };
+    let edited = edit.apply(&cfg).unwrap();
+    ValidatedConfig::try_from(edited.clone()).unwrap();
+    let edited_cell = edited.simulation.initial_cell.as_ref().unwrap();
+    assert_eq!(edited_cell.sites.len(), 10);
+    for site in &edited_cell.sites {
+        assert!(site.at.iter().all(|x| (0.0..1.0).contains(x)));
+    }
+    let edited_init = try_init_particles(&edited, 11).unwrap();
+    for p in &edited_init.particles {
+        assert!((0.0..29.0).contains(&p.pos_radius[0]));
+    }
+}
