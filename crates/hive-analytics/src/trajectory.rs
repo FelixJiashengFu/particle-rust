@@ -109,7 +109,25 @@ fn cell_geometry(lattice: &str, flags: &str) -> Result<(usize, DVec3)> {
     Ok((dimensions, cell))
 }
 
+/// Minimum-image periodic displacement in an orthorhombic cell.
+#[inline]
+pub fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
+    dr - cell * (dr / cell).map(f64::round_ties_even)
+}
+
 impl Trajectory {
+    pub fn check_cutoff(&self, radius: f64) -> Result<()> {
+        let limit = self.cell.to_array()[..self.dimensions]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        ensure!(
+            radius.is_finite() && radius > 0.0 && radius <= limit / 2.0,
+            "cutoff must be positive and at most half the shortest periodic length"
+        );
+        Ok(())
+    }
+
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;

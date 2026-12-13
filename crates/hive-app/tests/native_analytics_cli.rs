@@ -1,0 +1,399 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_particle-hive-rs")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn run_ok(args: &[&str]) -> String {
+    let output = Command::new(bin())
+        .current_dir(repo_root())
+        .args(args)
+        .output()
+        .expect("failed to execute particle-hive-rs");
+    assert!(
+        output.status.success(),
+        "command {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("stdout must be UTF-8")
+}
+
+fn parse_csv(text: &str) -> (Vec<&str>, Vec<Vec<&str>>) {
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines
+        .next()
+        .expect("missing CSV header")
+        .split(',')
+        .collect();
+    let rows: Vec<Vec<&str>> = lines
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split(',').collect())
+        .collect();
+    for row in &rows {
+        assert_eq!(row.len(), header.len(), "row width mismatch: {row:?}");
+    }
+    (header, rows)
+}
+
+fn assert_close(actual: f64, expected: f64, label: &str) {
+    let diff = (actual - expected).abs();
+    let tol = 1e-11_f64.max(1e-9 * actual.abs().max(expected.abs()));
+    assert!(
+        diff <= tol,
+        "{label}: actual={actual} expected={expected} diff={diff} tol={tol}"
+    );
+}
+
+#[test]
+fn gallery_silicon_order_and_tracer_dynamics_csv_contract() {
+    let gallery_path = "docs/phase-gallery/frames/silicon-cycle.xyz.gz";
+
+    // 1. silicon-order summary
+    let summary_csv = run_ok(&["trajectory", "silicon-order", gallery_path]);
+    let (header, rows) = parse_csv(&summary_csv);
+    assert_eq!(
+        header,
+        vec![
+            "step",
+            "time",
+            "particles",
+            "mean_tetrahedral_q",
+            "mean_coordination",
+            "under_four_fraction",
+            "four_neighbors_fraction",
+            "over_four_fraction",
+            "previous_step",
+            "mean_gained",
+            "mean_lost",
+        ]
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0][0], "2000");
+    assert_eq!(rows[0][2], "512");
+    assert_eq!(rows[0][8], "");
+    assert_eq!(rows[0][9], "");
+    assert_eq!(rows[0][10], "");
+    assert_close(
+        rows[0][3].parse().unwrap(),
+        0.692951729086474,
+        "step 2000 q",
+    );
+    assert_close(
+        rows[1][3].parse().unwrap(),
+        0.43599870274006425,
+        "step 4000 q",
+    );
+    assert_close(
+        rows[2][3].parse().unwrap(),
+        0.7455972566223847,
+        "step 6000 q",
+    );
+    assert_close(rows[2][4].parse().unwrap(), 4.1640625, "step 6000 coord");
+    assert_close(
+        rows[2][6].parse().unwrap(),
+        0.587890625,
+        "step 6000 four_frac",
+    );
+    assert_eq!(rows[1][8], "2000");
+    assert_eq!(rows[2][8], "4000");
+
+    // 2. silicon-order --per-site --start-step 4000
+    let site_csv = run_ok(&[
+        "trajectory",
+        "silicon-order",
+        gallery_path,
+        "--per-site",
+        "--start-step",
+        "4000",
+    ]);
+    let (site_header, site_rows) = parse_csv(&site_csv);
+    assert_eq!(
+        site_header,
+        vec![
+            "step",
+            "time",
+            "id",
+            "coordination",
+            "tetrahedral_q",
+            "fourth_distance",
+            "previous_step",
+            "gained",
+            "lost",
+        ]
+    );
+    assert_eq!(site_rows.len(), 1024);
+    assert_eq!(site_rows[0][0], "4000");
+    assert_eq!(site_rows[0][6], "");
+    assert_eq!(site_rows[0][7], "");
+    assert_eq!(site_rows[0][8], "");
+    assert_eq!(site_rows[512][0], "6000");
+    assert_eq!(site_rows[512][6], "4000");
+    assert!(!site_rows[512][7].is_empty());
+    assert!(!site_rows[512][8].is_empty());
+
+    // 3. tracer-dynamics --species Si --max-lag 2
+    let dyn_csv = run_ok(&[
+        "trajectory",
+        "tracer-dynamics",
+        gallery_path,
+        "--species",
+        "Si",
+        "--max-lag",
+        "2",
+    ]);
+    let (dyn_header, dyn_rows) = parse_csv(&dyn_csv);
+    assert_eq!(
+        dyn_header,
+        vec![
+            "lag_frames",
+            "lag_time",
+            "origins",
+            "particles",
+            "dimensions",
+            "msd",
+            "fourth_moment",
+            "alpha2",
+            "vacf",
+            "normalized_vacf",
+            "diffusion_vacf_running",
+            "diffusion_msd_lag",
+        ]
+    );
+    assert_eq!(dyn_rows.len(), 3);
+    assert_eq!(dyn_rows[0][0], "0");
+    assert_eq!(dyn_rows[0][3], "512");
+    assert_eq!(dyn_rows[0][4], "3");
+    assert_eq!(dyn_rows[0][7], "");
+    assert_eq!(dyn_rows[0][11], "");
+    assert_close(
+        dyn_rows[0][9].parse().unwrap(),
+        1.0,
+        "normalized vacf lag 0",
+    );
+    let expected_vacf0 =
+        3.0 * (0.11144809881652018 + 1.9750666332507738 + 0.045353343797751945) / 3.0;
+    assert_close(
+        dyn_rows[0][8].parse().unwrap(),
+        expected_vacf0,
+        "vacf lag 0",
+    );
+}
+
+#[test]
+fn contact_survival_and_charge_transport_cli_and_error_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ions.xyz");
+    let mut text = String::new();
+    for t in 0..3usize {
+        text.push_str("2\n");
+        text.push_str(&format!(
+            "Lattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=id:I:1:species:S:1:pos:R:3:unwrapped_pos:R:3 Step={t} Time={}\n",
+            t as f64 / 2.0
+        ));
+        let x = 9.5 - (t % 2) as f64;
+        let rows = [
+            format!("9 A {x} 0 0 {x} 0 0"),
+            "2 B 0.5 0 0 0.5 0 0".to_owned(),
+        ];
+        if t == 1 {
+            text.push_str(&rows[1]);
+            text.push('\n');
+            text.push_str(&rows[0]);
+            text.push('\n');
+        } else {
+            text.push_str(&rows[0]);
+            text.push('\n');
+            text.push_str(&rows[1]);
+            text.push('\n');
+        }
+    }
+    fs::write(&path, &text).unwrap();
+    let path_str = path.to_str().unwrap();
+
+    let contact_csv = run_ok(&[
+        "trajectory",
+        "contact-survival",
+        path_str,
+        "--tracer",
+        "A",
+        "--site",
+        "B",
+        "--cutoff",
+        "1",
+        "--max-lag",
+        "2",
+    ]);
+    assert_eq!(
+        contact_csv,
+        "\
+lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability
+0,0,3,2,2,2,1,1
+1,0.5,2,1,0,0,0,0
+2,1,1,1,0,1,0,1
+"
+    );
+
+    let charge_csv = run_ok(&[
+        "trajectory",
+        "charge-transport",
+        path_str,
+        "--charge",
+        "A=1",
+        "--charge",
+        "B=-1",
+        "--kbt",
+        "0.5",
+        "--max-lag",
+        "2",
+    ]);
+    assert_eq!(
+        charge_csv,
+        "\
+lag_frames,lag_time,origins,dimensions,cell_measure,kbt,charged_particles,collective_msd,self_msd,distinct_msd,collective_over_self,sigma_collective_lag,sigma_self_lag
+1,0.5,2,2,100,0.5,2,1,1,0,1,0.01,0.01
+2,1,1,2,100,0.5,2,0,0,0,,0,0
+"
+    );
+
+    // Missing unwrapped_pos must fail cleanly.
+    fs::write(&path, text.replace("unwrapped_pos", "other")).unwrap();
+    let status = Command::new(bin())
+        .current_dir(repo_root())
+        .args([
+            "trajectory",
+            "charge-transport",
+            path_str,
+            "--charge",
+            "A=1",
+            "--charge",
+            "B=-1",
+            "--kbt",
+            "0.5",
+        ])
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+}
+
+#[test]
+fn paired_sweep_cli_end_to_end_and_tamper_detection() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    run_ok(&[
+        "sweep",
+        "presets/17_dynamic_ion_traps.yml",
+        "--param",
+        "interactions.morse.Li-Site.De=0,6",
+        "--seeds",
+        "73,17,42",
+        "--steps",
+        "20",
+        "--out-dir",
+        folder,
+    ]);
+
+    let metric = "statistics.thermo.potential.mean";
+    let stdout = run_ok(&[
+        "paired-sweep",
+        folder,
+        "--baseline",
+        "0",
+        "--candidate",
+        "1",
+        "--metric",
+        metric,
+    ]);
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let top_keys: BTreeSet<&str> = report
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        top_keys,
+        BTreeSet::from([
+            "baseline_condition",
+            "baseline_params",
+            "candidate_condition",
+            "candidate_params",
+            "metric",
+            "pairs",
+            "steps",
+            "summary",
+        ])
+    );
+    let summary_keys: BTreeSet<&str> = report["summary"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        summary_keys,
+        BTreeSet::from([
+            "mean_delta",
+            "median_delta",
+            "n",
+            "negative",
+            "p_underflow",
+            "positive",
+            "sd_delta",
+            "sem_delta",
+            "sign_test_p",
+            "ties",
+        ])
+    );
+
+    let pairs = report["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(
+        pairs
+            .iter()
+            .map(|p| p["seed"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![17, 42, 73]
+    );
+    for pair in pairs {
+        let b = pair["baseline"].as_f64().unwrap();
+        let c = pair["candidate"].as_f64().unwrap();
+        let d = pair["delta"].as_f64().unwrap();
+        assert_close(d, c - b, "delta = candidate - baseline");
+    }
+
+    // Tamper with seed metadata in one run file and ensure paired-sweep rejects it.
+    let run_path = Path::new(folder).join("run_c001_s17.json");
+    let mut data: Value = serde_json::from_str(&fs::read_to_string(&run_path).unwrap()).unwrap();
+    data["provenance"]["seed"] = serde_json::json!(88);
+    fs::write(&run_path, serde_json::to_vec(&data).unwrap()).unwrap();
+
+    let tampered = Command::new(bin())
+        .current_dir(repo_root())
+        .args([
+            "paired-sweep",
+            folder,
+            "--baseline",
+            "0",
+            "--candidate",
+            "1",
+            "--metric",
+            metric,
+        ])
+        .output()
+        .unwrap();
+    assert!(!tampered.status.success());
+}

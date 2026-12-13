@@ -46,12 +46,10 @@ Coordination counts neighbors at **r < 2.8**. For each site, take its four neare
 
 #### Which sites changed neighbors? · 哪些粒子更换了邻居？
 
-From the repository root, use Python 3.10+ with NumPy 1.24+. No simulator build
-is needed to reanalyze these frames. [Script](../../tools/silicon_order.py) ·
+Use `particle-hive-rs trajectory silicon-order` from the release binary.
 [Trajectory requirements](../../tools/CONTACTS.md)
 
-Use `particle-hive-rs trajectory silicon-order` in the release binary or `python3 tools/silicon_order.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+使用发行版内置的原生命令 `particle-hive-rs trajectory silicon-order`。
 
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
@@ -60,7 +58,6 @@ The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the s
 particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz
 particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz \
   --per-site > silicon-sites.csv
-python3 -m unittest discover -s tools -p 'test_silicon_order.py'
 ```
 
 The default summary reproduces the three mean q values and resolves sites below,
@@ -75,8 +72,9 @@ Equal-distance ties use the lower id first. Compare `fourth_distance` with
 distance less than the cutoff. `gained` and `lost` count differences from the
 previous selected frame and are empty for the first. A pair can leave and return
 between snapshots. These are changes in geometric membership, not reaction rates.
-The Rust command scans neighbors in O(N²) time per frame, keeping the closest four per site. The Python script sorts distances in O(N² log N) time.
-Use this reference implementation for modest networks.
+The command partitions periodic cells by `--cutoff` for cutoff-bounded neighbor
+shells and falls back to a full scan only when fewer than four neighbors lie
+within the cutoff.
 
 在仓库根目录运行以上命令。淬火后，512 个位点中有 63 个欠配位、301 个四配位、
 148 个过配位。四面体序升高时，过配位仍可能很常见。逐粒子模式按步数和粒子 ID

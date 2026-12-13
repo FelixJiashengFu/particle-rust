@@ -1,12 +1,13 @@
-use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use anyhow::{ensure, Context, Result};
-use glam::DVec3;
+use anyhow::Result;
+use hive_analytics::contacts::contact_survival;
+use hive_analytics::dynamics::tracer_dynamics;
 use hive_analytics::scattering::direct_structure_factor;
-use hive_analytics::trajectory::{Fields, Frame, Trajectory};
-use rayon::prelude::*;
+use hive_analytics::silicon::{silicon_order_per_site, silicon_order_summary};
+use hive_analytics::trajectory::{Fields, Trajectory};
+use hive_analytics::transport::charge_transport;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
@@ -91,8 +92,18 @@ pub enum Analysis {
     },
 }
 
+fn opt_cell<T: std::fmt::Display>(value: Option<T>) -> String {
+    value.map_or_else(String::new, |v| v.to_string())
+}
+
 pub fn run(analysis: Analysis) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
+    write_analysis(analysis, &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn write_analysis(analysis: Analysis, out: &mut impl Write) -> Result<()> {
     match analysis {
         Analysis::ContactSurvival {
             window,
@@ -100,36 +111,90 @@ pub fn run(analysis: Analysis) -> Result<()> {
             site,
             cutoff,
             max_lag,
-        } => contacts(
-            &window.read(Fields::Positions)?,
-            &tracer,
-            &site,
-            cutoff,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let data = window.read(Fields::Positions)?;
+            let rows = contact_survival(&data, &tracer, &site, cutoff, max_lag)?;
+            writeln!(
+                out,
+                "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability"
+            )?;
+            for row in rows {
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{},{},{}",
+                    row.lag_frames,
+                    row.lag_time,
+                    row.origins,
+                    row.pair_origins,
+                    row.continuous_pairs,
+                    row.endpoint_pairs,
+                    opt_cell(row.survival),
+                    opt_cell(row.endpoint_probability),
+                )?;
+            }
+        }
         Analysis::ChargeTransport {
             window,
             charge,
             kbt,
             max_lag,
-        } => transport(
-            &window.read(Fields::Unwrapped)?,
-            &charge,
-            kbt,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let data = window.read(Fields::Unwrapped)?;
+            let rows = charge_transport(&data, &charge, kbt, max_lag)?;
+            writeln!(
+                out,
+                "lag_frames,lag_time,origins,dimensions,cell_measure,kbt,charged_particles,collective_msd,self_msd,distinct_msd,collective_over_self,sigma_collective_lag,sigma_self_lag"
+            )?;
+            for row in rows {
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    row.lag_frames,
+                    row.lag_time,
+                    row.origins,
+                    row.dimensions,
+                    row.cell_measure,
+                    row.kbt,
+                    row.charged_particles,
+                    row.collective_msd,
+                    row.self_msd,
+                    row.distinct_msd,
+                    opt_cell(row.collective_over_self),
+                    row.sigma_collective_lag,
+                    row.sigma_self_lag,
+                )?;
+            }
+        }
         Analysis::TracerDynamics {
             window,
             species,
             max_lag,
-        } => dynamics(
-            &window.read(Fields::UnwrappedAndVelocity)?,
-            &species,
-            max_lag,
-            &mut out,
-        )?,
+        } => {
+            let data = window.read(Fields::UnwrappedAndVelocity)?;
+            let rows = tracer_dynamics(&data, &species, max_lag)?;
+            writeln!(
+                out,
+                "lag_frames,lag_time,origins,particles,dimensions,msd,fourth_moment,alpha2,vacf,normalized_vacf,diffusion_vacf_running,diffusion_msd_lag"
+            )?;
+            for row in rows {
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{},{},{},{},{},{},{}",
+                    row.lag_frames,
+                    row.lag_time,
+                    row.origins,
+                    row.particles,
+                    row.dimensions,
+                    row.msd,
+                    row.fourth_moment,
+                    opt_cell(row.alpha2),
+                    row.vacf,
+                    opt_cell(row.normalized_vacf),
+                    row.diffusion_vacf_running,
+                    opt_cell(row.diffusion_msd_lag),
+                )?;
+            }
+        }
         Analysis::StructureFactor {
             window,
             species,
@@ -175,371 +240,54 @@ pub fn run(analysis: Analysis) -> Result<()> {
             species,
             cutoff,
             per_site,
-        } => silicon(
-            &window.read(Fields::Positions)?,
-            &species,
-            cutoff,
-            per_site,
-            &mut out,
-        )?,
-    }
-    out.flush()?;
-    Ok(())
-}
-
-fn check_radius(data: &Trajectory, radius: f64) -> Result<()> {
-    let limit = data.cell.to_array()[..data.dimensions]
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    ensure!(
-        radius > 0.0 && radius <= limit / 2.0,
-        "cutoff must be positive and at most half the shortest periodic length"
-    );
-    Ok(())
-}
-
-fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
-    dr - cell * (dr / cell).map(f64::round_ties_even)
-}
-
-fn ratio(numerator: f64, denominator: f64) -> Result<String> {
-    if denominator == 0.0 {
-        return Ok(String::new());
-    }
-    let value = numerator / denominator;
-    ensure!(value.is_finite(), "non-finite ratio");
-    Ok(value.to_string())
-}
-
-fn contacts(
-    data: &Trajectory,
-    tracer: &str,
-    site: &str,
-    cutoff: f64,
-    max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
-    check_radius(data, cutoff)?;
-    ensure!(tracer != site, "choose two different species");
-    let left = data.species(tracer)?;
-    let right = data.species(site)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let history: Vec<_> = data
-        .frames
-        .par_iter()
-        .map(|frame| {
-            let mut pairs = HashSet::new();
-            for &i in &left {
-                for &j in &right {
-                    let dr = minimum_image(frame.positions[i] - frame.positions[j], data.cell);
-                    if dr.length_squared() <= cutoff * cutoff {
-                        pairs.insert((i, j));
-                    }
-                }
-            }
-            pairs
-        })
-        .collect();
-    let mut counts = vec![(0u64, 0u64, 0u64); max + 1];
-    for (origin, initial) in history.iter().enumerate() {
-        let mut alive = initial.clone();
-        for (current, (total, continuous, endpoint)) in history[origin..].iter().zip(&mut counts) {
-            alive.retain(|pair| current.contains(pair));
-            *total += initial.len() as u64;
-            *continuous += alive.len() as u64;
-            *endpoint += initial.intersection(current).count() as u64;
-        }
-    }
-    writeln!(out, "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability")?;
-    for (lag, (total, continuous, endpoint)) in counts.into_iter().enumerate() {
-        writeln!(
-            out,
-            "{lag},{},{},{total},{continuous},{endpoint},{},{}",
-            lag as f64 * dt,
-            history.len() - lag,
-            ratio(continuous as f64, total as f64)?,
-            ratio(endpoint as f64, total as f64)?
-        )?;
-    }
-    Ok(())
-}
-
-fn charged_particles(data: &Trajectory, entries: &[String]) -> Result<Vec<(usize, f64)>> {
-    let mut mapping = HashMap::new();
-    for entry in entries {
-        let (name, raw) = entry
-            .split_once('=')
-            .context("expected --charge Species=value")?;
-        let q: f64 = raw.parse()?;
-        ensure!(
-            q.is_finite() && mapping.insert(name, q).is_none(),
-            "invalid or duplicate charge for {name}"
-        );
-    }
-    let mut ions = Vec::new();
-    let mut species = HashSet::new();
-    for (i, (_, name)) in data.identities.iter().enumerate() {
-        species.insert(name);
-        let &q = mapping
-            .get(name.as_str())
-            .with_context(|| format!("missing charge for {name}"))?;
-        if q != 0.0 {
-            ions.push((i, q));
-        }
-    }
-    ensure!(
-        species.len() == mapping.len() && !ions.is_empty(),
-        "supply charges for exactly the species present, including neutrals"
-    );
-    let net: f64 = ions.iter().map(|(_, q)| q).sum();
-    let total: f64 = ions.iter().map(|(_, q)| q.abs()).sum();
-    ensure!(
-        total.is_finite() && net.abs() <= 1e-12 * total,
-        "non-neutral cell"
-    );
-    Ok(ions)
-}
-
-fn transport(
-    data: &Trajectory,
-    charges: &[String],
-    kbt: f64,
-    max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
-    ensure!(
-        kbt.is_finite() && kbt > 0.0,
-        "kbt must be positive and finite"
-    );
-    let ions = charged_particles(data, charges)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let dim = data.dimensions;
-    let volume = data.cell.element_product();
-    let frames = &data.frames;
-    writeln!(out, "lag_frames,lag_time,origins,dimensions,cell_measure,kbt,charged_particles,collective_msd,self_msd,distinct_msd,collective_over_self,sigma_collective_lag,sigma_self_lag")?;
-    for lag in 1..=max {
-        let origins = frames.len() - lag;
-        let time = lag as f64 * dt;
-        let mut collective = 0.0;
-        let mut independent = 0.0;
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            let mut moment = DVec3::ZERO;
-            for &(i, q) in &ions {
-                let displacement = (b.positions[i] - a.positions[i]) * q;
-                moment += displacement;
-                independent += displacement.length_squared();
-            }
-            collective += moment.length_squared();
-        }
-        collective /= origins as f64;
-        independent /= origins as f64;
-        let denom = 2.0 * dim as f64 * volume * kbt * time;
-        ensure!(
-            denom.is_finite() && denom > 0.0 && collective.is_finite() && independent.is_finite(),
-            "invalid transport result"
-        );
-        writeln!(
-            out,
-            "{lag},{time},{origins},{dim},{volume},{kbt},{},{collective},{independent},{},{},{},{}",
-            ions.len(),
-            collective - independent,
-            ratio(collective, independent)?,
-            ratio(collective, denom)?,
-            ratio(independent, denom)?
-        )?;
-    }
-    Ok(())
-}
-
-fn dynamics(
-    data: &Trajectory,
-    species: &str,
-    max_lag: Option<usize>,
-    out: &mut impl Write,
-) -> Result<()> {
-    let indices = data.species(species)?;
-    let (max, dt) = data.lag_grid(max_lag)?;
-    let frames = &data.frames;
-    let d = data.dimensions as f64;
-    let mut initial = 0.0;
-    let mut previous = 0.0;
-    let mut integral = 0.0;
-    writeln!(out, "lag_frames,lag_time,origins,particles,dimensions,msd,fourth_moment,alpha2,vacf,normalized_vacf,diffusion_vacf_running,diffusion_msd_lag")?;
-    for lag in 0..=max {
-        let time = lag as f64 * dt;
-        let origins = frames.len() - lag;
-        let samples = (indices.len() * origins) as f64;
-        let (mut msd, mut fourth, mut vacf) = (0.0, 0.0, 0.0);
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            for &i in &indices {
-                let r2 = a.positions[i].distance_squared(b.positions[i]);
-                msd += r2;
-                fourth += r2 * r2;
-                vacf += a.velocities[i].dot(b.velocities[i]);
-            }
-        }
-        msd /= samples;
-        fourth /= samples;
-        vacf /= samples;
-        if lag == 0 {
-            initial = vacf;
-        } else {
-            integral += (previous + vacf) * dt / (2.0 * d);
-        }
-        previous = vacf;
-        let alpha = if msd == 0.0 {
-            String::new()
-        } else {
-            let value = d * fourth / ((d + 2.0) * msd.powi(2)) - 1.0;
-            ensure!(value.is_finite(), "invalid non-Gaussian parameter");
-            value.to_string()
-        };
-        ensure!(
-            vacf.is_finite() && integral.is_finite() && fourth.is_finite(),
-            "invalid dynamics result"
-        );
-        writeln!(
-            out,
-            "{lag},{time},{origins},{},{d},{msd},{fourth},{alpha},{vacf},{},{integral},{}",
-            indices.len(),
-            ratio(vacf, initial)?,
-            ratio(msd, 2.0 * d * time)?
-        )?;
-    }
-    Ok(())
-}
-
-struct Site {
-    q: f64,
-    fourth: f64,
-    shell: HashSet<usize>,
-}
-
-fn tetrahedron(
-    frame: &Frame,
-    i: usize,
-    indices: &[usize],
-    cell: DVec3,
-    cutoff: f64,
-) -> Result<Site> {
-    let mut shell = HashSet::new();
-    // Keep just four neighbors in order. Scanning aligned IDs makes ties deterministic.
-    let mut nearest = [(f64::INFINITY, DVec3::ZERO); 4];
-    for &j in indices {
-        if j == i {
-            continue;
-        }
-        let dr = minimum_image(frame.positions[j] - frame.positions[i], cell);
-        let r2 = dr.length_squared();
-        ensure!(
-            r2.is_finite() && r2 > 0.0,
-            "invalid or coincident particles at step {}",
-            frame.step
-        );
-        if r2 < cutoff * cutoff {
-            shell.insert(j);
-        }
-        let rank = nearest.partition_point(|(distance, _)| *distance <= r2);
-        if rank < 4 {
-            nearest.copy_within(rank..3, rank + 1);
-            nearest[rank] = (r2, dr);
-        }
-    }
-    let directions = nearest.map(|(r2, dr)| dr / r2.sqrt());
-    let mut q = 1.0;
-    for (j, direction) in directions.iter().enumerate() {
-        for other in &directions[..j] {
-            q -= 0.375 * (direction.dot(*other) + 1.0 / 3.0).powi(2);
-        }
-    }
-    Ok(Site {
-        q,
-        fourth: nearest[3].0.sqrt(),
-        shell,
-    })
-}
-
-fn silicon(
-    data: &Trajectory,
-    species: &str,
-    cutoff: f64,
-    per_site: bool,
-    out: &mut impl Write,
-) -> Result<()> {
-    ensure!(
-        data.dimensions == 3,
-        "tetrahedral analysis requires a periodic 3D cell"
-    );
-    check_radius(data, cutoff)?;
-    let indices = data.species(species)?;
-    ensure!(indices.len() >= 5, "need at least four like neighbors");
-    let count = indices.len() as f64;
-    if per_site {
-        writeln!(
-            out,
-            "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
-        )?;
-    } else {
-        writeln!(out, "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost")?;
-    }
-    let mut previous: Vec<Site> = Vec::new();
-    let mut previous_step = String::new();
-    for frame in &data.frames {
-        let sites: Vec<_> = indices
-            .par_iter()
-            .map(|&i| tetrahedron(frame, i, &indices, data.cell, cutoff))
-            .collect::<Result<_>>()?;
-        let mut gained = 0;
-        let mut lost = 0;
-        let mut bins = [0usize; 3];
-        let mut coordination = 0;
-        let mut order = 0.0;
-        for (k, site) in sites.iter().enumerate() {
-            let n = site.shell.len();
-            bins[if n < 4 {
-                0
-            } else if n == 4 {
-                1
-            } else {
-                2
-            }] += 1;
-            coordination += n;
-            order += site.q;
-            let exchange = previous.get(k).map(|prev| {
-                let new = site.shell.difference(&prev.shell).count();
-                let gone = prev.shell.difference(&site.shell).count();
-                gained += new;
-                lost += gone;
-                (new, gone)
-            });
+        } => {
+            let data = window.read(Fields::Positions)?;
             if per_site {
-                let changes = exchange.map_or_else(|| ",".to_owned(), |(a, b)| format!("{a},{b}"));
+                let rows = silicon_order_per_site(&data, &species, cutoff)?;
                 writeln!(
                     out,
-                    "{},{},{},{n},{},{},{previous_step},{changes}",
-                    frame.step, frame.time, data.identities[indices[k]].0, site.q, site.fourth
+                    "step,time,id,coordination,tetrahedral_q,fourth_distance,previous_step,gained,lost"
                 )?;
+                for row in rows {
+                    writeln!(
+                        out,
+                        "{},{},{},{},{},{},{},{},{}",
+                        row.step,
+                        row.time,
+                        row.id,
+                        row.coordination,
+                        row.tetrahedral_q,
+                        row.fourth_distance,
+                        opt_cell(row.previous_step),
+                        opt_cell(row.gained),
+                        opt_cell(row.lost),
+                    )?;
+                }
+            } else {
+                let rows = silicon_order_summary(&data, &species, cutoff)?;
+                writeln!(
+                    out,
+                    "step,time,particles,mean_tetrahedral_q,mean_coordination,under_four_fraction,four_neighbors_fraction,over_four_fraction,previous_step,mean_gained,mean_lost"
+                )?;
+                for row in rows {
+                    writeln!(
+                        out,
+                        "{},{},{},{},{},{},{},{},{},{},{}",
+                        row.step,
+                        row.time,
+                        row.particles,
+                        row.mean_tetrahedral_q,
+                        row.mean_coordination,
+                        row.under_four_fraction,
+                        row.four_neighbors_fraction,
+                        row.over_four_fraction,
+                        opt_cell(row.previous_step),
+                        opt_cell(row.mean_gained),
+                        opt_cell(row.mean_lost),
+                    )?;
+                }
             }
         }
-        if !per_site {
-            let changes = if previous.is_empty() {
-                ",".to_owned()
-            } else {
-                format!("{},{}", gained as f64 / count, lost as f64 / count)
-            };
-            let [under, four, over] = bins.map(|n| n as f64 / count);
-            writeln!(
-                out,
-                "{},{},{count},{},{},{under},{four},{over},{previous_step},{changes}",
-                frame.step,
-                frame.time,
-                order / count,
-                coordination as f64 / count
-            )?;
-        }
-        previous_step = frame.step.to_string();
-        previous = sites;
     }
     Ok(())
 }

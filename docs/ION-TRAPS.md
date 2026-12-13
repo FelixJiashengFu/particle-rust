@@ -75,8 +75,8 @@ decorrelate? Save velocities frequently enough to resolve the initial decay.
 The original 100-step stride can miss fast changes. Try this short, more densely
 sampled run for testing, then repeat at finer cadence and with independent seeds.
 
-Use `particle-hive-rs trajectory tracer-dynamics` in the release binary or `python3 tools/tracer_dynamics.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+Use `particle-hive-rs trajectory tracer-dynamics` from the release binary.
+使用发行版内置的原生命令 `particle-hive-rs trajectory tracer-dynamics`。
 
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
@@ -86,11 +86,10 @@ particle-hive-rs run presets/17_dynamic_ion_traps.yml --backend cpu --seed 42 \
   --steps 4000 --xyz-every 2 --out-xyz dense.xyz
 particle-hive-rs trajectory tracer-dynamics dense.xyz --species Li --start-step 3000 \
   --max-lag 100 > li-dynamics.csv
-python3 -m unittest discover -s tools -p 'test_tracer_dynamics.py'
 ```
 
-[tracer_dynamics.py](../tools/tracer_dynamics.py) requires Python 3.10+, NumPy
-1.24+, explicit velocities and unwrapped positions. See [input checks](../tools/CONTACTS.md).
+`particle-hive-rs trajectory tracer-dynamics` requires explicit velocities and unwrapped
+positions. See [input checks](../tools/CONTACTS.md).
 Change Li to Site for the hosts. CSV averages use every matching particle and every
 eligible time origin, with no drift subtraction. Memory scales with selected frames
 times selected particles. Work scales with this product times the maximum lag.

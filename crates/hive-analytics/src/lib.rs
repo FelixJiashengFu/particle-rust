@@ -1,6 +1,8 @@
 pub mod bonds;
 pub mod clustering;
+pub mod contacts;
 mod deformation;
+pub mod dynamics;
 pub mod export;
 pub mod local;
 pub mod materials;
@@ -9,10 +11,13 @@ pub mod order;
 pub mod pipeline;
 pub mod rdf;
 pub mod scattering;
+pub mod silicon;
 mod spatial;
 pub mod stats;
+pub mod sweep;
 pub mod thermo;
 pub mod trajectory;
+pub mod transport;
 pub mod velocity;
 
 pub use bonds::{detect_bonds, BondSegment};

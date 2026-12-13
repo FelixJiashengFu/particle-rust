@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
+use hive_analytics::sweep::{
+    self as sweep_schema, sweep_run_filename, sweep_run_materials_filename, SweepCondition,
+    SweepManifest, SweepRun, SWEEP_SUMMARY_FILENAME,
+};
 use hive_analytics::{
     ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
     CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
@@ -579,12 +583,10 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut jobs = Vec::with_capacity(total_jobs);
     for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let out_path = args
-                .out_dir
-                .join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let out_path = args.out_dir.join(sweep_run_filename(cond_idx, seed));
             let materials_csv_path = args.out_materials.then(|| {
                 args.out_dir
-                    .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
+                    .join(sweep_run_materials_filename(cond_idx, seed))
             });
             jobs.push(SweepJob {
                 condition_index: cond_idx,
@@ -656,53 +658,75 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         condition_stats.push(agg);
     }
 
-    let conditions_json: Vec<Value> = conditions
+    let manifest_conditions: Vec<SweepCondition> = conditions
         .iter()
         .enumerate()
         .map(|(idx, params)| {
-            json!({
-                "condition_index": idx,
-                "params": params,
-                "n_seeds": seed_counts[idx],
-                "run_files": condition_files[idx],
-                "observables": condition_stats[idx],
+            let params_map = params
+                .iter()
+                .map(|(k, &v)| Ok((k.clone(), serde_json::to_value(v)?)))
+                .collect::<Result<_>>()?;
+            Ok(SweepCondition {
+                condition_index: idx,
+                params: params_map,
+                n_seeds: seed_counts[idx],
+                run_files: condition_files[idx].clone(),
+                observables: condition_stats[idx].clone(),
             })
+        })
+        .collect::<Result<_>>()?;
+
+    let manifest_runs: Vec<SweepRun> = outcomes
+        .iter()
+        .map(|o| SweepRun {
+            condition_index: o.condition_index,
+            seed: o.seed,
+            file: o.file_name.clone(),
+            wall_seconds: o.wall_secs,
         })
         .collect();
 
-    let runs_json: Vec<Value> = outcomes
+    let manifest_axes: Vec<sweep_schema::SweepAxis> = axes
         .iter()
-        .map(|o| {
-            json!({
-                "condition_index": o.condition_index,
-                "seed": o.seed,
-                "file": o.file_name,
-                "wall_seconds": o.wall_secs,
+        .map(|a| {
+            let values = a
+                .values
+                .iter()
+                .map(|&v| Ok(serde_json::to_value(v)?))
+                .collect::<Result<_>>()?;
+            Ok(sweep_schema::SweepAxis {
+                path: a.path.clone(),
+                values,
             })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
-    let axes_json: Vec<Value> = axes
+    let manifest_fixed_overrides = fixed_overrides
+        .params
         .iter()
-        .map(|a| json!({ "path": a.path, "values": a.values }))
-        .collect();
+        .map(|(k, &v)| Ok((k.clone(), serde_json::to_value(v)?)))
+        .collect::<Result<_>>()?;
 
-    let sweep_summary = json!({
-        "name": base_cfg.name,
-        "preset": preset_id,
-        "config": config_path,
-        "backend": match args.backend { BackendChoice::Cpu => "cpu", BackendChoice::Gpu => "gpu" },
-        "steps": args.steps,
-        "seeds": seeds,
-        "fixed_overrides": fixed_overrides.params,
-        "axes": axes_json,
-        "total_runs": outcomes.len(),
-        "wall_seconds": total_wall_secs,
-        "conditions": conditions_json,
-        "runs": runs_json,
-    });
+    let sweep_summary = serde_json::to_value(SweepManifest {
+        name: base_cfg.name.clone(),
+        preset: preset_id.map(str::to_owned),
+        config: config_path.map(str::to_owned),
+        backend: match args.backend {
+            BackendChoice::Cpu => "cpu",
+            BackendChoice::Gpu => "gpu",
+        }
+        .to_owned(),
+        steps: args.steps,
+        seeds,
+        fixed_overrides: manifest_fixed_overrides,
+        axes: manifest_axes,
+        total_runs: outcomes.len(),
+        wall_seconds: total_wall_secs,
+        conditions: manifest_conditions,
+        runs: manifest_runs,
+    })?;
 
-    let summary_path = args.out_dir.join("sweep_summary.json");
+    let summary_path = args.out_dir.join(SWEEP_SUMMARY_FILENAME);
     save_summary_json(&summary_path, &sweep_summary)?;
 
     let table_path = args.out_dir.join("sweep_table.csv");
@@ -722,19 +746,6 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         table_path.display()
     );
     Ok(())
-}
-
-#[derive(serde::Deserialize)]
-struct SweepManifest {
-    conditions: Vec<ManifestCondition>,
-}
-
-#[derive(serde::Deserialize)]
-struct ManifestCondition {
-    condition_index: usize,
-    #[serde(default)]
-    params: BTreeMap<String, Value>,
-    run_files: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -782,7 +793,7 @@ fn resolve_directory_summary_files(
     condition: Option<usize>,
     pool: bool,
 ) -> Result<Vec<CompareInputFile>> {
-    let manifest_path = dir.join("sweep_summary.json");
+    let manifest_path = dir.join(SWEEP_SUMMARY_FILENAME);
     if !manifest_path.try_exists()? {
         if let Some(idx) = condition {
             bail!("{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.", dir.display());
@@ -873,6 +884,7 @@ fn resolve_directory_summary_files(
             );
         }
         for name in &cond.run_files {
+            let name = Path::new(name);
             if name.components().any(|c| {
                 !matches!(
                     c,

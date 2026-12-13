@@ -78,12 +78,11 @@ Use the first-shell counts and RDFs to examine local structure. Use a range of M
 
 ## Charge displacement / 电荷位移
 
-Run [charge_transport.py](../tools/charge_transport.py) from the repository root
-with Python 3.10+ and NumPy 1.24+. Use the trajectory generated above. Repeat for
-preset 16 and the other seeds. The sample window illustrates the command only.
+Use `particle-hive-rs trajectory charge-transport` from the release binary on
+the trajectory generated above. Repeat for preset 16 and the other seeds. The
+sample window illustrates the command only.
 
-Use `particle-hive-rs trajectory charge-transport` in the release binary or `python3 tools/charge_transport.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+使用发行版内置的原生命令 `particle-hive-rs trajectory charge-transport`。
 
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
@@ -92,7 +91,6 @@ The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the s
 particle-hive-rs trajectory charge-transport electrolyte-runs/15_electrolyte_dilute-42.xyz \
   --charge Cation=1 --charge Anion=-1 --charge Solvent=0 --kbt 0.5 \
   --start-step 3000 --max-lag 6 > dilute-charge.csv
-python3 -m unittest discover -s tools -p 'test_charge_transport.py'
 ```
 
 Supply each species charge explicitly, including zero. The model charge convention

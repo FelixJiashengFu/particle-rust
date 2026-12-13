@@ -295,6 +295,7 @@ jobs:
           Copy-Item -Recurse "presets" "$stage\presets"
           Copy-Item -Recurse "docs" "$stage\docs"
           Copy-Item -Recurse "tools" "$stage\tools"
+          Get-ChildItem -Path "$stage\tools" -Filter "test_*.py" -Recurse | Remove-Item -Force
           Copy-Item -Recurse ".agents" "$stage\.agents"
           New-Item -ItemType Directory -Path "$stage\tests" | Out-Null
           Copy-Item -Recurse "tests\fixtures" "$stage\tests\fixtures"
@@ -331,6 +332,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
           cp -R presets docs tools .agents "${STAGE}/"
+          find "${STAGE}/tools" -name 'test_*.py' -delete
           mkdir -p "${STAGE}/tests"
           cp -R tests/fixtures "${STAGE}/tests/"
           cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
