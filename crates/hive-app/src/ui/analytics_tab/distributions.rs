@@ -5,7 +5,9 @@ use hive_analytics::VelocityHistogram;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::math::{formula, formula_styled};
-use crate::ui::theme::{accent, amber, compact_button, strong, text_muted, text_secondary};
+use crate::ui::theme::{
+    accent, amber, compact_button, labeled_slider, strong, text_muted, text_secondary,
+};
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
 use super::cache::{AnalyticsCache, PlotBufferCache};
@@ -32,8 +34,7 @@ pub(super) fn velocity_section(
     }
     ui.horizontal_wrapped(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
-        ui.label(lang.tr(Msg::Bins));
-        let resp = ui.add(Slider::new(&mut bins, 12..=64));
+        let resp = labeled_slider(ui, lang.tr(Msg::Bins), Slider::new(&mut bins, 12..=64));
         if resp.changed() {
             state.analytics.velocity_bins = bins as usize;
         }
@@ -162,15 +163,16 @@ fn rdf_controls(
 ) {
     let lang = state.chrome.lang;
     ui.vertical(|ui| {
-        ui.label(lang.tr(Msg::CutoffRadius));
+        let cutoff_label = ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
-        let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+        let resp = ui
+            .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
+            .labelled_by(cutoff_label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
     ui.vertical(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
-        ui.label(lang.tr(Msg::Bins));
-        let resp = ui.add(Slider::new(&mut bins, 24..=160));
+        let resp = labeled_slider(ui, lang.tr(Msg::Bins), Slider::new(&mut bins, 24..=160));
         if resp.changed() {
             state.analytics.rdf_bins = bins as usize;
         }

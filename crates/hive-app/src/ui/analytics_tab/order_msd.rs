@@ -6,7 +6,7 @@ use crate::app_state::StudioState;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, text_muted, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_slider, text_muted, text_secondary,
 };
 
 use super::cache::AnalyticsCache;
@@ -156,12 +156,11 @@ pub(super) fn order_msd_section(
     order_msd_summary_card(ui, lang, is_3d, cache);
 
     ui.vertical(|ui| {
-        ui.label(
+        labeled_slider(
+            ui,
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
                 .color(text_secondary()),
-        );
-        ui.add(
             Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )

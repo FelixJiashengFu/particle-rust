@@ -440,6 +440,76 @@ fn dbscan_species_combo_links_accesskit_label() {
 }
 
 #[test]
+fn analytics_sliders_link_accesskit_labels_in_all_locales() {
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
+        let mut cache = populated_analytics_cache();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(480.0, 3600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let slider_names: Vec<Option<String>> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Slider)
+            .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update, n))
+            .collect();
+
+        assert!(
+            slider_names.len() >= 8,
+            "{lang:?}: expected at least 8 analytics sliders, got {}: {slider_names:?}",
+            slider_names.len()
+        );
+        assert!(
+            slider_names.iter().all(|n| n.is_some()),
+            "{lang:?}: unlabeled Slider in analytics_tab: {slider_names:?}"
+        );
+
+        let resolved: Vec<&str> = slider_names.iter().filter_map(|n| n.as_deref()).collect();
+        for msg in [
+            Msg::ClusterRadius,
+            Msg::MinPoints,
+            Msg::Bins,
+            Msg::CutoffRadius,
+            Msg::FitSkipsFirst,
+            Msg::StatisticsDiscardFirst,
+            Msg::SlabsUnit,
+        ] {
+            let expected = lang.tr(msg);
+            assert!(
+                resolved.contains(&expected),
+                "{lang:?}: missing analytics slider label `{expected}` in {resolved:?}"
+            );
+        }
+        // Bins appears twice (velocity + RDF).
+        let bins_count = resolved
+            .iter()
+            .filter(|&&n| n == lang.tr(Msg::Bins))
+            .count();
+        assert!(
+            bins_count >= 2,
+            "{lang:?}: expected at least 2 Bins sliders, got {bins_count} in {resolved:?}"
+        );
+    }
+}
+
+#[test]
 fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
     for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
         for width in [260.0, 280.0, 320.0, 420.0] {

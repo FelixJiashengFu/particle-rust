@@ -527,3 +527,73 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert!(fault_node.is_live_atomic());
     assert_eq!(fault_node.label(), Some("GPU fault · Reset to recover"));
 }
+
+#[test]
+fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let mut state = test_state(lang);
+        state.tool.active_tool = InteractiveTool::Attract;
+        let layout = test_layout();
+
+        for ortho in [false, true] {
+            state.visuals.orthographic = ortho;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            let mut last_update = None;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+                        let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+                        let _ = show_camera_pill(ui.ctx(), &state, &layout, false);
+                    },
+                );
+                out.textures_delta.clear();
+                last_update = out.platform_output.accesskit_update;
+            }
+            let update = last_update.expect("dock accesskit update");
+
+            let slider_names: Vec<Option<String>> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::Slider)
+                .map(|(_, n)| theme::accesskit_resolved_name(&update, n))
+                .collect();
+            assert!(
+                slider_names.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled Slider in dock: {slider_names:?}"
+            );
+            let resolved: Vec<&str> = slider_names.iter().filter_map(|n| n.as_deref()).collect();
+            for msg in [Msg::Passes, Msg::Radius, Msg::Strength2] {
+                let expected = lang.tr(msg);
+                assert!(
+                    resolved.contains(&expected),
+                    "{lang:?}: missing dock slider `{expected}` in {resolved:?}"
+                );
+            }
+
+            let ortho_label = lang.tr(Msg::Ortho);
+            let (_, ortho_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(ortho_label))
+                .unwrap_or_else(|| panic!("{lang:?}: missing Ortho button `{ortho_label}`"));
+            let expected_toggled = if ortho {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            };
+            assert_eq!(
+                ortho_node.toggled(),
+                Some(expected_toggled),
+                "{lang:?}: Ortho button toggled state mismatch for ortho={ortho}"
+            );
+        }
+    }
+}

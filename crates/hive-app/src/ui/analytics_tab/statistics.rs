@@ -5,8 +5,8 @@ use crate::app_state::StudioState;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, scientific_notation, text_muted,
-    text_primary, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_slider, scientific_notation,
+    text_muted, text_primary, text_secondary,
 };
 
 use super::cache::AnalyticsCache;
@@ -19,13 +19,12 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.vertical(|ui| {
-        ui.label(
+        labeled_slider(
+            ui,
             RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)
                 .strong()
                 .color(text_secondary()),
-        );
-        ui.add(
             Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )

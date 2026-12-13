@@ -6,7 +6,8 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, emerald, emerald_dim, pill_badge, strong, text_muted, text_secondary,
+    accent, amber, amber_dim, emerald, emerald_dim, labeled_slider, pill_badge, strong, text_muted,
+    text_secondary,
 };
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
@@ -159,8 +160,7 @@ fn density_controls(
     });
     ui.vertical(|ui| {
         let mut bins = state.analytics.density_bins as u32;
-        ui.label(lang.tr(Msg::SlabsUnit));
-        let resp = ui.add(Slider::new(&mut bins, 8..=120));
+        let resp = labeled_slider(ui, lang.tr(Msg::SlabsUnit), Slider::new(&mut bins, 8..=120));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
         }

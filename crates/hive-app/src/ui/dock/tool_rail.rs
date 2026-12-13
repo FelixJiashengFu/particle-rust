@@ -7,7 +7,7 @@ use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
 use crate::ui::i18n::tool_label;
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::RailSide;
-use crate::ui::theme::{labeled_combo_box, strong, text_muted, text_secondary};
+use crate::ui::theme::{labeled_combo_box, labeled_slider, strong, text_muted, text_secondary};
 
 use super::{StudioLayout, GAP, RAIL_CELL};
 
@@ -118,12 +118,11 @@ fn show_brush_popover(
             );
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label(
+                labeled_slider(
+                    ui,
                     RichText::new(lang.tr(Msg::Radius))
                         .size(12.0)
                         .color(text_secondary()),
-                );
-                ui.add(
                     Slider::new(&mut state.tool.brush_radius, 1.0..=100.0)
                         .clamping(egui::SliderClamping::Never),
                 );
@@ -159,12 +158,11 @@ fn show_brush_popover(
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.label(
+                    labeled_slider(
+                        ui,
                         RichText::new(lang.tr(Msg::Strength2))
                             .size(12.0)
                             .color(text_secondary()),
-                    );
-                    ui.add(
                         Slider::new(&mut state.tool.brush_strength, 1.0..=150.0)
                             .clamping(egui::SliderClamping::Never),
                     );

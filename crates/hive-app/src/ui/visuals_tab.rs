@@ -6,6 +6,7 @@ use hive_gpu::ScalarFilterMode;
 
 use crate::app_state::StudioState;
 use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::ui::glass;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -28,13 +29,13 @@ pub enum LegendRange {
     Unknown,
 }
 
-pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
+pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> egui::Response {
     let mut bytes = rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let changed = ui.color_edit_button_srgb(&mut bytes).changed();
-    if changed {
+    let resp = ui.color_edit_button_srgb(&mut bytes);
+    if resp.changed() {
         *rgb = bytes.map(|b| b as f32 / 255.0);
     }
-    changed
+    resp
 }
 
 /// Renders the Visuals tab: colouring and its legend, lighting, bonds and overlays, the camera
@@ -105,7 +106,8 @@ fn discrete_cluster_controls(ui: &mut Ui, state: &mut StudioState) {
         }
         if let Some(cid) = &mut state.visuals.isolate_cluster_id {
             ui.label(RichText::new("#").size(12.0).color(text_secondary()));
-            ui.add(DragValue::new(cid).speed(0.2).range(0..=100_000));
+            let resp = ui.add(DragValue::new(cid).speed(0.2).range(0..=100_000));
+            glass::a11y_name(&resp, format!("{} #", lang.tr(Msg::IsolateCluster)));
         }
     });
 }
@@ -160,10 +162,12 @@ fn locked_range_controls(ui: &mut Ui, state: &mut StudioState, lang: UiLang) {
     ui.horizontal(|ui| {
         let speed =
             ((state.visuals.range_max - state.visuals.range_min).abs() * 0.005).max(1e-4) as f64;
-        ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
-        ui.add(DragValue::new(&mut state.visuals.range_min).speed(speed));
-        ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
-        ui.add(DragValue::new(&mut state.visuals.range_max).speed(speed));
+        let min_label = ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
+        ui.add(DragValue::new(&mut state.visuals.range_min).speed(speed))
+            .labelled_by(min_label.id);
+        let max_label = ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
+        ui.add(DragValue::new(&mut state.visuals.range_max).speed(speed))
+            .labelled_by(max_label.id);
     });
     if state.visuals.range_max <= state.visuals.range_min {
         state.visuals.range_max = state.visuals.range_min + 1e-3;
@@ -599,6 +603,83 @@ particles:
                 slider_labels.iter().any(|l| l == expected),
                 "missing Slider label `{expected}` in {slider_labels:?}"
             );
+        }
+    }
+
+    #[test]
+    fn visuals_drag_values_and_sliders_expose_accesskit_names_in_all_locales() {
+        for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            let preset = &hive_core::builtin_presets()[0];
+            let mut state =
+                StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
+            state.visuals.isolate_cluster_id = Some(2);
+            state.visuals.range_lock = true;
+            state.visuals.range_min = 1.0;
+            state.visuals.range_max = 5.0;
+
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+
+            // 1. Discrete mode -> isolate_cluster_id DragValue
+            let mut out_disc = ctx.run_ui(Default::default(), |ui| {
+                show_visuals_tab(ui, &mut state, LegendRange::Discrete);
+            });
+            out_disc.textures_delta.clear();
+            let update_disc = out_disc
+                .platform_output
+                .accesskit_update
+                .expect("discrete accesskit update");
+            let expected_iso = format!("{} #", lang.tr(Msg::IsolateCluster));
+            let spin_names_disc: Vec<Option<String>> = update_disc
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::SpinButton)
+                .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update_disc, n))
+                .collect();
+            assert!(
+                spin_names_disc.contains(&Some(expected_iso.clone())),
+                "{lang:?}: missing isolate_cluster_id label `{expected_iso}` in {spin_names_disc:?}"
+            );
+            assert!(
+                spin_names_disc.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled SpinButton in Discrete mode: {spin_names_disc:?}"
+            );
+
+            // 2. Locked range mode -> range_min & range_max DragValues + all Sliders
+            let mut out_locked = ctx.run_ui(Default::default(), |ui| {
+                show_visuals_tab(ui, &mut state, LegendRange::Locked(1.0, 5.0));
+            });
+            out_locked.textures_delta.clear();
+            let update_locked = out_locked
+                .platform_output
+                .accesskit_update
+                .expect("locked accesskit update");
+            let spin_names_locked: Vec<Option<String>> = update_locked
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::SpinButton)
+                .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update_locked, n))
+                .collect();
+            for expected in [lang.tr(Msg::StatMin), lang.tr(Msg::StatMax)] {
+                assert!(
+                    spin_names_locked.contains(&Some(expected.to_string())),
+                    "{lang:?}: missing locked range DragValue `{expected}` in {spin_names_locked:?}"
+                );
+            }
+            assert!(
+                spin_names_locked.iter().all(|n| n.is_some()),
+                "{lang:?}: unlabeled SpinButton in Locked mode: {spin_names_locked:?}"
+            );
+            for (_, node) in update_locked
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::Slider)
+            {
+                assert!(
+                    crate::ui::theme::accesskit_resolved_name(&update_locked, node).is_some(),
+                    "{lang:?}: unlabeled Slider in visuals_tab"
+                );
+            }
         }
     }
 }

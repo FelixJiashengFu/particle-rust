@@ -3,7 +3,7 @@ use hive_core::builtin_presets;
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, SingleKeyShortcutMode, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::panels::PanelId;
 
 use super::modal::MAX_ROWS;
@@ -822,6 +822,45 @@ fn palette_search_input_paints_focus_ring_in_dark_and_light_themes() {
         assert!(
             has_two_color_focus_ring(&out_returned, core, halo),
             "Command Palette search input should paint focus ring after tabbing back in {tone:?} theme"
+        );
+    }
+}
+
+#[test]
+fn palette_search_input_exposes_localized_accesskit_name_in_all_locales() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let state = test_state(lang);
+        let mut pal = PaletteState::default();
+        pal.open(&ctx);
+
+        let _ = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let out = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("palette accesskit update");
+
+        let inputs: Vec<Option<String>> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::TextInput)
+            .map(|(_, n)| crate::ui::theme::accesskit_resolved_name(&update, n))
+            .collect();
+        let expected = lang.tr(Msg::SearchPresetsToolsColoringAndActions);
+        assert!(
+            inputs.contains(&Some(expected.to_string())),
+            "{lang:?}: missing palette search AccessKit name `{expected}` in {inputs:?}"
+        );
+        assert!(
+            inputs.iter().all(|n| n.is_some()),
+            "{lang:?}: unlabeled TextInput in palette: {inputs:?}"
         );
     }
 }
