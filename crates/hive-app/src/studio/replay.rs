@@ -312,27 +312,20 @@ pub fn load_trajectory_from_path(
             Err(e) => return failed(state, format!("{e:#}")),
         };
 
-    // GPU first: if it rejects the new config, the current run and interface stay as they were.
-    let stats = match sim.reload_config(
+    // GPU first: reload config and upload frame zero atomically so a failure leaves
+    // both the running simulation and interface state untouched.
+    let stats = match sim.reload_config_with_snapshot(
         &new_state.sim.effective_config,
         &RuntimeOverrides::default(),
-        new_state.sim.seed,
+        &parsed_frames[0].snapshot,
     ) {
-        Ok(Ok((_, stats))) => stats,
+        Ok(Ok(stats)) => stats,
         Ok(Err(err)) => return failed(state, format!("{err:#}")),
         Err(err) => {
             sim.report_lock_error(state, &err);
             return false;
         }
     };
-    match sim.upload_snapshot(&parsed_frames[0].snapshot) {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => return failed(state, format!("{err:#}")),
-        Err(err) => {
-            sim.report_lock_error(state, &err);
-            return false;
-        }
-    }
     let generation = match sim.buffer_generation() {
         Ok(g) => g,
         Err(err) => {
@@ -780,6 +773,46 @@ mod tests {
         assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
         assert_eq!(analytics.history.len(), before);
         assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn failed_trajectory_gpu_upload_leaves_studio_and_backend_synchronized() {
+        let (mut state, sim, mut analytics) = setup();
+        let sim = sim.with_failing_trajectory_reloads(true);
+        let cfg = state.sim.effective_config.clone();
+        let frames = vec![MockSimBackend::snapshot_for_config(&cfg, 12, 0)];
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_gpu_fail_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        hive_analytics::write_extended_xyz_trajectory(&path, &frames, &cfg).unwrap();
+
+        let before_preset = state.sim.active_preset_id.clone();
+        let before_file = state.sim.active_file_path.clone();
+        let before_step = sim.step_count().unwrap();
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!ok, "failed GPU trajectory upload must return false");
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.active_preset_id, before_preset);
+        assert_eq!(state.sim.active_file_path, before_file);
+        assert_eq!(sim.step_count().unwrap(), before_step);
+        assert_eq!(
+            sim.log_snapshot().1,
+            0,
+            "failed trajectory upload must not commit a config reload"
+        );
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+        assert!(state
+            .chrome
+            .toasts
+            .iter()
+            .any(|t| t.kind == ToastKind::Error));
     }
 
     #[test]
