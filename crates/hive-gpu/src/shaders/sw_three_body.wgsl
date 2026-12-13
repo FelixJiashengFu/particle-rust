@@ -7,8 +7,8 @@
 // Pass 2 (`sw_eval_three_body`): evaluates apex triplets (`a < b`) from `sw_bonds[i]` and arm
 // triplets by iterating `sw_bonds[j]` for each neighbor `j` of `i`, falling back to a spatial-grid
 // scan only for particles whose `sw_counts > 32u`. Writes 3-body `(force.xyz, pe)` into
-// `particles_out[id].force_pot` (`particles_a`, scratch after spatial-hash scatter) and 3-body
-// virial into `virial_out[id]`.
+// `particles_out[id].force_pot` and 3-body virial into `particles_out[id].pos_radius.x`
+// (`particles_a`, scratch after spatial-hash scatter).
 
 // #include "common/sim_types.wgsl"
 // #include "common/generated_constants.wgsl"
@@ -40,7 +40,14 @@ struct SwThreeResult {
 @group(0) @binding(5) var<storage, read_write> sw_bonds: array<SwBondGpu>;
 @group(0) @binding(6) var<storage, read_write> sw_counts: array<u32>;
 @group(0) @binding(7) var<storage, read_write> particles_out: array<ParticleGpu>;
-@group(0) @binding(8) var<storage, read_write> virial_out: array<f32>;
+@group(0) @binding(8) var<storage, read> sw_triplets: array<SwTripletGpu>;
+
+fn sw_triplet_index(apex: u32, arm_a: u32, arm_b: u32, num_species: u32) -> u32 {
+    let lo = min(arm_a, arm_b);
+    let hi = max(arm_a, arm_b);
+    let pair_stride = (num_species * (num_species + 1u)) / 2u;
+    return apex * pair_stride + (hi * (hi + 1u)) / 2u + lo;
+}
 
 // Evaluates the Stillinger-Weber 3-body angular term for an apex with two precomputed
 // neighbor bonds `bond_a` and `bond_b`. Matches `hive_core::potentials::stillinger_weber_three_body_precomputed`.
@@ -69,6 +76,33 @@ fn eval_sw_three_body_precomputed(
     let f_arm_v = -grad_b;
     let f_apex = -(f_arm_u + f_arm_v);
     return SwThreeResult(energy, f_apex, f_arm_u, f_arm_v);
+}
+
+fn eval_sw_triplet_precomputed(
+    apex_type: u32,
+    bond_a: SwBondGpu,
+    bond_b: SwBondGpu,
+    num_species: u32,
+) -> SwThreeResult {
+    if (apex_type >= num_species || bond_a.type_j >= num_species || bond_b.type_j >= num_species) {
+        return SwThreeResult(0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let triplet = sw_triplets[sw_triplet_index(apex_type, bond_a.type_j, bond_b.type_j, num_species)];
+    if (triplet.params.w <= 0.0) {
+        return SwThreeResult(
+            0.0,
+            vec3<f32>(0.0, 0.0, 0.0),
+            vec3<f32>(0.0, 0.0, 0.0),
+            vec3<f32>(0.0, 0.0, 0.0),
+        );
+    }
+    return eval_sw_three_body_precomputed(
+        bond_a,
+        bond_b,
+        triplet.params.x,
+        triplet.params.y,
+        triplet.params.z,
+    );
 }
 
 // Precomputes pair-invariant SW terms for a bond `u_vec = pos_neighbor - pos_center` when valid.
@@ -200,9 +234,6 @@ fn accum_sw_arm_overflow(
     pos_j: vec3<f32>,
     type_j: u32,
     bond_ji: SwBondGpu,
-    eps_ji: f32,
-    lambda_ji: f32,
-    cos0_ji: f32,
     is_3d: bool,
     boundary: u32,
     num_species: u32,
@@ -263,7 +294,7 @@ fn accum_sw_arm_overflow(
                     }
                     let gamma_jm = pair_table[pair_jm].sw_angle.x;
                     let bond_jm = make_sw_bond(v_vec, r_jm, sig_jm, r_cut_jm, gamma_jm, m, type_m);
-                    let sw_arm = eval_sw_three_body_precomputed(bond_ji, bond_jm, eps_ji, lambda_ji, cos0_ji);
+                    let sw_arm = eval_sw_triplet_precomputed(type_j, bond_ji, bond_jm, num_species);
                     acc_force += sw_arm.f_arm_u;
                     acc_pe += sw_arm.energy / 3.0;
                 }
@@ -284,7 +315,7 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
     let count_i = sw_counts[id];
     if (count_i == 0u) {
         particles_out[id].force_pot = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-        virial_out[id] = 0.0;
+        particles_out[id].pos_radius.x = 0.0;
         return;
     }
 
@@ -303,7 +334,7 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
     let type_i = pi.p_meta.x;
     if (type_i >= num_species) {
         particles_out[id].force_pot = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-        virial_out[id] = 0.0;
+        particles_out[id].pos_radius.x = 0.0;
         return;
     }
 
@@ -320,13 +351,9 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (type_i >= num_species || bond_a.type_j >= num_species) {
                 continue;
             }
-            let pair_a = type_i * num_species + bond_a.type_j;
-            let eps_a = pair_table[pair_a].sw_two.x;
-            let lambda_a = pair_table[pair_a].sw_three.w;
-            let cos0_a = pair_table[pair_a].sw_angle.y;
             for (var b = a + 1u; b < count_i; b += 1u) {
                 let bond_b = sw_bonds[base_i + b];
-                let sw_res = eval_sw_three_body_precomputed(bond_a, bond_b, eps_a, lambda_a, cos0_a);
+                let sw_res = eval_sw_triplet_precomputed(type_i, bond_a, bond_b, num_species);
                 total_force += sw_res.f_apex;
                 total_pe += sw_res.energy / 3.0;
                 total_virial += dot(bond_a.u_hat_inv_r.xyz, sw_res.f_arm_u) / bond_a.u_hat_inv_r.w
@@ -342,10 +369,6 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (type_j >= num_species || type_i >= num_species) {
                 continue;
             }
-            let pair_ji = type_j * num_species + type_i;
-            let eps_ji = pair_table[pair_ji].sw_two.x;
-            let lambda_ji = pair_table[pair_ji].sw_three.w;
-            let cos0_ji = pair_table[pair_ji].sw_angle.y;
             let bond_ji = SwBondGpu(
                 vec4<f32>(-bond_ij.u_hat_inv_r.xyz, bond_ij.u_hat_inv_r.w),
                 bond_ij.exp_term,
@@ -362,7 +385,7 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (bond_jm.neighbor_idx == id) {
                         continue;
                     }
-                    let sw_arm = eval_sw_three_body_precomputed(bond_ji, bond_jm, eps_ji, lambda_ji, cos0_ji);
+                    let sw_arm = eval_sw_triplet_precomputed(type_j, bond_ji, bond_jm, num_species);
                     total_force += sw_arm.f_arm_u;
                     total_pe += sw_arm.energy / 3.0;
                 }
@@ -374,9 +397,6 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                     pos_j,
                     type_j,
                     bond_ji,
-                    eps_ji,
-                    lambda_ji,
-                    cos0_ji,
                     is_3d,
                     boundary,
                     num_species,
@@ -436,9 +456,6 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                             continue;
                         }
                         let sw_angle_j = pair_table[pair_ij].sw_angle;
-                        let eps_j = sw_two_j.x;
-                        let lambda_j = pair_table[pair_ij].sw_three.w;
-                        let cos0_j = sw_angle_j.y;
                         let bond_ij = make_sw_bond(u_j, r_j, sig_j, r_cut_j, sw_angle_j.x, j, type_j);
 
                         // 1) id as apex with unordered pairs (j < k)
@@ -488,7 +505,7 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                                         }
                                         let gamma_k = pair_table[pair_ik].sw_angle.x;
                                         let bond_ik = make_sw_bond(u_k, r_k, sig_k, r_cut_k, gamma_k, k, type_k);
-                                        let sw_res = eval_sw_three_body_precomputed(bond_ij, bond_ik, eps_j, lambda_j, cos0_j);
+                                        let sw_res = eval_sw_triplet_precomputed(type_i, bond_ij, bond_ik, num_species);
                                         total_force += sw_res.f_apex;
                                         total_pe += sw_res.energy / 3.0;
                                         total_virial += dot(u_j, sw_res.f_arm_u) + dot(u_k, sw_res.f_arm_v);
@@ -498,10 +515,6 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                         }
 
                         // 2) id as arm around SW neighbor j
-                        let pair_ji = type_j * num_species + type_i;
-                        let eps_ji = pair_table[pair_ji].sw_two.x;
-                        let lambda_ji = pair_table[pair_ji].sw_three.w;
-                        let cos0_ji = pair_table[pair_ji].sw_angle.y;
                         let bond_ji = SwBondGpu(
                             vec4<f32>(-bond_ij.u_hat_inv_r.xyz, bond_ij.u_hat_inv_r.w),
                             bond_ij.exp_term,
@@ -517,7 +530,7 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 if (bond_jm.neighbor_idx == id) {
                                     continue;
                                 }
-                                let sw_arm = eval_sw_three_body_precomputed(bond_ji, bond_jm, eps_ji, lambda_ji, cos0_ji);
+                                let sw_arm = eval_sw_triplet_precomputed(type_j, bond_ji, bond_jm, num_species);
                                 total_force += sw_arm.f_arm_u;
                                 total_pe += sw_arm.energy / 3.0;
                             }
@@ -528,9 +541,6 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 pj_pos,
                                 type_j,
                                 bond_ji,
-                                eps_ji,
-                                lambda_ji,
-                                cos0_ji,
                                 is_3d,
                                 boundary,
                                 num_species,
@@ -547,5 +557,5 @@ fn sw_eval_three_body(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     particles_out[id].force_pot = vec4<f32>(total_force, total_pe);
-    virial_out[id] = total_virial;
+    particles_out[id].pos_radius.x = total_virial;
 }

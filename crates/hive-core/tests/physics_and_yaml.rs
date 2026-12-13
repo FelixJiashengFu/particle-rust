@@ -2793,3 +2793,252 @@ fn pair_table_precomputes_max_cutoff_sq_yukawa_shift_and_mie_c() {
     // For (12, 6), C = (12/6) * (12/6)^(6/6) = 4.0
     assert!((mie_invalid.gaussian[3] - 4.0).abs() < 1e-5);
 }
+
+#[test]
+fn three_body_scope_validation_rejects_unknown_species_and_accepts_valid_scopes() {
+    let base = |scope: &str| {
+        format!(
+            r#"
+simulation:
+  count: 6
+  minGridSize: 4.5
+  dT: 0.001
+  threeDimensions: true
+  size: {{ width: 20, height: 20, depth: 20 }}
+particles:
+  A: {{ color: "ff0000", radius: 1.0, distribution: 1 }}
+  B: {{ color: "00ff00", radius: 1.0, distribution: 1 }}
+  C: {{ color: "0000ff", radius: 1.0, distribution: 1 }}
+interactions:
+  stillinger_weber:
+    {scope}:
+      epsilon: 2.0
+      sigma: 2.0
+      a: 1.8
+      lambda: 21.0
+      gamma: 1.2
+      cosTheta0: -0.3333333
+"#
+        )
+    };
+
+    for valid_scope in ["A-B-C", "A-B", "A", "global", "all", "\"*\""] {
+        let cfg = parse_yaml_config(&base(valid_scope)).unwrap();
+        let msgs = validate_config(&cfg);
+        let errors: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "expected valid scope `{valid_scope}` to have no errors, got: {errors:?}"
+        );
+    }
+
+    for (invalid_scope, bad_species) in [
+        ("A-B-Unknown", "Unknown"),
+        ("Typo-B-C", "Typo"),
+        ("A-Bad", "Bad"),
+        ("Ghost", "Ghost"),
+    ] {
+        let cfg = parse_yaml_config(&base(invalid_scope)).unwrap();
+        let msgs = validate_config(&cfg);
+        assert!(
+            msgs.iter().any(|m| {
+                m.level == ValidationLevel::Error && m.message.contains(bad_species)
+            }),
+            "expected ValidationLevel::Error mentioning `{bad_species}` for scope `{invalid_scope}`, got: {msgs:?}"
+        );
+    }
+}
+
+#[test]
+fn sw_triplet_packing_is_symmetric_and_preserves_both_arm_pairs() {
+    use hive_core::gpu_types::{sw_triplet_count, sw_triplet_index, PAIR_STILLINGER_WEBER};
+
+    let yaml = r#"
+simulation:
+  count: 4
+  minGridSize: 4.5
+  dT: 0.001
+  threeDimensions: true
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ff0000", radius: 1.0, distribution: 1 }
+  B: { color: "00ff00", radius: 1.0, distribution: 1 }
+  C: { color: "0000ff", radius: 1.0, distribution: 1 }
+  D: { color: "ffff00", radius: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-C:
+      epsilon: 2.5
+      sigma: 1.8
+      a: 1.7
+      A: 7.0
+      B: 0.6
+      p: 4.0
+      q: 0.0
+      lambda: 19.0
+      gamma: 1.1
+      cosTheta0: -0.25
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut pairwise_only = cfg.clone();
+    pairwise_only.three_body.clear();
+    assert!(pairwise_only.try_to_gpu_sw_triplets().unwrap().is_empty());
+    let n = 4usize;
+    let triplets = cfg.try_to_gpu_sw_triplets().unwrap();
+    assert_eq!(triplets.len(), sw_triplet_count(n));
+
+    let idx_abc = sw_triplet_index(0, 1, 2, n);
+    let idx_acb = sw_triplet_index(0, 2, 1, n);
+    assert_eq!(idx_abc, idx_acb);
+    assert_eq!(triplets[idx_abc].params, [2.5, 19.0, -0.25, 1.0]);
+
+    for (apex, arm_a, arm_b) in [
+        (0, 1, 3), // A-B-D
+        (0, 1, 1), // A-B-B
+        (0, 2, 2), // A-C-C
+        (1, 0, 2), // B-A-C
+        (2, 0, 1), // C-A-B
+        (3, 0, 1), // D-A-B
+    ] {
+        let entry = triplets[sw_triplet_index(apex, arm_a, arm_b, n)];
+        assert_eq!(
+            entry.params[3], 0.0,
+            "unrelated triplet ({apex}, {arm_a}, {arm_b}) must remain inactive"
+        );
+    }
+
+    let pairs = cfg.try_to_gpu_pair_table().unwrap();
+    for (a, b) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+        let entry = pairs[a * n + b];
+        assert_ne!(entry.meta[0] & PAIR_STILLINGER_WEBER, 0);
+        assert_eq!(entry.sw_two[1], 1.8);
+        assert_eq!(entry.sw_two[2], 1.7);
+        assert_eq!(entry.sw_angle[0], 1.1);
+    }
+    for (a, b) in [(1, 2), (2, 1), (0, 3), (3, 0), (1, 1), (2, 2)] {
+        assert_eq!(
+            pairs[a * n + b].meta[0] & PAIR_STILLINGER_WEBER,
+            0,
+            "unrelated pair ({a}, {b}) must not have PAIR_STILLINGER_WEBER"
+        );
+    }
+}
+
+#[test]
+fn multi_species_sw_cpu_conserves_momentum_three_particle_and_n_particle() {
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.25
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "ff5555", radius: 0.8, mass: 1.5, distribution: 1 }
+  B: { color: "55ff55", radius: 0.9, mass: 2.0, distribution: 1 }
+  C: { color: "5555ff", radius: 0.7, mass: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    A-B-B:
+      epsilon: 1.9
+      sigma: 1.85
+      a: 1.8
+      lambda: 18.0
+      gamma: 1.15
+      cosTheta0: -0.3333333
+    B-A-B:
+      epsilon: 1.5
+      sigma: 1.95
+      a: 1.75
+      lambda: 15.0
+      gamma: 1.25
+      cosTheta0: -0.5
+    A-B-C:
+      epsilon: 2.3
+      sigma: 2.1
+      a: 1.85
+      lambda: 24.0
+      gamma: 1.05
+      cosTheta0: 0.0
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+
+    // 1) Three-particle heterogeneous triplet (A apex, B and C arms): sum of forces == 0, order-invariant.
+    let make_p = |id: u32, tid: u32, pos: [f32; 3], mass: f32| {
+        (
+            ParticleGpu {
+                pos_radius: [pos[0], pos[1], pos[2], 0.8],
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0 / mass],
+                force_pot: [0.0; 4],
+                meta: [tid, id, u32::MAX, 0],
+            },
+            AuxParticleGpu {
+                unwrapped_local: [pos[0], pos[1], pos[2], 0.0],
+            },
+        )
+    };
+    let (p0, a0) = make_p(0, 0, [8.0, 8.0, 8.0], 1.5);
+    let (p1, a1) = make_p(1, 1, [10.2, 8.3, 8.1], 2.0);
+    let (p2, a2) = make_p(2, 2, [7.6, 10.1, 8.4], 1.0);
+
+    let sim_fwd = CpuSimulation::from_particles(&cfg, vec![p0, p1, p2], vec![a0, a1, a2], 7);
+    let sim_rev = CpuSimulation::from_particles(&cfg, vec![p2, p1, p0], vec![a2, a1, a0], 7);
+    let snap_fwd = sim_fwd.snapshot();
+    let snap_rev = sim_rev.snapshot();
+
+    let sum_f: [f32; 3] = snap_fwd.forces.iter().fold([0.0; 3], |acc, f| {
+        [acc[0] + f[0], acc[1] + f[1], acc[2] + f[2]]
+    });
+    let sum_norm = (sum_f[0] * sum_f[0] + sum_f[1] * sum_f[1] + sum_f[2] * sum_f[2]).sqrt();
+    assert!(
+        sum_norm < 1e-5,
+        "3-particle SW forces must sum to 0, got {sum_f:?} (norm={sum_norm})"
+    );
+
+    // Order invariance: compare by orig_id
+    for orig in 0..3u32 {
+        let i_f = snap_fwd.orig_ids.iter().position(|&id| id == orig).unwrap();
+        let i_r = snap_rev.orig_ids.iter().position(|&id| id == orig).unwrap();
+        for axis in 0..3 {
+            assert!(
+                (snap_fwd.forces[i_f][axis] - snap_rev.forces[i_r][axis]).abs() < 1e-5,
+                "force mismatch for orig_id={orig} axis={axis}"
+            );
+        }
+    }
+
+    // 2) N-particle NVE run over 100 steps conserves total linear momentum.
+    let mut sim = CpuSimulation::new(&cfg, 2026);
+    let total_momentum = |snap: &hive_core::ParticleSnapshot| -> [f64; 3] {
+        let mut p = [0.0f64; 3];
+        for (i, v) in snap.velocities.iter().enumerate() {
+            let m = snap.species_masses[snap.types[i] as usize] as f64;
+            p[0] += m * v[0] as f64;
+            p[1] += m * v[1] as f64;
+            p[2] += m * v[2] as f64;
+        }
+        p
+    };
+    let p_init = total_momentum(&sim.snapshot());
+    sim.step(100);
+    let p_final = total_momentum(&sim.snapshot());
+    let dp = ((p_final[0] - p_init[0]).powi(2)
+        + (p_final[1] - p_init[1]).powi(2)
+        + (p_final[2] - p_init[2]).powi(2))
+    .sqrt();
+    assert!(
+        dp < 1e-3,
+        "CPU multi-species SW momentum drift over 100 NVE steps too large: dp={dp} (init={p_init:?}, final={p_final:?})"
+    );
+}

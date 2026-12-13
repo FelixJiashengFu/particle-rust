@@ -320,7 +320,7 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
         let sw_fp = particles_out[id].force_pot;
         total_force = sw_fp.xyz;
         total_pe = sw_fp.w;
-        total_virial = virial_out[id];
+        total_virial = particles_out[id].pos_radius.x;
     }
 
     for (var dz = dz_min; dz <= dz_max; dz += 1) {

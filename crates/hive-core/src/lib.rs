@@ -18,8 +18,8 @@ pub use config::{
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
-    AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu,
+    sw_triplet_count, sw_triplet_index, AuxParticleGpu, GpuStatsOut, PairInteractionGpu,
+    ParticleGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu,
 };
 pub use init::{init_particles, try_init_particles, InitializedParticles};
 pub use presets::{builtin_presets, find_preset, PresetInfo};
