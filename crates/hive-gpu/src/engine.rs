@@ -1003,13 +1003,17 @@ impl GpuSimulation {
         config: &SimulationConfig,
         overrides: &RuntimeOverrides,
         context: &'static str,
-    ) -> (RuntimeOverrides, SimulationConfig) {
+    ) -> anyhow::Result<(RuntimeOverrides, SimulationConfig)> {
         match ValidatedConfig::try_new(config.apply_overrides(overrides)) {
-            Ok(eff) => (overrides.clone(), eff.into_inner()),
-            Err(err) => {
+            Ok(eff) => Ok((overrides.clone(), eff.into_inner())),
+            Err(err) if *overrides != RuntimeOverrides::default() => {
                 log::warn!("Clearing incompatible RuntimeOverrides in {context}: {err}");
-                (RuntimeOverrides::default(), config.clone())
+                Ok((
+                    RuntimeOverrides::default(),
+                    ValidatedConfig::try_new(config.clone())?.into_inner(),
+                ))
             }
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -1022,7 +1026,7 @@ impl GpuSimulation {
         seed: u64,
     ) -> anyhow::Result<()> {
         let (next_overrides, effective_config) =
-            Self::resolve_reload_overrides(config, overrides, "GpuSimulation::reload_config");
+            Self::resolve_reload_overrides(config, overrides, "GpuSimulation::reload_config")?;
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -1083,7 +1087,7 @@ impl GpuSimulation {
             config,
             overrides,
             "GpuSimulation::reload_config_with_snapshot",
-        );
+        )?;
         let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -1105,9 +1109,7 @@ impl GpuSimulation {
 
         // Always bump generation and drop staging rings on reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
-        self.buffer_generation = self.buffer_generation.wrapping_add(1);
-        self.snapshot_ring.clear();
-        self.inspect_ring.clear();
+        self.invalidate_readback_rings();
 
         self.base_config = config.clone();
         self.effective_config = effective_config;

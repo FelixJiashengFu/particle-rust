@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -68,11 +69,31 @@ impl DialogOutcome {
     }
 }
 
-/// Owns non-blocking file dialog dispatch, pending screenshot capture, file exports, and recording.
+/// Completed background trajectory load tagged with the generation it was requested at.
+pub struct TrajectoryLoadOutcome {
+    pub generation: u64,
+    pub result: std::result::Result<replay::PreparedTrajectory, String>,
+}
+
+struct TrajectoryLoadRequest {
+    max_bytes: usize,
+    thermo_capacity: usize,
+    generation: u64,
+    path: PathBuf,
+    ctx: egui::Context,
+}
+
+/// Owns non-blocking file dialog dispatch, background trajectory loading, pending screenshot
+/// capture, file exports, and recording.
 pub struct IoWorker {
     tx: mpsc::Sender<DialogOutcome>,
     rx: mpsc::Receiver<DialogOutcome>,
     active_dialogs: HashSet<DialogKind>,
+    trajectory_req_tx: Option<mpsc::Sender<TrajectoryLoadRequest>>,
+    pub(crate) trajectory_tx: mpsc::Sender<TrajectoryLoadOutcome>,
+    trajectory_rx: mpsc::Receiver<TrajectoryLoadOutcome>,
+    load_generation: u64,
+    latest_load_generation: Arc<AtomicU64>,
     studio_shot: PendingShot,
     recording_worker: Option<PngEncodeWorker>,
     recording_dir: Option<PathBuf>,
@@ -89,15 +110,115 @@ impl Default for IoWorker {
 impl IoWorker {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
+        let (trajectory_tx, trajectory_rx) = mpsc::channel();
         Self {
             tx,
             rx,
             active_dialogs: HashSet::new(),
+            trajectory_req_tx: None,
+            trajectory_tx,
+            trajectory_rx,
+            load_generation: 0,
+            latest_load_generation: Arc::new(AtomicU64::new(0)),
             studio_shot: Arc::new(Mutex::new(None)),
             recording_worker: None,
             recording_dir: None,
             materials_to_export: None,
         }
+    }
+
+    /// Current monotonic trajectory/simulation load generation.
+    #[cfg(test)]
+    pub fn load_generation(&self) -> u64 {
+        self.load_generation
+    }
+
+    /// Bumps the load generation so any in-flight or completed background trajectory load from
+    /// an earlier generation is skipped by the worker and discarded on poll.
+    pub fn invalidate_trajectory_loads(&mut self) -> u64 {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.latest_load_generation
+            .store(self.load_generation, Ordering::Release);
+        self.load_generation
+    }
+
+    /// Enqueues a background trajectory load and returns immediately without blocking the UI.
+    /// Increments `load_generation` so any earlier in-flight load is superseded.
+    pub fn enqueue_trajectory_load(
+        &mut self,
+        path: PathBuf,
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        analytics: &AnalyticsController,
+    ) -> u64 {
+        let generation = self.invalidate_trajectory_loads();
+        let lang = state.chrome.lang;
+        state.notify(
+            format!("{}: {}", lang.tr(Msg::LoadingTrajectory), path.display()),
+            ToastKind::Info,
+        );
+        let request = TrajectoryLoadRequest {
+            generation,
+            path,
+            max_bytes: analytics.history.max_bytes(),
+            thermo_capacity: analytics.cache.thermo_history.capacity(),
+            ctx: ctx.clone(),
+        };
+        if let Err(err) = self
+            .ensure_trajectory_worker()
+            .and_then(|tx| tx.send(request).map_err(anyhow::Error::from))
+        {
+            self.trajectory_req_tx = None;
+            replay::report_trajectory_load_failed(state, &err.to_string());
+        }
+        generation
+    }
+
+    fn ensure_trajectory_worker(&mut self) -> Result<&mpsc::Sender<TrajectoryLoadRequest>> {
+        if self.trajectory_req_tx.is_none() {
+            let (req_tx, req_rx) = mpsc::channel::<TrajectoryLoadRequest>();
+            let out_tx = self.trajectory_tx.clone();
+            let latest_gen = Arc::clone(&self.latest_load_generation);
+            std::thread::Builder::new()
+                .name("hive-trajectory-loader".to_string())
+                .spawn(move || {
+                    while let Ok(req) = req_rx.recv() {
+                        if req.generation != latest_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let result = replay::prepare_trajectory_from_path(
+                            &req.path,
+                            req.max_bytes,
+                            req.thermo_capacity,
+                        );
+                        if req.generation != latest_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let _ = out_tx.send(TrajectoryLoadOutcome {
+                            generation: req.generation,
+                            result,
+                        });
+                        req.ctx.request_repaint();
+                    }
+                })?;
+            self.trajectory_req_tx = Some(req_tx);
+        }
+        Ok(self
+            .trajectory_req_tx
+            .as_ref()
+            .expect("trajectory worker channel initialized"))
+    }
+
+    /// Drains completed trajectory loads from the background worker channel, discarding any
+    /// stale outcomes whose generation does not match the current `load_generation`.
+    pub fn poll_trajectory_loads(&mut self) -> Vec<TrajectoryLoadOutcome> {
+        let mut ready = Vec::new();
+        while let Ok(outcome) = self.trajectory_rx.try_recv() {
+            if outcome.generation == self.load_generation {
+                ready.push(outcome);
+            }
+        }
+        ready
     }
 
     #[cfg(test)]
@@ -242,11 +363,10 @@ impl IoWorker {
         let lang = state.chrome.lang;
         match kind {
             DialogKind::OpenTrajectory => {
-                // Reports its own success / failure toast.
-                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+                self.enqueue_trajectory_load(path, ctx, state, analytics);
             }
             DialogKind::OpenYaml if replay::is_trajectory_path(&path) => {
-                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+                self.enqueue_trajectory_load(path, ctx, state, analytics);
             }
             DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
                 Ok(text) => {
@@ -261,6 +381,7 @@ impl IoWorker {
                         Some(path.clone()),
                         true,
                     ) {
+                        self.invalidate_trajectory_loads();
                         state.notify(
                             format!("{}: {}", lang.tr(Msg::Opened), path.display()),
                             ToastKind::Success,

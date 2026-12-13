@@ -221,6 +221,14 @@ impl AnalyticsCache {
         self.cached_diffusion_fit = None;
     }
 
+    /// Replaces the MSD tracker with a precomputed tracker (e.g. hydrated on a background
+    /// trajectory load) and invalidates the cached diffusion fit.
+    pub fn replace_msd_tracker(&mut self, tracker: MsdTracker) {
+        self.msd_tracker = tracker;
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+    }
+
     /// Cached robust y-range for the enabled thermodynamic series bitmask.
     pub fn robust_range(&mut self, series_mask: u8) -> Option<(f64, f64)> {
         let key = (self.thermo_gen, series_mask);
@@ -437,9 +445,7 @@ impl AnalyticsCache {
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
 
-        self.msd_tracker = msd_tracker;
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_diffusion_fit = None;
+        self.replace_msd_tracker(msd_tracker);
 
         if !order_history.is_empty() {
             self.order_history = order_history;

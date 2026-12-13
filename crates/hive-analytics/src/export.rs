@@ -747,26 +747,6 @@ pub fn estimate_extended_xyz_frame_bytes(frame: &ExtendedXyzFrame) -> usize {
         .saturating_add(species_bytes)
 }
 
-fn scalar_token<'a>(slice: &[&'a str], line_no: usize) -> Result<&'a str> {
-    match slice {
-        [tok] => Ok(*tok),
-        _ => bail!(
-            "line {line_no}: expected 1 column for scalar property, got {}",
-            slice.len()
-        ),
-    }
-}
-
-fn vec3_tokens<'a>(slice: &[&'a str], line_no: usize) -> Result<[&'a str; 3]> {
-    match slice {
-        [x, y, z] => Ok([*x, *y, *z]),
-        _ => bail!(
-            "line {line_no}: expected 3 columns for vector property, got {}",
-            slice.len()
-        ),
-    }
-}
-
 fn parse_f32_finite(tok: &str, field: &str, line_no: usize) -> Result<f32> {
     let v: f32 = tok
         .parse()
@@ -1107,15 +1087,17 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
                 );
             }
             line_no += 1;
-            let tokens: Vec<&str> = line_buf.split_whitespace().take(required_cols).collect();
-            if tokens.len() < required_cols {
-                bail!(
-                    "line {line_no}: expected at least {required_cols} columns, got {}",
-                    tokens.len()
-                );
-            }
-
+            let mut tok_iter = line_buf.split_whitespace();
             let mut col = 0usize;
+            let mut next_tok = || -> Result<&str> {
+                if let Some(tok) = tok_iter.next() {
+                    col += 1;
+                    Ok(tok)
+                } else {
+                    bail!("line {line_no}: expected at least {required_cols} columns, got {col}");
+                }
+            };
+
             let mut sp_id = 0u32;
             let mut sp_name_for_row: Option<&str> = None;
             let mut pos = [0.0f32; 3];
@@ -1134,18 +1116,9 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
             let mut q6 = 0.0f32;
 
             for spec in &prop_specs {
-                let next_col = col.checked_add(spec.cols).ok_or_else(|| {
-                    anyhow::anyhow!("line {line_no}: Extended XYZ column offset overflowed")
-                })?;
-                let slice = tokens.get(col..next_col).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "line {line_no}: expected at least {next_col} columns, got {}",
-                        tokens.len()
-                    )
-                })?;
                 match spec.kind {
                     PropKind::Species => {
-                        let sp_name = scalar_token(slice, line_no)?;
+                        let sp_name = next_tok()?;
                         sp_name_for_row = Some(sp_name);
                         sp_id = if let Some(&existing) = species_map.get(sp_name) {
                             existing
@@ -1170,55 +1143,59 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
                             }
                             new_id
                         };
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Pos => {
-                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
-                        pos[0] = parse_f32_finite(tx, "pos.x", line_no)?;
-                        pos[1] = parse_f32_finite(ty, "pos.y", line_no)?;
-                        pos[2] = parse_f32_finite(tz, "pos.z", line_no)?;
+                        pos[0] = parse_f32_finite(next_tok()?, "pos.x", line_no)?;
+                        pos[1] = parse_f32_finite(next_tok()?, "pos.y", line_no)?;
+                        pos[2] = parse_f32_finite(next_tok()?, "pos.z", line_no)?;
                         if pos[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Velo => {
-                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
-                        vel[0] = parse_f32_finite(tx, "velo.x", line_no)?;
-                        vel[1] = parse_f32_finite(ty, "velo.y", line_no)?;
-                        vel[2] = parse_f32_finite(tz, "velo.z", line_no)?;
+                        vel[0] = parse_f32_finite(next_tok()?, "velo.x", line_no)?;
+                        vel[1] = parse_f32_finite(next_tok()?, "velo.y", line_no)?;
+                        vel[2] = parse_f32_finite(next_tok()?, "velo.z", line_no)?;
                         if vel[2].abs() > 1e-6 {
                             has_nonzero_z = true;
                         }
                     }
                     PropKind::Force => {
-                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
-                        frc[0] = parse_f32_finite(tx, "force.x", line_no)?;
-                        frc[1] = parse_f32_finite(ty, "force.y", line_no)?;
-                        frc[2] = parse_f32_finite(tz, "force.z", line_no)?;
+                        frc[0] = parse_f32_finite(next_tok()?, "force.x", line_no)?;
+                        frc[1] = parse_f32_finite(next_tok()?, "force.y", line_no)?;
+                        frc[2] = parse_f32_finite(next_tok()?, "force.z", line_no)?;
                     }
                     PropKind::Id => {
-                        let tok = scalar_token(slice, line_no)?;
+                        let tok = next_tok()?;
                         oid = tok.parse::<u32>().with_context(|| {
                             format!("line {line_no}: invalid particle id `{tok}`")
                         })?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::PotentialEnergy => {
-                        pe = parse_f32_finite(scalar_token(slice, line_no)?, "pe", line_no)?;
+                        pe = parse_f32_finite(next_tok()?, "pe", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::UnwrappedPos => {
-                        let [tx, ty, tz] = vec3_tokens(slice, line_no)?;
-                        unwrapped[0] = parse_f32_finite(tx, "unwrapped_pos.x", line_no)?;
-                        unwrapped[1] = parse_f32_finite(ty, "unwrapped_pos.y", line_no)?;
-                        unwrapped[2] = parse_f32_finite(tz, "unwrapped_pos.z", line_no)?;
+                        unwrapped[0] = parse_f32_finite(next_tok()?, "unwrapped_pos.x", line_no)?;
+                        unwrapped[1] = parse_f32_finite(next_tok()?, "unwrapped_pos.y", line_no)?;
+                        unwrapped[2] = parse_f32_finite(next_tok()?, "unwrapped_pos.z", line_no)?;
                     }
                     PropKind::LocalCount => {
-                        local_count = parse_f32_finite(
-                            scalar_token(slice, line_no)?,
-                            "local_count",
-                            line_no,
-                        )?;
+                        local_count = parse_f32_finite(next_tok()?, "local_count", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::ClusterId => {
-                        let tok = scalar_token(slice, line_no)?;
+                        let tok = next_tok()?;
                         let raw_cid = tok.parse::<i32>().with_context(|| {
                             format!("line {line_no}: invalid cluster_id `{tok}`")
                         })?;
@@ -1227,34 +1204,58 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
                         } else {
                             raw_cid as u32
                         };
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Mass => {
-                        let m = parse_f32_finite(scalar_token(slice, line_no)?, "mass", line_no)?;
+                        let m = parse_f32_finite(next_tok()?, "mass", line_no)?;
                         if m > 0.0 {
                             row_mass = Some(m);
                         }
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Radius => {
-                        let r = parse_f32_finite(scalar_token(slice, line_no)?, "radius", line_no)?;
+                        let r = parse_f32_finite(next_tok()?, "radius", line_no)?;
                         if r > 0.0 {
                             row_radius = Some(r);
                         }
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Psi4 => {
-                        psi4 = parse_f32_finite(scalar_token(slice, line_no)?, "psi4", line_no)?;
+                        psi4 = parse_f32_finite(next_tok()?, "psi4", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Psi6 => {
-                        psi6 = parse_f32_finite(scalar_token(slice, line_no)?, "psi6", line_no)?;
+                        psi6 = parse_f32_finite(next_tok()?, "psi6", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Q4 => {
-                        q4 = parse_f32_finite(scalar_token(slice, line_no)?, "q4", line_no)?;
+                        q4 = parse_f32_finite(next_tok()?, "q4", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
                     PropKind::Q6 => {
-                        q6 = parse_f32_finite(scalar_token(slice, line_no)?, "q6", line_no)?;
+                        q6 = parse_f32_finite(next_tok()?, "q6", line_no)?;
+                        for _ in 1..spec.cols {
+                            next_tok()?;
+                        }
                     }
-                    PropKind::Other => {}
+                    PropKind::Other => {
+                        for _ in 0..spec.cols {
+                            next_tok()?;
+                        }
+                    }
                 }
-                col = next_col;
             }
 
             if let Some(m) = row_mass {
@@ -2492,6 +2493,59 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         assert!(
             format!("{err:#}").contains("distinct species count exceeds the maximum allowed"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn parses_large_multiframe_extended_xyz_fixture_with_mass_and_radius() {
+        use std::fmt::Write as _;
+        use std::time::Instant;
+
+        let n_frames = 20usize;
+        let n_particles = 1000usize;
+        let mut buf = String::with_capacity(n_frames * n_particles * 96);
+        for f in 0..n_frames {
+            writeln!(buf, "{n_particles}").unwrap();
+            writeln!(
+                buf,
+                "Lattice=\"40 0 0 0 40 0 0 0 40\" pbc=\"T T T\" Properties=species:S:1:pos:R:3:velo:R:3:mass:R:1:radius:R:1 Step={} Time={:.3}",
+                f * 10,
+                f as f64 * 0.1
+            )
+            .unwrap();
+            for i in 0..n_particles {
+                let sp = if i % 2 == 0 { "A" } else { "B" };
+                let mass = if i % 2 == 0 { 1.5 } else { 2.5 };
+                let radius = if i % 2 == 0 { 0.8 } else { 1.2 };
+                writeln!(
+                    buf,
+                    "{sp} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} {mass} {radius}",
+                    (i % 40) as f32 + 0.1 * f as f32,
+                    ((i / 40) % 40) as f32,
+                    (i / 1600) as f32 + 0.5,
+                    0.5,
+                    -0.25,
+                    0.125,
+                )
+                .unwrap();
+            }
+        }
+
+        let start = Instant::now();
+        let frames = read_extended_xyz_frames_from_reader(Cursor::new(buf.as_bytes()))
+            .expect("parse multi-frame fixture");
+        let elapsed = start.elapsed();
+
+        assert_eq!(frames.len(), n_frames);
+        assert_eq!(frames[0].snapshot.len(), n_particles);
+        assert_eq!(frames[0].snapshot.species_names.as_ref(), &["A", "B"]);
+        assert!((frames[0].snapshot.species_masses[0] - 1.5).abs() < 1e-5);
+        assert!((frames[0].snapshot.species_masses[1] - 2.5).abs() < 1e-5);
+        assert!((frames[0].snapshot.species_radii[0] - 0.8).abs() < 1e-5);
+        assert!((frames[0].snapshot.species_radii[1] - 1.2).abs() < 1e-5);
+        assert!(
+            elapsed.as_secs() < 10,
+            "multi-frame parse took unexpectedly long: {elapsed:?}"
         );
     }
 

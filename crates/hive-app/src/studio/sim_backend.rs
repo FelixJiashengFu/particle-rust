@@ -375,6 +375,7 @@ pub mod mock {
         pub steps: Vec<u32>,
         pub overrides: Vec<RuntimeOverrides>,
         pub reloads: usize,
+        pub snapshot_reloads: usize,
         pub order_uploads: usize,
         pub cluster_uploads: usize,
         pub snapshot_uploads: usize,
@@ -500,6 +501,10 @@ pub mod mock {
 
         pub fn log_snapshot_uploads(&self) -> usize {
             self.inner.lock().unwrap().log.snapshot_uploads
+        }
+
+        pub fn log_snapshot_reloads(&self) -> usize {
+            self.inner.lock().unwrap().log.snapshot_reloads
         }
 
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
@@ -630,8 +635,7 @@ pub mod mock {
             g.sim_time = snapshot.sim_time;
             g.snapshot = snapshot.clone();
             g.log.overrides.push(overrides.clone());
-            g.log.reloads += 1;
-            g.log.snapshot_uploads += 1;
+            g.log.snapshot_reloads += 1;
             g.buffer_generation += 1;
             Ok(Ok(g.stats))
         }

@@ -6,12 +6,12 @@
 //! `AnalyticsController::poll_if_needed`), so recorded frames never leak into the live thermo
 //! and MSD series.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hive_analytics::{
-    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget,
+    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget, HydratedTrajectory,
     TrajectoryHydrationOptions,
 };
 use hive_core::{ParticleSnapshot, RuntimeOverrides};
@@ -266,72 +266,101 @@ pub fn return_to_live(
     );
 }
 
-/// Loads an Extended XYZ trajectory: rebuilds a config from its first frame, shows that frame
-/// and leaves the studio paused in replay mode. The running simulation is left untouched if the
-/// file cannot be read or the GPU rejects the configuration.
-pub fn load_trajectory_from_path(
+/// Parsed trajectory frames, synthesized config, and precomputed multi-frame analytics
+/// produced on a background worker thread before committing to the GPU and UI.
+pub struct PreparedTrajectory {
+    pub path: PathBuf,
+    pub hydrated: HydratedTrajectory,
+    parsed_bytes: usize,
+}
+
+/// Displays a localized trajectory load failure toast without touching the running simulation.
+pub fn report_trajectory_load_failed(state: &mut StudioState, detail: &str) {
+    let lang = state.chrome.lang;
+    state.set_status(
+        format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
+        true,
+    );
+}
+
+/// Runs size validation, gzip decompression, Extended XYZ parsing, config synthesis, and
+/// multi-frame analytics hydration (thermo, MSD, embedded order history) off the GUI thread.
+pub fn prepare_trajectory_from_path(
+    path: &Path,
+    max_bytes: usize,
+    thermo_capacity: usize,
+) -> Result<PreparedTrajectory, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()))
+        }
+        Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
+            return Err(format!(
+                "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let parsed_frames =
+        read_extended_xyz_frames_with_budget(path, max_bytes).map_err(|e| format!("{e:#}"))?;
+    let parsed_bytes = parsed_frames
+        .iter()
+        .map(hive_analytics::estimate_extended_xyz_frame_bytes)
+        .fold(0usize, usize::saturating_add);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz");
+    let hydrated = hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(name),
+            thermo_capacity: Some(thermo_capacity),
+            order_history_capacity: Some(1024),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(PreparedTrajectory {
+        path: path.to_path_buf(),
+        hydrated,
+        parsed_bytes,
+    })
+}
+
+/// Commit only a complete, current trajectory. Budget changes while the worker
+/// was running must not silently truncate the history after the GPU is changed.
+pub fn commit_prepared_trajectory(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
     camera: &mut CameraController,
     analytics: &mut AnalyticsController,
     layout: Option<&StudioLayout>,
-    path: &Path,
+    prepared: PreparedTrajectory,
 ) -> bool {
     let lang = state.chrome.lang;
-    let failed = |state: &mut StudioState, detail: String| {
-        state.set_status(
-            format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
-            true,
+    if prepared.parsed_bytes > analytics.history.max_bytes() {
+        report_trajectory_load_failed(
+            state,
+            "Parsed trajectory exceeds budget after history size changed",
         );
-        false
-    };
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
-            return failed(
-                state,
-                format!(
-                    "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
-                    path.display()
-                ),
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return failed(state, format!("{}: {e}", path.display())),
+        return false;
     }
-    let parsed_frames =
-        match read_extended_xyz_frames_with_budget(path, analytics.history.max_bytes()) {
-            Ok(frames) => frames,
-            Err(e) => return failed(state, format!("{e:#}")),
-        };
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("trajectory.xyz")
-        .to_string();
-    let hydrated = match hydrate_trajectory(
-        parsed_frames,
-        &TrajectoryHydrationOptions {
-            name: Some(&name),
-            config: None,
-            start_step: None,
-            stop_step: None,
-            thermo_capacity: Some(analytics.cache.thermo_history.capacity()),
-            msd_capacity: None,
-            order_history_capacity: Some(1024),
-        },
-    ) {
-        Ok(h) => h,
-        Err(e) => return failed(state, format!("{e:#}")),
-    };
+    let hydrated = prepared.hydrated;
     let frame_count = hydrated.frames.len();
     let mut new_state = match StudioState::from_config(
         hydrated.config.clone(),
-        Some(path.to_path_buf()),
+        Some(prepared.path.clone()),
         state.sim.seed,
         lang,
     ) {
         Ok(s) => s,
-        Err(e) => return failed(state, format!("{e:#}")),
+        Err(e) => {
+            report_trajectory_load_failed(state, &format!("{e:#}"));
+            return false;
+        }
     };
 
     // GPU first: reload config and upload frame zero atomically so a failure leaves
@@ -342,7 +371,10 @@ pub fn load_trajectory_from_path(
         &hydrated.frames[0],
     ) {
         Ok(Ok(stats)) => stats,
-        Ok(Err(err)) => return failed(state, format!("{err:#}")),
+        Ok(Err(err)) => {
+            report_trajectory_load_failed(state, &format!("{err:#}"));
+            return false;
+        }
         Err(err) => {
             sim.report_lock_error(state, &err);
             return false;
@@ -377,13 +409,37 @@ pub fn load_trajectory_from_path(
         format!(
             "{}: {} ({} {})",
             lang.tr(Msg::LoadedTrajectory),
-            path.display(),
+            prepared.path.display(),
             frame_count,
             lang.tr(Msg::Frames)
         ),
         ToastKind::Success,
     );
     true
+}
+
+/// Synchronously loads an Extended XYZ trajectory (used by unit tests). Interactive Studio
+/// entry points enqueue background loads on `IoWorker` and commit via `commit_prepared_trajectory`.
+#[cfg(test)]
+pub fn load_trajectory_from_path(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    path: &Path,
+) -> bool {
+    match prepare_trajectory_from_path(
+        path,
+        analytics.history.max_bytes(),
+        analytics.cache.thermo_history.capacity(),
+    ) {
+        Ok(prepared) => commit_prepared_trajectory(state, sim, camera, analytics, layout, prepared),
+        Err(detail) => {
+            report_trajectory_load_failed(state, &detail);
+            false
+        }
+    }
 }
 
 /// Whether `path` names an Extended XYZ file (plain or gzipped, opened as a trajectory rather
@@ -682,8 +738,17 @@ mod tests {
         assert!(analytics.history.is_loaded_from_file());
         assert_eq!(analytics.replay_temperature, Some(0.0));
         assert_eq!(analytics.cache.thermo_history.points()[0].step, 20);
-        assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
-        assert_eq!(sim.log_snapshot().1, 1, "one config reload");
+        assert_eq!(
+            sim.log_snapshot_reloads(),
+            1,
+            "direct snapshot config reload invoked once"
+        );
+        assert_eq!(sim.log_snapshot().1, 0, "random reload_config not called");
+        assert_eq!(
+            sim.log_snapshot_uploads(),
+            0,
+            "redundant upload_snapshot not called"
+        );
         assert!(camera.pending_fit);
 
         // Scrubbing then works on the loaded frames, and Resume live branches from the frame.
@@ -1069,11 +1134,25 @@ mod tests {
         }
 
         let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        // A previously accepted file must still be rejected if the user reduced the
+        // history budget while the background worker was running.
+        let prepared = prepare_trajectory_from_path(&path, 1024 * 1024, 64).unwrap();
+        assert!(!commit_prepared_trajectory(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            prepared
+        ));
+        assert_eq!(sim.log_snapshot_reloads(), 0);
+        assert_eq!(analytics.history.len(), before_len);
         let ok =
             load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
         let _ = std::fs::remove_file(&path);
 
         assert!(!ok);
+        assert_eq!(sim.log_snapshot_reloads(), 0);
         assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
         assert_eq!(analytics.history.len(), before_len);
         assert_eq!(sim.log_snapshot().1, 0, "no reload on budget failure");

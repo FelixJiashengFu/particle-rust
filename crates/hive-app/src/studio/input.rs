@@ -329,6 +329,7 @@ pub fn process_global_inputs(
     sim: &dyn SimulationBackend,
     camera: &mut CameraController,
     analytics: &mut AnalyticsController,
+    io: &mut IoWorker,
     layout: Option<&StudioLayout>,
     palette_open: bool,
     front_panel: PanelId,
@@ -348,8 +349,7 @@ pub fn process_global_inputs(
                 .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
     }) {
         if replay::is_trajectory_path(&path) {
-            // Reports its own success / failure toast.
-            replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+            io.enqueue_trajectory_load(path, ctx, state, analytics);
         } else {
             match read_yaml_file_bounded(&path) {
                 Ok(text) => {
@@ -364,6 +364,7 @@ pub fn process_global_inputs(
                         Some(path.clone()),
                         true,
                     ) {
+                        io.invalidate_trajectory_loads();
                         state.notify(
                             format!("{}: {}", lang.tr(Msg::LoadedDropped), path.display()),
                             ToastKind::Success,
@@ -623,10 +624,14 @@ pub fn apply_action(
             analytics.history.set_max_bytes(max_bytes);
         }
         StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
-        StudioAction::ResetSim => reset_simulation(state, sim, analytics),
+        StudioAction::ResetSim => {
+            reset_simulation(state, sim, analytics);
+            io.invalidate_trajectory_loads();
+        }
         StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
         StudioAction::SelectPreset(p) => {
-            load_preset(state, sim, camera, analytics, layout.as_ref(), p)
+            load_preset(state, sim, camera, analytics, layout.as_ref(), p);
+            io.invalidate_trajectory_loads();
         }
         StudioAction::OpenYaml => {
             io.open_dialog(DialogKind::OpenYaml, ctx, state.chrome.lang);
@@ -802,6 +807,7 @@ pub fn apply_panel_events(
     let layout = panels.layout;
     if let Some(p) = events.load_preset {
         load_preset(state, sim, camera, analytics, layout.as_ref(), p);
+        io.invalidate_trajectory_loads();
     }
     if events.sync_overrides {
         sync_overrides_to_gpu(state, sim);
@@ -821,6 +827,7 @@ pub fn apply_panel_events(
             false,
         );
         if reloaded {
+            io.invalidate_trajectory_loads();
             let msg = state
                 .chrome
                 .lang
@@ -1542,6 +1549,7 @@ mod tests {
                         &sim,
                         &mut camera,
                         &mut analytics,
+                        &mut IoWorker::new(),
                         None,
                         false,
                         panels.front_panel,
@@ -1574,6 +1582,7 @@ mod tests {
             &sim,
             &mut camera,
             &mut analytics,
+            &mut IoWorker::new(),
             None,
             false,
             panels.front_panel,
@@ -1602,6 +1611,7 @@ mod tests {
             &sim,
             &mut camera,
             &mut analytics,
+            &mut IoWorker::new(),
             None,
             false,
             panels.front_panel,
@@ -1633,6 +1643,7 @@ mod tests {
                     &sim,
                     &mut camera,
                     &mut analytics,
+                    &mut IoWorker::new(),
                     None,
                     false,
                     panels.front_panel,

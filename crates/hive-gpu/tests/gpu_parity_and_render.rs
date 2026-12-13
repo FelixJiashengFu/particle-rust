@@ -3735,3 +3735,102 @@ B-B: { sigma: 2.0, epsilon: 0.5 }
     sim.update_overrides(&hive_core::RuntimeOverrides::default());
     check(&mut sim, [1.0, 10.0], [1.75, 1.5]);
 }
+
+#[test]
+fn reload_config_with_snapshot_uploads_directly_and_preserves_state_on_error() {
+    let base_yaml = r#"
+simulation:
+  count: 8
+  minGridSize: 4.0
+  dT: 0.005
+  maxVelocity: 10.0
+  maxForce: 1000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 1 }
+particles:
+  A: { color: "4da6ff", radius: 1.0, distribution: 1, mass: 2.0 }
+"#;
+    let base_cfg = parse_yaml_config(base_yaml).unwrap();
+    let mut sim = GpuSimulation::new_headless(&base_cfg, 11).unwrap();
+    let gen0 = sim.buffer_generation();
+
+    // Build a larger 3D snapshot (16 particles, triggering buffer growth) with known state.
+    let target_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 4.0
+  dT: 0.005
+  maxVelocity: 10.0
+  maxForce: 1000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 24, height: 24, depth: 24 }
+particles:
+  A: { color: "4da6ff", radius: 1.25, distribution: 1, mass: 2.0 }
+"#;
+    let target_cfg = parse_yaml_config(target_yaml).unwrap();
+    let mut positions = Vec::with_capacity(16);
+    let mut velocities = Vec::with_capacity(16);
+    let mut forces = Vec::with_capacity(16);
+    let mut potential_energies = Vec::with_capacity(16);
+    for i in 0..16 {
+        positions.push([1.0 + i as f32, 2.0 + 0.5 * i as f32, 3.0 + 0.25 * i as f32]);
+        velocities.push([1.5, -0.5, 0.25]);
+        forces.push([0.0, 0.0, 0.0]);
+        potential_energies.push(-0.75);
+    }
+    let snap = hive_core::ParticleSnapshot {
+        positions: positions.clone(),
+        velocities: velocities.clone(),
+        forces,
+        potential_energies,
+        unwrapped_positions: positions.clone(),
+        types: vec![0; 16],
+        orig_ids: (100..116).collect(),
+        local_counts: vec![0.0; 16],
+        cluster_ids: None,
+        step: 42,
+        sim_time: 1.25,
+        box_size: [24.0, 24.0, 24.0],
+        is_3d: true,
+        boundary: hive_core::BoundaryMode::Periodic,
+        species_names: vec!["A".into()].into(),
+        species_masses: vec![2.0].into(),
+        species_radii: vec![1.25].into(),
+    };
+
+    sim.reload_config_with_snapshot(&target_cfg, &hive_core::RuntimeOverrides::default(), &snap)
+        .expect("reload_config_with_snapshot should succeed");
+
+    assert_eq!(sim.buffer_generation(), gen0 + 1);
+    assert_eq!(sim.particle_count(), 16);
+    assert_eq!(sim.step_count(), 42);
+    assert!((sim.sim_time() - 1.25).abs() < 1e-9);
+
+    let stats = sim.readback_stats().expect("stats readback");
+    let expected_v2_per_p = 1.5f32 * 1.5 + 0.5 * 0.5 + 0.25 * 0.25;
+    let expected_ke = 16.0 * 0.5 * 2.0 * expected_v2_per_p;
+    assert!((stats.sum_ke - expected_ke).abs() < 1e-3);
+    assert!((stats.sum_pe - (-12.0)).abs() < 1e-3);
+
+    let readback = sim.readback_snapshot().expect("snapshot readback");
+    assert_eq!(readback.len(), 16);
+    assert_eq!(readback.orig_ids, snap.orig_ids);
+    assert!((readback.positions[5][0] - positions[5][0]).abs() < 1e-5);
+    assert!((readback.velocities[5][0] - velocities[5][0]).abs() < 1e-5);
+
+    // An invalid config must fail without mutating the running GPU simulation.
+    let mut bad_cfg = target_cfg.clone();
+    bad_cfg.simulation.dt = -1.0;
+    let err =
+        sim.reload_config_with_snapshot(&bad_cfg, &hive_core::RuntimeOverrides::default(), &snap);
+    assert!(err.is_err(), "invalid config must be rejected");
+    assert_eq!(sim.buffer_generation(), gen0 + 1);
+    assert_eq!(sim.particle_count(), 16);
+    assert_eq!(sim.step_count(), 42);
+}

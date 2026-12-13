@@ -347,6 +347,7 @@
   "loaded": "Loaded",
   "loaded_dropped": "Loaded dropped",
   "loaded_trajectory": "Loaded trajectory",
+  "loading_trajectory": "Loading trajectory",
   "local": "local",
   "lock_the_color_range": "Lock the color range",
   "loop_playback": "Loop playback",
