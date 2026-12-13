@@ -13,6 +13,7 @@ mod paired_sweep;
 mod png_worker;
 mod studio;
 mod studio_app;
+mod study_bundle;
 mod trajectory;
 mod ui;
 
