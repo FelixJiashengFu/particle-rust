@@ -262,7 +262,7 @@ pub enum Command {
     Sweep(Box<SweepArgs>),
     /// Compare sweep conditions by matched seed with caveat auditing and multiple-testing adjustment
     PairedSweep(crate::paired_sweep::Args),
-    /// Analyze one or more periodic HIVE trajectories and write CSV or JSON summaries
+    /// Analyze HIVE trajectories (periodic CSV analyses or full analytics bundles)
     #[command(subcommand)]
     Trajectory(crate::trajectory::Analysis),
     /// Compare two ensembles of summary JSON runs and report observable deltas
@@ -2116,6 +2116,64 @@ mod tests {
             Some(Command::Run(r)) => {
                 assert_eq!(r.xyz_every, Some(10));
                 assert!(r.xyz_include_analytics);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_trajectory_bundle_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "trajectory",
+            "bundle",
+            "run.xyz.gz",
+            "--start-step",
+            "10",
+            "--stop-step",
+            "200",
+            "--config",
+            "run.yml",
+            "--equilibration-discard",
+            "0.4",
+            "--msd-fit-skip",
+            "0.2",
+            "--materials-species-a",
+            "Host",
+            "--materials-species-b",
+            "Guest",
+            "--materials-cutoff",
+            "2.5",
+            "--include-curves",
+            "--out-dir",
+            "./reanalyzed",
+            "--out-json",
+            "summary.json",
+            "--out-csv",
+            "thermo.csv",
+            "--out-msd",
+            "msd.csv",
+            "--out-materials",
+            "mat.csv",
+        ])
+        .expect("parse trajectory bundle");
+        match cli.command {
+            Some(Command::Trajectory(crate::trajectory::Analysis::Bundle(b))) => {
+                assert_eq!(b.trajectory, PathBuf::from("run.xyz.gz"));
+                assert_eq!(b.start_step, Some(10));
+                assert_eq!(b.stop_step, Some(200));
+                assert_eq!(b.config, Some(PathBuf::from("run.yml")));
+                assert_eq!(b.analysis.equilibration_discard, 0.4);
+                assert_eq!(b.analysis.msd_fit_skip, 0.2);
+                assert_eq!(b.materials.materials_species_a.as_deref(), Some("Host"));
+                assert_eq!(b.materials.materials_species_b.as_deref(), Some("Guest"));
+                assert_eq!(b.materials.materials_cutoff, Some(2.5));
+                assert!(b.include_curves);
+                assert_eq!(b.out_dir, Some(PathBuf::from("./reanalyzed")));
+                assert_eq!(b.out_json, Some(PathBuf::from("summary.json")));
+                assert_eq!(b.out_csv, Some(PathBuf::from("thermo.csv")));
+                assert_eq!(b.out_msd, Some(PathBuf::from("msd.csv")));
+                assert_eq!(b.out_materials, Some(PathBuf::from("mat.csv")));
             }
             other => panic!("unexpected command: {other:?}"),
         }

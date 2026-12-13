@@ -115,7 +115,7 @@ impl TargetedFlags {
 pub enum AnalyticsJob {
     /// Raw unsorted GPU readback buffers from a periodic poll.
     FullSnapshot {
-        buffer_generation: u64,
+        sim_epoch: u64,
         step: u64,
         sim_time: f64,
         stats: GpuStatsOut,
@@ -129,7 +129,7 @@ pub enum AnalyticsJob {
     /// Targeted recomputation on the latest cached `ParticleSnapshot` (e.g. slider drag,
     /// Compute Order button, Compute Clusters button, or color mode switch).
     Targeted {
-        buffer_generation: u64,
+        sim_epoch: u64,
         snapshot: Arc<ParticleSnapshot>,
         config: SimulationConfig,
         options: AnalyticsJobOptions,
@@ -138,14 +138,9 @@ pub enum AnalyticsJob {
 }
 
 impl AnalyticsJob {
-    fn generation(&self) -> u64 {
+    fn sim_epoch(&self) -> u64 {
         match self {
-            Self::FullSnapshot {
-                buffer_generation, ..
-            }
-            | Self::Targeted {
-                buffer_generation, ..
-            } => *buffer_generation,
+            Self::FullSnapshot { sim_epoch, .. } | Self::Targeted { sim_epoch, .. } => *sim_epoch,
         }
     }
 
@@ -178,7 +173,7 @@ pub struct RdfBundle {
 /// Result emitted by the background analytics worker back to the GUI thread.
 #[derive(Debug, Clone)]
 pub struct AnalyticsWorkerResult {
-    pub buffer_generation: u64,
+    pub sim_epoch: u64,
     pub snapshot: Option<Arc<ParticleSnapshot>>,
     pub thermo: Option<(ThermoPoint, u64, usize)>,
     pub msd_point: Option<MsdPoint>,
@@ -193,7 +188,7 @@ pub struct AnalyticsWorkerResult {
 /// Typed fault emitted when a single analytics job panics inside `worker_loop`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyticsJobFault {
-    pub buffer_generation: u64,
+    pub sim_epoch: u64,
     pub panic_summary: String,
     pub materials_requested: bool,
 }
@@ -219,7 +214,7 @@ enum WorkerMessage {
 struct MailboxState {
     pending_job: Option<AnalyticsJob>,
     pending_msd_reset: Option<(u64, Arc<ParticleSnapshot>)>,
-    min_generation: u64,
+    min_epoch: u64,
     pending_events: usize,
     shutdown: bool,
 }
@@ -248,7 +243,7 @@ impl AnalyticsWorker {
             Mutex::new(MailboxState {
                 pending_job: None,
                 pending_msd_reset: None,
-                min_generation: 0,
+                min_epoch: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -294,7 +289,7 @@ impl AnalyticsWorker {
             Mutex::new(MailboxState {
                 pending_job: None,
                 pending_msd_reset: None,
-                min_generation: 0,
+                min_epoch: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -337,28 +332,28 @@ impl AnalyticsWorker {
         cvar.notify_one();
     }
 
-    /// Discards any queued jobs from older generations and schedules an MSD reference reset
-    /// on the worker thread for `generation`.
-    pub fn reset_for_generation(&self, generation: u64, initial_snapshot: Arc<ParticleSnapshot>) {
+    /// Discards any queued jobs from older simulation epochs and schedules an MSD reference reset
+    /// on the worker thread for `sim_epoch`.
+    pub fn reset_for_epoch(&self, sim_epoch: u64, initial_snapshot: Arc<ParticleSnapshot>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.min_generation = generation;
+        guard.min_epoch = sim_epoch;
         if guard
             .pending_job
             .as_ref()
-            .is_some_and(|j| j.generation() != generation)
+            .is_some_and(|j| j.sim_epoch() != sim_epoch)
         {
             guard.pending_job = None;
         }
-        guard.pending_msd_reset = Some((generation, initial_snapshot));
+        guard.pending_msd_reset = Some((sim_epoch, initial_snapshot));
         cvar.notify_one();
     }
 
-    /// Resets the worker's MSD origin without changing the simulation generation.
-    pub fn reset_msd(&self, generation: u64, snapshot: Arc<ParticleSnapshot>) {
+    /// Resets the worker's MSD origin without changing the simulation epoch.
+    pub fn reset_msd(&self, sim_epoch: u64, snapshot: Arc<ParticleSnapshot>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.pending_msd_reset = Some((generation, snapshot));
+        guard.pending_msd_reset = Some((sim_epoch, snapshot));
         cvar.notify_one();
     }
 
@@ -417,8 +412,8 @@ impl Drop for AnalyticsWorker {
 }
 
 fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
-    // Newer generation always replaces older generation completely.
-    if existing.generation() != incoming.generation() {
+    // Newer epoch always replaces older epoch completely.
+    if existing.sim_epoch() != incoming.sim_epoch() {
         return incoming;
     }
 
@@ -430,7 +425,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
                 ..
             },
             AnalyticsJob::FullSnapshot {
-                buffer_generation,
+                sim_epoch,
                 step,
                 sim_time,
                 stats,
@@ -441,7 +436,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
                 extra_targets,
             },
         ) => AnalyticsJob::FullSnapshot {
-            buffer_generation,
+            sim_epoch,
             step,
             sim_time,
             stats,
@@ -458,7 +453,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
                 ..
             },
             AnalyticsJob::FullSnapshot {
-                buffer_generation,
+                sim_epoch,
                 step,
                 sim_time,
                 stats,
@@ -469,7 +464,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
                 extra_targets,
             },
         ) => AnalyticsJob::FullSnapshot {
-            buffer_generation,
+            sim_epoch,
             step,
             sim_time,
             stats,
@@ -483,7 +478,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
         // fold the targeted request + updated slider options into it.
         (
             AnalyticsJob::FullSnapshot {
-                buffer_generation,
+                sim_epoch,
                 step,
                 sim_time,
                 stats,
@@ -499,7 +494,7 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
                 ..
             },
         ) => AnalyticsJob::FullSnapshot {
-            buffer_generation,
+            sim_epoch,
             step,
             sim_time,
             stats,
@@ -509,21 +504,21 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
             options,
             extra_targets: extra_targets.merge(targets),
         },
-        // Two targeted jobs for the same generation: merge their target flags and keep latest options/snapshot.
+        // Two targeted jobs for the same epoch: merge their target flags and keep latest options/snapshot.
         (
             AnalyticsJob::Targeted {
                 targets: old_targets,
                 ..
             },
             AnalyticsJob::Targeted {
-                buffer_generation,
+                sim_epoch,
                 snapshot,
                 config,
                 options,
                 targets,
             },
         ) => AnalyticsJob::Targeted {
-            buffer_generation,
+            sim_epoch,
             snapshot,
             config,
             options,
@@ -580,10 +575,10 @@ fn worker_loop<F>(
 {
     let _alive_guard = ThreadAliveGuard { alive };
     let mut msd_tracker = MsdTracker::new();
-    let mut msd_generation: Option<u64> = None;
+    let mut msd_epoch: Option<u64> = None;
 
     loop {
-        let (job, busy_guard, msd_reset, min_gen) = {
+        let (job, busy_guard, msd_reset, min_epoch) = {
             let (lock, cvar) = &*shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !guard.shutdown
@@ -597,22 +592,22 @@ fn worker_loop<F>(
             }
             let reset = guard.pending_msd_reset.take();
             let job = guard.pending_job.take();
-            let min_gen = guard.min_generation;
+            let min_epoch = guard.min_epoch;
             let busy_guard = BusyGuard::acquire(&busy);
-            (job, busy_guard, reset, min_gen)
+            (job, busy_guard, reset, min_epoch)
         };
 
-        if let Some((gen_id, snap)) = msd_reset {
+        if let Some((epoch, snap)) = msd_reset {
             msd_tracker.reset(&snap);
-            msd_generation = Some(gen_id);
+            msd_epoch = Some(epoch);
         }
 
         let Some(job) = job else {
             continue;
         };
 
-        let job_generation = job.generation();
-        if job_generation < min_gen {
+        let job_epoch = job.sim_epoch();
+        if job_epoch < min_epoch {
             // `busy_guard` drops here and clears `busy`.
             continue;
         }
@@ -622,9 +617,9 @@ fn worker_loop<F>(
             // Only a completed snapshot job can advance MSD. If a computation panics,
             // keep the reference used by the already-published samples.
             if let Some(snapshot) = &result.snapshot {
-                if msd_generation != Some(job_generation) {
+                if msd_epoch != Some(job_epoch) {
                     msd_tracker.reset(snapshot);
-                    msd_generation = Some(job_generation);
+                    msd_epoch = Some(job_epoch);
                 }
                 result.msd_point = Some(msd_tracker.sample(snapshot));
             }
@@ -634,13 +629,13 @@ fn worker_loop<F>(
         // Check validity under the same lock used to observe activity and queued messages.
         let (lock, _) = &*shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if mailbox.shutdown || job_generation < mailbox.min_generation {
+        if mailbox.shutdown || job_epoch < mailbox.min_epoch {
             continue;
         }
         let msg = match outcome {
             Ok(res) => WorkerMessage::Result(Box::new(res)),
             Err(ref payload) => WorkerMessage::JobPanicked(AnalyticsJobFault {
-                buffer_generation: job_generation,
+                sim_epoch: job_epoch,
                 panic_summary: panic_payload_summary(payload.as_ref()),
                 materials_requested,
             }),
@@ -659,7 +654,7 @@ fn worker_loop<F>(
 pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
     match job {
         AnalyticsJob::FullSnapshot {
-            buffer_generation,
+            sim_epoch,
             step,
             sim_time,
             stats,
@@ -721,7 +716,7 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
             }
 
             AnalyticsWorkerResult {
-                buffer_generation,
+                sim_epoch,
                 materials: extra_targets.materials.map(|options| {
                     hive_analytics::materials_morphology(&snap, options).map_err(|e| e.to_string())
                 }),
@@ -736,7 +731,7 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
             }
         }
         AnalyticsJob::Targeted {
-            buffer_generation,
+            sim_epoch,
             snapshot,
             config,
             options,
@@ -785,7 +780,7 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
             };
 
             AnalyticsWorkerResult {
-                buffer_generation,
+                sim_epoch,
                 materials: targets.materials.map(|options| {
                     hive_analytics::materials_morphology(&snapshot, options)
                         .map_err(|e| e.to_string())
@@ -1011,9 +1006,9 @@ interactions:
         ));
 
         let worker = AnalyticsWorker::new();
-        worker.reset_for_generation(1, Arc::clone(&snap));
+        worker.reset_for_epoch(1, Arc::clone(&snap));
         worker.submit(AnalyticsJob::Targeted {
-            buffer_generation: 1,
+            sim_epoch: 1,
             snapshot: Arc::clone(&snap),
             config: cfg.clone(),
             options: default_options(),
@@ -1029,7 +1024,7 @@ interactions:
             thread::sleep(Duration::from_millis(2));
         };
 
-        assert_eq!(res.buffer_generation, 1);
+        assert_eq!(res.sim_epoch, 1);
         assert!(res.velocity_hist.is_some());
         assert!(res.rdf.is_none(), "RDF must not run for velocity_bins drag");
         assert!(res.density.is_none());
@@ -1056,9 +1051,9 @@ interactions:
         ));
 
         let worker = AnalyticsWorker::new();
-        // Submit stale generation 1, then immediately bump to generation 2.
+        // Submit stale epoch 1, then immediately bump to epoch 2.
         worker.submit(AnalyticsJob::FullSnapshot {
-            buffer_generation: 1,
+            sim_epoch: 1,
             step: 1,
             sim_time: 0.002,
             stats: GpuStatsOut::default(),
@@ -1068,12 +1063,12 @@ interactions:
             options: default_options(),
             extra_targets: TargetedFlags::default(),
         });
-        worker.reset_for_generation(2, Arc::clone(&snap));
+        worker.reset_for_epoch(2, Arc::clone(&snap));
 
-        // Burst 20 jobs for generation 2; single-slot coalescing keeps memory bounded.
+        // Burst 20 jobs for epoch 2; single-slot coalescing keeps memory bounded.
         for step in 1..=20u64 {
             worker.submit(AnalyticsJob::FullSnapshot {
-                buffer_generation: 2,
+                sim_epoch: 2,
                 step,
                 sim_time: step as f64 * 0.002,
                 stats: GpuStatsOut::default(),
@@ -1099,8 +1094,8 @@ interactions:
 
         assert!(!results.is_empty());
         assert!(
-            results.iter().all(|r| r.buffer_generation == 2),
-            "stale generation 1 results must be discarded"
+            results.iter().all(|r| r.sim_epoch == 2),
+            "stale epoch 1 results must be discarded"
         );
         let last = results.last().unwrap();
         assert_eq!(last.thermo.as_ref().map(|t| t.1), Some(20));
@@ -1115,7 +1110,7 @@ interactions:
         let mut opts = default_options();
         opts.dbscan_auto = true;
         worker.submit(AnalyticsJob::FullSnapshot {
-            buffer_generation: 1,
+            sim_epoch: 1,
             step: 5,
             sim_time: 0.01,
             stats: GpuStatsOut::default(),
@@ -1156,7 +1151,7 @@ interactions:
         // never bypassing the 12,000-particle guard for order or DBSCAN.
         let snap = res.snapshot.expect("cached snapshot");
         worker.submit(AnalyticsJob::Targeted {
-            buffer_generation: 1,
+            sim_epoch: 1,
             snapshot: Arc::clone(&snap),
             config: cfg.clone(),
             options: opts.clone(),
@@ -1177,7 +1172,7 @@ interactions:
 
         // Explicit manual Calculate (Targeted with clusters: true) must still run above 12k.
         worker.submit(AnalyticsJob::Targeted {
-            buffer_generation: 1,
+            sim_epoch: 1,
             snapshot: snap,
             config: cfg,
             options: opts,
@@ -1223,9 +1218,9 @@ interactions:
             execute_job(job)
         });
 
-        worker.reset_for_generation(1, Arc::clone(&snap));
+        worker.reset_for_epoch(1, Arc::clone(&snap));
         worker.submit(AnalyticsJob::Targeted {
-            buffer_generation: 1,
+            sim_epoch: 1,
             snapshot: Arc::clone(&snap),
             config: cfg.clone(),
             options: default_options(),
@@ -1246,7 +1241,7 @@ interactions:
                 other => panic!("expected JobPanicked, got {other:?}"),
             }
         };
-        assert_eq!(fault.buffer_generation, 1);
+        assert_eq!(fault.sim_epoch, 1);
         assert_eq!(fault.panic_summary, "synthetic analytics panic");
         assert!(fault.materials_requested);
         assert!(
@@ -1260,7 +1255,7 @@ interactions:
             aux.unwrapped_local[0] += 2.0;
         }
         worker.submit(AnalyticsJob::FullSnapshot {
-            buffer_generation: 1,
+            sim_epoch: 1,
             step: 12,
             sim_time: 0.024,
             stats: GpuStatsOut::default(),
@@ -1284,7 +1279,7 @@ interactions:
                 other => panic!("expected Result after recovery, got {other:?}"),
             }
         };
-        assert_eq!(res.buffer_generation, 1);
+        assert_eq!(res.sim_epoch, 1);
         assert!(res.thermo.is_some());
         assert!((res.msd_point.unwrap().msd - 4.0).abs() < 1e-5);
         assert!(!worker.is_busy());
@@ -1302,5 +1297,84 @@ interactions:
             worker.try_recv(),
             AnalyticsWorkerPoll::Disconnected
         ));
+    }
+
+    #[test]
+    fn worker_preserves_msd_reference_across_particle_spawn_in_same_epoch() {
+        let cfg = test_config(96);
+        let mut init = init_particles(&cfg, 123);
+        let snap0 = Arc::new(build_particle_snapshot(
+            init.particles.clone(),
+            init.aux.clone(),
+            &cfg,
+            0,
+            0.0,
+        ));
+
+        let worker = AnalyticsWorker::new();
+        worker.reset_for_epoch(1, Arc::clone(&snap0));
+
+        // Frame 1: all 96 original particles displace by +1.0 along X (MSD = 1.0).
+        for aux in &mut init.aux {
+            aux.unwrapped_local[0] += 1.0;
+        }
+        worker.submit(AnalyticsJob::FullSnapshot {
+            sim_epoch: 1,
+            step: 10,
+            sim_time: 0.02,
+            stats: GpuStatsOut::default(),
+            particles: init.particles.clone(),
+            aux: init.aux.clone(),
+            config: cfg.clone(),
+            options: default_options(),
+            extra_targets: TargetedFlags::default(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let res1 = loop {
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for frame 1");
+            thread::sleep(Duration::from_millis(2));
+        };
+        let msd1 = res1.msd_point.expect("msd point 1").msd;
+        assert!((msd1 - 1.0).abs() < 1e-5, "expected MSD 1.0, got {msd1}");
+
+        // Frame 2: spawn a new particle (orig_id = 96) and displace original particles by another +1.0 (total +2.0 => MSD = 4.0).
+        for aux in &mut init.aux {
+            aux.unwrapped_local[0] += 1.0;
+        }
+        init.particles.push(ParticleGpu {
+            pos_radius: [5.0, 5.0, 5.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, 96, u32::MAX, 0],
+        });
+        init.aux.push(AuxParticleGpu {
+            unwrapped_local: [5.0, 5.0, 5.0, 0.0],
+        });
+        worker.submit(AnalyticsJob::FullSnapshot {
+            sim_epoch: 1,
+            step: 20,
+            sim_time: 0.04,
+            stats: GpuStatsOut::default(),
+            particles: init.particles,
+            aux: init.aux,
+            config: cfg,
+            options: default_options(),
+            extra_targets: TargetedFlags::default(),
+        });
+        let res2 = loop {
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for frame 2");
+            thread::sleep(Duration::from_millis(2));
+        };
+        let msd2 = res2.msd_point.expect("msd point 2").msd;
+        assert!(
+            (msd2 - 4.0).abs() < 1e-5,
+            "spawning a particle in the same epoch must preserve MSD origin (expected 4.0, got {msd2})"
+        );
     }
 }

@@ -149,7 +149,7 @@ pub fn invalid_config_message(state: &StudioState) -> String {
 }
 
 /// Restarts analytics on a freshly (re)initialised simulation and moves the worker to the
-/// simulation's new buffer generation so stale readbacks and results are dropped.
+/// simulation's new epoch so stale readbacks and results are dropped.
 fn restart_after_reload(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,
@@ -159,14 +159,14 @@ fn restart_after_reload(
 ) {
     // A fresh run is live; `restart_analytics` starts its timeline over.
     state.sim.playback_mode = PlaybackMode::Live;
-    let generation = match sim.buffer_generation() {
-        Ok(g) => g,
+    let sim_epoch = match sim.sim_epoch() {
+        Ok(epoch) => epoch,
         Err(err) => {
             sim.report_lock_error(state, &err);
             return;
         }
     };
-    analytics.restart_analytics(state, Arc::new(snap), stats, generation);
+    analytics.restart_analytics(state, Arc::new(snap), stats, sim_epoch);
 }
 
 pub fn load_preset<B: SimulationBackend>(
@@ -248,7 +248,8 @@ pub fn step_once(
     let stepped = sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some());
     // A failed readback keeps the last cached snapshot and statistics.
     if let Some((stats, snap)) = readback_or_report(state, sim, stepped) {
-        analytics.history.push(snap.clone());
+        let snap = Arc::new(snap);
+        analytics.history.push(Arc::clone(&snap));
         analytics.last_stats = stats;
         analytics.cache.push_thermo(compute_thermo(
             &snap,
@@ -257,7 +258,7 @@ pub fn step_once(
         ));
         analytics.cache.sample_msd(&snap);
         let n_particles = snap.len();
-        analytics.set_cached_snapshot(Arc::new(snap));
+        analytics.set_cached_snapshot(snap);
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
         let targets = AnalyticsController::step_refresh_targets(state, n_particles);
         analytics.dispatch_step_refresh(state, sim, targets);
@@ -364,19 +365,14 @@ pub fn process_global_inputs<B: SimulationBackend>(
                 .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
     }) {
         if replay::is_trajectory_path(&path) {
-            // Reports its own success / failure toast.
-            replay::load_trajectory_from_path(
-                &mut session.state,
-                &session.sim,
-                &mut session.camera,
-                &mut session.analytics,
-                session.panels.layout.as_ref(),
-                &path,
-            );
+            session
+                .io
+                .enqueue_trajectory_load(path, ctx, &mut session.state, &session.analytics);
         } else {
             match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
+                        session.io.invalidate_trajectory_loads();
                         session.state.notify(
                             format!("{}: {}", lang.tr(Msg::LoadedDropped), path.display()),
                             ToastKind::Success,
@@ -678,10 +674,14 @@ pub fn apply_action<B: SimulationBackend>(
             delta,
         ),
         StudioAction::ResetSim => {
-            reset_simulation(&mut session.state, &session.sim, &mut session.analytics)
+            reset_simulation(&mut session.state, &session.sim, &mut session.analytics);
+            session.io.invalidate_trajectory_loads();
         }
         StudioAction::PassesChanged => sync_overrides_to_gpu(&mut session.state, &session.sim),
-        StudioAction::SelectPreset(p) => load_preset(session, p),
+        StudioAction::SelectPreset(p) => {
+            load_preset(session, p);
+            session.io.invalidate_trajectory_loads();
+        }
         StudioAction::OpenYaml => {
             session.io.open_dialog(DialogKind::OpenYaml, ctx, lang);
         }
@@ -937,6 +937,7 @@ pub fn apply_panel_events<B: SimulationBackend>(
 ) {
     if let Some(p) = events.load_preset {
         load_preset(session, p);
+        session.io.invalidate_trajectory_loads();
     }
     if events.sync_overrides {
         sync_overrides_to_gpu(&mut session.state, &session.sim);
@@ -946,6 +947,7 @@ pub fn apply_panel_events<B: SimulationBackend>(
         let file = session.state.sim.active_file_path.clone();
         let reloaded = reload_simulation_from_yaml(session, &yaml, None, file, false);
         if reloaded {
+            session.io.invalidate_trajectory_loads();
             let msg = session
                 .state
                 .chrome

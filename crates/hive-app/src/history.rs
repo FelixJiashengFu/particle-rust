@@ -1,11 +1,9 @@
 //! Bounded in-memory snapshot ring buffer and trajectory playback helpers.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
-use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
-};
+use hive_core::ParticleSnapshot;
 
 /// Default memory budget for the snapshot ring buffer (256 MB).
 pub const DEFAULT_HISTORY_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -45,7 +43,7 @@ pub fn estimate_snapshot_bytes(snap: &ParticleSnapshot) -> usize {
 
 /// Bounded in-memory ring buffer of `ParticleSnapshot` frames for live rewind and trajectory replay.
 pub struct SnapshotHistory {
-    frames: VecDeque<ParticleSnapshot>,
+    frames: VecDeque<Arc<ParticleSnapshot>>,
     frame_bytes: VecDeque<usize>,
     cursor: usize,
     max_bytes: usize,
@@ -113,16 +111,16 @@ impl SnapshotHistory {
         self.loaded_from_file
     }
 
-    pub fn current(&self) -> Option<&ParticleSnapshot> {
-        self.frames.get(self.cursor)
+    pub fn current(&self) -> Option<Arc<ParticleSnapshot>> {
+        self.frames.get(self.cursor).map(Arc::clone)
     }
 
     pub fn last_step(&self) -> Option<u64> {
         self.frames.back().map(|f| f.step)
     }
 
-    pub fn frames_vec(&self) -> Vec<ParticleSnapshot> {
-        self.frames.iter().cloned().collect()
+    pub fn frames_vec(&self) -> Vec<Arc<ParticleSnapshot>> {
+        self.frames.iter().map(Arc::clone).collect()
     }
 
     /// Returns `true` when live capture is enabled (`stride > 0`) and `step` has advanced
@@ -138,7 +136,7 @@ impl SnapshotHistory {
     }
 
     /// Appends a live snapshot to the ring buffer, evicting oldest frames if `max_bytes` is exceeded.
-    pub fn push(&mut self, snap: ParticleSnapshot) {
+    pub fn push(&mut self, snap: Arc<ParticleSnapshot>) {
         let bytes = estimate_snapshot_bytes(&snap);
         let step = snap.step;
         self.frames.push_back(snap);
@@ -160,11 +158,15 @@ impl SnapshotHistory {
     }
 
     /// Replaces the buffer with frames parsed from an external trajectory file and positions the cursor at frame 0.
-    pub fn load_trajectory(&mut self, frames: Vec<ParticleSnapshot>) {
+    /// Stops adding frames once `self.max_bytes` would be exceeded so `bytes_used()` never exceeds `max_bytes()`.
+    pub fn load_trajectory(&mut self, frames: impl IntoIterator<Item = Arc<ParticleSnapshot>>) {
         self.clear();
         self.loaded_from_file = true;
         for snap in frames {
             let bytes = estimate_snapshot_bytes(&snap);
+            if self.current_bytes.saturating_add(bytes) > self.max_bytes {
+                break;
+            }
             self.frames.push_back(snap);
             self.frame_bytes.push_back(bytes);
             self.current_bytes = self.current_bytes.saturating_add(bytes);
@@ -208,27 +210,27 @@ impl SnapshotHistory {
         !self.frames.is_empty() && self.cursor + 1 < self.frames.len()
     }
 
-    pub fn set_cursor(&mut self, idx: usize) -> Option<&ParticleSnapshot> {
+    pub fn set_cursor(&mut self, idx: usize) -> Option<Arc<ParticleSnapshot>> {
         if self.frames.is_empty() {
             return None;
         }
         self.cursor = idx.min(self.frames.len() - 1);
-        self.frames.get(self.cursor)
+        self.frames.get(self.cursor).map(Arc::clone)
     }
 
-    pub fn step_back(&mut self) -> Option<&ParticleSnapshot> {
+    pub fn step_back(&mut self) -> Option<Arc<ParticleSnapshot>> {
         if self.can_step_back() {
             self.cursor -= 1;
-            self.frames.get(self.cursor)
+            self.frames.get(self.cursor).map(Arc::clone)
         } else {
             None
         }
     }
 
-    pub fn step_forward(&mut self) -> Option<&ParticleSnapshot> {
+    pub fn step_forward(&mut self) -> Option<Arc<ParticleSnapshot>> {
         if self.can_step_forward() {
             self.cursor += 1;
-            self.frames.get(self.cursor)
+            self.frames.get(self.cursor).map(Arc::clone)
         } else {
             None
         }
@@ -253,86 +255,10 @@ impl SnapshotHistory {
     }
 }
 
-const TRAJECTORY_SPECIES_PALETTE: &[&str] = &[
-    "4da6ff", "ff6b6b", "51cf66", "ffd43b", "cc5de8", "22b8cf", "ff922b", "94d82d",
-];
-
-/// Builds a safe, renderable `SimulationConfig` from the first frame of an Extended XYZ trajectory.
-pub fn config_from_trajectory_frame(frame: &ParticleSnapshot, name: String) -> SimulationConfig {
-    let is_3d = frame.is_3d;
-    let width = frame.box_size[0].max(1.0);
-    let height = frame.box_size[1].max(1.0);
-    let depth = if is_3d {
-        frame.box_size[2].max(1.0)
-    } else {
-        1.0
-    };
-
-    // Choose a grid size that keeps cell count well within MAX_GRID_CELLS for any box scale.
-    let max_dim = if is_3d {
-        width.max(height).max(depth)
-    } else {
-        width.max(height)
-    };
-    let min_grid_size = (max_dim / 32.0).max(2.0);
-
-    let species_names: Vec<String> = if frame.species_names.is_empty() {
-        vec!["A".to_string()]
-    } else {
-        frame.species_names.to_vec()
-    };
-
-    let particles: Vec<SpeciesSpec> = species_names
-        .iter()
-        .enumerate()
-        .map(|(i, sp)| {
-            let color =
-                TRAJECTORY_SPECIES_PALETTE[i % TRAJECTORY_SPECIES_PALETTE.len()].to_string();
-            let radius = frame.species_radii.get(i).copied().unwrap_or(1.5).max(0.2);
-            let mass = frame
-                .species_masses
-                .get(i)
-                .copied()
-                .unwrap_or(1.0)
-                .max(1e-3);
-            SpeciesSpec {
-                name: sp.clone(),
-                def: ParticleDef {
-                    color,
-                    radius,
-                    distribution: 1.0,
-                    mass,
-                    charge: 0.0,
-                    convert_to: None,
-                },
-            }
-        })
-        .collect();
-
-    SimulationConfig {
-        name,
-        description: "Loaded Extended XYZ trajectory".to_string(),
-        simulation: SimSettings {
-            count: frame.len() as u32,
-            min_grid_size,
-            three_dimensions: is_3d,
-            size: BoxSize {
-                width,
-                height,
-                depth,
-            },
-            boundary: frame.boundary,
-            thermostat: ThermostatMode::None,
-            ..SimSettings::default()
-        },
-        particles,
-        ..SimulationConfig::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_analytics::config_from_trajectory_frame;
     use hive_core::BoundaryMode;
 
     fn make_snap(step: u64, n: usize) -> ParticleSnapshot {
@@ -365,7 +291,7 @@ mod tests {
         let mut hist = SnapshotHistory::new(budget, 10);
 
         for s in 0..6 {
-            hist.push(make_snap(s * 10, 100));
+            hist.push(Arc::new(make_snap(s * 10, 100)));
         }
 
         assert!(hist.len() <= 3);
@@ -377,12 +303,12 @@ mod tests {
     fn stride_and_branch_truncation_work_cleanly() {
         let mut hist = SnapshotHistory::new(DEFAULT_HISTORY_MAX_BYTES, 20);
         assert!(hist.should_capture(0));
-        hist.push(make_snap(0, 10));
+        hist.push(Arc::new(make_snap(0, 10)));
         assert!(!hist.should_capture(10));
         assert!(hist.should_capture(20));
-        hist.push(make_snap(20, 10));
-        hist.push(make_snap(40, 10));
-        hist.push(make_snap(60, 10));
+        hist.push(Arc::new(make_snap(20, 10)));
+        hist.push(Arc::new(make_snap(40, 10)));
+        hist.push(Arc::new(make_snap(60, 10)));
 
         assert_eq!(hist.len(), 4);
         assert_eq!(hist.cursor(), 3);
@@ -408,14 +334,19 @@ mod tests {
     #[test]
     fn load_trajectory_starts_at_frame_zero_and_builds_valid_config() {
         let mut hist = SnapshotHistory::default();
-        hist.load_trajectory(vec![make_snap(0, 5), make_snap(10, 5), make_snap(20, 5)]);
+        hist.load_trajectory(vec![
+            Arc::new(make_snap(0, 5)),
+            Arc::new(make_snap(10, 5)),
+            Arc::new(make_snap(20, 5)),
+        ]);
         assert_eq!(hist.len(), 3);
         assert_eq!(hist.cursor(), 0);
         assert!(hist.is_loaded_from_file());
         assert_eq!(hist.current().unwrap().step, 0);
         assert_eq!(hist.step_forward().unwrap().step, 10);
 
-        let cfg = config_from_trajectory_frame(hist.current().unwrap(), "test.xyz".into());
+        let cur = hist.current().unwrap();
+        let cfg = config_from_trajectory_frame(&cur, "test.xyz".into());
         assert_eq!(cfg.simulation.count, 5);
         assert!(cfg.simulation.three_dimensions);
         assert_eq!(cfg.particles.len(), 1);
@@ -428,7 +359,7 @@ mod tests {
 
         // sim_time values: 0.0, 0.1, 0.25, 0.6
         for step in [0, 10, 25, 60] {
-            hist.push(make_snap(step, 4));
+            hist.push(Arc::new(make_snap(step, 4)));
         }
 
         assert_eq!(hist.nearest_frame_for_time(f64::NAN), None);
@@ -446,7 +377,7 @@ mod tests {
         let single_bytes = estimate_snapshot_bytes(&make_snap(0, 100));
         let mut hist = SnapshotHistory::new(single_bytes * 6, 10);
         for s in 0..5 {
-            hist.push(make_snap(s * 10, 100));
+            hist.push(Arc::new(make_snap(s * 10, 100)));
         }
         assert_eq!(hist.len(), 5);
 
@@ -455,5 +386,90 @@ mod tests {
         assert!(hist.len() <= 2);
         assert!(hist.bytes_used() <= smaller);
         assert_eq!(hist.max_bytes(), smaller);
+    }
+
+    #[test]
+    fn load_trajectory_enforces_max_bytes_budget() {
+        let single_bytes = estimate_snapshot_bytes(&make_snap(0, 100));
+        let budget = single_bytes * 2 + 64;
+        let mut hist = SnapshotHistory::new(budget, 10);
+
+        let frames = (0..6).map(|s| Arc::new(make_snap(s * 10, 100)));
+        hist.load_trajectory(frames);
+
+        assert_eq!(hist.len(), 2);
+        assert!(hist.bytes_used() <= hist.max_bytes());
+        assert_eq!(hist.cursor(), 0);
+        assert_eq!(hist.current().unwrap().step, 0);
+
+        // Even a single frame larger than max_bytes must not exceed the budget.
+        let mut tiny_hist = SnapshotHistory::new(1024, 10);
+        tiny_hist.load_trajectory([Arc::new(make_snap(0, 100))]);
+        assert_eq!(tiny_hist.len(), 0);
+        assert!(tiny_hist.bytes_used() <= tiny_hist.max_bytes());
+    }
+
+    #[test]
+    fn read_accessors_and_frames_vec_share_arc_pointers() {
+        let mut hist = SnapshotHistory::default();
+        let f0 = Arc::new(make_snap(0, 16));
+        let f1 = Arc::new(make_snap(50, 16));
+        let f2 = Arc::new(make_snap(100, 16));
+        hist.push(Arc::clone(&f0));
+        hist.push(Arc::clone(&f1));
+        hist.push(Arc::clone(&f2));
+
+        assert!(Arc::ptr_eq(&hist.current().unwrap(), &f2));
+        assert!(Arc::ptr_eq(&hist.step_back().unwrap(), &f1));
+        assert!(Arc::ptr_eq(&hist.step_back().unwrap(), &f0));
+        assert!(Arc::ptr_eq(&hist.step_forward().unwrap(), &f1));
+        assert!(Arc::ptr_eq(&hist.set_cursor(2).unwrap(), &f2));
+        assert!(Arc::ptr_eq(&hist.set_cursor(0).unwrap(), &f0));
+
+        let exported = hist.frames_vec();
+        assert_eq!(exported.len(), 3);
+        assert!(Arc::ptr_eq(&exported[0], &f0));
+        assert!(Arc::ptr_eq(&exported[1], &f1));
+        assert!(Arc::ptr_eq(&exported[2], &f2));
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark for SnapshotHistory on 100k particles and 40 frames"]
+    fn bench_snapshot_history_replay_and_export() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const N_PARTICLES: usize = 100_000;
+        const N_FRAMES: usize = 40;
+        const REPLAY_STEPS: usize = 30;
+
+        let mut hist = SnapshotHistory::default();
+        for i in 0..N_FRAMES as u64 {
+            hist.push(Arc::new(make_snap(i * 50, N_PARTICLES)));
+        }
+        assert_eq!(hist.len(), N_FRAMES);
+        assert!(hist.set_cursor(0).is_some());
+
+        let t_replay = Instant::now();
+        for _ in 0..REPLAY_STEPS {
+            let snap = hist.step_forward().unwrap();
+            black_box(snap);
+        }
+        let replay_elapsed = t_replay.elapsed();
+
+        let t_export = Instant::now();
+        let exported = hist.frames_vec();
+        black_box(&exported);
+        let export_elapsed = t_export.elapsed();
+
+        eprintln!(
+            "[BENCH] particles={N_PARTICLES} frames={N_FRAMES} | \
+             30 replay steps: {:?} ({:.3} us/step) | \
+             frames_vec({}): {:?}",
+            replay_elapsed,
+            replay_elapsed.as_secs_f64() * 1e6 / REPLAY_STEPS as f64,
+            exported.len(),
+            export_elapsed
+        );
     }
 }

@@ -3,14 +3,15 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
+    compute_order_metrics, compute_rdf, compute_thermo, compute_thermo_from_stats,
     compute_velocity_histogram, dbscan_clusters, density_profile, number_density,
     read_extended_xyz_frames, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
     AnalyticsExportPipeline, CachedObservables, ClusterOptions, DensityProfile, MsdTracker,
     RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{
-    ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
+    ensure_valid_config, CpuSimulation, GpuStatsOut, ParticleSnapshot, RuntimeOverrides,
+    SimulationConfig,
 };
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
@@ -26,11 +27,11 @@ use crate::export_helpers::{
     save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
     save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
 };
-use crate::history::config_from_trajectory_frame;
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
     resolve_theme_backdrop, step_chunked, sync_color_mode_analytics,
 };
+use hive_analytics::config_from_trajectory_frame;
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     match p {
@@ -41,12 +42,13 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     }
 }
 
-pub(crate) enum SimBackend {
+pub(crate) enum SimBackend<'a> {
     Gpu(Box<GpuSimulation>),
+    GpuBorrowed(&'a mut GpuSimulation),
     Cpu(Box<CpuSimulation>),
 }
 
-impl SimBackend {
+impl SimBackend<'static> {
     pub(crate) fn try_new(
         cfg: &SimulationConfig,
         backend: BackendChoice,
@@ -59,35 +61,83 @@ impl SimBackend {
         };
         match &mut sim {
             Self::Gpu(s) => s.update_overrides(overrides)?,
+            Self::GpuBorrowed(s) => s.update_overrides(overrides)?,
             Self::Cpu(s) => s.update_overrides(overrides)?,
         }
         Ok(sim)
+    }
+}
+
+impl<'a> SimBackend<'a> {
+    pub(crate) fn reuse_gpu(
+        gpu: &'a mut GpuSimulation,
+        base_cfg: &SimulationConfig,
+        seed: u64,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Self> {
+        gpu.reload_config_with_overrides(base_cfg, overrides, seed)?;
+        Ok(Self::GpuBorrowed(gpu))
+    }
+
+    fn as_gpu_mut(&mut self) -> Option<&mut GpuSimulation> {
+        match self {
+            Self::Gpu(s) => Some(s.as_mut()),
+            Self::GpuBorrowed(s) => Some(*s),
+            Self::Cpu(_) => None,
+        }
     }
 
     fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
+            Self::GpuBorrowed(s) => s.step(passes),
             Self::Cpu(s) => s.step(passes),
         }
     }
 
-    fn snapshot(&self) -> Result<ParticleSnapshot> {
+    fn snapshot_with_stats(&mut self) -> Result<(ParticleSnapshot, GpuStatsOut)> {
         match self {
-            Self::Gpu(s) => s.readback_snapshot(),
-            Self::Cpu(s) => Ok(s.snapshot()),
+            Self::Gpu(s) => s.readback_snapshot_with_stats(),
+            Self::GpuBorrowed(s) => s.readback_snapshot_with_stats(),
+            Self::Cpu(s) => Ok((s.snapshot(), s.stats())),
         }
     }
 
-    fn virial(&self) -> Result<f32> {
+    fn stats(&self) -> Result<GpuStatsOut> {
         match self {
-            Self::Gpu(s) => Ok(s.readback_stats()?.sum_virial),
-            Self::Cpu(s) => Ok(s.stats().sum_virial),
+            Self::Gpu(s) => s.readback_stats(),
+            Self::GpuBorrowed(s) => s.readback_stats(),
+            Self::Cpu(s) => Ok(s.stats()),
+        }
+    }
+
+    fn step_count(&self) -> u64 {
+        match self {
+            Self::Gpu(s) => s.step_count(),
+            Self::GpuBorrowed(s) => s.step_count(),
+            Self::Cpu(s) => s.step_count(),
+        }
+    }
+
+    fn sim_time(&self) -> f64 {
+        match self {
+            Self::Gpu(s) => s.sim_time(),
+            Self::GpuBorrowed(s) => s.sim_time(),
+            Self::Cpu(s) => s.sim_time(),
+        }
+    }
+
+    fn particle_count(&self) -> usize {
+        match self {
+            Self::Gpu(s) => s.particle_count() as usize,
+            Self::GpuBorrowed(s) => s.particle_count() as usize,
+            Self::Cpu(s) => s.particle_count() as usize,
         }
     }
 
     pub(crate) fn backend_label(&self) -> &'static str {
         match self {
-            Self::Gpu(_) => "gpu",
+            Self::Gpu(_) | Self::GpuBorrowed(_) => "gpu",
             Self::Cpu(_) => "cpu",
         }
     }
@@ -99,6 +149,7 @@ pub(crate) struct HeadlessDriverOptions<'a> {
     pub thermo_every: Option<u64>,
     pub order_every: Option<u64>,
     pub need_thermo: bool,
+    pub need_msd: bool,
     pub record_order_history: bool,
     pub max_heavy_particles: usize,
     pub out_xyz: Option<&'a Path>,
@@ -116,7 +167,11 @@ pub(crate) struct HeadlessDriverOutput {
     pub wall_secs: f64,
     pub last_xyz_step: Option<u64>,
     #[cfg(test)]
-    pub order_rdf_refreshes: usize,
+    pub order_cutoff_refreshes: usize,
+    #[cfg(test)]
+    pub full_readbacks: usize,
+    #[cfg(test)]
+    pub stats_only_readbacks: usize,
 }
 
 const ORDER_HISTORY_TARGET_SAMPLES: u64 = 64;
@@ -175,11 +230,11 @@ fn next_scheduled_step(
     target
 }
 
-/// Caches the RDF first-shell cutoff across order samples and refreshes it periodically.
+/// Caches the estimated first-shell cutoff across order samples and refreshes it periodically.
 struct OrderCutoffCache {
     cutoff: Option<f32>,
     samples_taken: usize,
-    rdf_refreshes: usize,
+    cutoff_refreshes: usize,
 }
 
 impl OrderCutoffCache {
@@ -187,7 +242,7 @@ impl OrderCutoffCache {
         Self {
             cutoff: None,
             samples_taken: 0,
-            rdf_refreshes: 0,
+            cutoff_refreshes: 0,
         }
     }
 
@@ -196,7 +251,6 @@ impl OrderCutoffCache {
         &mut self,
         history: &mut Vec<[f64; 2]>,
         snap: &ParticleSnapshot,
-        cfg: &SimulationConfig,
         max_heavy: usize,
     ) {
         if snap.len() > max_heavy {
@@ -206,11 +260,16 @@ impl OrderCutoffCache {
             .samples_taken
             .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
         {
-            self.cutoff = rdf_first_shell_cutoff(snap, cfg, None);
-            self.rdf_refreshes += 1;
+            self.cutoff = None;
         }
+        if self.cutoff.is_none() {
+            self.cutoff_refreshes += 1;
+        }
+        let (primary, cutoff) =
+            hive_analytics::order::compute_primary_global_order_with_cutoff(snap, self.cutoff);
+        self.cutoff = cutoff;
         self.samples_taken += 1;
-        let primary = compute_primary_global_order(snap, self.cutoff) as f64;
+        let primary = primary as f64;
         if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
             history.push([snap.sim_time, primary]);
         }
@@ -237,69 +296,80 @@ fn save_xyz_frame(
 /// Drives a headless CPU or GPU simulation while recording thermodynamics, MSD, order history,
 /// and optional periodic Extended XYZ frames.
 pub(crate) fn drive_headless_simulation(
-    sim: &mut SimBackend,
+    sim: &mut SimBackend<'_>,
     cfg: &SimulationConfig,
     opts: &HeadlessDriverOptions<'_>,
 ) -> Result<HeadlessDriverOutput> {
-    let thermo_stride = resolve_thermo_stride(opts.steps, opts.thermo_every, opts.need_thermo);
+    let sample_stride = resolve_thermo_stride(
+        opts.steps,
+        opts.thermo_every,
+        opts.need_thermo || opts.need_msd,
+    );
     let order_stride = resolve_order_stride(
         opts.steps,
         opts.order_every,
-        thermo_stride,
+        sample_stride,
         opts.record_order_history,
     );
-    let xyz_stride = opts.out_xyz.is_some().then_some(opts.xyz_stride).flatten();
-    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k));
+    let xyz_stride = opts
+        .out_xyz
+        .is_some()
+        .then_some(opts.xyz_stride)
+        .flatten()
+        .filter(|k| *k > 0);
+    let scalar_fast_path = !opts.need_msd
+        && !opts.record_order_history
+        && xyz_stride.is_none()
+        && cfg.species_count() <= 1;
+    let history_cap = if opts.need_thermo {
+        sample_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k))
+    } else {
+        1
+    };
     let mut history = ThermoHistory::new(history_cap);
     let mut msd = MsdTracker::new();
     let mut order_history: Vec<[f64; 2]> = Vec::new();
     let mut order_cache = OrderCutoffCache::new();
     let mut last_xyz_step: Option<u64> = None;
-
-    if thermo_stride.is_some() || order_stride.is_some() || xyz_stride.is_some() {
-        let snap0 = sim.snapshot()?;
-        if thermo_stride.is_some() {
-            history.push(compute_thermo(&snap0, cfg, sim.virial()?));
-            msd.sample(&snap0);
-        }
-        if order_stride.is_some() {
-            order_cache.record_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
-        }
-        if xyz_stride.is_some() {
-            if let Some(xyz_path) = opts.out_xyz {
-                save_xyz_frame(xyz_path, &snap0, cfg, opts.xyz_clusters, false)?;
-                last_xyz_step = Some(0);
-            }
-        }
-    }
-
-    let t0 = Instant::now();
+    #[cfg(test)]
+    let mut full_readbacks = 0usize;
+    #[cfg(test)]
+    let mut stats_only_readbacks = 0usize;
+    // At most one readback per tick, even when thermo, order, trajectory and
+    // final output are due together. Release intermediate snapshots immediately.
+    let mut t0 = Instant::now();
     let mut done_steps = 0u64;
-    while done_steps < opts.steps {
-        let target_step = next_scheduled_step(
-            done_steps,
-            opts.steps,
-            thermo_stride,
-            order_stride,
-            xyz_stride,
-        );
-        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
-        sim.step(chunk);
-        done_steps += chunk as u64;
-
-        let take_thermo =
-            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
-        let take_order =
-            order_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
+    let (final_snap, final_virial) = loop {
+        let finished = done_steps == opts.steps;
+        let take_sample = sample_stride.is_some_and(|k| finished || done_steps.is_multiple_of(k));
+        let take_order = order_stride.is_some_and(|k| finished || done_steps.is_multiple_of(k));
         let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if take_thermo || take_order || take_xyz {
-            let snap = sim.snapshot()?;
-            if take_thermo {
-                history.push(compute_thermo(&snap, cfg, sim.virial()?));
+        if scalar_fast_path && take_sample && !finished {
+            history.push(compute_thermo_from_stats(
+                sim.stats()?,
+                sim.step_count(),
+                sim.sim_time(),
+                sim.particle_count(),
+                cfg,
+            ));
+            #[cfg(test)]
+            {
+                stats_only_readbacks += 1;
+            }
+        } else if finished || take_sample || take_order || take_xyz {
+            let (snap, stats) = sim.snapshot_with_stats()?;
+            #[cfg(test)]
+            {
+                full_readbacks += 1;
+            }
+            if take_sample && opts.need_thermo {
+                history.push(compute_thermo(&snap, cfg, stats.sum_virial));
+            }
+            if take_sample && opts.need_msd {
                 msd.sample(&snap);
             }
             if take_order {
-                order_cache.record_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
+                order_cache.record_sample(&mut order_history, &snap, opts.max_heavy_particles);
             }
             if take_xyz {
                 if let Some(xyz_path) = opts.out_xyz {
@@ -313,11 +383,24 @@ pub(crate) fn drive_headless_simulation(
                     last_xyz_step = Some(done_steps);
                 }
             }
+            if finished {
+                break (snap, stats.sum_virial);
+            }
         }
-    }
-
-    let final_snap = sim.snapshot()?;
-    let final_virial = sim.virial()?;
+        if done_steps == 0 {
+            t0 = Instant::now();
+        }
+        let target_step = next_scheduled_step(
+            done_steps,
+            opts.steps,
+            sample_stride,
+            order_stride,
+            xyz_stride,
+        );
+        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
+        sim.step(chunk);
+        done_steps += chunk as u64;
+    };
     let wall_secs = t0.elapsed().as_secs_f64();
 
     Ok(HeadlessDriverOutput {
@@ -329,7 +412,11 @@ pub(crate) fn drive_headless_simulation(
         wall_secs,
         last_xyz_step,
         #[cfg(test)]
-        order_rdf_refreshes: order_cache.rdf_refreshes,
+        order_cutoff_refreshes: order_cache.cutoff_refreshes,
+        #[cfg(test)]
+        full_readbacks,
+        #[cfg(test)]
+        stats_only_readbacks,
     })
 }
 
@@ -369,7 +456,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
 
-    let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
+    let need_thermo = args.out_csv.is_some() || need_bundle;
+    let need_msd = need_bundle || args.out_msd.is_some();
     let xyz_stride = args
         .out_xyz
         .is_some()
@@ -388,7 +476,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             steps: args.steps,
             thermo_every: args.analysis.thermo_every,
             order_every: args.analysis.order_every,
-            need_thermo: need_thermo_series,
+            need_thermo,
+            need_msd,
             record_order_history: need_bundle,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: args.out_xyz.as_deref(),
@@ -590,16 +679,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         };
         let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
-        match &mut sim {
-            SimBackend::Gpu(gs) => {
-                let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
-                renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
-            }
-            SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
-                let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
-                renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
-            }
+        if let Some(gs) = sim.as_gpu_mut() {
+            let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
+            renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
+        } else {
+            let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
+            let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
+            renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
         }
         println!("Wrote PNG render: {}", png_path.display());
     }
@@ -683,7 +769,7 @@ fn resolve_trajectory_config(
 
 /// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
 pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
-    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let mut parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
     let frame_idx = args.frame.resolve(parsed_frames.len())?;
     let target_frame = &parsed_frames[frame_idx];
     let target_snap = &target_frame.snapshot;
@@ -695,6 +781,11 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         target_snap,
     )?;
     let cfg = resolved.config;
+    if args.config.is_some() || args.preset.is_some() {
+        hive_analytics::hydrate::align_frames_to_config(&mut parsed_frames, &cfg)?;
+    }
+    let target_frame = &parsed_frames[frame_idx];
+    let target_snap = &target_frame.snapshot;
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
@@ -738,7 +829,6 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
             order_cache.record_sample(
                 &mut order_history,
                 &frame.snapshot,
-                &cfg,
                 export_cfg.params.max_heavy_particles,
             );
         }
@@ -976,7 +1066,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 pub fn cmd_render(args: RenderArgs) -> Result<()> {
     let config_path = args.config.as_deref().or(args.config_file.as_deref());
     let (cfg, mut sim, t0) = if let Some(xyz_path) = &args.from_xyz {
-        let parsed_frames = read_extended_xyz_frames(xyz_path)?;
+        let mut parsed_frames = read_extended_xyz_frames(xyz_path)?;
         let frame_idx = args
             .frame
             .unwrap_or(FrameSelector::Last)
@@ -985,7 +1075,13 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         let resolved =
             resolve_trajectory_config(config_path, args.preset.as_deref(), xyz_path, snap)?;
         let cfg = resolved.config;
-
+        if config_path.is_some() || args.preset.is_some() {
+            hive_analytics::hydrate::align_frames_to_config(
+                &mut parsed_frames[frame_idx..=frame_idx],
+                &cfg,
+            )?;
+        }
+        let snap = &parsed_frames[frame_idx].snapshot;
         let t0 = Instant::now();
         let mut sim = GpuSimulation::new_headless_from_snapshot(&cfg, snap)?;
         if matches!(
@@ -1964,7 +2060,7 @@ annealing:
     }
 
     #[test]
-    fn drive_headless_simulation_decimates_order_and_caches_rdf_cutoff() {
+    fn drive_headless_simulation_decimates_order_and_caches_estimated_cutoff() {
         let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse config");
         let mut sim = SimBackend::try_new(&cfg, BackendChoice::Cpu, 42, &Default::default())
             .expect("create CPU sim");
@@ -1977,6 +2073,7 @@ annealing:
                 thermo_every: None,
                 order_every: None,
                 need_thermo: true,
+                need_msd: true,
                 record_order_history: true,
                 max_heavy_particles: 20_000,
                 out_xyz: None,
@@ -1988,8 +2085,8 @@ annealing:
         // Thermo records all 401 ticks; order is decimated to stride 6 (68 samples: 0,6,..,396,400).
         assert_eq!(run.history.len(), 401);
         assert_eq!(run.order_history.len(), 68);
-        // RDF cutoff is refreshed on sample 0 and every 8th order sample: ceil(68 / 8) = 9.
-        assert_eq!(run.order_rdf_refreshes, 9);
+        // Nearest-neighbor cutoff is refreshed on sample 0 and every 8th order sample: ceil(68 / 8) = 9.
+        assert_eq!(run.order_cutoff_refreshes, 9);
     }
 
     #[test]
@@ -2801,5 +2898,301 @@ annealing:
                 );
             }
         }
+    }
+
+    #[test]
+    fn drive_headless_simulation_avoids_duplicate_final_readback_and_uses_scalar_fast_path() {
+        let single_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 28, height: 28, depth: 28 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let single_cfg = parse_yaml_config(single_yaml).expect("parse single-species config");
+        let overrides = RuntimeOverrides::default();
+
+        // 1. Single-species thermo-only: uses 16-byte stats fast path for intermediate samples
+        //    (steps 0, 5, 10, 15) and exactly 1 full readback at final step 20 (no duplicate).
+        let mut sim_scalar = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create scalar sim");
+        let out_scalar = drive_headless_simulation(
+            &mut sim_scalar,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                xyz_clusters: None,
+                steps: 20,
+                thermo_every: Some(5),
+                order_every: None,
+                need_thermo: true,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("scalar drive_headless_simulation");
+        assert_eq!(out_scalar.stats_only_readbacks, 4);
+        assert_eq!(out_scalar.full_readbacks, 1);
+        assert_eq!(out_scalar.history.len(), 5);
+        assert_eq!(out_scalar.final_snap.step, 20);
+
+        // 2. Single-species with MSD enabled: uses full batched readbacks at steps 0, 5, 10, 15, 20
+        //    and reuses step 20 after the loop (5 full readbacks total, never 6).
+        let mut sim_full = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create full sim");
+        let out_full = drive_headless_simulation(
+            &mut sim_full,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                xyz_clusters: None,
+                steps: 20,
+                thermo_every: Some(5),
+                order_every: None,
+                need_thermo: true,
+                need_msd: true,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("full drive_headless_simulation");
+        assert_eq!(out_full.stats_only_readbacks, 0);
+        assert_eq!(out_full.full_readbacks, 5);
+        assert_eq!(out_full.history.len(), 5);
+        assert_eq!(out_full.msd.history().len(), 5);
+        assert_eq!(out_full.final_snap.step, 20);
+
+        // Scalar fast path thermo history must match full snapshot thermo history.
+        for (a, b) in out_scalar
+            .history
+            .points()
+            .iter()
+            .zip(out_full.history.points().iter())
+        {
+            assert_eq!(a.step, b.step);
+            assert!((a.time - b.time).abs() <= 1e-12);
+            assert_eq!(a.per_species_msqv.len(), 1);
+            assert_eq!(b.per_species_msqv.len(), 1);
+            for (va, vb, label) in [
+                (a.kinetic_energy, b.kinetic_energy, "ke"),
+                (a.potential_energy, b.potential_energy, "pe"),
+                (a.total_energy, b.total_energy, "etot"),
+                (a.temperature, b.temperature, "temp"),
+                (a.msqv, b.msqv, "msqv"),
+                (a.pressure, b.pressure, "pressure"),
+                (a.per_species_msqv[0], b.per_species_msqv[0], "sp0_msqv"),
+            ] {
+                let tol = 1e-5 * va.abs().max(vb.abs()).max(1.0);
+                assert!(
+                    (va - vb).abs() <= tol,
+                    "step {} {label}: scalar={va} vs full={vb}",
+                    a.step
+                );
+            }
+        }
+
+        // 3. Multi-species thermo-only falls back to full readbacks (to populate per_species_msqv)
+        //    and still performs no duplicate final-step readback.
+        let multi_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 28, height: 28, depth: 28 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+    A-B: { sigma: 2.0, epsilon: 0.5 }
+    B-B: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let multi_cfg = parse_yaml_config(multi_yaml).expect("parse multi-species config");
+        let mut sim_multi = SimBackend::try_new(&multi_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create multi sim");
+        let out_multi = drive_headless_simulation(
+            &mut sim_multi,
+            &multi_cfg,
+            &HeadlessDriverOptions {
+                xyz_clusters: None,
+                steps: 20,
+                thermo_every: Some(5),
+                order_every: None,
+                need_thermo: true,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("multi-species drive_headless_simulation");
+        assert_eq!(out_multi.stats_only_readbacks, 0);
+        assert_eq!(out_multi.full_readbacks, 5);
+        assert!(out_multi
+            .history
+            .points()
+            .iter()
+            .all(|pt| pt.per_species_msqv.len() == 2));
+
+        // 4. When the final step was not sampled in-loop (e.g. xyz_stride=10, steps=25),
+        //    one final readback runs after the loop.
+        let dir = TempTestDir::new("unsampled_final_readback");
+        let xyz_path = dir.path("traj.xyz");
+        let mut sim_xyz = SimBackend::try_new(&single_cfg, BackendChoice::Cpu, 77, &overrides)
+            .expect("create xyz sim");
+        let out_xyz = drive_headless_simulation(
+            &mut sim_xyz,
+            &single_cfg,
+            &HeadlessDriverOptions {
+                xyz_clusters: None,
+                steps: 25,
+                thermo_every: None,
+                order_every: None,
+                need_thermo: false,
+                need_msd: false,
+                record_order_history: false,
+                max_heavy_particles: 1000,
+                out_xyz: Some(&xyz_path),
+                xyz_stride: Some(10),
+            },
+        )
+        .expect("xyz drive_headless_simulation");
+        // Steps 0, 10, 20 in loop + 1 final readback at step 25.
+        assert_eq!(out_xyz.full_readbacks, 4);
+        assert_eq!(out_xyz.stats_only_readbacks, 0);
+        assert_eq!(out_xyz.final_snap.step, 25);
+        assert_eq!(out_xyz.last_xyz_step, Some(20));
+    }
+
+    #[test]
+    fn record_order_sample_uses_cutoff_estimator_and_produces_monotonic_curves() {
+        let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse test config");
+        let mut sim =
+            SimBackend::try_new(&cfg, BackendChoice::Cpu, 13, &RuntimeOverrides::default())
+                .expect("create cpu sim");
+
+        let mut direct_history = Vec::new();
+        for step in 0..=4 {
+            if step > 0 {
+                sim.step(5);
+            }
+            let (snap, _) = sim.snapshot_with_stats().expect("snapshot");
+            let expected = hive_analytics::compute_primary_global_order(&snap, None) as f64;
+            OrderCutoffCache::new().record_sample(&mut direct_history, &snap, 20_000);
+            let recorded = direct_history.last().expect("recorded sample");
+            assert!((recorded[0] - snap.sim_time).abs() <= 1e-12);
+            assert!(recorded[1].is_finite());
+            assert_eq!(
+                recorded[1], expected,
+                "record_order_sample must use compute_primary_global_order(snap, None) without compute_rdf"
+            );
+        }
+        assert_eq!(direct_history.len(), 5);
+        for win in direct_history.windows(2) {
+            assert!(
+                win[1][0] > win[0][0],
+                "timestamps must be strictly increasing: {} <= {}",
+                win[1][0],
+                win[0][0]
+            );
+        }
+
+        // Respects max_heavy_particles guard.
+        let (snap, _) = sim.snapshot_with_stats().expect("snapshot");
+        let mut guarded_history = Vec::new();
+        OrderCutoffCache::new().record_sample(
+            &mut guarded_history,
+            &snap,
+            snap.len().saturating_sub(1),
+        );
+        assert!(guarded_history.is_empty());
+
+        // End-to-end --include-curves and --out-dir produce finite, monotonically timestamped curves.
+        let dir = TempTestDir::new("order_history_estimator_curves");
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        let curves_path = dir.path("curves.json");
+        let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
+        curves_args.include_curves = true;
+        cmd_run(curves_args).expect("include-curves cmd_run should succeed");
+
+        let curves_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&curves_path).expect("read curves.json"))
+                .expect("parse curves.json");
+        let rows = curves_json["curves"]["order_history"]
+            .as_array()
+            .expect("curves.order_history array");
+        assert_eq!(rows.len(), 21);
+        let mut prev_t = f64::NEG_INFINITY;
+        for row in rows {
+            let t = row[0].as_f64().expect("curve time");
+            let val = row[1].as_f64().expect("curve value");
+            assert!(t.is_finite() && val.is_finite());
+            assert!(
+                t > prev_t,
+                "expected strictly increasing times: {t} <= {prev_t}"
+            );
+            prev_t = t;
+        }
+        let latest = curves_json["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("latest value");
+        let psi6 = curves_json["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("psi6_global");
+        assert!((latest - psi6).abs() <= 1e-6);
+
+        let bundle_dir = dir.path("bundle");
+        let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
+        dir_args.out_json = None;
+        dir_args.out_dir = Some(bundle_dir.clone());
+        cmd_run(dir_args).expect("out-dir cmd_run should succeed");
+
+        let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
+            .expect("read order_history.csv");
+        let mut csv_prev_t = f64::NEG_INFINITY;
+        let mut csv_count = 0usize;
+        for line in order_csv
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("time,") && !l.is_empty())
+        {
+            let mut parts = line.split(',');
+            let t: f64 = parts.next().expect("csv time").parse().expect("parse time");
+            let v: f64 = parts
+                .next()
+                .expect("csv value")
+                .parse()
+                .expect("parse value");
+            assert!(t.is_finite() && v.is_finite());
+            assert!(t > csv_prev_t, "CSV timestamps must be strictly increasing");
+            csv_prev_t = t;
+            csv_count += 1;
+        }
+        assert_eq!(csv_count, 21);
     }
 }

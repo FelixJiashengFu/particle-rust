@@ -365,6 +365,7 @@
   "loaded": "已载入",
   "loaded_dropped": "已拖入加载",
   "loaded_trajectory": "已加载轨迹",
+  "loading_trajectory": "正在加载轨迹",
   "local": "局部",
   "lock_the_color_range": "锁定色标范围",
   "loop_playback": "循环回放",

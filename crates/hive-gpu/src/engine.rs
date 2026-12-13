@@ -17,6 +17,7 @@ use crate::limits::GpuLimitsValidator;
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectReadbackRing,
     InspectedParticle, RawSnapshotReadback, SnapshotReadbackRequest, SnapshotReadbackRing,
+    SyncSnapshotStaging,
 };
 use crate::types::{
     BrushState, ColorMode, DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions, VisualUniformsGpu,
@@ -50,6 +51,7 @@ pub fn request_headless_adapter(
 pub struct GpuSimulation {
     id: u64,
     buffer_generation: u64,
+    sim_epoch: u64,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     adapter_name: String,
@@ -64,6 +66,7 @@ pub struct GpuSimulation {
     /// CPU staging for the per-pass uniform ring, reused across `step` calls.
     ring_staging: Vec<u8>,
     snapshot_ring: SnapshotReadbackRing,
+    sync_staging: SyncSnapshotStaging,
     inspect_ring: InspectReadbackRing,
 
     particle_count: u32,
@@ -84,10 +87,23 @@ impl GpuSimulation {
         config: &SimulationConfig,
         seed: u64,
     ) -> anyhow::Result<Self> {
+        Self::new_with_device_and_capacity(device, queue, config, seed, 0)
+    }
+
+    /// Creates a `GpuSimulation` sharing an existing `wgpu::Device` and `wgpu::Queue`,
+    /// pre-sizing particle buffers to at least `min_particle_cap` particles.
+    pub fn new_with_device_and_capacity(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        config: &SimulationConfig,
+        seed: u64,
+        min_particle_cap: usize,
+    ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device)?;
         let effective_config = config.clone();
         let init = try_init_particles(&effective_config, seed)?;
         let particle_count = init.particles.len() as u32;
+        let initial_cap = init.particles.len().max(min_particle_cap);
         let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
             .saturating_mul(grid_cells[1])
@@ -103,7 +119,7 @@ impl GpuSimulation {
             &queue,
             &mut pipelines,
             GpuBufferAllocDesc {
-                particle_count: init.particles.len(),
+                particle_count: initial_cap,
                 species_count: species_data.len(),
                 reaction_count: rxn_data.len(),
                 total_cells,
@@ -119,6 +135,7 @@ impl GpuSimulation {
         let mut sim = Self {
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
             buffer_generation: 1,
+            sim_epoch: 1,
             device,
             queue,
             adapter_name: "shared-wgpu-device".to_string(),
@@ -130,6 +147,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
+            sync_staging: SyncSnapshotStaging::new(),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: particle_count,
@@ -196,6 +214,7 @@ impl GpuSimulation {
         let sim = Self {
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
             buffer_generation: 1,
+            sim_epoch: 1,
             device,
             queue,
             adapter_name: "shared-wgpu-device".to_string(),
@@ -207,6 +226,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
+            sync_staging: SyncSnapshotStaging::new(),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id,
@@ -252,8 +272,19 @@ impl GpuSimulation {
     /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
     /// falling back to a software adapter when no hardware GPU is available.
     pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+        Self::new_headless_with_capacity(config, seed, 0)
+    }
+
+    /// Creates a standalone headless `GpuSimulation` with particle buffers pre-sized
+    /// to at least `min_particle_cap` particles.
+    pub fn new_headless_with_capacity(
+        config: &SimulationConfig,
+        seed: u64,
+        min_particle_cap: usize,
+    ) -> anyhow::Result<Self> {
         let (device, queue, adapter_name) = Self::create_headless_device()?;
-        let mut sim = Self::new_with_device(device, queue, config, seed)?;
+        let mut sim =
+            Self::new_with_device_and_capacity(device, queue, config, seed, min_particle_cap)?;
         sim.adapter_name = adapter_name;
         Ok(sim)
     }
@@ -368,9 +399,11 @@ impl GpuSimulation {
         )?;
         self.commit_buffer_transition(transition);
 
-        // Always bump generation and drop staging rings on snapshot upload so any in-flight
-        // async readbacks or background analytics jobs from the previous state are discarded.
+        // Always bump buffer generation, simulation epoch, and drop staging rings on snapshot
+        // upload so any in-flight async readbacks or background analytics jobs from the previous
+        // state are discarded.
         self.invalidate_readback_rings();
+        self.sim_epoch = self.sim_epoch.wrapping_add(1);
 
         self.particle_count = particles.len() as u32;
         self.next_orig_id = next_orig_id;
@@ -397,6 +430,12 @@ impl GpuSimulation {
 
     pub fn buffer_generation(&self) -> u64 {
         self.buffer_generation
+    }
+
+    /// Monotonic simulation trajectory epoch. Increments only on full simulation reset/reload
+    /// or snapshot upload, not when GPU buffers reallocate to accommodate spawned particles.
+    pub fn sim_epoch(&self) -> u64 {
+        self.sim_epoch
     }
 
     pub fn device(&self) -> &Arc<wgpu::Device> {
@@ -1075,34 +1114,53 @@ impl GpuSimulation {
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
-        let overrides = self.overrides.clone();
-        self.reload_config_with_overrides(config, &overrides, seed)
+        let (overrides, effective_config) = Self::resolve_reload_overrides(
+            config,
+            &self.overrides,
+            "GpuSimulation::reload_config",
+        )?;
+        self.reload_effective(config, effective_config, overrides, seed, false)
     }
 
     fn resolve_reload_overrides(
         config: &SimulationConfig,
         overrides: &RuntimeOverrides,
         context: &'static str,
-    ) -> (RuntimeOverrides, SimulationConfig) {
+    ) -> anyhow::Result<(RuntimeOverrides, SimulationConfig)> {
         match ValidatedConfig::try_new(config.apply_overrides(overrides)) {
-            Ok(eff) => (overrides.clone(), eff.into_inner()),
-            Err(err) => {
+            Ok(eff) => Ok((overrides.clone(), eff.into_inner())),
+            Err(err) if *overrides != RuntimeOverrides::default() => {
                 log::warn!("Clearing incompatible RuntimeOverrides in {context}: {err}");
-                (RuntimeOverrides::default(), config.clone())
+                Ok((
+                    RuntimeOverrides::default(),
+                    ValidatedConfig::try_new(config.clone())?.into_inner(),
+                ))
             }
+            Err(err) => Err(err.into()),
         }
     }
 
-    /// Atomically reloads `config` with `overrides` and initializes particles from `seed`.
-    /// On failure, the previous simulation state, overrides, buffers, and GPU uniforms remain unchanged.
+    /// Atomically replaces the base configuration, runtime overrides, and RNG seed in place,
+    /// reusing the existing GPU device, compute pipelines, and (when capacities suffice) buffers.
     pub fn reload_config_with_overrides(
         &mut self,
-        config: &SimulationConfig,
+        base_config: &SimulationConfig,
         overrides: &RuntimeOverrides,
         seed: u64,
     ) -> anyhow::Result<()> {
-        let (next_overrides, effective_config) =
-            Self::resolve_reload_overrides(config, overrides, "GpuSimulation::reload_config");
+        let effective_config =
+            ValidatedConfig::try_new(base_config.apply_overrides(overrides))?.into_inner();
+        self.reload_effective(base_config, effective_config, overrides.clone(), seed, true)
+    }
+
+    fn reload_effective(
+        &mut self,
+        base_config: &SimulationConfig,
+        effective_config: SimulationConfig,
+        overrides: RuntimeOverrides,
+        seed: u64,
+        reset_brush: bool,
+    ) -> anyhow::Result<()> {
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -1126,10 +1184,14 @@ impl GpuSimulation {
         // Always bump generation and drop staging rings on reset/reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
         self.invalidate_readback_rings();
+        self.sim_epoch = self.sim_epoch.wrapping_add(1);
 
-        self.base_config = config.clone();
+        self.base_config = base_config.clone();
         self.effective_config = effective_config;
-        self.overrides = next_overrides;
+        self.overrides = overrides;
+        if reset_brush {
+            self.brush = BrushState::default();
+        }
         self.particle_count = init.particles.len() as u32;
         self.next_orig_id = self.particle_count;
         self.has_convert_to = self
@@ -1140,6 +1202,8 @@ impl GpuSimulation {
         self.step_count = 0;
         self.sim_time = 0.0;
         self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
 
         self.upload_initial_buffers(
             &init.particles,
@@ -1165,7 +1229,7 @@ impl GpuSimulation {
             config,
             overrides,
             "GpuSimulation::reload_config_with_snapshot",
-        );
+        )?;
         let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -1188,9 +1252,8 @@ impl GpuSimulation {
 
         // Always bump generation and drop staging rings on reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
-        self.buffer_generation = self.buffer_generation.wrapping_add(1);
-        self.snapshot_ring.clear();
-        self.inspect_ring.clear();
+        self.invalidate_readback_rings();
+        self.sim_epoch = self.sim_epoch.wrapping_add(1);
 
         self.base_config = config.clone();
         self.effective_config = effective_config;
@@ -1563,9 +1626,42 @@ impl GpuSimulation {
         ))
     }
 
+    /// Synchronously reads back both the complete particle state (`ParticleSnapshot`) and the
+    /// 16-byte GPU reduction statistics (`GpuStatsOut`) in a single command submission and a
+    /// single blocking device poll, reusing `MAP_READ | COPY_DST` staging buffers across calls.
+    pub fn readback_snapshot_with_stats(
+        &mut self,
+    ) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
+        let (raw_p, raw_a, stats) = self.sync_staging.readback_sync(
+            &self.device,
+            &self.queue,
+            &self.buffers.particles_a,
+            &self.buffers.aux_a,
+            &self.buffers.stats_out,
+            self.buffers.particle_cap,
+            self.particle_count,
+            self.buffer_generation,
+        )?;
+        let snap = build_particle_snapshot(
+            raw_p,
+            raw_a,
+            &self.effective_config,
+            self.step_count,
+            self.sim_time,
+        );
+        Ok((snap, stats))
+    }
+
+    /// Returns `(allocated_particle_cap, allocation_count)` for the synchronous batched readback
+    /// staging buffers (for diagnostics/tests).
+    pub fn sync_readback_staging_metrics(&self) -> (usize, u64) {
+        self.sync_staging.metrics()
+    }
+
     fn invalidate_readback_rings(&mut self) {
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
         self.snapshot_ring.clear();
+        self.sync_staging.clear();
         self.inspect_ring.clear();
     }
 

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -182,7 +182,7 @@ impl StudioApp {
         let stats = gpu_sim
             .readback_stats()
             .context("initial GPU stats readback failed")?;
-        let initial_generation = gpu_sim.buffer_generation();
+        let initial_epoch = gpu_sim.sim_epoch();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.tool.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -196,7 +196,7 @@ impl StudioApp {
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
         let mut analytics = AnalyticsController::new(&state, snap, stats);
-        analytics.attach_generation(initial_generation);
+        analytics.attach_epoch(initial_epoch);
         analytics.on_color_mode_changed(&mut state, &sim);
         if gui_args.ui_demo == Some(UiDemo::Materials) {
             analytics.handle_analytics_action(
@@ -233,12 +233,7 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
             let live = if self.session.state.sim.playback_mode == PlaybackMode::Replay {
-                self.session
-                    .analytics
-                    .history
-                    .current()
-                    .cloned()
-                    .map(Arc::new)
+                self.session.analytics.history.current()
             } else if self.session.state.sim.effective_config.simulation.count as usize
                 <= hive_analytics::local::MAX_LAB_PARTICLES
             {
@@ -301,6 +296,7 @@ impl StudioApp {
                 lab.load_failed(self.session.state.chrome.lang);
                 return;
             }
+            self.session.io.invalidate_trajectory_loads();
         }
         if !matches!(action, Action::Stay) {
             self.session.state.runtime.lab_open = false;
@@ -360,20 +356,14 @@ impl StudioApp {
     }
 
     fn poll_background_io(&mut self, ctx: &egui::Context) {
-        self.session.io.poll_studio_shot(&mut self.session.state);
-        for outcome in self.session.io.poll_dialog_outcomes() {
-            let export_cam = self
-                .session
-                .camera
-                .export_camera(self.session.panels.layout.as_ref());
-            let viewport = &self.viewport;
-            IoWorker::apply_dialog_outcome(
-                outcome,
-                ctx,
-                &mut self.session,
-                |st, sim, path, size| viewport.render_scene_png(st, sim, export_cam, path, size),
-            );
-        }
+        let export_cam = self
+            .session
+            .camera
+            .export_camera(self.session.panels.layout.as_ref());
+        let viewport = &self.viewport;
+        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, path, size| {
+            viewport.render_scene_png(st, sim, export_cam, path, size)
+        });
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
@@ -452,6 +442,34 @@ impl StudioApp {
             .handle_automated_exit_and_screenshot(ctx, frame_count, |path, sz| {
                 viewport.render_scene_png(state, sim, export_cam, path, sz)
             });
+    }
+}
+
+fn poll_background_io_with_backend<B: SimulationBackend>(
+    session: &mut StudioSession<B>,
+    ctx: &egui::Context,
+    mut render_png: impl FnMut(&StudioState, &B, &Path, [u32; 2]) -> Result<()>,
+) {
+    session.io.poll_studio_shot(&mut session.state);
+    for outcome in session.io.poll_dialog_outcomes() {
+        IoWorker::apply_dialog_outcome(outcome, ctx, session, &mut render_png);
+    }
+    for outcome in session.io.poll_trajectory_loads() {
+        match outcome.result {
+            Ok(prepared) => {
+                replay::commit_prepared_trajectory(
+                    &mut session.state,
+                    &session.sim,
+                    &mut session.camera,
+                    &mut session.analytics,
+                    session.panels.layout.as_ref(),
+                    prepared,
+                );
+            }
+            Err(detail) => {
+                replay::report_trajectory_load_failed(&mut session.state, &detail);
+            }
+        }
     }
 }
 
@@ -583,5 +601,319 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    fn write_test_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, frames_n: u64) {
+        let frames: Vec<_> = (0..frames_n)
+            .map(|i| {
+                let mut snap =
+                    crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
+                        cfg,
+                        12,
+                        i * 10,
+                    );
+                snap.sim_time = i as f64 * 0.25;
+                snap.velocities.fill([0.5 + 0.1 * i as f32, 0.0, 0.0]);
+                snap
+            })
+            .collect();
+        hive_analytics::write_extended_xyz_trajectory(path, &frames, cfg).unwrap();
+    }
+
+    #[test]
+    fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload() {
+        use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use hive_core::builtin_presets;
+
+        let preset = &builtin_presets()[0];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
+                .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        let mut session = StudioSession {
+            state,
+            sim,
+            camera,
+            analytics,
+            io: IoWorker::new(),
+            panels: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
+        let ctx = egui::Context::default();
+
+        let path_a = std::env::temp_dir().join(format!(
+            "hive_stale_traj_a_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        let path_b = std::env::temp_dir().join(format!(
+            "hive_stale_traj_b_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        write_test_trajectory(&path_a, &session.state.sim.effective_config, 3);
+        write_test_trajectory(&path_b, &session.state.sim.effective_config, 5);
+
+        let prepared_a = replay::prepare_trajectory_from_path(
+            &path_a,
+            session.analytics.history.max_bytes(),
+            session.analytics.cache.thermo_history.capacity(),
+        )
+        .unwrap();
+        let prepared_b = replay::prepare_trajectory_from_path(
+            &path_b,
+            session.analytics.history.max_bytes(),
+            session.analytics.cache.thermo_history.capacity(),
+        )
+        .unwrap();
+
+        // Simulate load A starting at generation 1, then superseded by load B at generation 2.
+        let gen_a = session.io.invalidate_trajectory_loads();
+        let gen_b = session.io.invalidate_trajectory_loads();
+        assert!(gen_b > gen_a);
+
+        // Both outcomes arrive, with stale A first and current B second.
+        session
+            .io
+            .trajectory_tx
+            .send(TrajectoryLoadOutcome {
+                generation: gen_a,
+                result: Ok(prepared_a),
+            })
+            .unwrap();
+        session
+            .io
+            .trajectory_tx
+            .send(TrajectoryLoadOutcome {
+                generation: gen_b,
+                result: Ok(prepared_b),
+            })
+            .unwrap();
+
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+
+        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(
+            session.state.sim.active_file_path.as_deref(),
+            Some(path_b.as_path())
+        );
+        assert_eq!(
+            session.analytics.history.len(),
+            5,
+            "newer load B must win over stale A"
+        );
+        assert_eq!(session.sim.log_snapshot_reloads(), 1);
+        assert_eq!(session.sim.log_snapshot().1, 0);
+        assert_eq!(session.sim.log_snapshot_uploads(), 0);
+
+        // Now simulate a trajectory load starting at generation 3, followed by a YAML dialog
+        // reload before the trajectory finishes: the stale trajectory result must be ignored.
+        let prepared_c = replay::prepare_trajectory_from_path(
+            &path_a,
+            session.analytics.history.max_bytes(),
+            session.analytics.cache.thermo_history.capacity(),
+        )
+        .unwrap();
+        let gen_c = session.io.invalidate_trajectory_loads();
+        let yaml_path = std::env::temp_dir().join(format!(
+            "hive_stale_yaml_{}_{}.yml",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&yaml_path, preset.yaml).unwrap();
+
+        IoWorker::apply_dialog_outcome(
+            DialogOutcome::Selected {
+                kind: DialogKind::OpenYaml,
+                path: yaml_path.clone(),
+            },
+            &ctx,
+            &mut session,
+            |_, _, _, _| Ok(()),
+        );
+        assert!(session.io.load_generation() > gen_c);
+        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+
+        session
+            .io
+            .trajectory_tx
+            .send(TrajectoryLoadOutcome {
+                generation: gen_c,
+                result: Ok(prepared_c),
+            })
+            .unwrap();
+
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+
+        assert_eq!(
+            session.state.sim.playback_mode,
+            PlaybackMode::Live,
+            "stale trajectory result must not overwrite YAML reload"
+        );
+        assert_eq!(
+            session.state.sim.active_file_path.as_deref(),
+            Some(yaml_path.as_path())
+        );
+        assert_eq!(
+            session.sim.log_snapshot_reloads(),
+            1,
+            "no extra snapshot reload"
+        );
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+        let _ = std::fs::remove_file(&yaml_path);
+    }
+
+    #[test]
+    fn dropped_trajectory_loads_asynchronously_and_commits_via_direct_snapshot_reload() {
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use hive_core::builtin_presets;
+        use std::time::{Duration, Instant};
+
+        let preset = &builtin_presets()[0];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
+                .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        let mut session = StudioSession {
+            state,
+            sim,
+            camera,
+            analytics,
+            io: IoWorker::new(),
+            panels: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
+        let ctx = egui::Context::default();
+
+        let path = std::env::temp_dir().join(format!(
+            "hive_async_drop_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        write_test_trajectory(&path, &session.state.sim.effective_config, 4);
+
+        #[derive(Debug)]
+        struct TestDroppedFile(PathBuf);
+
+        impl egui::DroppedFile for TestDroppedFile {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+
+            fn bytes(&self) -> std::result::Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        let mut raw = egui::RawInput::default();
+        raw.dropped_files
+            .push(Arc::new(TestDroppedFile(path.clone())));
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = process_global_inputs(ui.ctx(), &mut session);
+        });
+        out.textures_delta.clear();
+
+        // Immediately after drop, GUI thread did not commit synchronously.
+        assert_eq!(session.io.load_generation(), 1);
+        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(session.sim.log_snapshot_reloads(), 0);
+        assert_eq!(session.sim.log_snapshot().1, 0);
+        assert_eq!(session.sim.log_snapshot_uploads(), 0);
+
+        // Wait for the background worker to finish and poll on the UI side.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && session.state.sim.playback_mode != PlaybackMode::Replay {
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+            if session.state.sim.playback_mode != PlaybackMode::Replay {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
+        assert!(session.state.sim.paused);
+        assert_eq!(session.analytics.history.len(), 4);
+        assert_eq!(session.sim.log_snapshot_reloads(), 1);
+        assert_eq!(session.sim.log_snapshot().1, 0);
+        assert_eq!(session.sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn background_trajectory_error_reports_toast_and_leaves_simulation_untouched() {
+        use crate::studio::io_worker::{DialogKind, DialogOutcome};
+        use crate::studio::sim_backend::mock::MockSimBackend;
+        use crate::ui::toasts::ToastKind;
+        use hive_core::builtin_presets;
+        use std::time::{Duration, Instant};
+
+        let preset = &builtin_presets()[0];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
+                .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        let mut session = StudioSession {
+            state,
+            sim,
+            camera,
+            analytics,
+            io: IoWorker::new(),
+            panels: Default::default(),
+            palette: Default::default(),
+            help_focus: Default::default(),
+        };
+        let ctx = egui::Context::default();
+
+        IoWorker::apply_dialog_outcome(
+            DialogOutcome::Selected {
+                kind: DialogKind::OpenTrajectory,
+                path: PathBuf::from("/definitely/missing/trajectory.xyz"),
+            },
+            &ctx,
+            &mut session,
+            |_, _, _, _| Ok(()),
+        );
+        assert_eq!(session.io.load_generation(), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && !session
+                .state
+                .chrome
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Error)
+        {
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(
+            session
+                .state
+                .chrome
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Error),
+            "expected error toast for missing trajectory"
+        );
+        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(session.sim.log_snapshot_reloads(), 0);
+        assert_eq!(session.sim.log_snapshot().1, 0);
+        assert_eq!(session.sim.log_snapshot_uploads(), 0);
     }
 }

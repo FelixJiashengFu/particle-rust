@@ -2,6 +2,7 @@ pub mod bonds;
 pub mod clustering;
 mod deformation;
 pub mod export;
+pub mod hydrate;
 pub mod local;
 pub mod materials;
 pub mod msd;
@@ -21,17 +22,23 @@ pub use bonds::{
 };
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use export::{
-    format_csv_field, read_extended_xyz, read_extended_xyz_frames,
-    read_extended_xyz_frames_from_reader, read_extended_xyz_from_reader, write_bonds_csv,
-    write_bonds_csv_with_header, write_clusters_csv, write_clusters_csv_with_header,
-    write_density_profile_csv, write_density_profile_csv_with_header, write_extended_xyz,
-    write_extended_xyz_trajectory, write_materials_csv, write_materials_csv_with_header,
-    write_materials_pairs_csv_with_header, write_msd_csv, write_msd_csv_with_header,
-    write_order_history_csv, write_order_history_csv_with_header, write_rdf_csv,
-    write_rdf_csv_with_header, write_structure_factor_csv, write_structure_factor_csv_with_header,
-    write_summary_json, write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
+    estimate_extended_xyz_frame_bytes, format_csv_field, read_extended_xyz,
+    read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
+    read_extended_xyz_frames_from_reader_with_budget, read_extended_xyz_frames_with_budget,
+    read_extended_xyz_from_reader, write_bonds_csv, write_bonds_csv_with_header,
+    write_clusters_csv, write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_extended_xyz, write_extended_xyz_trajectory,
+    write_materials_csv, write_materials_csv_with_header, write_materials_pairs_csv_with_header,
+    write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
+    write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
+    write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
+    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
     write_velocity_histogram_csv_with_header, ExtendedXyzFrame, MAX_TRAJECTORY_BYTES,
     MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
+};
+pub use hydrate::{
+    config_from_trajectory_frame, hydrate_trajectory, HydratedTrajectory,
+    TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
@@ -55,5 +62,5 @@ pub use stats::{
     EnsembleStats, RdfShells, SeriesStats, SplitRhat, StrictEnsembleStats, StructureFactor,
     ThermoSummary,
 };
-pub use thermo::{compute_thermo, ThermoHistory, ThermoPoint};
+pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, VelocityHistogram};

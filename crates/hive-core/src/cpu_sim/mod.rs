@@ -103,6 +103,10 @@ impl CpuSimulation {
         &self.base_config
     }
 
+    pub fn particle_count(&self) -> u32 {
+        self.particles.len() as u32
+    }
+
     pub fn step_count(&self) -> u64 {
         self.step
     }
