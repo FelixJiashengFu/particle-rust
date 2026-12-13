@@ -1,9 +1,10 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from paired_sweep import compare, sign_test, summarize
+from paired_sweep import MAX_JSON_BYTES, compare, sign_test, summarize
 
 
 class PairedSweepTests(unittest.TestCase):
@@ -71,6 +72,50 @@ class PairedSweepTests(unittest.TestCase):
             path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "finite"):
                 self.result()
+
+    def test_rejects_oversized_manifest_and_run_json(self):
+        run_path = self.path / self.manifest["runs"][0]["file"]
+        data = json.loads(run_path.read_text(encoding="utf-8"))
+        data["padding"] = "A" * (MAX_JSON_BYTES + 1)
+        run_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "maximum allowed size"):
+            self.result()
+
+        manifest_path = self.path / "sweep_summary.json"
+        manifest_path.write_text(" " * (MAX_JSON_BYTES + 1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "maximum allowed size"):
+            compare(self.path, 0, 1, "materials.pair_count")
+
+    def test_rejects_non_regular_manifest_directory(self):
+        manifest_path = self.path / "sweep_summary.json"
+        manifest_path.mkdir()
+        with self.assertRaises((OSError, ValueError)):
+            compare(self.path, 0, 1, "materials.pair_count")
+
+    def test_rejects_symlinked_manifest_and_run_files(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("symlinks unsupported on this platform")
+        with TemporaryDirectory() as ext_dir:
+            ext_path = Path(ext_dir)
+            manifest_path = self.path / "sweep_summary.json"
+            ext_manifest = ext_path / "ext_summary.json"
+            ext_manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
+            try:
+                os.symlink(ext_manifest, manifest_path)
+            except OSError as exc:
+                self.skipTest(f"cannot create symlinks: {exc}")
+            with self.assertRaises((OSError, ValueError)):
+                compare(self.path, 0, 1, "materials.pair_count")
+
+            manifest_path.unlink()
+            manifest_path.write_text(json.dumps(self.manifest), encoding="utf-8")
+            run_path = self.path / self.manifest["runs"][0]["file"]
+            ext_run = ext_path / "ext_run.json"
+            ext_run.write_text(run_path.read_text(encoding="utf-8"), encoding="utf-8")
+            run_path.unlink()
+            os.symlink(ext_run, run_path)
+            with self.assertRaises((OSError, ValueError)):
+                compare(self.path, 0, 1, "materials.pair_count")
 
 
 if __name__ == "__main__":
