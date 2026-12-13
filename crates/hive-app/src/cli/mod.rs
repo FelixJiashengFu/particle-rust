@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 /// Filters out macOS LaunchServices process serial number arguments (`-psn_0_...`)
 /// while preserving argv[0] and all user-supplied flags.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn strip_macos_psn_args<I, S>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = S>,
