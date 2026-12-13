@@ -95,6 +95,7 @@ impl SimBackend {
 pub(crate) struct HeadlessDriverOptions<'a> {
     pub steps: u64,
     pub thermo_every: Option<u64>,
+    pub order_every: Option<u64>,
     pub need_thermo: bool,
     pub record_order_history: bool,
     pub max_heavy_particles: usize,
@@ -111,13 +112,35 @@ pub(crate) struct HeadlessDriverOutput {
     pub order_history: Vec<[f64; 2]>,
     pub wall_secs: f64,
     pub last_xyz_step: Option<u64>,
+    #[cfg(test)]
+    pub order_rdf_refreshes: usize,
 }
+
+const ORDER_HISTORY_TARGET_SAMPLES: u64 = 64;
+const ORDER_CUTOFF_REFRESH_EVERY: usize = 8;
 
 fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
     need_thermo.then(|| {
         thermo_every
             .filter(|&k| k > 0)
             .unwrap_or_else(|| (steps / 400).max(1))
+    })
+}
+
+fn resolve_order_stride(
+    steps: u64,
+    order_every: Option<u64>,
+    thermo_stride: Option<u64>,
+    record_order_history: bool,
+) -> Option<u64> {
+    record_order_history.then(|| {
+        order_every.filter(|&k| k > 0).unwrap_or_else(|| {
+            let min_stride = thermo_stride.unwrap_or(1).max(1);
+            let target = (steps / ORDER_HISTORY_TARGET_SAMPLES).max(min_stride);
+            // Align default order sampling to thermodynamic ticks so it never triggers
+            // extra snapshots or GPU readbacks.
+            target.div_ceil(min_stride).saturating_mul(min_stride)
+        })
     })
 }
 
@@ -133,10 +156,14 @@ fn next_scheduled_step(
     done_steps: u64,
     steps: u64,
     thermo_stride: Option<u64>,
+    order_stride: Option<u64>,
     xyz_stride: Option<u64>,
 ) -> u64 {
     let mut target = steps;
     if let Some(k) = thermo_stride {
+        target = target.min(done_steps.saturating_add(k - (done_steps % k)));
+    }
+    if let Some(k) = order_stride {
         target = target.min(done_steps.saturating_add(k - (done_steps % k)));
     }
     if let Some(k) = xyz_stride {
@@ -145,20 +172,45 @@ fn next_scheduled_step(
     target
 }
 
-/// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
-fn record_order_sample(
-    history: &mut Vec<[f64; 2]>,
-    snap: &ParticleSnapshot,
-    cfg: &SimulationConfig,
-    max_heavy: usize,
-) {
-    if snap.len() > max_heavy {
-        return;
+/// Caches the RDF first-shell cutoff across order samples and refreshes it periodically.
+struct OrderCutoffCache {
+    cutoff: Option<f32>,
+    samples_taken: usize,
+    rdf_refreshes: usize,
+}
+
+impl OrderCutoffCache {
+    fn new() -> Self {
+        Self {
+            cutoff: None,
+            samples_taken: 0,
+            rdf_refreshes: 0,
+        }
     }
-    let cutoff = rdf_first_shell_cutoff(snap, cfg, None);
-    let primary = compute_primary_global_order(snap, cutoff) as f64;
-    if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
-        history.push([snap.sim_time, primary]);
+
+    /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
+    fn record_sample(
+        &mut self,
+        history: &mut Vec<[f64; 2]>,
+        snap: &ParticleSnapshot,
+        cfg: &SimulationConfig,
+        max_heavy: usize,
+    ) {
+        if snap.len() > max_heavy {
+            return;
+        }
+        if self
+            .samples_taken
+            .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
+        {
+            self.cutoff = rdf_first_shell_cutoff(snap, cfg, None);
+            self.rdf_refreshes += 1;
+        }
+        self.samples_taken += 1;
+        let primary = compute_primary_global_order(snap, self.cutoff) as f64;
+        if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
+            history.push([snap.sim_time, primary]);
+        }
     }
 }
 
@@ -170,21 +222,28 @@ pub(crate) fn drive_headless_simulation(
     opts: &HeadlessDriverOptions<'_>,
 ) -> Result<HeadlessDriverOutput> {
     let thermo_stride = resolve_thermo_stride(opts.steps, opts.thermo_every, opts.need_thermo);
+    let order_stride = resolve_order_stride(
+        opts.steps,
+        opts.order_every,
+        thermo_stride,
+        opts.record_order_history,
+    );
     let xyz_stride = opts.out_xyz.is_some().then_some(opts.xyz_stride).flatten();
     let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k));
     let mut history = ThermoHistory::new(history_cap);
     let mut msd = MsdTracker::new();
     let mut order_history: Vec<[f64; 2]> = Vec::new();
+    let mut order_cache = OrderCutoffCache::new();
     let mut last_xyz_step: Option<u64> = None;
 
-    if thermo_stride.is_some() || xyz_stride.is_some() {
+    if thermo_stride.is_some() || order_stride.is_some() || xyz_stride.is_some() {
         let snap0 = sim.snapshot()?;
         if thermo_stride.is_some() {
             history.push(compute_thermo(&snap0, cfg, sim.virial()?));
             msd.sample(&snap0);
-            if opts.record_order_history {
-                record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
-            }
+        }
+        if order_stride.is_some() {
+            order_cache.record_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = opts.out_xyz {
@@ -197,22 +256,30 @@ pub(crate) fn drive_headless_simulation(
     let t0 = Instant::now();
     let mut done_steps = 0u64;
     while done_steps < opts.steps {
-        let target_step = next_scheduled_step(done_steps, opts.steps, thermo_stride, xyz_stride);
+        let target_step = next_scheduled_step(
+            done_steps,
+            opts.steps,
+            thermo_stride,
+            order_stride,
+            xyz_stride,
+        );
         let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
         sim.step(chunk);
         done_steps += chunk as u64;
 
         let take_thermo =
             thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
+        let take_order =
+            order_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
         let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if take_thermo || take_xyz {
+        if take_thermo || take_order || take_xyz {
             let snap = sim.snapshot()?;
             if take_thermo {
                 history.push(compute_thermo(&snap, cfg, sim.virial()?));
                 msd.sample(&snap);
-                if opts.record_order_history {
-                    record_order_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
-                }
+            }
+            if take_order {
+                order_cache.record_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
             }
             if take_xyz {
                 if let Some(xyz_path) = opts.out_xyz {
@@ -235,6 +302,8 @@ pub(crate) fn drive_headless_simulation(
         order_history,
         wall_secs,
         last_xyz_step,
+        #[cfg(test)]
+        order_rdf_refreshes: order_cache.rdf_refreshes,
     })
 }
 
@@ -292,8 +361,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         &HeadlessDriverOptions {
             steps: args.steps,
             thermo_every: args.analysis.thermo_every,
+            order_every: args.analysis.order_every,
             need_thermo: need_thermo_series,
-            record_order_history: args.out_dir.is_some() || (need_bundle && args.include_curves),
+            record_order_history: need_bundle,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
             out_xyz: args.out_xyz.as_deref(),
             xyz_stride,
@@ -1419,16 +1489,16 @@ annealing:
     }
 
     #[test]
-    fn cmd_run_gates_order_history_to_curves_and_bundle_dir() {
-        let dir = TempTestDir::new("order_history_gating");
+    fn cmd_run_records_decimated_order_history_and_stats_with_override() {
+        let dir = TempTestDir::new("order_history_decimated");
         let cfg_path = dir.path("small.yml");
         std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
 
-        // 1. Summary-only --out-json: skips in-loop order sampling and records only 1 final sample.
+        // 1. Summary-only --out-json: records decimated order history and populates stats.
         let summary_only_path = dir.path("summary_only.json");
         cmd_run(cpu_run_args(
             cfg_path.clone(),
-            20,
+            200,
             summary_only_path.clone(),
         ))
         .expect("summary-only cmd_run should succeed");
@@ -1437,7 +1507,29 @@ annealing:
             &std::fs::read_to_string(&summary_only_path).expect("read summary_only.json"),
         )
         .expect("parse summary_only.json");
-        assert_eq!(summary_only["order_history"]["samples_recorded"], 1);
+        // For steps=200, thermo_stride=1, default order_stride=(200/64)=3 -> 68 samples (0,3,..,198,200).
+        let decimated_samples = summary_only["order_history"]["samples_recorded"]
+            .as_u64()
+            .expect("samples_recorded");
+        assert_eq!(decimated_samples, 68);
+        assert!(summary_only["order_history"]["stats"].is_object());
+        for key in [
+            "mean",
+            "std",
+            "sem",
+            "inefficiency",
+            "drift",
+            "span",
+            "min",
+            "max",
+        ] {
+            assert!(
+                summary_only["order_history"]["stats"][key]
+                    .as_f64()
+                    .is_some_and(|v| v.is_finite()),
+                "expected finite order_history.stats.{key}"
+            );
+        }
         let latest_val = summary_only["order_history"]["latest"]["value"]
             .as_f64()
             .expect("summary_only order_history.latest.value");
@@ -1450,10 +1542,11 @@ annealing:
             "latest={latest_val} should match order_parameters.psi6_global={order_param_val}"
         );
 
-        // 2. --out-json --include-curves: records full time series (initial + 20 steps = 21 samples).
+        // 2. --out-json --include-curves with --order-every 1: retains full tick resolution.
         let curves_path = dir.path("summary_curves.json");
         let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
         curves_args.include_curves = true;
+        curves_args.analysis.order_every = Some(1);
         cmd_run(curves_args).expect("include-curves cmd_run should succeed");
 
         let with_curves: serde_json::Value = serde_json::from_str(
@@ -1461,12 +1554,13 @@ annealing:
         )
         .expect("parse summary_curves.json");
         assert_eq!(with_curves["order_history"]["samples_recorded"], 21);
+        assert!(with_curves["order_history"]["stats"].is_object());
         let curve_rows = with_curves["curves"]["order_history"]
             .as_array()
             .expect("curves.order_history array");
         assert_eq!(curve_rows.len(), 21);
 
-        // 3. --out-dir: records full time series in both summary.json and order_history.csv.
+        // 3. --out-dir: writes order_history.csv matching summary.json sample count.
         let bundle_dir = dir.path("bundle");
         let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
         dir_args.out_json = None;
@@ -1479,6 +1573,7 @@ annealing:
         )
         .expect("parse bundle summary.json");
         assert_eq!(bundle_summary["order_history"]["samples_recorded"], 21);
+        assert!(bundle_summary["order_history"]["stats"].is_object());
 
         let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
             .expect("read bundle order_history.csv");
@@ -1487,6 +1582,34 @@ annealing:
             .filter(|line| !line.starts_with('#') && !line.starts_with("time,") && !line.is_empty())
             .count();
         assert_eq!(data_rows, 21);
+    }
+
+    #[test]
+    fn drive_headless_simulation_decimates_order_and_caches_rdf_cutoff() {
+        let cfg = parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse config");
+        let mut sim = SimBackend::try_new(&cfg, BackendChoice::Cpu, 42, &Default::default())
+            .expect("create CPU sim");
+        let run = drive_headless_simulation(
+            &mut sim,
+            &cfg,
+            &HeadlessDriverOptions {
+                steps: 400,
+                thermo_every: None,
+                order_every: None,
+                need_thermo: true,
+                record_order_history: true,
+                max_heavy_particles: 20_000,
+                out_xyz: None,
+                xyz_stride: None,
+            },
+        )
+        .expect("drive simulation");
+
+        // Thermo records all 401 ticks; order is decimated to stride 6 (68 samples: 0,6,..,396,400).
+        assert_eq!(run.history.len(), 401);
+        assert_eq!(run.order_history.len(), 68);
+        // RDF cutoff is refreshed on sample 0 and every 8th order sample: ceil(68 / 8) = 9.
+        assert_eq!(run.order_rdf_refreshes, 9);
     }
 
     #[test]
@@ -1533,6 +1656,7 @@ annealing:
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs {
                 thermo_every: Some(10),
+                order_every: None,
                 equilibration_discard: EXPORT_DISCARD,
                 msd_fit_skip: EXPORT_MSD_FIT_SKIP,
             },

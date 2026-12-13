@@ -400,6 +400,7 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
         &HeadlessDriverOptions {
             steps: ctx.steps,
             thermo_every: ctx.analysis.thermo_every,
+            order_every: ctx.analysis.order_every,
             need_thermo: true,
             record_order_history: true,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
@@ -1862,6 +1863,7 @@ mod tests {
 
         let analysis = AnalysisWindowArgs {
             thermo_every: Some(2),
+            order_every: None,
             equilibration_discard: 0.25,
             msd_fit_skip: 0.35,
         };
@@ -2664,6 +2666,111 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn run_out_json_and_sweep_order_history_stats_parity() {
+        use crate::cli::RunArgs;
+        use crate::headless::cmd_run;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_order_stats_parity_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        let run_json = tmp_root.join("run_summary.json");
+        let sweep_dir = tmp_root.join("sweep_out");
+
+        let analysis = AnalysisWindowArgs {
+            thermo_every: Some(2),
+            order_every: Some(4),
+            equilibration_discard: 0.25,
+            msd_fit_skip: 0.35,
+        };
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            steps: 64,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(run_json.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_dir: None,
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: vec!["simulation.count=48".to_string()],
+            analysis: analysis.clone(),
+            materials: Default::default(),
+        })
+        .expect("cmd_run --out-json");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![42]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 64,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis,
+        })
+        .expect("cmd_sweep");
+
+        let mut run_val: Value =
+            serde_json::from_str(&fs::read_to_string(&run_json).unwrap()).unwrap();
+        let mut sweep_run_val: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s42.json")).unwrap())
+                .unwrap();
+
+        // 64 steps with --order-every 4 -> 17 samples (0, 4, ..., 64).
+        assert_eq!(run_val["order_history"]["samples_recorded"], 17);
+        assert!(run_val["order_history"]["stats"].is_object());
+        run_val["wall_seconds"] = Value::Null;
+        sweep_run_val["wall_seconds"] = Value::Null;
+        assert_eq!(run_val, sweep_run_val);
+
+        // Verify order_history.stats.* observables propagate into sweep_summary.json and sweep_table.csv.
+        let sweep_summary: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        let obs = &sweep_summary["conditions"][0]["observables"];
+        for key in [
+            "order_history.stats.mean",
+            "order_history.stats.std",
+            "order_history.stats.sem",
+            "order_history.stats.inefficiency",
+            "order_history.stats.drift",
+        ] {
+            assert!(
+                obs[key]["mean"].as_f64().is_some_and(|v| v.is_finite()),
+                "expected finite sweep observable {key}"
+            );
+        }
+        let table_csv = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
+        assert!(table_csv.contains("order_history.stats.mean_mean"));
+        assert!(table_csv.contains("order_history.stats.sem_mean"));
+
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 
     #[test]

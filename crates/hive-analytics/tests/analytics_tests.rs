@@ -2295,7 +2295,7 @@ fn test_exports_reject_non_finite_data() {
         "structure_factor": { "q_points": 80, "peak": null },
         "curves": { "structure_factor": { "q": [1.0], "s": [1.0], "peak": null } },
         "msd": { "samples_recorded": 0, "latest": null },
-        "order_history": { "samples_recorded": 0, "latest": null },
+        "order_history": { "samples_recorded": 0, "latest": null, "stats": null },
         "thermodynamics": { "temperature": 1.25 },
         "statistics": { "thermo": { "temperature": { "drift_err": null } } }
     });
@@ -3450,4 +3450,130 @@ fn bench_dbscan_12k_and_20k_3d_periodic() {
             opts.radius, opts.min_points, last.num_clusters, last.noise_count, last.largest_cluster
         );
     }
+}
+
+#[test]
+fn test_order_history_stats_population_and_null_handling() {
+    use hive_analytics::{
+        series_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+        CachedObservables, RunProvenance, SeriesStats,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = &builtin_presets()[0];
+    let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    cfg.simulation.count = 48;
+    let mut sim = CpuSimulation::new(&cfg, 7);
+    let mut history = ThermoHistory::new(64);
+    let mut order_history = Vec::new();
+
+    for i in 0..16 {
+        if i > 0 {
+            sim.step(2);
+        }
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
+        order_history.push([snap.sim_time, 0.2 + 0.01 * (i as f64)]);
+    }
+    let final_snap = sim.snapshot();
+    let final_virial = sim.stats().sum_virial;
+
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = 0.25;
+    let provenance = RunProvenance::new(
+        "0.3.0",
+        7,
+        Some(preset.id.to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_order_history_stats_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Sufficient samples -> order_history.stats is populated and matches series_stats.
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&order_history),
+        wall_secs: Some(0.1),
+        export_config: export_cfg.clone(),
+        provenance: provenance.clone(),
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    let times: Vec<f64> = bundle.order_history.iter().map(|p| p[0]).collect();
+    let values: Vec<f64> = bundle.order_history.iter().map(|p| p[1]).collect();
+    let expected = series_stats(&times, &values, export_cfg.params.stats_discard)
+        .expect("expected order SeriesStats for 16 samples");
+    let got: SeriesStats =
+        serde_json::from_value(bundle.summary_json["order_history"]["stats"].clone())
+            .expect("deserialize order_history.stats");
+    assert_eq!(got.n, expected.n);
+    assert!((got.mean - expected.mean).abs() < 1e-12);
+    assert!((got.std - expected.std).abs() < 1e-12);
+    assert!((got.sem - expected.sem).abs() < 1e-12);
+    assert!((got.inefficiency - expected.inefficiency).abs() < 1e-12);
+    assert!((got.drift - expected.drift).abs() < 1e-12);
+    assert_eq!(got.drift_err.is_some(), expected.drift_err.is_some());
+    bundle
+        .write_summary_json(&dir.join("populated.json"))
+        .expect("write populated summary JSON");
+
+    // 2. Fewer than 4 post-equilibration samples -> order_history.stats is null and valid.
+    let short_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&order_history[..2]),
+        wall_secs: Some(0.1),
+        export_config: export_cfg.clone(),
+        provenance: provenance.clone(),
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    assert!(short_bundle.summary_json["order_history"]["stats"].is_null());
+    short_bundle
+        .write_summary_json(&dir.join("short.json"))
+        .expect("write short summary JSON with null order_history.stats");
+
+    // 3. Particle guard triggered -> order_history.stats and latest are null and valid.
+    let mut guarded_cfg = export_cfg;
+    guarded_cfg.params.max_heavy_particles = 10;
+    let guarded_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&[]),
+        wall_secs: Some(0.1),
+        export_config: guarded_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    assert!(guarded_bundle.summary_json["order_history"]["latest"].is_null());
+    assert!(guarded_bundle.summary_json["order_history"]["stats"].is_null());
+    guarded_bundle
+        .write_summary_json(&dir.join("guarded.json"))
+        .expect("write guarded summary JSON with null order_history.stats");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
