@@ -163,7 +163,7 @@ pub enum DistributionTarget {
     All,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnalyticsAction {
     None,
     ClearThermo,
@@ -175,6 +175,7 @@ pub enum AnalyticsAction {
     ComputeOrder,
     ComputeClusters,
     ComputeMaterials,
+    SeekTime(f64),
     SaveMaterialsCsv,
     SaveThermoCsv,
     SaveSpeedsCsv,
@@ -262,6 +263,36 @@ pub(super) fn apply_distribution_slider_response(
             debounced: false,
         };
     }
+}
+
+/// Renders a vertical playhead marker at `active_sim_time` on a time-series plot.
+pub(super) fn draw_playhead_vline(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    lang: UiLang,
+    active_sim_time: Option<f64>,
+) {
+    if let Some(t) = active_sim_time.filter(|t| t.is_finite()) {
+        plot_ui.vline(
+            egui_plot::VLine::new(lang.tr(Msg::Playhead), t)
+                .color(crate::ui::theme::amber().gamma_multiply(0.85))
+                .style(egui_plot::LineStyle::dashed_dense())
+                .width(1.5),
+        );
+    }
+}
+
+/// Reads a primary-button click on a time-series plot as a seek target time, ignoring pan/zoom drags.
+pub(super) fn read_plot_seek_time<R>(resp: &egui_plot::PlotResponse<R>) -> Option<f64> {
+    let r = &resp.response;
+    if r.clicked_by(egui::PointerButton::Primary) && !r.dragged() {
+        if let Some(pos) = r.interact_pointer_pos() {
+            let x = resp.transform.value_from_position(pos).x;
+            if x.is_finite() {
+                return Some(x);
+            }
+        }
+    }
+    None
 }
 
 pub(super) const PAIR_PALETTE: [Color32; 6] = [

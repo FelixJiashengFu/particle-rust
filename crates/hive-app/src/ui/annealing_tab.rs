@@ -1,4 +1,4 @@
-use egui::{DragValue, ProgressBar, RichText, ScrollArea, Ui, Vec2};
+use egui::{DragValue, RichText, ScrollArea, Ui, Vec2};
 use hive_core::AnnealStage;
 
 use crate::app_state::StudioState;
@@ -7,7 +7,7 @@ use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_compact_button, pill_badge,
-    rose, section_header, text_muted, text_primary, text_secondary,
+    progress_bar, rose, section_header, text_muted, text_primary, text_secondary,
 };
 
 /// Renders the multi-stage Annealing schedule editor and live progress indicator.
@@ -129,11 +129,7 @@ fn annealing_status_banner(
                 formula_styled(ui, &format!("⟨v^2⟩ = {target_v2:.3}"), 13.5, accent());
                 ui.label(format!("{} {strength:.2}", lang.tr(Msg::CouplingStrength)));
             });
-            ui.add(
-                ProgressBar::new(frac.clamp(0.0, 1.0))
-                    .text(format!("{:.0}%", frac.clamp(0.0, 1.0) * 100.0))
-                    .fill(accent()),
-            );
+            progress_bar(ui, frac);
         } else {
             ui.horizontal(|ui| {
                 pill_badge(ui, lang.tr(Msg::Idle), amber(), amber_dim());
