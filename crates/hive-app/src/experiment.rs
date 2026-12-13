@@ -10,6 +10,7 @@ use hive_analytics::{
     CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
 };
 use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
+use hive_gpu::GpuSimulation;
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
@@ -371,7 +372,11 @@ struct SweepExecContext<'a> {
     analysis: &'a AnalysisWindowArgs,
 }
 
-fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<SweepRunOutcome> {
+fn execute_sweep_job(
+    ctx: &SweepExecContext<'_>,
+    job: &SweepJob,
+    reusable_gpu: Option<&mut GpuSimulation>,
+) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
         params: job.applied_overrides.clone(),
         ..Default::default()
@@ -392,7 +397,10 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = false;
 
-    let mut sim = SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?;
+    let mut sim = match reusable_gpu {
+        Some(gpu) => SimBackend::reuse_gpu(gpu, ctx.base_cfg, job.seed, &overrides)?,
+        None => SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?,
+    };
     let backend_label = sim.backend_label();
     let run = drive_headless_simulation(
         &mut sim,
@@ -570,6 +578,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
 
     // Validate every condition's overridden configuration upfront before creating --out-dir or launching jobs.
     let mut condition_overrides = Vec::with_capacity(conditions.len());
+    let mut max_particle_count = 0usize;
     for (cond_idx, cond_params) in conditions.iter().enumerate() {
         let mut applied = fixed_overrides.params.clone();
         for (k, &v) in cond_params {
@@ -584,6 +593,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let overrides_desc = format_overrides_for_error(&applied);
             format!("Invalid configuration for sweep condition {cond_idx} ({overrides_desc})")
         })?;
+        max_particle_count = max_particle_count.max(cfg.simulation.count as usize);
         condition_overrides.push(applied);
     }
 
@@ -636,12 +646,27 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let outcomes: Vec<SweepRunOutcome> = match args.backend {
         BackendChoice::Cpu => jobs
             .par_iter()
-            .map(|job| execute_sweep_job(&exec_ctx, job))
+            .map(|job| execute_sweep_job(&exec_ctx, job, None))
             .collect::<Result<Vec<_>>>()?,
-        BackendChoice::Gpu => jobs
-            .iter()
-            .map(|job| execute_sweep_job(&exec_ctx, job))
-            .collect::<Result<Vec<_>>>()?,
+        BackendChoice::Gpu => {
+            if jobs.is_empty() {
+                Vec::new()
+            } else {
+                let first_overrides = RuntimeOverrides {
+                    params: jobs[0].applied_overrides.clone(),
+                    ..Default::default()
+                };
+                let first_cfg = base_cfg.apply_overrides(&first_overrides);
+                let mut gpu_sim = GpuSimulation::new_headless_with_capacity(
+                    &first_cfg,
+                    jobs[0].seed,
+                    max_particle_count,
+                )?;
+                jobs.iter()
+                    .map(|job| execute_sweep_job(&exec_ctx, job, Some(&mut gpu_sim)))
+                    .collect::<Result<Vec<_>>>()?
+            }
+        }
     };
 
     let total_wall_secs = t_all.elapsed().as_secs_f64();
@@ -2154,6 +2179,7 @@ mod tests {
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
+            None,
         )
         .err()
         .expect("execute_sweep_job should reject invalid config");
@@ -2403,6 +2429,7 @@ particles:
                 analysis: &AnalysisWindowArgs::default(),
             },
             &job,
+            None,
         )
         .expect("execute_sweep_job should succeed above 20,000 particles");
 
@@ -2666,6 +2693,240 @@ particles:
             .is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn headless_gpu_available() -> bool {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        hive_gpu::engine::request_headless_adapter(&instance).is_ok()
+    }
+
+    fn observable_parity_tol(key: &str, expected: f64) -> f64 {
+        // Spatial-grid scatter uses atomicAdd across workgroups, so f32 force/energy
+        // summation order can vary by a few ULPs between GPU runs. Slope observables
+        // (*.drift) divide energy deltas by short simulation times, amplifying that
+        // ULP noise by ~1/T.
+        if key.ends_with(".drift") {
+            1e-3 + 1e-3 * expected.abs()
+        } else {
+            1e-4 + 1e-4 * expected.abs()
+        }
+    }
+
+    #[test]
+    fn cmd_sweep_gpu_reused_matches_fresh_runs_across_conditions_and_seeds() {
+        if !headless_gpu_available() {
+            eprintln!("Skipping GPU sweep parity test: no headless GPU adapter available");
+            return;
+        }
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_gpu_sweep_parity_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+        let fresh_dir = tmp_root.join("fresh");
+        fs::create_dir_all(&fresh_dir).unwrap();
+
+        let cfg_path = tmp_root.join("morse.yml");
+        let yaml = r#"
+name: "GPU Sweep Parity Test"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  targetVelocity: 2.0
+  targetVelocityStrength: 4.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  initTemperature: 1.5
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 5.0, a: 1.2, re: 2.5 }
+"#;
+        fs::write(&cfg_path, yaml).unwrap();
+        let base_cfg = parse_yaml_config(yaml).expect("valid yaml");
+
+        let seeds = vec![10u64, 20, 30];
+        let steps = 8u64;
+        cmd_sweep(SweepArgs {
+            config: Some(cfg_path.clone()),
+            preset: None,
+            params: vec!["simulation.count=32,72".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.target_velocity=3.0".to_string()],
+            seeds: Some(seeds.clone()),
+            seed_count: None,
+            seed_start: 1,
+            analysis: AnalysisWindowArgs::default(),
+            steps,
+            backend: BackendChoice::Gpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+        })
+        .expect("GPU cmd_sweep should succeed");
+
+        let materials_opts = resolve_materials_options(&base_cfg, &Default::default()).unwrap();
+        let exec_ctx = SweepExecContext {
+            base_cfg: &base_cfg,
+            preset_id: None,
+            config_path: cfg_path.to_str(),
+            backend: BackendChoice::Gpu,
+            steps,
+            materials_opts,
+            analysis: &AnalysisWindowArgs::default(),
+        };
+
+        for (cond_idx, count) in [32.0f32, 72.0].iter().enumerate() {
+            let mut applied = BTreeMap::new();
+            applied.insert("simulation.count".to_string(), *count);
+            applied.insert("simulation.target_velocity".to_string(), 3.0);
+
+            for &seed in &seeds {
+                let fresh_out = fresh_dir.join(format!("fresh_c{cond_idx:03}_s{seed}.json"));
+                let job = SweepJob {
+                    condition_index: cond_idx,
+                    seed,
+                    applied_overrides: applied.clone(),
+                    out_path: fresh_out.clone(),
+                    materials_csv_path: None,
+                };
+                // Passing None forces a fresh GpuSimulation::new_headless run via SimBackend::try_new.
+                let fresh_outcome =
+                    execute_sweep_job(&exec_ctx, &job, None).expect("fresh GPU sweep job");
+
+                let reused_json: Value = serde_json::from_str(
+                    &fs::read_to_string(sweep_dir.join(format!("run_c{cond_idx:03}_s{seed}.json")))
+                        .unwrap(),
+                )
+                .unwrap();
+                let fresh_json: Value =
+                    serde_json::from_str(&fs::read_to_string(&fresh_out).unwrap()).unwrap();
+
+                assert_eq!(reused_json["particle_count"], fresh_json["particle_count"]);
+                let reused_obs = extract_numeric_observables(&reused_json);
+                assert_eq!(
+                    reused_obs.keys().collect::<Vec<_>>(),
+                    fresh_outcome.observables.keys().collect::<Vec<_>>(),
+                    "observable keys mismatch for cond={cond_idx} seed={seed}"
+                );
+                for (k, &expected) in &fresh_outcome.observables {
+                    let actual = reused_obs[k];
+                    let tol = observable_parity_tol(k, expected);
+                    assert!(
+                        (actual - expected).abs() <= tol,
+                        "observable `{k}` mismatch for cond={cond_idx} seed={seed}: reused={actual} vs fresh={expected}"
+                    );
+                }
+            }
+        }
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn execute_sweep_job_gpu_reuse_does_not_leak_overrides_between_conditions() {
+        if !headless_gpu_available() {
+            eprintln!("Skipping GPU override-leak test: no headless GPU adapter available");
+            return;
+        }
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_gpu_sweep_override_leak_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let yaml = r#"
+name: "GPU Override Leak Regression"
+simulation:
+  count: 40
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  targetVelocity: 1.0
+  targetVelocityStrength: 5.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  initTemperature: 1.0
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 3.0, a: 1.2, re: 2.5 }
+"#;
+        let base_cfg = parse_yaml_config(yaml).expect("valid yaml");
+        let exec_ctx = SweepExecContext {
+            base_cfg: &base_cfg,
+            preset_id: None,
+            config_path: None,
+            backend: BackendChoice::Gpu,
+            steps: 10,
+            materials_opts: None,
+            analysis: &AnalysisWindowArgs::default(),
+        };
+
+        let mut gpu =
+            GpuSimulation::new_headless_with_capacity(&base_cfg, 1, 40).expect("GPU headless init");
+
+        // Condition 0 applies strong overrides.
+        let mut cond0_overrides = BTreeMap::new();
+        cond0_overrides.insert("simulation.target_velocity".to_string(), 7.0);
+        cond0_overrides.insert("interactions.morse.A-A.De".to_string(), 20.0);
+        let job0 = SweepJob {
+            condition_index: 0,
+            seed: 5,
+            applied_overrides: cond0_overrides,
+            out_path: tmp_root.join("reused_c000_s5.json"),
+            materials_csv_path: None,
+        };
+        execute_sweep_job(&exec_ctx, &job0, Some(&mut gpu)).expect("reused cond0");
+
+        // Condition 1 has no overrides; must match a fresh run with no overrides.
+        let job1_reused = SweepJob {
+            condition_index: 1,
+            seed: 9,
+            applied_overrides: BTreeMap::new(),
+            out_path: tmp_root.join("reused_c001_s9.json"),
+            materials_csv_path: None,
+        };
+        let reused_outcome =
+            execute_sweep_job(&exec_ctx, &job1_reused, Some(&mut gpu)).expect("reused cond1");
+
+        let job1_fresh = SweepJob {
+            condition_index: 1,
+            seed: 9,
+            applied_overrides: BTreeMap::new(),
+            out_path: tmp_root.join("fresh_c001_s9.json"),
+            materials_csv_path: None,
+        };
+        let fresh_outcome = execute_sweep_job(&exec_ctx, &job1_fresh, None).expect("fresh cond1");
+
+        assert_eq!(
+            reused_outcome.observables.keys().collect::<Vec<_>>(),
+            fresh_outcome.observables.keys().collect::<Vec<_>>()
+        );
+        for (k, &expected) in &fresh_outcome.observables {
+            let actual = reused_outcome.observables[k];
+            let tol = observable_parity_tol(k, expected);
+            assert!(
+                (actual - expected).abs() <= tol,
+                "observable `{k}` mismatch after cond0 overrides: reused={actual} vs fresh={expected}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 
     #[test]

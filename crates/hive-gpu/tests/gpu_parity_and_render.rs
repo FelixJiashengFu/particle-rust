@@ -3854,3 +3854,291 @@ particles:
     assert_eq!(sim.particle_count(), 16);
     assert_eq!(sim.step_count(), 42);
 }
+
+fn assert_snapshots_match(
+    actual: &hive_core::ParticleSnapshot,
+    expected: &hive_core::ParticleSnapshot,
+    label: &str,
+) {
+    assert_eq!(actual.step, expected.step, "{label}: step mismatch");
+    assert_eq!(
+        actual.sim_time, expected.sim_time,
+        "{label}: sim_time mismatch"
+    );
+    assert_eq!(actual.len(), expected.len(), "{label}: count mismatch");
+    assert_eq!(
+        actual.orig_ids, expected.orig_ids,
+        "{label}: orig_ids mismatch"
+    );
+    assert_eq!(actual.types, expected.types, "{label}: types mismatch");
+    let check_vec3 = |a: &[[f32; 3]], b: &[[f32; 3]], field: &str| {
+        for (i, (u, v)) in a.iter().zip(b.iter()).enumerate() {
+            for d in 0..3 {
+                let tol = 1e-5 + 1e-5 * v[d].abs();
+                assert!(
+                    (u[d] - v[d]).abs() <= tol,
+                    "{label}: {field}[{i}][{d}] mismatch: actual={} expected={}",
+                    u[d],
+                    v[d]
+                );
+            }
+        }
+    };
+    check_vec3(&actual.positions, &expected.positions, "positions");
+    check_vec3(&actual.velocities, &expected.velocities, "velocities");
+    check_vec3(&actual.forces, &expected.forces, "forces");
+    for (i, (&u, &v)) in actual
+        .potential_energies
+        .iter()
+        .zip(expected.potential_energies.iter())
+        .enumerate()
+    {
+        let tol = 1e-5 + 1e-5 * v.abs();
+        assert!(
+            (u - v).abs() <= tol,
+            "{label}: potential_energies[{i}] mismatch: actual={u} expected={v}"
+        );
+    }
+}
+
+fn assert_stats_match(actual: hive_gpu::GpuStatsOut, expected: hive_gpu::GpuStatsOut, label: &str) {
+    for (name, a, e) in [
+        ("sum_v2", actual.sum_v2, expected.sum_v2),
+        ("sum_ke", actual.sum_ke, expected.sum_ke),
+        ("sum_pe", actual.sum_pe, expected.sum_pe),
+        ("sum_virial", actual.sum_virial, expected.sum_virial),
+    ] {
+        let tol = 1e-4 + 1e-5 * e.abs();
+        assert!(
+            (a - e).abs() <= tol,
+            "{label}: {name} mismatch: actual={a} expected={e}"
+        );
+    }
+}
+
+#[test]
+fn gpu_reload_config_with_overrides_matches_fresh_across_conditions_and_seeds() {
+    let yaml = r#"
+name: "GPU Reload Parity"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  targetVelocity: 2.0
+  targetVelocityStrength: 4.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  initTemperature: 1.5
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 4.0, a: 1.2, re: 2.4 }
+annealing:
+  - name: quench
+    durationSteps: 50
+    startTargetV2: 0.5
+    endTargetV2: 0.2
+    strength: 6.0
+    enabled: true
+"#;
+    let base_cfg = hive_core::parse_yaml_config(yaml).expect("valid yaml");
+    let mut reused =
+        GpuSimulation::new_headless_with_capacity(&base_cfg, 1, 96).expect("GPU headless init");
+    let initial_id = reused.id();
+    assert!(reused.particle_cap() >= 96);
+
+    let mut cond0 = hive_core::RuntimeOverrides::default();
+    cond0.params.insert("simulation.count".into(), 48.0);
+    cond0
+        .params
+        .insert("simulation.target_velocity".into(), 1.5);
+    cond0.params.insert("interactions.morse.A-A.De".into(), 6.0);
+
+    let mut cond1 = hive_core::RuntimeOverrides::default();
+    cond1.params.insert("simulation.count".into(), 96.0);
+    cond1
+        .params
+        .insert("simulation.target_velocity".into(), 4.0);
+    cond1.params.insert("simulation.size.x".into(), 48.0);
+
+    let mut prev_gen = reused.buffer_generation();
+    for (cond_idx, overrides) in [&cond0, &cond1].iter().enumerate() {
+        let effective_cfg = base_cfg.apply_overrides(overrides);
+        for seed in [11u64, 22, 33] {
+            reused
+                .reload_config_with_overrides(&base_cfg, overrides, seed)
+                .expect("reload_config_with_overrides");
+            assert_eq!(reused.id(), initial_id);
+            assert_eq!(reused.particle_cap(), 96);
+            assert!(reused.buffer_generation() > prev_gen);
+            prev_gen = reused.buffer_generation();
+
+            reused.step(12);
+            let reused_snap = reused.readback_snapshot().expect("reused snapshot");
+            let reused_stats = reused.readback_stats().expect("reused stats");
+
+            let mut fresh =
+                GpuSimulation::new_headless(&effective_cfg, seed).expect("fresh GPU init");
+            fresh.update_overrides(overrides);
+            fresh.step(12);
+            let fresh_snap = fresh.readback_snapshot().expect("fresh snapshot");
+            let fresh_stats = fresh.readback_stats().expect("fresh stats");
+
+            let label = format!("cond={cond_idx} seed={seed}");
+            assert_snapshots_match(&reused_snap, &fresh_snap, &label);
+            assert_stats_match(reused_stats, fresh_stats, &label);
+        }
+    }
+}
+
+#[test]
+fn gpu_reload_config_with_overrides_does_not_leak_previous_overrides() {
+    let yaml = r#"
+name: "GPU Override Isolation"
+simulation:
+  count: 40
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  targetVelocity: 1.0
+  targetVelocityStrength: 5.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: noseHoover
+  initTemperature: 1.0
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 3.0, a: 1.1, re: 2.5 }
+annealing:
+  - name: cool
+    durationSteps: 40
+    startTargetV2: 0.4
+    endTargetV2: 0.1
+    strength: 8.0
+    enabled: true
+"#;
+    let base_cfg = hive_core::parse_yaml_config(yaml).expect("valid yaml");
+    let mut reused = GpuSimulation::new_headless(&base_cfg, 1).expect("GPU headless init");
+
+    // Condition 0 applies aggressive overrides to thermostat, force, and particle count.
+    let mut cond0 = hive_core::RuntimeOverrides::default();
+    cond0.params.insert("simulation.count".into(), 24.0);
+    cond0
+        .params
+        .insert("simulation.target_velocity".into(), 8.0);
+    cond0
+        .params
+        .insert("interactions.morse.A-A.De".into(), 25.0);
+    reused
+        .reload_config_with_overrides(&base_cfg, &cond0, 101)
+        .expect("reload cond0");
+    reused.step(10);
+
+    // Condition 1 uses no overrides; state must match a fresh simulation from base_cfg.
+    let empty_overrides = hive_core::RuntimeOverrides::default();
+    reused
+        .reload_config_with_overrides(&base_cfg, &empty_overrides, 202)
+        .expect("reload cond1");
+    reused.step(10);
+    let reused_snap = reused.readback_snapshot().expect("reused cond1 snapshot");
+    let reused_stats = reused.readback_stats().expect("reused cond1 stats");
+
+    let mut fresh = GpuSimulation::new_headless(&base_cfg, 202).expect("fresh GPU init");
+    fresh.step(10);
+    let fresh_snap = fresh.readback_snapshot().expect("fresh cond1 snapshot");
+    let fresh_stats = fresh.readback_stats().expect("fresh cond1 stats");
+
+    assert_snapshots_match(&reused_snap, &fresh_snap, "override-isolation");
+    assert_stats_match(reused_stats, fresh_stats, "override-isolation");
+}
+
+#[test]
+fn gpu_reload_config_with_overrides_handles_sw_toggle_and_capacity_growth() {
+    let lj_yaml = r#"
+name: "LJ Small"
+simulation:
+  count: 16
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.0
+  size: { width: 24, height: 24, depth: 24 }
+particles:
+  Si: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    Si-Si: { sigma: 2.0, epsilon: 0.5 }
+"#;
+    let sw_yaml = r#"
+name: "SW Larger"
+simulation:
+  count: 80
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.0
+  size: { width: 32, height: 32, depth: 32 }
+particles:
+  Si: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  stillingerWeber:
+    Si-Si: { epsilon: 2.168, sigma: 2.095, A: 7.049, B: 0.602, p: 4.0, q: 0.0, a: 1.8, lambda: 21.0, gamma: 1.2, cosTheta0: -0.33333334 }
+"#;
+    let lj_cfg = hive_core::parse_yaml_config(lj_yaml).expect("valid lj yaml");
+    let sw_cfg = hive_core::parse_yaml_config(sw_yaml).expect("valid sw yaml");
+    let empty = hive_core::RuntimeOverrides::default();
+
+    let mut reused = GpuSimulation::new_headless(&lj_cfg, 1).expect("GPU headless init");
+    assert_eq!(reused.particle_cap(), 64);
+    assert!(!reused.has_sw_buffers());
+
+    // Grow beyond initial capacity (64 -> 80) and enable Stillinger-Weber buffers.
+    reused
+        .reload_config_with_overrides(&sw_cfg, &empty, 7)
+        .expect("reload sw_cfg");
+    assert!(reused.particle_cap() >= 80);
+    assert!(reused.has_sw_buffers());
+    reused.step(5);
+    let reused_sw_snap = reused.readback_snapshot().expect("reused sw snapshot");
+
+    let mut fresh_sw = GpuSimulation::new_headless(&sw_cfg, 7).expect("fresh sw GPU");
+    fresh_sw.step(5);
+    let fresh_sw_snap = fresh_sw.readback_snapshot().expect("fresh sw snapshot");
+    assert_snapshots_match(&reused_sw_snap, &fresh_sw_snap, "sw-growth");
+
+    // Toggle Stillinger-Weber back off without reallocating buffers.
+    let cap_before = reused.particle_cap();
+    reused
+        .reload_config_with_overrides(&lj_cfg, &empty, 9)
+        .expect("reload back to lj_cfg");
+    assert_eq!(reused.particle_cap(), cap_before);
+    assert!(!reused.has_sw_buffers());
+    reused.step(5);
+    let reused_lj_snap = reused.readback_snapshot().expect("reused lj snapshot");
+
+    let mut fresh_lj = GpuSimulation::new_headless(&lj_cfg, 9).expect("fresh lj GPU");
+    fresh_lj.step(5);
+    let fresh_lj_snap = fresh_lj.readback_snapshot().expect("fresh lj snapshot");
+    assert_snapshots_match(&reused_lj_snap, &fresh_lj_snap, "lj-toggle-off");
+}

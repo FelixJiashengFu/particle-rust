@@ -39,12 +39,13 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     }
 }
 
-pub(crate) enum SimBackend {
+pub(crate) enum SimBackend<'a> {
     Gpu(Box<GpuSimulation>),
+    GpuBorrowed(&'a mut GpuSimulation),
     Cpu(Box<CpuSimulation>),
 }
 
-impl SimBackend {
+impl SimBackend<'static> {
     pub(crate) fn try_new(
         cfg: &SimulationConfig,
         backend: BackendChoice,
@@ -57,14 +58,36 @@ impl SimBackend {
         };
         match &mut sim {
             Self::Gpu(s) => s.update_overrides(overrides),
+            Self::GpuBorrowed(s) => s.update_overrides(overrides),
             Self::Cpu(s) => s.update_overrides(overrides),
         }
         Ok(sim)
+    }
+}
+
+impl<'a> SimBackend<'a> {
+    pub(crate) fn reuse_gpu(
+        gpu: &'a mut GpuSimulation,
+        base_cfg: &SimulationConfig,
+        seed: u64,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Self> {
+        gpu.reload_config_with_overrides(base_cfg, overrides, seed)?;
+        Ok(Self::GpuBorrowed(gpu))
+    }
+
+    fn as_gpu_mut(&mut self) -> Option<&mut GpuSimulation> {
+        match self {
+            Self::Gpu(s) => Some(s.as_mut()),
+            Self::GpuBorrowed(s) => Some(*s),
+            Self::Cpu(_) => None,
+        }
     }
 
     fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
+            Self::GpuBorrowed(s) => s.step(passes),
             Self::Cpu(s) => s.step(passes),
         }
     }
@@ -72,6 +95,7 @@ impl SimBackend {
     fn snapshot(&self) -> Result<ParticleSnapshot> {
         match self {
             Self::Gpu(s) => s.readback_snapshot(),
+            Self::GpuBorrowed(s) => s.readback_snapshot(),
             Self::Cpu(s) => Ok(s.snapshot()),
         }
     }
@@ -79,13 +103,14 @@ impl SimBackend {
     fn virial(&self) -> Result<f32> {
         match self {
             Self::Gpu(s) => Ok(s.readback_stats()?.sum_virial),
+            Self::GpuBorrowed(s) => Ok(s.readback_stats()?.sum_virial),
             Self::Cpu(s) => Ok(s.stats().sum_virial),
         }
     }
 
     pub(crate) fn backend_label(&self) -> &'static str {
         match self {
-            Self::Gpu(_) => "gpu",
+            Self::Gpu(_) | Self::GpuBorrowed(_) => "gpu",
             Self::Cpu(_) => "cpu",
         }
     }
@@ -217,7 +242,7 @@ impl OrderCutoffCache {
 /// Drives a headless CPU or GPU simulation while recording thermodynamics, MSD, order history,
 /// and optional periodic Extended XYZ frames.
 pub(crate) fn drive_headless_simulation(
-    sim: &mut SimBackend,
+    sim: &mut SimBackend<'_>,
     cfg: &SimulationConfig,
     opts: &HeadlessDriverOptions<'_>,
 ) -> Result<HeadlessDriverOutput> {
@@ -556,16 +581,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         };
         let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
-        match &mut sim {
-            SimBackend::Gpu(gs) => {
-                let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
-                renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
-            }
-            SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
-                let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
-                renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
-            }
+        if let Some(gs) = sim.as_gpu_mut() {
+            let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
+            renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
+        } else {
+            let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
+            let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
+            renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
         }
         println!("Wrote PNG render: {}", png_path.display());
     }
