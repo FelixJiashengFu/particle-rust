@@ -78,6 +78,9 @@ pub(crate) fn render_backend_to_png(
 
 /// Executes the `render` subcommand producing a high-resolution offscreen PNG.
 pub fn cmd_render(args: RenderArgs) -> Result<()> {
+    if let Some(theme_id) = args.theme.as_deref() {
+        let _ = resolve_theme_backdrop(theme_id, args.height)?;
+    }
     let config_path = args
         .source
         .config
@@ -125,6 +128,13 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         prepare_colors(&mut sim, &cfg, args.color_mode, None)?;
         (cfg, sim, t0)
     };
+
+    if args.bonds && cfg.bond_rules.is_empty() {
+        eprintln!(
+            "Warning: `--bonds` was enabled, but `{}` defines no `bond_rules`; no bonds will be drawn.",
+            cfg.name
+        );
+    }
 
     render_gpu_to_png(
         &mut sim,

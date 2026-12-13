@@ -6,7 +6,8 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
-    labeled_compact_button_enabled, labeled_slider, pill_badge, section_header, text_primary,
+    labeled_compact_button_enabled, labeled_slider, pill_badge, section_header, text_muted,
+    text_primary,
 };
 
 use super::brush::{
@@ -64,6 +65,10 @@ pub(super) fn clusters_section(
             Slider::new(&mut state.analytics_sim.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
         );
+        if !state.analytics_sim.dbscan_radius.is_finite() || state.analytics_sim.dbscan_radius < 0.1
+        {
+            state.analytics_sim.dbscan_radius = 0.1;
+        }
     });
     ui.horizontal_wrapped(|ui| {
         let mut mp = state.analytics_sim.dbscan_min_points as u32;
@@ -99,6 +104,12 @@ pub(super) fn clusters_section(
 
     if let Some(cl) = &cache.clusters {
         cluster_summary_and_plot(ui, state, cl);
+    } else {
+        ui.label(
+            RichText::new(lang.tr(Msg::ClickCalculateClustersHint))
+                .size(11.0)
+                .color(text_muted()),
+        );
     }
 }
 

@@ -1,4 +1,4 @@
-# Particle HIVE v0.10.0 完整使用指南
+# Particle HIVE v0.10.1 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 

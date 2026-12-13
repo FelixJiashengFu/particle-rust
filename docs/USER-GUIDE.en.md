@@ -1,4 +1,4 @@
-# Particle HIVE v0.10.0 user guide
+# Particle HIVE v0.10.1 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 

@@ -234,14 +234,17 @@ impl PanelController {
         let (status_action, status_rect) = dock::show_status_bar(ctx, state, layout, telemetry);
         action = action.or(status_action);
 
-        let anchor = if layout.rail == panels::RailSide::Right {
-            Pos2::new(layout.free.left(), layout.free.top() + 48.0)
-        } else {
-            Pos2::new(rail_rect.right() + GAP, layout.free.top())
-        };
+        let (anchor, max_width) = inspector_anchor(
+            layout,
+            rail_rect,
+            dock::camera_pill_rect(ctx),
+            dock::brush_popover_rect(ctx),
+            status_rect,
+        );
         match show_inspector(
             ctx,
             anchor,
+            max_width,
             state,
             analytics.inspected_particle.as_ref(),
             analytics.cached_snapshot.as_deref(),
@@ -258,7 +261,11 @@ impl PanelController {
             InspectAction::PrevParticle => action = action.or(StudioAction::CycleParticle(-1)),
             InspectAction::NextParticle => action = action.or(StudioAction::CycleParticle(1)),
             InspectAction::IsolateCluster(cid) => {
-                state.filters.isolate_cluster_id = Some(cid);
+                if state.filters.isolate_cluster_id == Some(cid) {
+                    state.filters.isolate_cluster_id = None;
+                } else {
+                    state.filters.isolate_cluster_id = Some(cid);
+                }
             }
         }
         show_toasts(
@@ -678,6 +685,68 @@ impl PanelController {
             RightTab::Appearance => show_appearance_tab(ui, state),
         }
     }
+}
+
+/// Places the particle inspector card inside the free viewport without colliding with
+/// the camera pill, active brush popover, or bottom status bar.
+fn inspector_anchor(
+    layout: &StudioLayout,
+    rail_rect: Rect,
+    camera_rect: Option<Rect>,
+    brush_rect: Option<Rect>,
+    status_rect: Rect,
+) -> (Pos2, f32) {
+    let free = layout.free;
+    let on_right = layout.rail == panels::RailSide::Right;
+    let x_min = if on_right {
+        free.left()
+    } else {
+        (rail_rect.right() + GAP).min(free.right())
+    };
+    let x_max = if on_right {
+        (rail_rect.left() - GAP).max(free.left())
+    } else {
+        free.right()
+    };
+    let avail_w = (x_max - x_min).max(180.0);
+    let card_w = 292.0_f32.min(avail_w);
+    let est_h = 220.0_f32;
+    let max_y = (status_rect.top() - GAP - 120.0).max(free.top());
+
+    let mut x = x_min;
+    let mut y = free.top();
+
+    if let Some(cam) = camera_rect {
+        let cand = Rect::from_min_size(Pos2::new(x, y), egui::vec2(card_w, est_h));
+        if cand.intersects(cam.expand(GAP * 0.5)) {
+            y = (cam.bottom() + GAP).min(max_y);
+        }
+    }
+
+    if let Some(brush) = brush_rect {
+        let cand = Rect::from_min_size(Pos2::new(x, y), egui::vec2(card_w, est_h));
+        if cand.intersects(brush.expand(GAP * 0.5)) {
+            let shifted_x = if on_right {
+                brush.left() - GAP - card_w
+            } else {
+                brush.right() + GAP
+            };
+            let shifted_cand =
+                Rect::from_min_size(Pos2::new(shifted_x, y), egui::vec2(card_w, est_h));
+            let fits_x = shifted_x >= x_min && shifted_x + card_w <= x_max;
+            let clear_cam =
+                camera_rect.is_none_or(|cam| !shifted_cand.intersects(cam.expand(GAP * 0.5)));
+            if fits_x && clear_cam {
+                x = shifted_x;
+            } else {
+                y = (brush.bottom() + GAP).min(max_y);
+            }
+        }
+    }
+
+    x = x.clamp(free.left(), (free.right() - card_w).max(free.left()));
+    y = y.clamp(free.top(), max_y);
+    (Pos2::new(x, y), card_w)
 }
 
 /// A panel's tab bar: the travelling lens, no wider than 520 points on a wide panel.

@@ -1,14 +1,14 @@
 # Particle HIVE
 
-[English](README.md) · **简体中文** · [下载 v0.10.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.10.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.1) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
-## v0.10.0 · 材料实验室
+## v0.10.1 · 体验打磨与稳定性更新（含材料实验室）
 
 在「预设」打开 **材料实验室**，或按 **⌘ L / Ctrl L**。在实空间点选两个位点测距离，三个测夹角。切换物种观察倒空间峰，再用相同种子比较参数。新版内置 **27 个预设**，其中 **21–30** 为前沿材料。
 
 ![MoS₂ 空位样品的近邻与倒空间截面](docs/lab/zh-22-vac-nebula.webp)
 
-这张图里的样品缺少 10 个硫原子。200 个钼位点中有 27 个偏离六配位，平均配位数为 5.85。[复现实验](docs/MATERIALS-LAB.md) · [十种材料](docs/advanced-materials/README.md) · [版本说明](docs/release-notes/v0.10.0.md)
+这张图里的样品缺少 10 个硫原子。200 个钼位点中有 27 个偏离六配位，平均配位数为 5.85。[复现实验](docs/MATERIALS-LAB.md) · [十种材料](docs/advanced-materials/README.md) · [版本说明](docs/release-notes/v0.10.1.md)
 
 ```sh
 ./particle-hive-rs gui --lab --preset 21 --lang zh
@@ -35,7 +35,7 @@
 
 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
 
-**[科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.10.0.md)
+**[科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.10.1.md)
 
 用三个独立种子跑同一份 YAML，核对 OpenMM 力和势能，再查看离线报告里的采样误差、局部有序与散射曲线。原生 [S(k)](docs/SCATTERING.md) 可直接运行。完整流程另需 Python 3.12，附三个项目技能和可复算的 [LJ 示例](tools/examples/shifted-lj.yml)。
 
@@ -74,17 +74,17 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 27 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.10.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0)
+下载对应平台的压缩包即可获得可执行文件、全部 27 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.10.1 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.1)
 
 macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.10.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.10.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.10.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.10.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.10.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.10.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.10.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.10.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/particle-hive-rs-v0.10.1-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.1/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -92,15 +92,15 @@ macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行�
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.10.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.10.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.10.1-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.10.1-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.10.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.10.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.10.1-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.10.1-macos-aarch64
 ./particle-hive-rs
 ```
 

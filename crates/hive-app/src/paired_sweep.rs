@@ -121,7 +121,21 @@ fn read_condition<'a>(
         .conditions
         .iter()
         .filter(|c| c.condition_index == index);
-    let condition = matches.next().context("missing sweep condition")?;
+    let condition = matches.next().with_context(|| {
+        let available: Vec<String> = manifest
+            .conditions
+            .iter()
+            .map(|c| c.condition_index.to_string())
+            .collect();
+        if available.is_empty() {
+            format!("missing sweep condition {index} (sweep manifest contains no conditions)")
+        } else {
+            format!(
+                "missing sweep condition {index} (available condition indices: {})",
+                available.join(", ")
+            )
+        }
+    })?;
     ensure!(matches.next().is_none(), "duplicate condition {index}");
     let mut expected = manifest.fixed_overrides.clone();
     expected.extend(condition.params.clone());

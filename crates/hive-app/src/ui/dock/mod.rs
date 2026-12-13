@@ -16,9 +16,9 @@ use crate::ui::glass::{self, GlassKind};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::DockLayout;
 
-pub use camera_pill::show_camera_pill;
+pub use camera_pill::{camera_pill_rect, show_camera_pill};
 pub use status_bar::{show_status_bar, Telemetry, TimelineInfo};
-pub use tool_rail::show_tool_rail;
+pub use tool_rail::{brush_popover_rect, show_tool_rail};
 pub use top_bar::show_top_bar;
 
 pub const MARGIN: f32 = 12.0;

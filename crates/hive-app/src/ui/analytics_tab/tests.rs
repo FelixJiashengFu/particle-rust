@@ -79,6 +79,17 @@ fn ensembles_and_error_formatting() {
 }
 
 #[test]
+fn parse_percent_fraction_accepts_plain_and_percent_inputs() {
+    assert_eq!(parse_percent_fraction("20%"), Some(0.2));
+    assert_eq!(parse_percent_fraction(" 35 % "), Some(0.35));
+    assert_eq!(parse_percent_fraction("50"), Some(0.5));
+    assert_eq!(parse_percent_fraction("0"), Some(0.0));
+    assert_eq!(parse_percent_fraction("NaN"), None);
+    assert_eq!(parse_percent_fraction("inf"), None);
+    assert_eq!(parse_percent_fraction("abc"), None);
+}
+
+#[test]
 fn plot_buffers_rebuild_only_when_their_data_changes() {
     let preset = &hive_core::builtin_presets()[0];
     let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");

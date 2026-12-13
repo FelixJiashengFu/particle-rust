@@ -36,7 +36,7 @@ pub enum OutputFormat {
     Json,
 }
 
-use crate::cli::{AnalysisWindowArgs, MaterialsCliArgs};
+use crate::cli::{MaterialsCliArgs, WindowFractionArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
     resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
@@ -111,7 +111,7 @@ pub struct BundleArgs {
     #[arg(long, value_name = "CONFIG_YML")]
     pub config: Option<PathBuf>,
     #[command(flatten)]
-    pub analysis: AnalysisWindowArgs,
+    pub analysis: WindowFractionArgs,
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
     /// Embed raw curve arrays directly inside summary.json under "curves"
@@ -1421,6 +1421,9 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
     export_cfg.params.stats_discard = args.analysis.equilibration_discard;
     export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
     export_cfg.params.materials = materials_opts;
+    export_cfg.params.materials_pairs = materials_opts
+        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
+        .unwrap_or_default();
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
 
@@ -1660,7 +1663,7 @@ mod bundle_tests {
             start_step: None,
             stop_step: None,
             config: None,
-            analysis: AnalysisWindowArgs::default(),
+            analysis: WindowFractionArgs::default(),
             materials: MaterialsCliArgs::default(),
             include_curves: false,
             out_dir: None,

@@ -320,9 +320,7 @@ pub fn apply_camera_step(
             true
         }
         CameraAction::ResetRoll => {
-            if is_3d {
-                camera.roll = 0.0;
-            }
+            camera.roll = 0.0;
             true
         }
         CameraAction::Iso
@@ -501,11 +499,20 @@ mod tests {
         assert_eq!(cam.roll, 0.0);
         assert!(follow);
 
-        // 2D scenes ignore RollStep and ResetRoll.
+        // 2D scenes ignore RollStep, while ResetRoll still clears any non-zero roll.
         let mut cam_2d = Camera3D::for_box([100.0, 100.0, 0.0], false);
         assert!(apply_camera_step(
             &mut cam_2d,
             CameraAction::RollStep(1),
+            false,
+            1.5,
+            &mut follow
+        ));
+        assert_eq!(cam_2d.roll, 0.0);
+        cam_2d.roll = 0.45;
+        assert!(apply_camera_step(
+            &mut cam_2d,
+            CameraAction::ResetRoll,
             false,
             1.5,
             &mut follow

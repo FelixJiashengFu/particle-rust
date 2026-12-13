@@ -103,6 +103,15 @@ pub fn format_pm(value: f64, err: f64) -> String {
     }
 }
 
+pub(super) fn parse_percent_fraction(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let pct = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
+    pct.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v / 100.0)
+}
+
 pub(super) fn format_short(v: f64) -> String {
     if !v.is_finite() {
         "—".into()

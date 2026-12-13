@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths  # noqa: F401
-from research_report import write_report
+from research_report import _links, write_report
 
 
 class ResearchReportTests(unittest.TestCase):
@@ -171,6 +171,13 @@ class ResearchReportTests(unittest.TestCase):
         self.assertNotIn("Full window, k ≠ 0", page)
         self.assertIn("fell back to latest frame", page)
         self.assertNotIn("http", page.replace("http-equiv", ""))
+
+    def test_links_escape_html_and_quotes(self):
+        rendered = _links(['a&b"c<d>.csv'])
+        self.assertEqual(
+            rendered,
+            '<a href="a&amp;b&quot;c&lt;d&gt;.csv">a&amp;b&quot;c&lt;d&gt;.csv</a>',
+        )
 
 
 if __name__ == "__main__":

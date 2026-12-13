@@ -311,5 +311,11 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
                     }
                 }
             });
+    } else if !heavy_analytics_paused(cache.n_particles) {
+        ui.label(
+            RichText::new(lang.tr(Msg::WaitingForTheRadialDistribution))
+                .size(11.0)
+                .color(text_muted()),
+        );
     }
 }

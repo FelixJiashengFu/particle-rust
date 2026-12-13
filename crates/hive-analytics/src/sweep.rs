@@ -119,7 +119,7 @@ pub struct PairedSweepReport {
 
 pub use crate::stats::sign_test;
 
-pub const MAX_JSON_BYTES: usize = 1024 * 1024;
+pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 fn open_regular_file(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
@@ -202,7 +202,21 @@ fn read_condition<'a>(
         .conditions
         .iter()
         .filter(|c| c.condition_index == index);
-    let condition = matches.next().context("missing sweep condition")?;
+    let condition = matches.next().with_context(|| {
+        let available: Vec<String> = manifest
+            .conditions
+            .iter()
+            .map(|c| c.condition_index.to_string())
+            .collect();
+        if available.is_empty() {
+            format!("missing sweep condition {index} (sweep manifest contains no conditions)")
+        } else {
+            format!(
+                "missing sweep condition {index} (available condition indices: {})",
+                available.join(", ")
+            )
+        }
+    })?;
     ensure!(matches.next().is_none(), "duplicate condition {index}");
     let mut expected = manifest.fixed_overrides.clone();
     expected.extend(condition.params.clone());
@@ -479,5 +493,19 @@ mod tests {
         file.set_len(MAX_JSON_BYTES as u64 + 1).unwrap();
         let err = fixture.compare("materials.pair_count").unwrap_err();
         assert!(format!("{err:#}").contains("exceeds maximum allowed size"));
+    }
+
+    #[test]
+    fn missing_condition_error_lists_available_indices() {
+        let fixture = TempSweepDir::new("missing_cond");
+        std::fs::write(
+            fixture.path.join(SWEEP_SUMMARY_FILENAME),
+            serde_json::to_vec(&fixture.manifest).unwrap(),
+        )
+        .unwrap();
+        let err = compare_paired_sweep(&fixture.path, 0, 99, "materials.pair_count").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("missing sweep condition 99"), "{msg}");
+        assert!(msg.contains("0, 1"), "{msg}");
     }
 }

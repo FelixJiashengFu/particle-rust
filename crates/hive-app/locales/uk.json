@@ -888,5 +888,9 @@
   "zoom_plus": "Масштаб (+ / −)",
   "filters": "Фільтри",
   "isolate_cluster_short": "Ізолювати",
-  "scalar_filter_metric": "Метрика"
+  "scalar_filter_metric": "Метрика",
+  "no_data": "Ще немає кешованих даних",
+  "copied_markdown_table": "Таблицю Markdown скопійовано в буфер обміну",
+  "click_calculate_clusters_hint": "Натисніть «Обчислити» (або увімкніть «Авто»), щоб запустити кластеризацію DBSCAN.",
+  "waiting_for_density_profile": "Очікування вибірки профілю густини…"
 }

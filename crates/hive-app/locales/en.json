@@ -374,8 +374,8 @@
   "match": "Match",
   "materials": "Materials",
   "materials_csv_failed": "Materials CSV failed",
-  "maxforce": "maxForce",
-  "maxvelocity": "maxVelocity",
+  "maxforce": "Max force",
+  "maxvelocity": "Max velocity",
   "maxwell_boltzmann": "Maxwell-Boltzmann",
   "mean_coordination": "Mean coordination",
   "mean_neighbour_count_inside_the_first_minimum": "Mean neighbour count inside the first minimum",
@@ -888,5 +888,9 @@
   "zoom_plus": "Zoom (+ / -)",
   "filters": "Filters",
   "isolate_cluster_short": "Isolate",
-  "scalar_filter_metric": "Metric"
+  "scalar_filter_metric": "Metric",
+  "no_data": "No cached data yet",
+  "copied_markdown_table": "Copied Markdown table to clipboard",
+  "click_calculate_clusters_hint": "Click Calculate (or enable Auto) to run DBSCAN clustering.",
+  "waiting_for_density_profile": "Waiting for a density profile sample…"
 }

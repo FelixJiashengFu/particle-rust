@@ -2,6 +2,7 @@ use egui::{DragValue, RichText, Ui};
 use egui_plot::{PlotPoints, Polygon};
 
 use crate::app_state::ActivePlotBrush;
+use crate::ui::glass::a11y_name;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{brush_fg, brush_fill, compact_button, pill_badge, text_muted};
 
@@ -151,14 +152,27 @@ pub(in crate::ui) fn brush_status_row(
             }
         });
         ui.horizontal_wrapped(|ui| {
+            let scope = match spec.kind {
+                BrushKind::Velocity => lang.tr(Msg::Speeds),
+                BrushKind::ClusterSize => lang.tr(Msg::Clusters),
+                BrushKind::Density { .. } => {
+                    if spec.id_salt == "materials_brush" {
+                        lang.tr(Msg::Materials)
+                    } else {
+                        lang.tr(Msg::Density)
+                    }
+                }
+            };
             let min_label = ui.label(RichText::new(lang.tr(Msg::BrushMin)).size(11.0));
             let min_resp = ui
                 .add(brush_drag_value(spec.kind, &mut draft.0))
                 .labelled_by(min_label.id);
+            a11y_name(&min_resp, format!("{}: {scope}", lang.tr(Msg::BrushMin)));
             let max_label = ui.label(RichText::new(lang.tr(Msg::BrushMax)).size(11.0));
             let max_resp = ui
                 .add(brush_drag_value(spec.kind, &mut draft.1))
                 .labelled_by(max_label.id);
+            a11y_name(&max_resp, format!("{}: {scope}", lang.tr(Msg::BrushMax)));
             let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let submitted = (min_resp.lost_focus() || max_resp.lost_focus()) && enter_pressed;
             if compact_button(ui, lang.tr(Msg::BrushApply)).clicked() || submitted {

@@ -125,6 +125,11 @@ pub(super) fn density_section(
     }
     density_controls(ui, state, is_3d, action);
     let Some(d) = &cache.density else {
+        ui.label(
+            RichText::new(lang.tr(Msg::WaitingForDensityProfile))
+                .size(11.0)
+                .color(text_muted()),
+        );
         return;
     };
     density_segregation_row(ui, lang, d);

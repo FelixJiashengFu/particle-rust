@@ -145,18 +145,30 @@ impl Laboratory {
         edit.apply(&self.cfg)
     }
 
-    fn scan_plan(&self) -> Result<Plan> {
+    fn scan_plan_localized(&self, lang: UiLang) -> Result<Plan> {
         let mut plan = self.plan.clone();
         plan.seeds = self
             .seeds
             .replace('，', ",")
             .split(',')
             .map(|s| s.trim().parse::<u64>())
-            .collect::<Result<_, _>>()?;
-        crate::config_io::validate_unique_seeds(&plan.seeds, 16, "seeds")?;
+            .collect::<Result<_, _>>()
+            .map_err(|_| anyhow::anyhow!("{}", lang.tr(Msg::LabBadSeeds)))?;
+        crate::config_io::validate_unique_seeds(&plan.seeds, 16, "seeds")
+            .map_err(|e| anyhow::anyhow!("{} ({e})", lang.tr(Msg::LabBadSeeds)))?;
         if let Some(i) = self.variable {
             plan.parameter = Some(self.cfg.live_params[i].path.clone());
             let [a, b] = self.range;
+            ensure!(
+                a.is_finite() && b.is_finite() && (a - b).abs() > f32::EPSILON,
+                "{}",
+                match lang {
+                    UiLang::Zh => "扫描范围的起点与终点必须为不同的有限数值。",
+                    UiLang::Uk =>
+                        "Межі діапазону сканування мають бути різними скінченними числами.",
+                    UiLang::En => "Scan range endpoints must be distinct finite values.",
+                }
+            );
             plan.values = (0..self.points)
                 .map(|j| {
                     if j + 1 == self.points {
@@ -168,6 +180,11 @@ impl Laboratory {
                 .collect();
         }
         Ok(plan)
+    }
+
+    #[cfg(test)]
+    fn scan_plan(&self) -> Result<Plan> {
+        self.scan_plan_localized(UiLang::En)
     }
 
     fn start(&mut self, ctx: &egui::Context, what: Work, lang: UiLang) -> Result<()> {
@@ -187,9 +204,7 @@ impl Laboratory {
             }
             Work::Study => {
                 let cfg = self.prepared()?;
-                let plan = self
-                    .scan_plan()
-                    .map_err(|_| anyhow::anyhow!("{}", lang.tr(Msg::LabBadSeeds)))?;
+                let plan = self.scan_plan_localized(lang)?;
                 let provenance = super::provenance::ProvenanceInput {
                     origin: "studio".to_owned(),
                     cli_args: None,
@@ -257,6 +272,7 @@ impl Laboratory {
 
 fn num(v: Option<f64>) -> String {
     match v {
+        Some(x) if !x.is_finite() => "—".to_owned(),
         Some(0.) => "0".to_owned(),
         Some(x) if x.abs() < 0.001 || x.abs() >= 1e5 => format!("{x:.3e}"),
         Some(x) => format!("{x:.5}")

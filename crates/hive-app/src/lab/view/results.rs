@@ -54,7 +54,9 @@ fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
         stat_tile(
             &mut cols[1],
             l.tr(Msg::LabMismatch),
-            num(s.mismatches.map(|n| 100. * n as f64 / s.centers as f64)),
+            num(s
+                .mismatches
+                .and_then(|n| (s.centers > 0).then(|| 100. * n as f64 / s.centers as f64))),
             amber(),
         );
         stat_tile(
@@ -195,9 +197,10 @@ impl Laboratory {
             pill_badge(ui, l.tr(label), emerald(), emerald_dim());
             ui.label(
                 RichText::new(format!(
-                    "{} · N = {} · step {} · r < {}",
+                    "{} · N = {} · {} {} · r < {}",
                     axis,
                     m.sites.len(),
+                    l.tr(Msg::Step),
                     m.step,
                     num(Some(m.probe.cutoff as f64))
                 ))
@@ -206,8 +209,9 @@ impl Laboratory {
             );
             if let Some(c) = cond {
                 ui.label(format!(
-                    "{} · seed {}",
+                    "{} · {} {}",
                     num(c.value.map(f64::from)),
+                    l.tr(Msg::LabSeed),
                     c.trials[0].seed
                 ));
             }
@@ -494,7 +498,7 @@ impl Laboratory {
                     .spacing(vec2(24., 7.))
                     .min_col_width(88.)
                     .show(ui, |ui| {
-                        ui.strong("step");
+                        ui.strong(l.tr(Msg::Step));
                         ui.strong("t");
                         for t in &c.trials {
                             ui.strong(format!("{} {}", l.tr(Msg::LabSeed), t.seed));
@@ -637,5 +641,13 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, n)| n.label() == Some(dirty_hint) || n.value() == Some(dirty_hint)));
+    }
+
+    #[test]
+    fn num_handles_non_finite_values_without_nan_output() {
+        assert_eq!(num(Some(f64::NAN)), "—");
+        assert_eq!(num(Some(f64::INFINITY)), "—");
+        assert_eq!(num(Some(f64::NEG_INFINITY)), "—");
+        assert_eq!(num(Some(0.0)), "0");
     }
 }

@@ -11,7 +11,9 @@ use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::math::formula_styled;
-use crate::ui::theme::{accent, compact_button, emerald, strong, text_muted, text_primary};
+use crate::ui::theme::{
+    accent, accent_dim, compact_button, emerald, strong, text_muted, text_primary,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectAction {
@@ -151,6 +153,7 @@ fn resolve_inspector_data<'a>(
 pub fn show_inspector(
     ctx: &egui::Context,
     anchor: Pos2,
+    max_width: f32,
     state: &StudioState,
     live_particle: Option<&InspectedParticle>,
     snapshot: Option<&ParticleSnapshot>,
@@ -170,6 +173,7 @@ pub fn show_inspector(
     };
     let lang = state.chrome.lang;
     let mut action = InspectAction::None;
+    let card_width = 292.0_f32.min(max_width.max(180.0));
 
     glass::floating(
         ctx,
@@ -181,10 +185,16 @@ pub fn show_inspector(
         egui::Margin::symmetric(14, 10),
         1.0,
         |ui| {
-            ui.set_width(292.0);
-            action = inspector_header(ui, lang, state.runtime.follow_selected, &data);
+            ui.set_width(card_width);
+            action = inspector_header(
+                ui,
+                lang,
+                state.chrome.single_key_shortcuts,
+                state.runtime.follow_selected,
+                &data,
+            );
             ui.add_space(4.0);
-            let grid_action = inspector_grid(ui, lang, &data);
+            let grid_action = inspector_grid(ui, lang, state.filters.isolate_cluster_id, &data);
             if grid_action != InspectAction::None {
                 action = grid_action;
             }
@@ -213,6 +223,7 @@ pub fn show_inspector(
 fn inspector_header(
     ui: &mut egui::Ui,
     lang: UiLang,
+    shortcut_mode: crate::app_state::SingleKeyShortcutMode,
     follow_selected: bool,
     data: &InspectorData<'_>,
 ) -> InspectAction {
@@ -225,7 +236,13 @@ fn inspector_header(
             UiLang::En => format!("Particle #{} · {}", data.sel_oid, data.sp_name),
             UiLang::Uk => format!("Частинка №{} · {}", data.sel_oid, data.sp_name),
         };
-        ui.label(RichText::new(title).strong().size(13.5).color(strong()));
+        let buttons_w = 4.0 * 24.0 + 28.0;
+        let title_w = (ui.available_width() - buttons_w).max(40.0);
+        ui.add_sized(
+            Vec2::new(title_w, 22.0),
+            egui::Label::new(RichText::new(&title).strong().size(13.5).color(strong())).truncate(),
+        )
+        .on_hover_text(&title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let close_tip = lang.tr(Msg::DeselectEsc);
             if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
@@ -236,29 +253,41 @@ fn inspector_header(
             {
                 action = InspectAction::Close;
             }
-            let follow_tip = lang.tr(Msg::CameraFollowsG);
-            if glass::icon_button(ui, 24.0, follow_selected, follow_tip, |p, r, c| {
+            let follow_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+                lang.tr(Msg::CameraFollowsG).to_string()
+            } else {
+                shortcut_mode.format_tooltip(lang.tr(Msg::FollowTheSelectedParticle), "G")
+            };
+            if glass::icon_button(ui, 24.0, follow_selected, &follow_tip, |p, r, c| {
                 icons::paint(p, Icon::Follow, r, c)
             })
-            .on_hover_text(follow_tip)
+            .on_hover_text(&follow_tip)
             .clicked()
             {
                 action = InspectAction::ToggleFollow;
             }
-            let next_tip = lang.tr(Msg::NextParticleShort);
-            if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
+            let next_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+                lang.tr(Msg::NextParticleShort).to_string()
+            } else {
+                shortcut_mode.format_tooltip(lang.tr(Msg::SelectNextParticle), "N")
+            };
+            if glass::icon_button(ui, 24.0, false, &next_tip, |p, r, c| {
                 icons::paint(p, Icon::ChevronRight, r, c)
             })
-            .on_hover_text(next_tip)
+            .on_hover_text(&next_tip)
             .clicked()
             {
                 action = InspectAction::NextParticle;
             }
-            let prev_tip = lang.tr(Msg::PreviousParticleShort);
-            if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
+            let prev_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+                lang.tr(Msg::PreviousParticleShort).to_string()
+            } else {
+                shortcut_mode.format_tooltip(lang.tr(Msg::SelectPreviousParticle), "Shift+N")
+            };
+            if glass::icon_button(ui, 24.0, false, &prev_tip, |p, r, c| {
                 icons::paint(p, Icon::ChevronLeft, r, c)
             })
-            .on_hover_text(prev_tip)
+            .on_hover_text(&prev_tip)
             .clicked()
             {
                 action = InspectAction::PrevParticle;
@@ -268,7 +297,12 @@ fn inspector_header(
     action
 }
 
-fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) -> InspectAction {
+fn inspector_grid(
+    ui: &mut egui::Ui,
+    lang: UiLang,
+    isolated_cluster: Option<u32>,
+    data: &InspectorData<'_>,
+) -> InspectAction {
     let mut action = InspectAction::None;
     let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(text_muted());
     let val = |s: String| {
@@ -308,10 +342,21 @@ fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) -> 
             if let Some(cid) = data.cluster_id {
                 ui.horizontal(|ui| {
                     ui.label(val(data.cluster_str.clone()));
-                    if compact_button(ui, lang.tr(Msg::IsolateClusterShort))
-                        .on_hover_text(lang.tr(Msg::IsolateCluster))
-                        .clicked()
-                    {
+                    let is_isolated = isolated_cluster == Some(cid);
+                    let resp = if is_isolated {
+                        ui.add(
+                            egui::Button::new(
+                                RichText::new(lang.tr(Msg::IsolateClusterShort))
+                                    .size(11.5)
+                                    .color(accent()),
+                            )
+                            .fill(accent_dim())
+                            .corner_radius(egui::CornerRadius::same(7)),
+                        )
+                    } else {
+                        compact_button(ui, lang.tr(Msg::IsolateClusterShort))
+                    };
+                    if resp.on_hover_text(lang.tr(Msg::IsolateCluster)).clicked() {
                         action = InspectAction::IsolateCluster(cid);
                     }
                 });
@@ -361,6 +406,7 @@ mod tests {
                 let _ = show_inspector(
                     ui.ctx(),
                     Pos2::new(20.0, 20.0),
+                    292.0,
                     state,
                     None,
                     Some(&snap),
@@ -443,6 +489,7 @@ mod tests {
                 act = show_inspector(
                     &ctx,
                     Pos2::new(16.0, 16.0),
+                    292.0,
                     &state,
                     None,
                     Some(&snap),

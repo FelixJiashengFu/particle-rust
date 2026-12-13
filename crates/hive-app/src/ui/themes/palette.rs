@@ -73,8 +73,10 @@ pub struct Palette {
 impl Palette {
     pub fn new(dark: bool, accent: Color32, backdrop_mid: [f32; 3]) -> Self {
         let dim = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+        let backdrop_dark = luminance(backdrop_mid) < 0.35;
         if dark {
-            let tint = mix3(backdrop_mid, [0.045, 0.055, 0.08], 0.62);
+            let mix_weight = if backdrop_dark { 0.62 } else { 0.96 };
+            let tint = mix3(backdrop_mid, [0.045, 0.055, 0.08], mix_weight);
             Self {
                 dark,
                 text: Color32::from_rgb(236, 241, 248),
@@ -110,7 +112,8 @@ impl Palette {
                 clear: color32(mix3(backdrop_mid, [0.0, 0.0, 0.0], 0.4)),
             }
         } else {
-            let tint = mix3(backdrop_mid, [0.985, 0.985, 0.99], 0.72);
+            let mix_weight = if !backdrop_dark { 0.72 } else { 0.98 };
+            let tint = mix3(backdrop_mid, [0.985, 0.985, 0.99], mix_weight);
             Self {
                 dark,
                 text: Color32::from_rgb(29, 29, 31),

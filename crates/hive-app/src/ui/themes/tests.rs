@@ -67,193 +67,187 @@ fn text_keeps_contrast_on_its_panels() {
     let ctx = egui::Context::default();
 
     for t in THEMES {
-        let a = AppearanceState {
-            theme_id: t.id.into(),
-            ..Default::default()
-        };
-        let p = a.palette();
-        let panel = luminance(p.panel_tint);
+        for tone in [UiTone::Auto, UiTone::Dark, UiTone::Light] {
+            let a = AppearanceState {
+                theme_id: t.id.into(),
+                tone,
+                ..Default::default()
+            };
+            let p = a.palette();
+            let panel = luminance(p.panel_tint);
+            let ctx_label = format!("{}/{tone:?}", t.id);
 
-        // 1. All 13 foreground tokens (6 palette + 7 accents) >= 4.5:1 (and text >= 7.0:1).
-        assert!(
-            ratio(lum(p.text), panel) >= 7.0,
-            "{}: text {:.2}",
-            t.id,
-            ratio(lum(p.text), panel)
-        );
-        for (name, color) in [
-            ("text2", p.text2),
-            ("muted", p.muted),
-            ("amber", p.amber),
-            ("emerald", p.emerald),
-            ("rose", p.rose),
-        ] {
-            let cr = ratio(lum(color), panel);
-            assert!(cr >= 4.5, "{}: {name} {:.2} < 4.5", t.id, cr);
-        }
-        for (name, acc) in explicit_accents {
-            let cr = ratio(lum(acc.color(p.dark)), panel);
-            assert!(cr >= 4.5, "{}: {name} {:.2} < 4.5", t.id, cr);
-        }
-
-        // 1b. Polarity-aware brush & plot series tokens:
-        // brush_fg >= 4.5:1 on panel_tint and on composited brush_fill (also >= 3.0:1 stroke),
-        // and all 6 plot_series entries >= 3.0:1 on panel_tint.
-        let brush_on_panel = ratio(lum(p.brush_fg), panel);
-        assert!(
-            brush_on_panel >= 4.5,
-            "{}: brush_fg on panel_tint {:.2} < 4.5",
-            t.id,
-            brush_on_panel
-        );
-        assert!(
-            brush_on_panel >= 3.0,
-            "{}: brush_fg stroke on panel_tint {:.2} < 3.0",
-            t.id,
-            brush_on_panel
-        );
-        let brush_fill_surface = luminance(composite_over(p.brush_fill, p.panel_tint));
-        let brush_on_fill = ratio(lum(p.brush_fg), brush_fill_surface);
-        assert!(
-            brush_on_fill >= 4.5,
-            "{}: brush_fg on composited brush_fill {:.2} < 4.5",
-            t.id,
-            brush_on_fill
-        );
-        for (idx, series_color) in p.plot_series.iter().copied().enumerate() {
-            let cr = ratio(lum(series_color), panel);
-            assert!(cr >= 3.0, "{}: plot_series[{idx}] {:.2} < 3.0", t.id, cr);
-        }
-
-        // 2. Interactive widget strokes, border(), border_strong(), and progress_bar track >= 3.0:1.
-        apply_palette(&ctx, &p);
-        let egui_theme = if p.dark {
-            egui::Theme::Dark
-        } else {
-            egui::Theme::Light
-        };
-        let style = ctx.style_of(egui_theme);
-        let widgets = &style.visuals.widgets;
-        for (name, stroke_color) in [
-            ("border()", border()),
-            ("border_strong()", border_strong()),
-            (
-                "widgets.inactive.bg_stroke",
-                widgets.inactive.bg_stroke.color,
-            ),
-            ("widgets.hovered.bg_stroke", widgets.hovered.bg_stroke.color),
-            ("widgets.open.bg_stroke", widgets.open.bg_stroke.color),
-            ("widgets.active.bg_stroke", widgets.active.bg_stroke.color),
-            ("card_frame(false).stroke", card_frame(false).stroke.color),
-            ("card_frame(true).stroke", card_frame(true).stroke.color),
-        ] {
-            let composited = composite_over(stroke_color, p.panel_tint);
-            let cr = ratio(luminance(composited), panel);
-            assert!(cr >= 3.0, "{}: {name} {:.2} < 3.0", t.id, cr);
-        }
-
-        // 3. Derived card_frame(false)/(true) surfaces: muted, progress_bar readout & track,
-        //    and semantic pill_badge pairs >= 4.5:1 (track/accent >= 3.0:1).
-        let card_resting = composite_over(card_frame(false).fill, p.panel_tint);
-        let card_selected = composite_over(card_frame(true).fill, p.panel_tint);
-        for (surface_name, surface) in [
-            ("panel_tint", p.panel_tint),
-            ("card_frame(false)", card_resting),
-            ("card_frame(true)", card_selected),
-        ] {
-            let surface_lum = luminance(surface);
-            let muted_cr = ratio(lum(p.muted), surface_lum);
+            // 1. All 13 foreground tokens (6 palette + 7 accents) >= 4.5:1 (and text >= 7.0:1).
             assert!(
-                muted_cr >= 4.5,
-                "{}: muted on {surface_name} {:.2} < 4.5",
-                t.id,
-                muted_cr
+                ratio(lum(p.text), panel) >= 7.0,
+                "{ctx_label}: text {:.2}",
+                ratio(lum(p.text), panel)
             );
-            let progress_text_cr = ratio(lum(p.text), surface_lum);
-            assert!(
-                progress_text_cr >= 4.5,
-                "{}: progress_bar text on {surface_name} {:.2} < 4.5",
-                t.id,
-                progress_text_cr
-            );
-            let track_stroke_lum = luminance(composite_over(border(), surface));
-            let track_cr = ratio(track_stroke_lum, surface_lum);
-            assert!(
-                track_cr >= 3.0,
-                "{}: progress_bar track border on {surface_name} {:.2} < 3.0",
-                t.id,
-                track_cr
-            );
-
-            for (badge_name, fg, bg) in [
-                ("amber_dim", p.amber, p.amber_dim),
-                ("emerald_dim", p.emerald, p.emerald_dim),
-                ("rose_dim", p.rose, p.rose_dim),
+            for (name, color) in [
+                ("text2", p.text2),
+                ("muted", p.muted),
+                ("amber", p.amber),
+                ("emerald", p.emerald),
+                ("rose", p.rose),
             ] {
-                let badge_bg = luminance(composite_over(bg, surface));
-                let cr = ratio(lum(fg), badge_bg);
-                assert!(
-                    cr >= 4.5,
-                    "{}: pill_badge {badge_name} on {surface_name} {:.2} < 4.5",
-                    t.id,
-                    cr
-                );
+                let cr = ratio(lum(color), panel);
+                assert!(cr >= 4.5, "{ctx_label}: {name} {:.2} < 4.5", cr);
+            }
+            for (name, acc) in explicit_accents {
+                let cr = ratio(lum(acc.color(p.dark)), panel);
+                assert!(cr >= 4.5, "{ctx_label}: {name} {:.2} < 4.5", cr);
             }
 
-            // All 7 explicit accents: accent_dim pill_badge, preset metadata, and progress fill.
-            for (acc_name, acc) in explicit_accents {
-                let pa = AppearanceState {
-                    theme_id: t.id.into(),
-                    accent: acc,
-                    ..Default::default()
-                }
-                .palette();
-                let badge_bg = luminance(composite_over(pa.accent_dim, surface));
-                let badge_cr = ratio(lum(pa.accent), badge_bg);
-                assert!(
-                    badge_cr >= 4.5,
-                    "{}/{acc_name}: pill_badge accent_dim on {surface_name} {:.2} < 4.5",
-                    t.id,
-                    badge_cr
-                );
-                let meta_cr = ratio(lum(pa.accent), surface_lum);
-                assert!(
-                    meta_cr >= 4.5,
-                    "{}/{acc_name}: preset metadata on {surface_name} {:.2} < 4.5",
-                    t.id,
-                    meta_cr
-                );
-                let fill_cr = ratio(lum(pa.accent), surface_lum);
-                assert!(
-                    fill_cr >= 3.0,
-                    "{}/{acc_name}: progress_bar accent fill on {surface_name} {:.2} < 3.0",
-                    t.id,
-                    fill_cr
-                );
+            // 1b. Polarity-aware brush & plot series tokens:
+            // brush_fg >= 4.5:1 on panel_tint and on composited brush_fill (also >= 3.0:1 stroke),
+            // and all 6 plot_series entries >= 3.0:1 on panel_tint.
+            let brush_on_panel = ratio(lum(p.brush_fg), panel);
+            assert!(
+                brush_on_panel >= 4.5,
+                "{ctx_label}: brush_fg on panel_tint {:.2} < 4.5",
+                brush_on_panel
+            );
+            assert!(
+                brush_on_panel >= 3.0,
+                "{ctx_label}: brush_fg stroke on panel_tint {:.2} < 3.0",
+                brush_on_panel
+            );
+            let brush_fill_surface = luminance(composite_over(p.brush_fill, p.panel_tint));
+            let brush_on_fill = ratio(lum(p.brush_fg), brush_fill_surface);
+            assert!(
+                brush_on_fill >= 4.5,
+                "{ctx_label}: brush_fg on composited brush_fill {:.2} < 4.5",
+                brush_on_fill
+            );
+            for (idx, series_color) in p.plot_series.iter().copied().enumerate() {
+                let cr = ratio(lum(series_color), panel);
+                assert!(cr >= 3.0, "{ctx_label}: plot_series[{idx}] {:.2} < 3.0", cr);
             }
-        }
 
-        // 4. Default translucent glass composited over pure white and pure black scenes >= 4.5:1.
-        for (kind_name, kind) in [
-            ("panel", GlassKind::Panel),
-            ("dock", GlassKind::Dock),
-            ("toast", GlassKind::Toast),
-        ] {
-            let mat = glass_prefs.material_in(kind, &p);
-            for (scene_name, scene) in [("white", [1.0, 1.0, 1.0]), ("black", [0.0, 0.0, 0.0])] {
-                let surface = mix3(scene, mat.tint, mat.tint_cover.clamp(0.0, 1.0));
+            // 2. Interactive widget strokes, border(), border_strong(), and progress_bar track >= 3.0:1.
+            apply_palette(&ctx, &p);
+            let egui_theme = if p.dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            let style = ctx.style_of(egui_theme);
+            let widgets = &style.visuals.widgets;
+            for (name, stroke_color) in [
+                ("border()", border()),
+                ("border_strong()", border_strong()),
+                (
+                    "widgets.inactive.bg_stroke",
+                    widgets.inactive.bg_stroke.color,
+                ),
+                ("widgets.hovered.bg_stroke", widgets.hovered.bg_stroke.color),
+                ("widgets.open.bg_stroke", widgets.open.bg_stroke.color),
+                ("widgets.active.bg_stroke", widgets.active.bg_stroke.color),
+                ("card_frame(false).stroke", card_frame(false).stroke.color),
+                ("card_frame(true).stroke", card_frame(true).stroke.color),
+            ] {
+                let composited = composite_over(stroke_color, p.panel_tint);
+                let cr = ratio(luminance(composited), panel);
+                assert!(cr >= 3.0, "{ctx_label}: {name} {:.2} < 3.0", cr);
+            }
+
+            // 3. Derived card_frame(false)/(true) surfaces: muted, progress_bar readout & track,
+            //    and semantic pill_badge pairs >= 4.5:1 (track/accent >= 3.0:1).
+            let card_resting = composite_over(card_frame(false).fill, p.panel_tint);
+            let card_selected = composite_over(card_frame(true).fill, p.panel_tint);
+            for (surface_name, surface) in [
+                ("panel_tint", p.panel_tint),
+                ("card_frame(false)", card_resting),
+                ("card_frame(true)", card_selected),
+            ] {
                 let surface_lum = luminance(surface);
-                for (tok_name, tok_col) in
-                    [("text", p.text), ("text2", p.text2), ("muted", p.muted)]
-                {
-                    let cr = ratio(lum(tok_col), surface_lum);
+                let muted_cr = ratio(lum(p.muted), surface_lum);
+                assert!(
+                    muted_cr >= 4.5,
+                    "{ctx_label}: muted on {surface_name} {:.2} < 4.5",
+                    muted_cr
+                );
+                let progress_text_cr = ratio(lum(p.text), surface_lum);
+                assert!(
+                    progress_text_cr >= 4.5,
+                    "{ctx_label}: progress_bar text on {surface_name} {:.2} < 4.5",
+                    progress_text_cr
+                );
+                let track_stroke_lum = luminance(composite_over(border(), surface));
+                let track_cr = ratio(track_stroke_lum, surface_lum);
+                assert!(
+                    track_cr >= 3.0,
+                    "{ctx_label}: progress_bar track border on {surface_name} {:.2} < 3.0",
+                    track_cr
+                );
+
+                for (badge_name, fg, bg) in [
+                    ("amber_dim", p.amber, p.amber_dim),
+                    ("emerald_dim", p.emerald, p.emerald_dim),
+                    ("rose_dim", p.rose, p.rose_dim),
+                ] {
+                    let badge_bg = luminance(composite_over(bg, surface));
+                    let cr = ratio(lum(fg), badge_bg);
                     assert!(
                         cr >= 4.5,
-                        "{}: {kind_name} over {scene_name} {tok_name} {:.2} < 4.5 (cover={:.2})",
-                        t.id,
-                        cr,
-                        mat.tint_cover
+                        "{ctx_label}: pill_badge {badge_name} on {surface_name} {:.2} < 4.5",
+                        cr
                     );
+                }
+
+                // All 7 explicit accents: accent_dim pill_badge, preset metadata, and progress fill.
+                for (acc_name, acc) in explicit_accents {
+                    let pa = AppearanceState {
+                        theme_id: t.id.into(),
+                        tone,
+                        accent: acc,
+                        ..Default::default()
+                    }
+                    .palette();
+                    let badge_bg = luminance(composite_over(pa.accent_dim, surface));
+                    let badge_cr = ratio(lum(pa.accent), badge_bg);
+                    assert!(
+                        badge_cr >= 4.5,
+                        "{ctx_label}/{acc_name}: pill_badge accent_dim on {surface_name} {:.2} < 4.5",
+                        badge_cr
+                    );
+                    let meta_cr = ratio(lum(pa.accent), surface_lum);
+                    assert!(
+                        meta_cr >= 4.5,
+                        "{ctx_label}/{acc_name}: preset metadata on {surface_name} {:.2} < 4.5",
+                        meta_cr
+                    );
+                    let fill_cr = ratio(lum(pa.accent), surface_lum);
+                    assert!(
+                        fill_cr >= 3.0,
+                        "{ctx_label}/{acc_name}: progress_bar accent fill on {surface_name} {:.2} < 3.0",
+                        fill_cr
+                    );
+                }
+            }
+
+            // 4. Default translucent glass composited over pure white and pure black scenes >= 4.5:1.
+            for (kind_name, kind) in [
+                ("panel", GlassKind::Panel),
+                ("dock", GlassKind::Dock),
+                ("toast", GlassKind::Toast),
+            ] {
+                let mat = glass_prefs.material_in(kind, &p);
+                for (scene_name, scene) in [("white", [1.0, 1.0, 1.0]), ("black", [0.0, 0.0, 0.0])]
+                {
+                    let surface = mix3(scene, mat.tint, mat.tint_cover.clamp(0.0, 1.0));
+                    let surface_lum = luminance(surface);
+                    for (tok_name, tok_col) in
+                        [("text", p.text), ("text2", p.text2), ("muted", p.muted)]
+                    {
+                        let cr = ratio(lum(tok_col), surface_lum);
+                        assert!(
+                            cr >= 4.5,
+                            "{ctx_label}: {kind_name} over {scene_name} {tok_name} {:.2} < 4.5 (cover={:.2})",
+                            cr,
+                            mat.tint_cover
+                        );
+                    }
                 }
             }
         }

@@ -27,7 +27,7 @@ use crate::studio_app::StudioApp;
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(crate::cli::sanitized_os_args());
     match cli.command {
         None => {
             let loaded = load_config_source(

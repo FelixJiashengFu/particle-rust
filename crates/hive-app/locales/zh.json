@@ -888,5 +888,9 @@
   "zoom_plus": "缩放 (+ / -)",
   "filters": "过滤",
   "isolate_cluster_short": "隔离",
-  "scalar_filter_metric": "指标"
+  "scalar_filter_metric": "指标",
+  "no_data": "暂无已计算的缓存数据",
+  "copied_markdown_table": "已复制 Markdown 表格到剪贴板",
+  "click_calculate_clusters_hint": "点击“计算”（或开启“自动”）运行 DBSCAN 聚类分析。",
+  "waiting_for_density_profile": "正在等待密度分布采样…"
 }

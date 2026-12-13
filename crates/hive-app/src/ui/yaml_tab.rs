@@ -87,7 +87,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
     let (mut action, focus_editor) = yaml_toolbar(ui, state, lang);
 
     if state.yaml_can_apply()
-        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
+        && ui.input(|i| {
+            i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter)
+        })
     {
         action = YamlAction::ApplyHotReload;
     }
@@ -161,10 +163,15 @@ fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlActi
             action = YamlAction::RevertToActive;
         }
 
+        let apply_label = if cfg!(target_os = "macos") {
+            lang.tr(Msg::ApplyCtrlPlusEnter).replace("Ctrl+", "⌘+")
+        } else {
+            lang.tr(Msg::ApplyCtrlPlusEnter).to_string()
+        };
         if ui
             .add_enabled(
                 state.yaml_can_apply(),
-                egui::Button::new(RichText::new(lang.tr(Msg::ApplyCtrlPlusEnter)).color(accent())),
+                egui::Button::new(RichText::new(apply_label).color(accent())),
             )
             .clicked()
         {
@@ -235,7 +242,13 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
         }
 
         if !has_parse_err && !state.yaml.validation.is_empty() {
-            for msg in state.yaml.validation.iter().take(4) {
+            let mut ordered: Vec<_> = state.yaml.validation.iter().collect();
+            ordered.sort_by_key(|m| match m.level {
+                ValidationLevel::Error => 0u8,
+                ValidationLevel::Warning => 1u8,
+                ValidationLevel::Info => 2u8,
+            });
+            for msg in ordered.iter().take(4) {
                 let col = match msg.level {
                     ValidationLevel::Error => rose(),
                     ValidationLevel::Warning => amber(),
@@ -246,6 +259,15 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
                         .size(11.0)
                         .color(col),
                 );
+            }
+            if ordered.len() > 4 {
+                let hidden = ordered.len() - 4;
+                let more = match lang {
+                    UiLang::Zh => format!("另有 {hidden} 条提示"),
+                    UiLang::Uk => format!("Ще {hidden} повідомлень"),
+                    UiLang::En => format!("+{hidden} more diagnostic(s)"),
+                };
+                ui.label(RichText::new(more).size(10.5).color(text_secondary()));
             }
         }
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.10.0"
+version = "0.10.1"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle HIVE"
 readme = "README.md"
 license = { text = "MIT" }

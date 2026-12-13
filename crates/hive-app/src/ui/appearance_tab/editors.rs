@@ -144,16 +144,19 @@ pub(super) fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
     {
         state.chrome.glass.motion = !reduce_motion;
     }
-    labeled_row(ui, lang.tr(Msg::SingleKey), |ui, _label_id| {
+    labeled_row(ui, lang.tr(Msg::SingleKey), |ui, label_id| {
         let tip = lang.tr(Msg::ControlsSingleCharacterGlobalShortcuts);
-        for mode in SingleKeyShortcutMode::ALL {
-            ui.selectable_value(
-                &mut state.chrome.single_key_shortcuts,
-                mode,
-                mode.label(lang),
-            )
-            .on_hover_text(tip);
-        }
+        ui.horizontal_wrapped(|ui| {
+            for mode in SingleKeyShortcutMode::ALL {
+                ui.selectable_value(
+                    &mut state.chrome.single_key_shortcuts,
+                    mode,
+                    mode.label(lang),
+                )
+                .labelled_by(label_id)
+                .on_hover_text(tip);
+            }
+        });
     });
     ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
         labeled_row(ui, lang.tr(Msg::Frost), |ui, label_id| {

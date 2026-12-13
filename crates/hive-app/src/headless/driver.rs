@@ -170,6 +170,7 @@ struct SamplingPlan {
     xyz_stride: Option<u64>,
     scalar_fast_path: bool,
     history_cap: usize,
+    msd_cap: usize,
 }
 
 impl SamplingPlan {
@@ -200,12 +201,18 @@ impl SamplingPlan {
         } else {
             1
         };
+        let msd_cap = if opts.need_msd {
+            sample_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k))
+        } else {
+            1
+        };
         Self {
             sample_stride,
             order_stride,
             xyz_stride,
             scalar_fast_path,
             history_cap,
+            msd_cap,
         }
     }
 }
@@ -223,9 +230,10 @@ pub(crate) fn drive_headless_simulation(
         xyz_stride,
         scalar_fast_path,
         history_cap,
+        msd_cap,
     } = SamplingPlan::new(cfg, opts);
     let mut history = ThermoHistory::new(history_cap);
-    let mut msd = MsdTracker::new();
+    let mut msd = MsdTracker::with_capacity(msd_cap);
     let mut order_history: Vec<[f64; 2]> = Vec::new();
     let mut order_cache = OrderCutoffCache::new();
     let mut last_xyz_step: Option<u64> = None;

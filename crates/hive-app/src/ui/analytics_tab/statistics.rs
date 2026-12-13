@@ -11,7 +11,7 @@ use crate::ui::theme::{
 };
 
 use super::cache::AnalyticsCache;
-use super::{ensemble_of, format_pm, format_short};
+use super::{ensemble_of, format_pm, format_short, parse_percent_fraction};
 
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
@@ -27,7 +27,8 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
                 .strong()
                 .color(text_secondary()),
             Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
-                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                .custom_parser(parse_percent_fraction),
         )
         .on_hover_text(lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd));
     });
@@ -126,7 +127,7 @@ fn statistics_cv_row(
 
 fn statistics_samples_and_copy(
     ui: &mut Ui,
-    state: &StudioState,
+    state: &mut StudioState,
     lang: UiLang,
     canonical: bool,
     sum: &ThermoSummary,
@@ -189,6 +190,10 @@ fn statistics_samples_and_copy(
         };
         let md = hive_analytics::format_thermo_markdown_table(sum, &provenance, &caveats);
         ui.ctx().copy_text(md);
+        state.notify(
+            lang.tr(Msg::CopiedMarkdownTable),
+            crate::ui::toasts::ToastKind::Success,
+        );
     }
 }
 

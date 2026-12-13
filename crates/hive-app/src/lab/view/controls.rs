@@ -172,12 +172,13 @@ impl Laboratory {
             &mut probe.neighbor,
             all,
         );
-        labeled_row(ui, l.tr(Msg::LabCutoff), |ui, _| {
+        labeled_row(ui, l.tr(Msg::LabCutoff), |ui, id| {
             ui.add(
                 DragValue::new(&mut probe.cutoff)
                     .range(0.001..=10000.)
                     .speed(0.01),
             )
+            .labelled_by(id)
         });
         let mut z = probe.target.unwrap_or_default();
         labeled_row(ui, l.tr(Msg::LabTarget), |ui, id| {
@@ -185,8 +186,9 @@ impl Laboratory {
         });
         probe.target = (z > 0).then_some(z);
         let mut angle = probe.angle_deg.unwrap_or_default();
-        labeled_row(ui, l.tr(Msg::LabAngle), |ui, _| {
+        labeled_row(ui, l.tr(Msg::LabAngle), |ui, id| {
             ui.add(DragValue::new(&mut angle).range(0.0..=180.).speed(0.5))
+                .labelled_by(id)
         });
         probe.angle_deg = (angle > 0.).then_some(angle);
         self.analysis_changed |= prev != *probe;
@@ -318,9 +320,11 @@ impl Laboratory {
         };
         let job = Job::spawn(ui.ctx(), move |_| {
             if let Some(study) = study {
-                let Some(parent) = rfd::FileDialog::new().pick_folder() else {
+                let Some(handle) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder())
+                else {
                     return Ok(Output::Saved(None));
                 };
+                let parent = handle.path().to_path_buf();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?
                     .as_millis();
@@ -328,13 +332,15 @@ impl Laboratory {
                 super::super::export::write_study(&study, &dir)?;
                 Ok(Output::Saved(Some(dir)))
             } else {
-                let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("crystal.yml")
-                    .add_filter("YAML", &["yml", "yaml"])
-                    .save_file()
-                else {
+                let Some(handle) = pollster::block_on(
+                    rfd::AsyncFileDialog::new()
+                        .set_file_name("crystal.yml")
+                        .add_filter("YAML", &["yml", "yaml"])
+                        .save_file(),
+                ) else {
                     return Ok(Output::Saved(None));
                 };
+                let path = handle.path().to_path_buf();
                 std::fs::write(&path, yaml.context("Missing YAML")?)?;
                 Ok(Output::Saved(Some(path)))
             }

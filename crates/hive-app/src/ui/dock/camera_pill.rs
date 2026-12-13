@@ -12,6 +12,11 @@ use super::{StudioLayout, GAP, RAIL_CELL};
 
 const CAMERA_PADDING_X: i8 = 7;
 
+/// Returns the camera capsule's most recently rendered rect, if any.
+pub fn camera_pill_rect(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Rect>(Id::unique("camera_pill_rect")))
+}
+
 /// The camera capsule at the top of the viewport, opposite the tool rail.
 pub fn show_camera_pill(
     ctx: &egui::Context,
@@ -51,8 +56,11 @@ pub fn show_camera_pill(
             });
         },
     );
-    let w = pill.response.rect.width();
-    ctx.data_mut(|d| d.insert_temp(Id::unique("camera_pill_w"), w));
+    let rect = pill.response.rect;
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::unique("camera_pill_w"), rect.width());
+        d.insert_temp(Id::unique("camera_pill_rect"), rect);
+    });
     action
 }
 
@@ -134,9 +142,17 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     })
     .corner_radius(CornerRadius::same(10))
     .min_size(Vec2::new(42.0, 28.0));
-    let ortho_resp = ui
-        .add(ortho_btn)
-        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO));
+    let ortho_tip =
+        if state.chrome.single_key_shortcuts == crate::app_state::SingleKeyShortcutMode::Enabled {
+            lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO)
+                .to_string()
+        } else {
+            state
+                .chrome
+                .single_key_shortcuts
+                .format_tooltip(lang.tr(Msg::CameraToggleOrthographic), "O")
+        };
+    let ortho_resp = ui.add(ortho_btn).on_hover_text(ortho_tip);
     glass::a11y_selected(&ortho_resp, egui::Role::Button, ortho_active, ortho_label);
     if ortho_resp.clicked() {
         *action = StudioAction::Camera(CameraAction::ToggleOrthographic);
@@ -155,6 +171,7 @@ fn camera_action_buttons(
             icons::paint(p, which, r, c)
         })
         .on_hover_text(tip)
+        .on_disabled_hover_text(tip)
         .clicked()
     };
     let shortcut_mode = state.chrome.single_key_shortcuts;

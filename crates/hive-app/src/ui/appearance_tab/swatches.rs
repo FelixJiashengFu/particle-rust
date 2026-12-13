@@ -50,6 +50,7 @@ pub(super) fn swatch_card(
     paint_pattern_hint(&inner, preview.shrink(2.5), b, seed);
 
     paint_swatch_chrome(
+        ui,
         &painter,
         rect,
         preview,
@@ -66,6 +67,7 @@ pub(super) fn swatch_card(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_swatch_chrome(
+    ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     preview: Rect,
@@ -110,12 +112,22 @@ fn paint_swatch_chrome(
     let dot = Pos2::new(rect.left() + 5.0, label_y);
     let _ = dark;
     painter.circle(dot, 3.6, color32(b.stops[1]), Stroke::new(1.0, border()));
-    painter.text(
-        Pos2::new(rect.left() + 12.0, label_y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::proportional(11.5),
-        if selected { strong() } else { text_secondary() },
+    let col = if selected { strong() } else { text_secondary() };
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(egui::FontId::proportional(11.5), col),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+        max_width: (rect.width() - 16.0).max(20.0),
+    };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    painter.galley(
+        Pos2::new(rect.left() + 12.0, label_y - galley.size().y * 0.5),
+        galley,
+        col,
     );
 }
 

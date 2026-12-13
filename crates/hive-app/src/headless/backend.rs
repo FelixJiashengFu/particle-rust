@@ -40,6 +40,10 @@ impl<'a> SimBackend<'a> {
         Ok(Self::GpuBorrowed(gpu))
     }
 
+    pub(crate) fn from_ready_gpu(gpu: &'a mut GpuSimulation) -> Self {
+        Self::GpuBorrowed(gpu)
+    }
+
     pub(super) fn as_gpu_mut(&mut self) -> Option<&mut GpuSimulation> {
         match self {
             Self::Gpu(s) => Some(s.as_mut()),

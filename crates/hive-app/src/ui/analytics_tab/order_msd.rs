@@ -13,7 +13,7 @@ use crate::ui::theme::{
 use super::cache::AnalyticsCache;
 use super::{
     csv_export_label, draw_playhead_vline, heavy_analytics_notice_slot, heavy_analytics_paused,
-    read_plot_seek_time, section_header_with_csv, AnalyticsAction,
+    parse_percent_fraction, read_plot_seek_time, section_header_with_csv, AnalyticsAction,
 };
 
 fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
@@ -166,7 +166,8 @@ pub(super) fn order_msd_section(
                 .size(11.5)
                 .color(text_secondary()),
             Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
-                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                .custom_parser(parse_percent_fraction),
         )
         .on_hover_ui(|ui| {
             ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));

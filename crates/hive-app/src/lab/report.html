@@ -144,13 +144,14 @@ function chart(){
   const v=lo+(hi-lo)*j/4;
   line(70,y(v),w-12,y(v));write(Number(v.toPrecision(5)),62,y(v)+4,'right');
  }
+ const monotonic=values.every((v,j)=>!j||v>values[j-1])||values.every((v,j)=>!j||v<values[j-1]);
  const placed=[x(selected)];
  series.forEach((s,i)=>{
   if(i===selected||placed.every(u=>Math.abs(u-x(i))>48)){
    write(label(i),x(i),h-10,'center');placed.push(x(i));
   }
   if(!s)return;
-  if(series[i-1]&&values.every((v,j)=>!j||v>values[j-1]))line(x(i-1),y(series[i-1].mean),x(i),y(s.mean),palette[0],1.8);
+  if(series[i-1]&&monotonic)line(x(i-1),y(series[i-1].mean),x(i),y(s.mean),palette[0],1.8);
   if(s.sem!=null){
    const top=y(s.mean+s.sem),bottom=y(s.mean-s.sem);
    line(x(i),top,x(i),bottom,'#a8bfdd');
@@ -180,10 +181,11 @@ function real(){
  const xy=project(m,axes,w,h);
  const mode=Number($('paint').value);
  const values=sites.map(p=>[p.kind,p.neighbors?.length,p.shift,p.d2_min,p.lost][mode]);
- const finite=values.filter(Number.isFinite),lo=Math.min(...finite),hi=Math.max(...finite);
+ const finite=values.filter(Number.isFinite),hasFinite=finite.length>0;
+ const lo=hasFinite?Math.min(...finite):0,hi=hasFinite?Math.max(...finite):1;
  const color=i=>!mode?palette[values[i]%palette.length]:!Number.isFinite(values[i])?'#435065':
   'hsl('+(197-175*(values[i]-lo)/(hi-lo||1))+' 79% 64%)';
- const radius=Math.min(8,Math.max(1.4,Math.sqrt(w*h/sites.length)*.19));
+ const radius=Math.min(8,Math.max(1.4,Math.sqrt(w*h/Math.max(1,sites.length))*.19));
  sites.forEach((p,i)=>(p.neighbors||[]).forEach(j=>{
    if(j<i&&sites[j].neighbors)return;
    if(m.periodic&&axes.some(a=>Math.abs(p.position[a]-sites[j].position[a])>m.lengths[a]/2))return;
@@ -199,7 +201,7 @@ function real(){
   dot(...xy[site],radius+4,'#fff',true);
  }
  text('details',q?'#'+q.id+' · '+m.species[q.kind]+'    z = '+fmt(q.neighbors?.length)+'    |Δr| = '+fmt(q.shift)+'    D²min = '+fmt(q.d2_min)+'    det F − 1 = '+fmt(q.dilation):T('点选粒子查看近邻与局部形变。','Select a site for neighbors and local deformation.'));
- text('legend',!mode?m.species.join(' · ')+(m.probe.target!=null?T('　·　橙圈标出偏离目标配位数的粒子','   Orange rings mark off-target counts'):''):T('蓝 → 橙  ','Blue → orange  ')+fmt(lo)+' – '+fmt(hi));
+ text('legend',!mode?m.species.join(' · ')+(m.probe.target!=null?T('　·　橙圈标出偏离目标配位数的粒子','   Orange rings mark off-target counts'):''):hasFinite?T('蓝 → 橙  ','Blue → orange  ')+fmt(lo)+' – '+fmt(hi):T('当前着色模式暂无可用数值','No finite values for this mode'));
  el.onclick=e=>{
   let best=16;site=null;
   xy.forEach(([x,y],i)=>{const d=Math.hypot(x-e.offsetX,y-e.offsetY);if(d<best){site=i;best=d}});
@@ -211,6 +213,12 @@ function reciprocal(){
  const {plane:g,map:m}=D.cases[selected].example;
  if(!g){write(T('仅周期模型支持','Periodic systems only'),15,32);text('order','');text('peak','');el.onpointermove=null;return}
  const [dx,dy]=g.spacing,n=g.order,r=Math.min((w-34)/dx,(h-34)/dy)/(2*n);
+ if(!g.points||!g.points.length){
+  write(T('无可显示的倒空间峰','No reciprocal peaks available'),15,32);
+  text('peak','–');el.onpointermove=null;
+  text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??T('全部物种','All species')));
+  return;
+ }
  const scale=x=>$('log').checked?Math.log1p(x):x;
  const peak=g.points.reduce((a,b)=>a.intensity>b.intensity?a:b),max=scale(peak.intensity)||1;
  const points=[];
@@ -337,7 +345,7 @@ function render(){
  text('sem',T('误差线为种子间标准误。各列先在每条轨迹内取时间均值，再跨种子平均。缺失拟合不插补。','Error bars show SEM across seeds. Each trajectory is averaged over time first. Missing local fits are never imputed.'));
  text('real',T('实空间','Real space'));text('reciprocal',T('倒空间截面','Reciprocal section'));
  choices($('paint'),T(['物种','配位数','位移','非仿射残差','丢失近邻'],['Species','Coordination','Displacement','D²min','Lost neighbors']),Number($('paint').value));
- text('frame',T('种子 ','Seed ')+D.seeds[0]+'   ·   step '+m.step+'   ·   r < '+fmt(m.probe.cutoff)+'   ·   '+(m.species[m.probe.center]??'*')+' → '+(m.species[m.probe.neighbor]??'*'));
+ text('frame',T('种子 ','Seed ')+D.seeds[0]+'   ·   '+T('第 ','step ')+m.step+T(' 步','')+'   ·   r < '+fmt(m.probe.cutoff)+'   ·   '+(m.species[m.probe.center]??'*')+' → '+(m.species[m.probe.neighbor]??'*'));
  renderOutlier(c);
  text('fourierhelp',c.example.plane?T('移动指针读取峰值。已排除零模，±k 镜像显示。','Hover for intensity. Origin excluded. ±k shown symmetrically.'):'');
  text('interpret',T('结构图只展示首个种子的最后一帧。局部形变以该次运行的初始近邻为参考。配位偏离是几何筛选结果，不能单独确认晶体缺陷。','Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.'));

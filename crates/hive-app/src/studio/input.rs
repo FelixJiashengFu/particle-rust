@@ -594,7 +594,8 @@ fn match_single_key_shortcut(
         StudioAction::TogglePlay
     } else if matches_key(Key::R) {
         StudioAction::ResetSim
-    } else if matches_key(Key::Period) {
+    } else if mode == SingleKeyShortcutMode::Enabled && matches_key(Key::Period) {
+        // Alt+`.` stays "adjust split" in RequireAlt mode, so single-step is Enabled-only.
         StudioAction::StepOnce
     } else if mode == SingleKeyShortcutMode::Enabled && matches_key(Key::Comma) {
         // Alt+`,` stays "adjust split" in RequireAlt mode, so step-back is Enabled-only.
@@ -855,6 +856,9 @@ pub fn apply_action<B: SimulationBackend>(
         }
         StudioAction::OpenLab => {
             session.state.tool.clear_brush_actuation();
+            if session.state.runtime.recording.is_some() {
+                session.io.stop_recording(&mut session.state);
+            }
             session.state.runtime.lab_open = true;
             ctx.request_repaint();
         }
@@ -1342,8 +1346,48 @@ mod tests {
     }
 
     #[test]
+    fn period_steps_once_only_in_enabled_mode_and_leaves_alt_period_to_the_split_adjust() {
+        let period = |mods| key_raw_input(Key::Period, mods);
+        assert_eq!(
+            action_discriminant(run_single_key(
+                period(Modifiers::NONE),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "StepOnce"
+        );
+        for extra in [Modifiers::CTRL, Modifiers::SHIFT] {
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    period(extra),
+                    SingleKeyShortcutMode::Enabled,
+                    false
+                )),
+                "None"
+            );
+        }
+        // RequireAlt: Alt+. is the existing "adjust split" shortcut; it must not be shadowed.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                period(Modifiers::ALT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                period(Modifiers::NONE),
+                SingleKeyShortcutMode::Disabled,
+                false
+            )),
+            "None"
+        );
+    }
+
+    #[test]
     fn all_18_single_key_shortcuts_respect_mode_and_exact_modifiers() {
-        let bindings: [(Key, &str); 17] = [
+        let bindings: [(Key, &str); 16] = [
             (Key::Num1, "Tool1"),
             (Key::Num2, "Tool2"),
             (Key::Num3, "Tool3"),
@@ -1354,7 +1398,6 @@ mod tests {
             (Key::Num8, "Tool8"),
             (Key::Space, "TogglePlay"),
             (Key::R, "ResetSim"),
-            (Key::Period, "StepOnce"),
             (Key::F, "Fit"),
             (Key::A, "ToggleAutoRotate"),
             (Key::G, "ToggleFollow"),

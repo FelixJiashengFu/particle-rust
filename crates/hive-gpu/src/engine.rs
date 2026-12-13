@@ -252,10 +252,18 @@ impl GpuSimulation {
 
     fn create_headless_device() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, String)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = request_headless_adapter(&instance)
-            .context("No suitable GPU or software fallback adapter found for hive-gpu")?;
+        let adapter = request_headless_adapter(&instance).context(
+            "No suitable GPU or software fallback adapter found for hive-gpu (try `--backend cpu` for headless CPU execution)",
+        )?;
 
-        let adapter_name = adapter.get_info().name;
+        let info = adapter.get_info();
+        if info.device_type == wgpu::DeviceType::Cpu {
+            eprintln!(
+                "Warning: no hardware GPU adapter found; falling back to software renderer `{}` (use `--backend cpu` for faster headless CPU execution).",
+                info.name
+            );
+        }
+        let adapter_name = info.name;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hive_gpu_headless_device"),
             required_features: wgpu::Features::empty(),

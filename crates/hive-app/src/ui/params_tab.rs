@@ -200,8 +200,7 @@ fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
     let mut changed = false;
     let lang = state.chrome.lang;
     ui.horizontal(|ui| {
-        let count =
-            state.sim.overrides.params.len() + usize::from(!state.sim.overrides.sim.is_empty());
+        let count = state.sim.overrides.params.len() + state.sim.overrides.sim.override_count();
         if count > 0 {
             let badge_txt = match lang {
                 UiLang::Zh => format!("已修改 {count} 项"),
@@ -306,18 +305,26 @@ fn sim_field_row<T: Copy + PartialEq>(
     let is_ov = slot(&mut state.sim.overrides.sim).is_some();
     let mut val = eff;
     let mut next_override: Option<Option<T>> = None;
-    ui.horizontal(|ui| {
-        let label_resp = ui.label(label);
-        if let Some(tex) = sym {
-            formula(ui, tex);
-        }
-        if widget(ui, &mut val, label_resp.id) {
-            next_override = Some(Some(val));
-        }
-        if override_badge_and_reset(ui, lang, label, is_ov, || true) {
-            next_override = Some(None);
-        }
-    });
+    let label_id = ui
+        .horizontal(|ui| {
+            let label_resp = ui.label(label);
+            if let Some(tex) = sym {
+                formula(ui, tex);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if override_badge_and_reset(ui, lang, label, is_ov, || true) {
+                    next_override = Some(None);
+                }
+            });
+            label_resp.id
+        })
+        .inner;
+    let prev_slider_w = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = (ui.available_width() - 78.0).clamp(96.0, 180.0);
+    if widget(ui, &mut val, label_id) {
+        next_override = Some(Some(val));
+    }
+    ui.spacing_mut().slider_width = prev_slider_w;
     match next_override {
         Some(replacement) => state.update_sim_overrides(|sim| *slot(sim) = replacement),
         None => false,
@@ -569,11 +576,16 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     }
 
     for (group, items) in grouped {
+        let display_group = match lang {
+            UiLang::Zh => group.replace("(global)", "(全局)"),
+            UiLang::Uk => group.replace("(global)", "(глобально)"),
+            UiLang::En => group.clone(),
+        };
         let any_overridden = items.iter().any(|it| state.has_param_override(&it.path));
         let header_title = if any_overridden {
-            format!("{group} (*)")
+            format!("{display_group} (*)")
         } else {
-            group.clone()
+            display_group.clone()
         };
         CollapsingHeader::new(RichText::new(header_title).color(if any_overridden {
             amber()

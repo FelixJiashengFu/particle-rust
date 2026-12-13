@@ -411,8 +411,23 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
         let center = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
         let near_lens = 1.0 - ((center.x - lens.center().x).abs() / seg_w).clamp(0.0, 1.0);
         let col = lerp_color(text_secondary(), strong(), near_lens);
-        painter.text(center, Align2::CENTER_CENTER, *label, font.clone(), col);
+        let mut job = egui::text::LayoutJob::single_section(
+            (*label).to_string(),
+            egui::TextFormat::simple(font.clone(), col),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+            max_width: (seg_w - 8.0).max(12.0),
+        };
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let truncated = galley.text().ends_with('…');
+        painter.galley(center - galley.size() * 0.5, galley, col);
         if let Some((seg, resp)) = resps.get(i) {
+            if truncated {
+                let _ = resp.clone().on_hover_text(*label);
+            }
             a11y_selected(resp, Role::Tab, *selected == i, *label);
             paint_focus_ring_rect(
                 &painter,

@@ -7,14 +7,48 @@ mod sweep;
 mod tests;
 pub use self::common::{
     AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs, FrameSelector,
-    MaterialsCliArgs,
+    MaterialsCliArgs, WindowFractionArgs,
 };
 pub use self::gui::GuiArgs;
 pub use self::render::RenderArgs;
 pub use self::run::{AnalyzeArgs, RunArgs};
 pub use self::sweep::{CompareArgs, CompareSortBy, SweepArgs};
 use clap::{Args, Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
+
+/// Filters out macOS LaunchServices process serial number arguments (`-psn_0_...`)
+/// while preserving argv[0] and all user-supplied flags.
+pub(crate) fn strip_macos_psn_args<I, S>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut iter = args.into_iter().map(Into::into);
+    let mut out = Vec::new();
+    if let Some(program) = iter.next() {
+        out.push(program);
+    }
+    for arg in iter {
+        if arg.to_str().is_some_and(|s| s.starts_with("-psn_")) {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// Returns process arguments ready for `Cli::parse_from`, stripping macOS `-psn_*` launch flags.
+pub fn sanitized_os_args() -> Vec<OsString> {
+    #[cfg(target_os = "macos")]
+    {
+        strip_macos_psn_args(std::env::args_os())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::args_os().collect()
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -70,12 +104,13 @@ pub struct BenchArgs {
     #[arg(
         long,
         value_delimiter = ',',
-        default_values_t = [1000_u32, 10000, 50000, 100000]
+        default_values_t = [1000_u32, 10000, 50000, 100000],
+        value_parser = clap::value_parser!(u32).range(1..=hive_core::MAX_PARTICLE_COUNT as i64)
     )]
     pub counts: Vec<u32>,
 
     /// Number of simulation steps per benchmark size
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
     pub steps: u64,
 
     /// Simulation backend to benchmark

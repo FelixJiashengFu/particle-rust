@@ -59,6 +59,8 @@ pub fn crystal(args: Crystal) -> Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("Cannot create parent directory {}", parent.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(text.as_bytes())?;
     file.persist_noclobber(&args.out)
@@ -178,7 +180,12 @@ pub fn lab(args: Lab) -> Result<()> {
     if let Some(v) = args.scatter_species {
         p.scatter_species = species(&v)?;
     }
-    ensure!(!args.out.exists(), "Choose a new output folder");
+    crate::study_bundle::validate_output_dir(&args.out, false).with_context(|| {
+        format!(
+            "Choose a new output folder (cannot use `{}`)",
+            args.out.display()
+        )
+    })?;
     let provenance = ProvenanceInput {
         origin: "cli".to_owned(),
         cli_args: Some(std::env::args().collect()),
@@ -311,6 +318,23 @@ mod tests {
         // Running again to the same path must fail without clobbering.
         let err = crystal(args).expect_err("must refuse to clobber existing file");
         assert!(err.to_string().contains("Cannot create"));
+
+        // Nested parent directories should be created automatically.
+        let nested_out = dir.path().join("nested/dir/graphene_2x1.yml");
+        let nested_cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "crystal",
+            "--tiles",
+            "1,1,1",
+            "--out",
+            nested_out.to_str().unwrap(),
+        ])
+        .expect("parse nested crystal");
+        let Some(Command::Crystal(nested_args)) = nested_cli.command else {
+            panic!("expected crystal");
+        };
+        crystal(nested_args).expect("crystal should create missing parent directories");
+        assert!(nested_out.is_file());
     }
 
     #[test]

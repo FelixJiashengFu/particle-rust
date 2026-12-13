@@ -20,8 +20,8 @@ pub struct GuiArgs {
     #[arg(long, value_name = "N")]
     pub exit_after_frames: Option<u64>,
 
-    /// Capture a PNG screenshot of the live GUI window before exiting
-    #[arg(long, value_name = "PATH")]
+    /// Capture a PNG screenshot of the live GUI window before exiting (requires `--exit-after-frames`)
+    #[arg(long, value_name = "PATH", requires = "exit_after_frames")]
     pub screenshot: Option<PathBuf>,
 
     /// Interface display language (`zh`, `en` or `uk`); defaults to the last session's, then the OS locale

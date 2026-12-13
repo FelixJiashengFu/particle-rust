@@ -76,7 +76,11 @@ fn palette_entries_and_help_rows_match_single_key_shortcut_mode() {
     );
     assert_eq!(
         key_for(&en_entries, |a| matches!(a, StudioAction::OpenYaml)),
-        "Ctrl O"
+        if cfg!(target_os = "macos") {
+            "⌘ O"
+        } else {
+            "Ctrl O"
+        }
     );
 
     state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
@@ -121,6 +125,12 @@ fn palette_entries_and_help_rows_match_single_key_shortcut_mode() {
     assert!(rows_alt.iter().any(|(k, _)| k == "Alt+1 – Alt+8"));
     assert!(rows_alt.iter().any(|(k, _)| k == "Alt+[   Alt+]"));
     assert!(rows_alt.iter().any(|(k, _)| k == "F1  Alt+?"));
+    assert!(
+        !rows_alt
+            .iter()
+            .any(|(_, msg)| matches!(msg, Msg::StepForwardOnePass | Msg::StepBackOneFrame2)),
+        "RequireAlt help rows must not dual-claim Alt+, / Alt+. against AdjustSplit"
+    );
 
     let rows_dis = help_rows(SingleKeyShortcutMode::Disabled, UiLang::En);
     assert!(!rows_dis.iter().any(|(k, _)| k.contains("Space")));

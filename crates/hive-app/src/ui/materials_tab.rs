@@ -94,7 +94,7 @@ fn materials_controls(
             .add(
                 DragValue::new(&mut state.analytics_sim.materials.cutoff)
                     .speed(0.05)
-                    .range(f32::MIN_POSITIVE..=f32::MAX),
+                    .range(0.05..=200.0),
             )
             .labelled_by(label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);

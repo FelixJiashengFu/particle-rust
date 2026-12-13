@@ -335,18 +335,22 @@ pub(super) fn push_theme_and_a11y_entries(cx: &CatalogCtx, out: &mut Vec<Palette
     for mode in SingleKeyShortcutMode::ALL {
         let zh = format!("单键快捷键：{}", mode.label(UiLang::Zh));
         let en = format!("Single-key shortcuts: {}", mode.label(UiLang::En));
+        let uk = format!(
+            "{}: {}",
+            UiLang::Uk.tr(Msg::SingleKeyShortcuts),
+            mode.label(UiLang::Uk)
+        );
         let title = format!(
             "{}: {}",
             cx.lang.tr(Msg::SingleKeyShortcuts),
             mode.label(cx.lang)
         );
-        let alt_title = if cx.lang == UiLang::Zh { &en } else { &zh };
         out.push(entry(
             StudioAction::SetSingleKeyShortcutMode(mode),
             title,
             group_view,
             "",
-            format!("{alt_title} accessibility keyboard shortcuts wcag alt 无障碍 快捷键"),
+            format!("{en} {zh} {uk} accessibility keyboard shortcuts wcag alt 无障碍 快捷键"),
         ));
     }
 }
@@ -367,23 +371,28 @@ pub(super) fn push_color_and_file_entries(cx: &CatalogCtx, out: &mut Vec<Palette
             format!("{} {}", color_mode_label(cx.other, mode), mode.label()),
         ));
     }
+    let (key_open, key_save, key_shot) = if cfg!(target_os = "macos") {
+        ("⌘ O", "⌘ S", "⌘ ⇧ S")
+    } else {
+        ("Ctrl O", "Ctrl S", "Ctrl Shift S")
+    };
     for (action, msg, keys) in [
         (
             StudioAction::OpenYaml,
             Msg::OpenYamlConfigurationOrTrajectory,
-            "Ctrl O",
+            key_open,
         ),
         (
             StudioAction::OpenTrajectory,
             Msg::OpenExtendedXyzTrajectory,
             "",
         ),
-        (StudioAction::SaveYaml, Msg::SaveYamlConfiguration, "Ctrl S"),
+        (StudioAction::SaveYaml, Msg::SaveYamlConfiguration, key_save),
         (StudioAction::SavePng, Msg::SaveScenePng, ""),
         (
             StudioAction::SaveStudioScreenshot,
             Msg::SaveStudioScreenshot,
-            "Ctrl Shift S",
+            key_shot,
         ),
         (
             StudioAction::ExportXyz,

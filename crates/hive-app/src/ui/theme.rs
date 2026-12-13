@@ -311,10 +311,18 @@ pub fn labeled_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, egui::
                         )
                         .truncate(),
                     )
+                    .on_hover_text(label)
                 },
             )
             .inner;
-        add(ui, label_resp.id)
+        let prev_slider_w = ui.spacing().slider_width;
+        let avail = ui.available_width();
+        if avail.is_finite() && avail > 0.0 {
+            ui.spacing_mut().slider_width = (avail - 64.0).clamp(52.0, prev_slider_w.max(52.0));
+        }
+        let out = add(ui, label_resp.id);
+        ui.spacing_mut().slider_width = prev_slider_w;
+        out
     })
     .inner
 }
@@ -367,6 +375,15 @@ fn compact_button_sized_enabled(
 /// A compact action button that still meets the WCAG 2.2 24×24 logical-pixel minimum target size.
 pub fn compact_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     compact_button_sized_enabled(ui, true, text, Vec2::new(24.0, 24.0))
+}
+
+/// A compact action button with explicit enabled state and 24×24 logical-pixel minimum target size.
+pub fn compact_button_enabled(
+    ui: &mut Ui,
+    enabled: bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    compact_button_sized_enabled(ui, enabled, text, Vec2::new(24.0, 24.0))
 }
 
 /// A compact action button with explicit enabled state, 24×24 logical-pixel minimum target size,

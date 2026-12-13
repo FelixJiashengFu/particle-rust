@@ -177,7 +177,7 @@ def _observable_rows(observables):
 
 
 def _links(names):
-    return " ".join(f'<a href="{name}">{name}</a>' for name in names)
+    return " ".join(f'<a href="{escape(name, quote=True)}">{escape(name, quote=True)}</a>' for name in names)
 
 
 def _check(path, seed):

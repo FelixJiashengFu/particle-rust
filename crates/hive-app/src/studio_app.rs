@@ -233,6 +233,9 @@ impl StudioApp {
         use crate::lab::view::{Action, Laboratory};
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
+            if self.session.state.runtime.recording.is_some() {
+                self.session.io.stop_recording(&mut self.session.state);
+            }
             let live = if self.session.state.sim.playback_mode == PlaybackMode::Replay {
                 self.session.analytics.history.current()
             } else if self.session.state.sim.effective_config.simulation.count as usize
@@ -362,8 +365,8 @@ impl StudioApp {
             .camera
             .export_camera(self.session.panels.layout.as_ref());
         let viewport = &self.viewport;
-        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, path, size| {
-            viewport.render_scene_png(st, sim, export_cam, path, size)
+        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, clusters, path, size| {
+            viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
         });
     }
 
@@ -429,19 +432,21 @@ impl StudioApp {
             ];
             let state = &mut self.session.state;
             let sim = &self.session.sim;
+            let clusters = self.session.analytics.cache.clusters.as_ref();
             let viewport = &self.viewport;
             self.session.io.record_frame(state, size, |st, sz| {
-                viewport.render_scene_rgba(st, sim, export_cam, sz)
+                viewport.render_scene_rgba(st, sim, export_cam, clusters, sz)
             });
         }
         self.session.io.finalize_recording(&mut self.session.state);
         let frame_count = self.session.state.timing.frame_count;
         let state = &self.session.state;
         let sim = &self.session.sim;
+        let clusters = self.session.analytics.cache.clusters.as_ref();
         let viewport = &self.viewport;
         self.automation
             .handle_automated_exit_and_screenshot(ctx, frame_count, |path, sz| {
-                viewport.render_scene_png(state, sim, export_cam, path, sz)
+                viewport.render_scene_png(state, sim, export_cam, clusters, path, sz)
             });
     }
 }
@@ -449,7 +454,13 @@ impl StudioApp {
 fn poll_background_io_with_backend<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    mut render_png: impl FnMut(&StudioState, &B, &Path, [u32; 2]) -> Result<()>,
+    mut render_png: impl FnMut(
+        &StudioState,
+        &B,
+        Option<&hive_analytics::ClusterResult>,
+        &Path,
+        [u32; 2],
+    ) -> Result<()>,
 ) {
     session.io.poll_studio_shot(&mut session.state);
     for outcome in session.io.poll_dialog_outcomes() {
@@ -696,7 +707,7 @@ mod tests {
             })
             .unwrap();
 
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
 
         assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
         assert_eq!(
@@ -735,7 +746,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _| Ok(()),
+            |_, _, _, _, _| Ok(()),
         );
         assert!(session.io.load_generation() > gen_c);
         assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
@@ -749,7 +760,7 @@ mod tests {
             })
             .unwrap();
 
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
 
         assert_eq!(
             session.state.sim.playback_mode,
@@ -835,7 +846,7 @@ mod tests {
         // Wait for the background worker to finish and poll on the UI side.
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && session.state.sim.playback_mode != PlaybackMode::Replay {
-            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
             if session.state.sim.playback_mode != PlaybackMode::Replay {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -886,7 +897,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _| Ok(()),
+            |_, _, _, _, _| Ok(()),
         );
         assert_eq!(session.io.load_generation(), 1);
 
@@ -899,7 +910,7 @@ mod tests {
                 .iter()
                 .any(|t| t.kind == ToastKind::Error)
         {
-            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(()));
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
             std::thread::sleep(Duration::from_millis(5));
         }
 

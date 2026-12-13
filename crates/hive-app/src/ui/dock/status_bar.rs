@@ -188,6 +188,62 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
     });
 }
 
+fn timeline_transport_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
+    let lang = state.chrome.lang;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
+    let back_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+        lang.tr(Msg::StepBack2)
+    } else {
+        lang.tr(Msg::StepBack)
+    };
+    if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
+        icons::paint(p, Icon::StepBack, r, c)
+    })
+    .on_hover_text(back_tip)
+    .clicked()
+    {
+        *action = StudioAction::StepBack;
+    }
+
+    let paused = state.sim.paused;
+    let play_icon = if paused { Icon::Play } else { Icon::Pause };
+    let play_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+        lang.tr(if paused {
+            Msg::PlaySpace
+        } else {
+            Msg::PauseSpace
+        })
+        .to_string()
+    } else {
+        shortcut_mode.format_tooltip(
+            lang.tr(if paused { Msg::Play } else { Msg::Pause }),
+            "Space",
+        )
+    };
+    if glass::icon_button(ui, 24.0, !paused, &play_tip, |p, r, c| {
+        icons::paint(p, play_icon, r, c)
+    })
+    .on_hover_text(&play_tip)
+    .clicked()
+    {
+        *action = StudioAction::TogglePlay;
+    }
+
+    let fwd_tip = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+        lang.tr(Msg::StepForward2)
+    } else {
+        lang.tr(Msg::StepForward)
+    };
+    if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
+        icons::paint(p, Icon::Step, r, c)
+    })
+    .on_hover_text(fwd_tip)
+    .clicked()
+    {
+        *action = StudioAction::StepOnce;
+    }
+}
+
 /// History transport: mode badge, step back / play / step forward, scrubber and "Resume live".
 fn timeline_row(
     ui: &mut Ui,
@@ -216,42 +272,7 @@ fn timeline_row(
                 .color(badge_col),
         );
         glass::hairline_v(ui, 18.0);
-
-        let back_tip = lang.tr(Msg::StepBack2);
-        if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
-            icons::paint(p, Icon::StepBack, r, c)
-        })
-        .on_hover_text(back_tip)
-        .clicked()
-        {
-            *action = StudioAction::StepBack;
-        }
-
-        let paused = state.sim.paused;
-        let play_icon = if paused { Icon::Play } else { Icon::Pause };
-        let play_tip = if paused {
-            lang.tr(Msg::PlaySpace)
-        } else {
-            lang.tr(Msg::PauseSpace)
-        };
-        if glass::icon_button(ui, 24.0, !paused, play_tip, |p, r, c| {
-            icons::paint(p, play_icon, r, c)
-        })
-        .on_hover_text(play_tip)
-        .clicked()
-        {
-            *action = StudioAction::TogglePlay;
-        }
-
-        let fwd_tip = lang.tr(Msg::StepForward2);
-        if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
-            icons::paint(p, Icon::Step, r, c)
-        })
-        .on_hover_text(fwd_tip)
-        .clicked()
-        {
-            *action = StudioAction::StepOnce;
-        }
+        timeline_transport_buttons(ui, state, action);
 
         let max_frame = tl.frame_count.max(1);
         let mut frame_1based = (tl.frame_index + 1).clamp(1, max_frame);
@@ -311,7 +332,9 @@ fn preset_chip(ui: &mut Ui, label: &str, selected: bool) -> bool {
     if selected {
         btn = btn.fill(accent().gamma_multiply(0.24));
     }
-    ui.add(btn).clicked()
+    let resp = ui.add(btn);
+    glass::a11y_selected(&resp, egui::Role::Button, selected, label);
+    resp.clicked()
 }
 
 fn timeline_settings_popover(

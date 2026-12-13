@@ -1524,9 +1524,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_materials: None,
         out_dir: Some(bundle_dir.clone()),
         include_curves: true,
-        analysis: crate::cli::AnalysisWindowArgs {
-            order_every: Default::default(),
-            thermo_every: None,
+        analysis: crate::cli::WindowFractionArgs {
             equilibration_discard: 0.25,
             msd_fit_skip: 0.3,
         },
@@ -1592,7 +1590,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_materials: Some(materials_gz.clone()),
         out_dir: None,
         include_curves: false,
-        analysis: crate::cli::AnalysisWindowArgs::default(),
+        analysis: crate::cli::WindowFractionArgs::default(),
         materials: Default::default(),
     })
     .expect("analyze .xyz.gz at frame 1");
@@ -1643,7 +1641,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_materials: None,
         out_dir: None,
         include_curves: false,
-        analysis: crate::cli::AnalysisWindowArgs::default(),
+        analysis: crate::cli::WindowFractionArgs::default(),
         materials: Default::default(),
     })
     .unwrap_err()

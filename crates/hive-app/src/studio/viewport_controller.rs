@@ -317,9 +317,10 @@ impl ViewportController {
         state: &StudioState,
         sim: &GpuSimHandle,
         camera: Camera3D,
+        clusters: Option<&hive_analytics::ClusterResult>,
         size: [u32; 2],
     ) -> Result<Vec<u8>> {
-        let vis = self.build_visual_options(state, None, None);
+        let vis = self.build_visual_options(state, None, clusters);
         let rs = self.render_state.as_ref().context("No render_state")?;
         let mut guard = rs.renderer.write();
         let gpu = guard
@@ -338,10 +339,11 @@ impl ViewportController {
         state: &StudioState,
         sim: &GpuSimHandle,
         camera: Camera3D,
+        clusters: Option<&hive_analytics::ClusterResult>,
         path: &Path,
         size: [u32; 2],
     ) -> Result<()> {
-        let vis = self.build_visual_options(state, None, None);
+        let vis = self.build_visual_options(state, None, clusters);
         let rs = self.render_state.as_ref().context("No render_state")?;
         let mut guard = rs.renderer.write();
         let gpu = guard
@@ -489,7 +491,23 @@ impl ViewportController {
                 let latched_active =
                     state.tool.brush_latched && state.tool.active_tool != InteractiveTool::Spawn;
 
-                if state.tool.active_tool == InteractiveTool::Spawn {
+                if state.sim.playback_mode == crate::history::PlaybackMode::Replay {
+                    if pulse_active || resp.clicked() {
+                        let msg = match state.chrome.lang {
+                            crate::ui::i18n::UiLang::Zh => {
+                                "回放模式为只读：请先返回实时仿真后再使用画笔工具"
+                            }
+                            crate::ui::i18n::UiLang::Uk => {
+                                "Режим відтворення лише для читання: поверніться до симуляції, щоб використовувати пензель"
+                            }
+                            crate::ui::i18n::UiLang::En => {
+                                "Replay mode is read-only: return to live simulation to use brushes"
+                            }
+                        };
+                        state.notify(msg, crate::ui::toasts::ToastKind::Info);
+                    }
+                    state.tool.clear_brush_actuation();
+                } else if state.tool.active_tool == InteractiveTool::Spawn {
                     if pulse_active {
                         state.tool.brush_pulse_frames = 0;
                         if let Err(err) =

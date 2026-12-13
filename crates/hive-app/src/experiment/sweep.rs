@@ -49,6 +49,15 @@ pub(super) fn execute_sweep_job(
     job: &SweepJob,
     reusable_gpu: Option<&mut GpuSimulation>,
 ) -> Result<SweepRunOutcome> {
+    execute_sweep_job_with_gpu(ctx, job, reusable_gpu, false)
+}
+
+fn execute_sweep_job_with_gpu(
+    ctx: &SweepExecContext<'_>,
+    job: &SweepJob,
+    reusable_gpu: Option<&mut GpuSimulation>,
+    gpu_already_initialized: bool,
+) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
         params: job.applied_overrides.clone(),
         ..Default::default()
@@ -68,6 +77,7 @@ pub(super) fn execute_sweep_job(
     export_cfg.include_curves = ctx.include_curves;
 
     let mut sim = match reusable_gpu {
+        Some(gpu) if gpu_already_initialized => SimBackend::from_ready_gpu(gpu),
         Some(gpu) => SimBackend::reuse_gpu(gpu, ctx.base_cfg, job.seed, &overrides)?,
         None => SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?,
     };
@@ -303,12 +313,30 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         condition_overrides.push(applied);
     }
 
-    validate_output_dir(&args.out_dir, true)?;
-    let parent = args
-        .out_dir
+    let abs_out_dir = std::path::absolute(&args.out_dir)
+        .with_context(|| format!("failed to resolve output dir {}", args.out_dir.display()))?;
+    if let Ok(cwd) = std::env::current_dir() {
+        let abs_cwd = fs::canonicalize(&cwd)
+            .or_else(|_| std::path::absolute(&cwd))
+            .unwrap_or(cwd);
+        let resolved_out = fs::canonicalize(&abs_out_dir).unwrap_or_else(|_| abs_out_dir.clone());
+        if abs_cwd == resolved_out || abs_cwd.starts_with(&resolved_out) {
+            bail!(
+                "Output directory `{}` cannot be the current working directory or an ancestor of it; choose a new subdirectory instead.",
+                args.out_dir.display()
+            );
+        }
+    }
+    let parent = abs_out_dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Output directory `{}` must have a parent directory.",
+                args.out_dir.display()
+            )
+        })?;
+    validate_output_dir(&abs_out_dir, true)?;
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
     let staging = tempfile::tempdir_in(parent)
@@ -382,8 +410,13 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     jobs[0].seed,
                     max_particle_count,
                 )?;
+                gpu_sim.update_overrides(&first_overrides)?;
+                println!("Using GPU adapter: {}", gpu_sim.adapter_name());
                 jobs.iter()
-                    .map(|job| execute_sweep_job(&exec_ctx, job, Some(&mut gpu_sim)))
+                    .enumerate()
+                    .map(|(idx, job)| {
+                        execute_sweep_job_with_gpu(&exec_ctx, job, Some(&mut gpu_sim), idx == 0)
+                    })
                     .collect::<Result<Vec<_>>>()?
             }
         }
@@ -436,12 +469,13 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         BackendChoice::Cpu => "cpu",
         BackendChoice::Gpu => "gpu",
     };
+    let summary_dt = first_prov.map(|p| p.dt).unwrap_or(base_cfg.simulation.dt);
     let provenance_summary = json!({
         "schema_version": first_prov.map(|p| p.schema_version.as_str()).unwrap_or(ANALYTICS_SCHEMA_VERSION),
         "app_version": first_prov.map(|p| p.app_version.as_str()).unwrap_or(APP_VERSION),
         "preset_id": preset_id,
         "config_path": config_path,
-        "dt": to_finite_json_value(&base_cfg.simulation.dt)?,
+        "dt": to_finite_json_value(&summary_dt)?,
         "dt_varies": unique_dts.len() > 1,
         "backend": first_prov.map(|p| p.backend.as_str()).unwrap_or(backend_str),
         "annealing": !base_cfg.annealing.is_empty(),
@@ -590,7 +624,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         &base_cfg.name,
         "Particle HIVE parameter sweep with per-run summaries, thermodynamic series, and ensemble statistics.",
     )?;
-    publish_staged_dir(stage_dir, &args.out_dir, true)?;
+    publish_staged_dir(stage_dir, &abs_out_dir, true)?;
 
     println!(
         "Sweep complete: {} runs in {:.2}s -> {}, {}",

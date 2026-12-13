@@ -346,7 +346,13 @@ impl IoWorker {
         outcome: DialogOutcome,
         ctx: &egui::Context,
         session: &mut StudioSession<B>,
-        render_png: impl FnOnce(&StudioState, &B, &Path, [u32; 2]) -> Result<()>,
+        render_png: impl FnOnce(
+            &StudioState,
+            &B,
+            Option<&hive_analytics::ClusterResult>,
+            &Path,
+            [u32; 2],
+        ) -> Result<()>,
     ) {
         let DialogOutcome::Selected { kind, path } = outcome else {
             if outcome.kind() == DialogKind::ExportMaterialsCsv {
@@ -407,7 +413,13 @@ impl IoWorker {
                 }
             }
             DialogKind::SavePng => {
-                match render_png(&session.state, &session.sim, &path, [1920, 1080]) {
+                match render_png(
+                    &session.state,
+                    &session.sim,
+                    session.analytics.cache.clusters.as_ref(),
+                    &path,
+                    [1920, 1080],
+                ) {
                     Ok(()) => session.state.notify(
                         format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
                         ToastKind::Success,
@@ -552,6 +564,14 @@ impl IoWorker {
             }
             DialogKind::ExportClustersCsv => {
                 let Some(cl) = &session.analytics.cache.clusters else {
+                    session.state.notify(
+                        format!(
+                            "{}: {}",
+                            lang.tr(Msg::ClustersCsvFailed),
+                            lang.tr(Msg::NoData)
+                        ),
+                        ToastKind::Info,
+                    );
                     return;
                 };
                 match save_clusters_csv(&path, cl) {
@@ -631,7 +651,10 @@ impl IoWorker {
                         ToastKind::Success,
                     ),
                     Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
-                    None => {}
+                    None => session.state.notify(
+                        format!("{failed}: {}", lang.tr(Msg::NoData)),
+                        ToastKind::Info,
+                    ),
                 }
             }
             DialogKind::PickRecordingDir => match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
@@ -971,7 +994,7 @@ mod tests {
             outcomes.into_iter().next().unwrap(),
             &ctx,
             &mut session,
-            |_, _, _, _| Ok(()),
+            |_, _, _, _, _| Ok(()),
         );
         assert!(tmp.exists());
         assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
@@ -987,7 +1010,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _| Ok(()),
+            |_, _, _, _, _| Ok(()),
         );
         assert!(!session.state.sim.paused);
         assert_eq!(
@@ -1025,7 +1048,7 @@ mod tests {
             },
             &egui::Context::default(),
             &mut session,
-            |_, _, _, _| Ok(()),
+            |_, _, _, _, _| Ok(()),
         );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Step=10"));

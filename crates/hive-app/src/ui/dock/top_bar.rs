@@ -71,29 +71,41 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     }
     glass::hairline_v(ui, 30.0);
     let back_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
-        shortcut_mode.format_tooltip(lang.tr(Msg::StepBack), ",")
+        lang.tr(Msg::StepBack2)
     } else {
-        lang.tr(Msg::StepBack).to_string()
+        lang.tr(Msg::StepBack)
     };
-    if icon(ui, Icon::StepBack, false, &back_tip) {
+    if icon(ui, Icon::StepBack, false, back_tip) {
         *action = StudioAction::StepBack;
     }
     let (which, tip) = if state.sim.paused {
         (
             Icon::Play,
-            shortcut_mode.format_tooltip(lang.tr(Msg::Play), "Space"),
+            if shortcut_mode == SingleKeyShortcutMode::Enabled {
+                lang.tr(Msg::PlaySpace).to_string()
+            } else {
+                shortcut_mode.format_tooltip(lang.tr(Msg::Play), "Space")
+            },
         )
     } else {
         (
             Icon::Pause,
-            shortcut_mode.format_tooltip(lang.tr(Msg::Pause), "Space"),
+            if shortcut_mode == SingleKeyShortcutMode::Enabled {
+                lang.tr(Msg::PauseSpace).to_string()
+            } else {
+                shortcut_mode.format_tooltip(lang.tr(Msg::Pause), "Space")
+            },
         )
     };
     if icon(ui, which, !state.sim.paused, &tip) {
         *action = StudioAction::TogglePlay;
     }
-    let step_tip = shortcut_mode.format_tooltip(lang.tr(Msg::StepForward), ".");
-    if icon(ui, Icon::Step, false, &step_tip) {
+    let step_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
+        lang.tr(Msg::StepForward2)
+    } else {
+        lang.tr(Msg::StepForward)
+    };
+    if icon(ui, Icon::Step, false, step_tip) {
         *action = StudioAction::StepOnce;
     }
     let reset_tip = shortcut_mode.format_tooltip(lang.tr(Msg::ResetSimulation), "R");
@@ -189,7 +201,10 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
                 StudioAction::SaveStudioScreenshot,
                 lang.tr(Msg::StudioScreenshotCtrlPlusShiftPlusS),
             ),
-            (StudioAction::ExportXyz, "Extended XYZ (.xyz)"),
+            (
+                StudioAction::ExportXyz,
+                lang.tr(Msg::ExportExtendedXyzCurrentFrame),
+            ),
             (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
             (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
             (
@@ -208,10 +223,15 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
 fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
     let lang = state.chrome.lang;
     let shortcut_mode = state.chrome.single_key_shortcuts;
+    let search_key = if cfg!(target_os = "macos") {
+        "⌘ K"
+    } else {
+        "Ctrl K"
+    };
     let search = ui
         .add(
             egui::Button::new(
-                RichText::new(format!("⌕  {}   Ctrl K", lang.tr(Msg::Search)))
+                RichText::new(format!("⌕  {}   {search_key}", lang.tr(Msg::Search)))
                     .size(12.5)
                     .color(text_secondary()),
             )
@@ -244,10 +264,12 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     {
         *action = StudioAction::ToggleLanguage;
     }
+    let appearance_active = state.chrome.panels.inspector.open
+        && state.chrome.right_tab == crate::app_state::RightTab::Appearance;
     if icon(
         ui,
         Icon::Appearance,
-        false,
+        appearance_active,
         lang.tr(Msg::AppearanceThemesBackdropAndAccent),
     ) {
         *action = StudioAction::OpenAppearance;

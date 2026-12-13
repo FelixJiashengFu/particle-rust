@@ -1299,3 +1299,54 @@ fn config_source_args_conflicts_with_preset_across_subcommands() {
         );
     }
 }
+
+#[test]
+fn strip_macos_psn_args_removes_launch_services_flag() {
+    let args = strip_macos_psn_args([
+        "particle-hive-rs",
+        "-psn_0_123456",
+        "--preset",
+        "01_morse_liquids",
+    ]);
+    let cli = Cli::try_parse_from(args).expect("parse after stripping -psn_*");
+    assert!(cli.command.is_none());
+    assert_eq!(cli.gui.preset.as_deref(), Some("01_morse_liquids"));
+}
+
+#[test]
+fn gui_screenshot_requires_exit_after_frames() {
+    assert!(Cli::try_parse_from(["particle-hive-rs", "gui", "--screenshot", "out.png"]).is_err());
+    assert!(Cli::try_parse_from(["particle-hive-rs", "--screenshot", "out.png"]).is_err());
+    assert!(Cli::try_parse_from([
+        "particle-hive-rs",
+        "gui",
+        "--exit-after-frames",
+        "4",
+        "--screenshot",
+        "out.png",
+    ])
+    .is_ok());
+}
+
+#[test]
+fn bench_bounds_counts_and_steps_and_analyze_rejects_sampling_strides() {
+    assert!(Cli::try_parse_from(["particle-hive-rs", "bench", "--steps", "0"]).is_err());
+    assert!(Cli::try_parse_from(["particle-hive-rs", "bench", "--counts", "0"]).is_err());
+    assert!(Cli::try_parse_from([
+        "particle-hive-rs",
+        "analyze",
+        "traj.xyz",
+        "--thermo-every",
+        "5"
+    ])
+    .is_err());
+    assert!(Cli::try_parse_from([
+        "particle-hive-rs",
+        "trajectory",
+        "bundle",
+        "traj.xyz",
+        "--order-every",
+        "10"
+    ])
+    .is_err());
+}

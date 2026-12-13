@@ -142,8 +142,10 @@ fn theme_picker_section(
             .clicked()
         {
             let custom = appearance.custom;
+            let interface_font = appearance.interface_font;
             *appearance = AppearanceState {
                 custom,
+                interface_font,
                 ..Default::default()
             };
         }
@@ -154,14 +156,17 @@ fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut Appeara
     section_header(ui, lang.tr(Msg::AccentPanels));
     accent_row(ui, lang, appearance);
     ui.add_space(4.0);
-    labeled_row(ui, lang.tr(Msg::Panels), |ui, _| {
-        for (tone, label) in [
-            (UiTone::Auto, lang.tr(Msg::Match)),
-            (UiTone::Dark, lang.tr(Msg::Dark)),
-            (UiTone::Light, lang.tr(Msg::Light)),
-        ] {
-            ui.selectable_value(&mut appearance.tone, tone, label);
-        }
+    labeled_row(ui, lang.tr(Msg::Panels), |ui, label_id| {
+        ui.horizontal_wrapped(|ui| {
+            for (tone, label) in [
+                (UiTone::Auto, lang.tr(Msg::Match)),
+                (UiTone::Dark, lang.tr(Msg::Dark)),
+                (UiTone::Light, lang.tr(Msg::Light)),
+            ] {
+                ui.selectable_value(&mut appearance.tone, tone, label)
+                    .labelled_by(label_id);
+            }
+        });
     });
     labeled_row(ui, lang.tr(Msg::TextureStrength), |ui, label_id| {
         ui.add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))

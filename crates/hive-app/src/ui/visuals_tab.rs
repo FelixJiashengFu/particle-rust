@@ -11,8 +11,8 @@ use crate::ui::glass;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
-    accent, colormap_legend_bar, compact_button, format_legend_value, labeled_row, section_header,
-    text_muted, text_secondary,
+    accent, amber, amber_dim, colormap_legend_bar, compact_button, format_legend_value,
+    labeled_row, pill_badge, section_header, text_muted, text_secondary,
 };
 
 /// What the colour legend can say about the current colour mode.
@@ -53,7 +53,7 @@ pub fn show_visuals_tab(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             coloring_section(ui, state, legend);
-            filters_section(ui, state, clusters);
+            filters_section(ui, state, legend, clusters);
             lighting_section(ui, state);
             bonds_and_trails_section(ui, state);
             viewport_section(ui, state);
@@ -98,14 +98,61 @@ fn coloring_section(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
     }
 }
 
-fn filters_section(ui: &mut Ui, state: &mut StudioState, clusters: Option<&ClusterResult>) {
+fn active_filter_count(state: &StudioState) -> usize {
+    let n_species = state.sim.effective_config.particles.len().min(64);
+    let all_species_mask = if n_species == 64 {
+        u64::MAX
+    } else {
+        (1u64 << n_species) - 1
+    };
+    let species_hidden =
+        (state.filters.species_visibility_mask & all_species_mask) != all_species_mask;
+    usize::from(species_hidden)
+        + usize::from(state.filters.hide_cluster_noise)
+        + usize::from(state.filters.isolate_cluster_id.is_some())
+        + usize::from(state.filters.scalar_filter_mode != ScalarFilterMode::Off)
+}
+
+fn filters_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    legend: LegendRange,
+    clusters: Option<&ClusterResult>,
+) {
     let lang = state.chrome.lang;
-    section_header(ui, lang.tr(Msg::Filters));
+    let active_count = active_filter_count(state);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(lang.tr(Msg::Filters).to_uppercase())
+                .size(10.5)
+                .strong()
+                .extra_letter_spacing(0.6)
+                .color(text_muted()),
+        );
+        if active_count > 0 {
+            let badge = match lang {
+                UiLang::Zh => format!("{active_count} 项生效"),
+                UiLang::Uk => format!("Активно: {active_count}"),
+                UiLang::En => format!("{active_count} active"),
+            };
+            pill_badge(ui, &badge, amber(), amber_dim());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact_button(ui, lang.tr(Msg::ResetAll)).clicked() {
+                    state.filters.species_visibility_mask = u64::MAX;
+                    state.filters.hide_cluster_noise = false;
+                    state.filters.isolate_cluster_id = None;
+                    state.filters.scalar_filter_mode = ScalarFilterMode::Off;
+                }
+            });
+        }
+    });
+    ui.add_space(2.0);
     legend::species_legend(ui, state);
     ui.add_space(4.0);
     cluster_filter_controls(ui, state, clusters);
     ui.add_space(4.0);
-    scalar_filter_controls(ui, state);
+    scalar_filter_controls(ui, state, legend);
 }
 
 fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Option<&ClusterResult>) {
@@ -135,18 +182,45 @@ fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Optio
             glass::a11y_name(&resp, format!("{} #", lang.tr(Msg::IsolateCluster)));
         }
     });
+    if state.filters.hide_cluster_noise || state.filters.isolate_cluster_id.is_some() {
+        let hint = match clusters {
+            None => Some(match lang {
+                UiLang::Zh => "正在后台计算 DBSCAN 团簇…",
+                UiLang::Uk => "Обчислення кластерів DBSCAN у фоні…",
+                UiLang::En => "Computing DBSCAN clusters in background…",
+            }),
+            Some(cl) if cl.num_clusters == 0 => Some(match lang {
+                UiLang::Zh => "当前 DBSCAN 参数下未检测到团簇（可在分析标签页调整半径）",
+                UiLang::Uk => "Кластерів не знайдено за поточних параметрів DBSCAN (налаштуйте радіус в Аналітиці)",
+                UiLang::En => "No clusters detected with current DBSCAN settings (adjust radius in Analytics)",
+            }),
+            Some(_) => None,
+        };
+        if let Some(text) = hint {
+            ui.label(RichText::new(text).size(11.0).color(text_muted()));
+        }
+    }
 }
 
-fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState) {
+fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
     let lang = state.chrome.lang;
     let mut filter_on = state.filters.scalar_filter_mode != ScalarFilterMode::Off;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
             .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
             .changed()
         {
             state.filters.scalar_filter_mode = if filter_on {
+                if ColorModeChoice::SCALAR_MODES.contains(&state.visuals.color_mode) {
+                    state.filters.scalar_filter_metric = state.visuals.color_mode;
+                    if let LegendRange::Auto(lo, hi) | LegendRange::Locked(lo, hi) = legend {
+                        if lo.is_finite() && hi.is_finite() && hi > lo {
+                            state.filters.scalar_filter_min = lo;
+                            state.filters.scalar_filter_max = hi;
+                        }
+                    }
+                }
                 ScalarFilterMode::Hide
             } else {
                 ScalarFilterMode::Off
@@ -343,18 +417,28 @@ fn bonds_and_trails_section(ui: &mut Ui, state: &mut StudioState) {
 
 fn viewport_section(ui: &mut Ui, state: &mut StudioState) {
     let lang = state.chrome.lang;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
     section_header(ui, lang.tr(Msg::ViewportCamera));
-    ui.checkbox(
-        &mut state.visuals.orthographic,
-        lang.tr(Msg::OrthographicProjectionO),
-    )
-    .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
+    let ortho_label = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+        lang.tr(Msg::OrthographicProjectionO).to_string()
+    } else {
+        let ortho_base = match lang {
+            UiLang::Zh => "正交投影",
+            UiLang::Uk => "Ортографічна проєкція",
+            UiLang::En => "Orthographic projection",
+        };
+        shortcut_mode.format_tooltip(ortho_base, "O")
+    };
+    ui.checkbox(&mut state.visuals.orthographic, ortho_label)
+        .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
     ui.checkbox(&mut state.visuals.show_box, lang.tr(Msg::SimulationBox));
     ui.checkbox(&mut state.visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
-    ui.checkbox(
-        &mut state.chrome.auto_rotate,
-        lang.tr(Msg::AutoRotateTurntableA),
-    );
+    let auto_rotate_label = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+        lang.tr(Msg::AutoRotateTurntableA).to_string()
+    } else {
+        shortcut_mode.format_tooltip(lang.tr(Msg::AutoRotate), "A")
+    };
+    ui.checkbox(&mut state.chrome.auto_rotate, auto_rotate_label);
     if state.chrome.auto_rotate {
         slider_row(
             ui,

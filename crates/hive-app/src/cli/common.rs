@@ -175,6 +175,38 @@ pub struct AnalyticsCliArgs {
     pub max_heavy_particles: Option<usize>,
 }
 
+/// Equilibration and MSD fit window fractions for trajectory post-analysis (`analyze`, `trajectory bundle`).
+#[derive(Debug, Clone, Args)]
+pub struct WindowFractionArgs {
+    /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
+    #[arg(
+        long,
+        alias = "stats-discard",
+        value_name = "FRAC",
+        default_value_t = EXPORT_DISCARD,
+        value_parser = parse_window_fraction
+    )]
+    pub equilibration_discard: f64,
+
+    /// Fraction of MSD time span skipped before fitting diffusion slope (0.0..=0.9)
+    #[arg(
+        long,
+        value_name = "FRAC",
+        default_value_t = EXPORT_MSD_FIT_SKIP,
+        value_parser = parse_window_fraction
+    )]
+    pub msd_fit_skip: f64,
+}
+
+impl Default for WindowFractionArgs {
+    fn default() -> Self {
+        Self {
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        }
+    }
+}
+
 /// Shared sampling stride and analysis window options for headless `run` and `sweep`.
 #[derive(Debug, Clone, Args)]
 pub struct AnalysisWindowArgs {

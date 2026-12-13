@@ -153,45 +153,37 @@ fn matches_query(meta: &PresetCardMeta, terms: &[String]) -> bool {
     terms.iter().all(|term| meta.search_text.contains(term))
 }
 
-/// Renders the Presets tab and returns the newly selected preset if clicked.
-pub fn show_presets_tab(
+fn preset_filter_controls(
     ui: &mut Ui,
     lang: UiLang,
     active_preset_id: Option<&str>,
-) -> Option<&'static PresetInfo> {
-    section_header(
-        ui,
-        &format!(
-            "{} ({})",
-            lang.tr(Msg::CuratedScientificPresets),
-            builtin_presets().len()
-        ),
-    );
-    ui.label(
-        RichText::new(lang.tr(Msg::ClickAnyPresetCardToInitializeTheGpu))
-            .size(11.5)
-            .color(text_secondary()),
-    );
-    ui.add_space(4.0);
-
-    let search_id = egui::Id::unique("builtin_preset_search");
+    search_id: egui::Id,
+    group_id: egui::Id,
+) -> (String, Option<PresetGroup>) {
     let mut query = ui
         .ctx()
         .data_mut(|data| data.get_temp::<String>(search_id).unwrap_or_default());
     let width = ui.available_width();
     let search_label = lang.tr(Msg::SearchPresetsIdNameOrForce);
-    let search = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text(search_label)
-            .desired_width(width),
-    );
-    glass::a11y_name(&search, search_label);
-    if search.changed() {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(search_id, query.clone()));
-    }
+    ui.horizontal(|ui| {
+        let clear_w = if query.is_empty() { 0.0 } else { 44.0 };
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text(search_label)
+                .desired_width((width - clear_w).max(80.0)),
+        );
+        glass::a11y_name(&search, search_label);
+        if search.changed() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(search_id, query.clone()));
+        }
+        if !query.is_empty() && ui.link(lang.tr(Msg::Clear)).clicked() {
+            query.clear();
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(search_id, query.clone()));
+        }
+    });
     ui.add_space(4.0);
-    let group_id = egui::Id::unique("builtin_preset_group");
     let mut group = ui.ctx().data_mut(|data| {
         *data.get_temp_mut_or_insert_with(group_id, || {
             active_preset_id
@@ -217,6 +209,34 @@ pub fn show_presets_tab(
             }
         }
     });
+    (query, group)
+}
+
+/// Renders the Presets tab and returns the newly selected preset if clicked.
+pub fn show_presets_tab(
+    ui: &mut Ui,
+    lang: UiLang,
+    active_preset_id: Option<&str>,
+) -> Option<&'static PresetInfo> {
+    section_header(
+        ui,
+        &format!(
+            "{} ({})",
+            lang.tr(Msg::CuratedScientificPresets),
+            builtin_presets().len()
+        ),
+    );
+    ui.label(
+        RichText::new(lang.tr(Msg::ClickAnyPresetCardToInitializeTheGpu))
+            .size(11.5)
+            .color(text_secondary()),
+    );
+    ui.add_space(4.0);
+
+    let search_id = egui::Id::unique("builtin_preset_search");
+    let group_id = egui::Id::unique("builtin_preset_group");
+    let (mut query, mut group) =
+        preset_filter_controls(ui, lang, active_preset_id, search_id, group_id);
     ui.add_space(4.0);
     let terms = query_terms(&query);
     let mut chosen: Option<&'static PresetInfo> = None;
@@ -239,6 +259,16 @@ pub fn show_presets_tab(
             }
             if !any_visible {
                 ui.label(lang.tr(Msg::NoMatchingPresets));
+                if (!query.is_empty() || group.is_some())
+                    && ui.link(lang.tr(Msg::ResetAll)).clicked()
+                {
+                    query.clear();
+                    group = None;
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(search_id, query.clone());
+                        data.insert_temp(group_id, group);
+                    });
+                }
             }
         });
     let empty_status = if any_visible {
@@ -279,6 +309,12 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                 let force = match meta.force_summary.as_str() {
                     "stillinger_weber" => "SW",
                     "lennardJones" => "LJ",
+                    "free gas" => match lang {
+                        UiLang::Zh => "自由气体",
+                        UiLang::Uk => "вільний газ",
+                        UiLang::En => "free gas",
+                    },
+                    "yaml" => "YAML",
                     _ => &meta.force_summary,
                 };
                 ui.label(

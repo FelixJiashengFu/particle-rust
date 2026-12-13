@@ -167,7 +167,13 @@ pub fn show_toasts(
             ToastKind::Error => (rose(), "⚠"),
         };
         let close_size = 24.0;
-        let max_text_w = 584.0 - 72.0;
+        let viewport_w = ctx.content_rect().width();
+        let max_pill_w = if viewport_w.is_finite() && viewport_w > 0.0 {
+            (viewport_w - 24.0).clamp(192.0, 584.0)
+        } else {
+            584.0
+        };
+        let max_text_w = (max_pill_w - 72.0).max(80.0);
         let measured = ctx.fonts_mut(|fonts| {
             fonts
                 .layout_job(egui::text::LayoutJob::simple(
@@ -180,14 +186,18 @@ pub fn show_toasts(
         });
         let galley_w = (toast.text.chars().count() as f32 * 7.2 + 84.0)
             .max(measured.x + 84.0)
-            .clamp(192.0, 584.0);
+            .clamp(192.0, max_pill_w);
         let pill_h = (measured.y + 18.0).clamp(36.0, 144.0);
         let size = Vec2::new(galley_w, pill_h);
         let offset = (1.0 - rise) * 18.0;
-        let rect = Rect::from_min_size(
-            Pos2::new(bottom_center.x - size.x * 0.5, y - size.y + offset),
-            size,
-        );
+        let mut x = bottom_center.x - size.x * 0.5;
+        if viewport_w.is_finite() && viewport_w > 0.0 && viewport_w < 8000.0 {
+            let content = ctx.content_rect();
+            let min_x = content.left() + 12.0;
+            let max_x = (content.right() - 12.0 - size.x).max(min_x);
+            x = x.clamp(min_x, max_x);
+        }
+        let rect = Rect::from_min_size(Pos2::new(x, y - size.y + offset), size);
         glass::push(
             ctx,
             rect,

@@ -77,6 +77,7 @@ pub struct PaletteState {
     pub open: bool,
     pub query: String,
     pub cursor: usize,
+    pub scroll_offset: usize,
     pub(super) focus: ModalFocusState,
 }
 
@@ -85,6 +86,7 @@ impl PaletteState {
         self.open = true;
         self.query.clear();
         self.cursor = 0;
+        self.scroll_offset = 0;
         self.focus.on_open(ctx);
     }
 

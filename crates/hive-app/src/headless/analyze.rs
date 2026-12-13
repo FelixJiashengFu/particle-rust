@@ -96,7 +96,7 @@ fn collect_series(
     }
 
     // Hydrate MSD time series from frame 0 as the reference origin across all loaded frames.
-    let mut msd = MsdTracker::new();
+    let mut msd = MsdTracker::with_capacity(parsed_frames.len().max(1));
     for frame in parsed_frames {
         msd.sample(&frame.snapshot);
     }
@@ -249,6 +249,23 @@ fn load_analysis_frames(
     Ok((parsed_frames, frame_idx, resolved))
 }
 
+fn build_analyze_export_config(
+    cfg: &SimulationConfig,
+    args: &AnalyzeArgs,
+    materials_opts: Option<hive_analytics::MaterialsOptions>,
+) -> AnalyticsExportConfig {
+    let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
+    export_cfg.params.materials_pairs = materials_opts
+        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
+        .unwrap_or_default();
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+    export_cfg
+}
+
 /// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
 pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     let (parsed_frames, frame_idx, resolved) = load_analysis_frames(&args)?;
@@ -256,13 +273,7 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     let target_frame = &parsed_frames[frame_idx];
     let target_snap = &target_frame.snapshot;
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
-
-    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    export_cfg.params.materials = materials_opts;
-    export_cfg.params = export_cfg.params.sanitized();
-    export_cfg.include_curves = args.include_curves;
+    let export_cfg = build_analyze_export_config(&cfg, &args, materials_opts);
 
     let series = collect_series(&parsed_frames, &cfg, export_cfg.params.max_heavy_particles);
     let SnapshotExports {
@@ -292,14 +303,21 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         });
         provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
 
+        let heavy_allowed = target_snap.len() <= export_cfg.params.max_heavy_particles;
         let cached = CachedObservables {
             step: Some(target_snap.step),
-            rdf: computed_rdf.as_ref(),
-            order: target_frame
-                .order_complete
-                .then_some(target_frame.order.as_ref())
+            rdf: heavy_allowed.then_some(computed_rdf.as_ref()).flatten(),
+            order: heavy_allowed
+                .then(|| {
+                    target_frame
+                        .order_complete
+                        .then_some(target_frame.order.as_ref())
+                        .flatten()
+                })
                 .flatten(),
-            clusters: computed_clusters.as_ref(),
+            clusters: heavy_allowed
+                .then_some(computed_clusters.as_ref())
+                .flatten(),
             ..Default::default()
         };
 

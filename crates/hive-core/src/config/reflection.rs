@@ -38,6 +38,23 @@ impl SimSettingsOverrides {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    pub fn override_count(&self) -> usize {
+        usize::from(self.dt.is_some())
+            + usize::from(self.max_velocity.is_some())
+            + usize::from(self.max_force.is_some())
+            + usize::from(self.target_velocity.is_some())
+            + usize::from(self.target_velocity_strength.is_some())
+            + usize::from(self.passes_per_frame.is_some())
+            + usize::from(self.boundary.is_some())
+            + usize::from(self.integrator.is_some())
+            + usize::from(self.thermostat.is_some())
+            + usize::from(self.langevin_gamma.is_some())
+            + usize::from(self.wall_sigma.is_some())
+            + usize::from(self.wall_epsilon.is_some())
+            + usize::from(self.cutoff_r.is_some())
+            + usize::from(self.cutoff_d.is_some())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -778,5 +795,15 @@ mod tests {
                 .as_deref(),
             Some("interactions.gravity.global.force")
         );
+    }
+
+    #[test]
+    fn sim_settings_override_count_tracks_each_field() {
+        let mut overrides = SimSettingsOverrides::default();
+        assert_eq!(overrides.override_count(), 0);
+        overrides.dt = Some(0.01);
+        overrides.max_velocity = Some(5.0);
+        overrides.boundary = Some(BoundaryMode::Periodic);
+        assert_eq!(overrides.override_count(), 3);
     }
 }

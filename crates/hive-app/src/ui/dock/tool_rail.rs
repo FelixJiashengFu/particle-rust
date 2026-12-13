@@ -14,6 +14,12 @@ use crate::ui::theme::{
 
 use super::{StudioLayout, GAP, RAIL_CELL};
 
+/// Returns the active brush popover's most recently rendered rect, if visible.
+pub fn brush_popover_rect(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Option<Rect>>(Id::unique("brush_popover_rect")))
+        .flatten()
+}
+
 /// The tool rail on one side of the viewport, and the brush popover beside it.
 pub fn show_tool_rail(
     ctx: &egui::Context,
@@ -78,11 +84,14 @@ pub fn show_tool_rail(
         SPRING_PANEL,
     )
     .clamp(0.0, 1.0);
+    let mut popover_rect = None;
     if brush_open > 0.01 {
-        action = action.or(show_brush_popover(
-            ctx, state, rail_rect, on_right, brush_open,
-        ));
+        let (popover_action, rect) =
+            show_brush_popover(ctx, state, rail_rect, on_right, brush_open);
+        action = action.or(popover_action);
+        popover_rect = Some(rect);
     }
+    ctx.data_mut(|d| d.insert_temp(Id::unique("brush_popover_rect"), popover_rect));
     (action, rail_rect)
 }
 
@@ -92,11 +101,11 @@ fn show_brush_popover(
     rail_rect: Rect,
     on_right: bool,
     brush_open: f32,
-) -> StudioAction {
+) -> (StudioAction, Rect) {
     let lang = state.chrome.lang;
     let slide = (1.0 - brush_open) * 12.0;
     let mut action = StudioAction::None;
-    glass::floating(
+    let resp = glass::floating(
         ctx,
         Id::unique("brush_popover"),
         if on_right {
@@ -132,6 +141,7 @@ fn show_brush_popover(
                     Slider::new(&mut state.tool.brush_radius, 1.0..=100.0)
                         .clamping(egui::SliderClamping::Never),
                 );
+                state.tool.brush_radius = state.tool.brush_radius.clamp(0.5, 500.0);
             });
             if state.tool.active_tool == InteractiveTool::Spawn {
                 ui.horizontal(|ui| {
@@ -172,6 +182,7 @@ fn show_brush_popover(
                         Slider::new(&mut state.tool.brush_strength, 1.0..=150.0)
                             .clamping(egui::SliderClamping::Never),
                     );
+                    state.tool.brush_strength = state.tool.brush_strength.clamp(0.0, 2000.0);
                 });
             }
             ui.add_space(4.0);
@@ -184,7 +195,7 @@ fn show_brush_popover(
             );
         },
     );
-    action
+    (action, resp.response.rect)
 }
 
 fn show_brush_reticle_controls(ui: &mut egui::Ui, state: &StudioState, action: &mut StudioAction) {

@@ -1,4 +1,4 @@
-use egui::{Align2, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui::{CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
 use crate::actions::StudioAction;
 use crate::app_state::StudioState;
@@ -153,6 +153,7 @@ fn palette_search_bar(
         }
         if resp.changed() {
             palette.cursor = 0;
+            palette.scroll_offset = 0;
         }
         ui.label(
             RichText::new("Esc")
@@ -181,11 +182,33 @@ fn palette_results_list(
     chosen: &mut StudioAction,
     close: &mut bool,
 ) {
-    let (list_rect, _) = ui.allocate_exact_size(
+    let (list_rect, list_resp) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), rows as f32 * ROW),
         Sense::hover(),
     );
-    let first = palette.cursor.saturating_sub(MAX_ROWS - 1);
+    let max_scroll = found.len().saturating_sub(MAX_ROWS);
+    if list_resp.hovered() && max_scroll > 0 {
+        let wheel_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel_y.abs() >= 4.0 {
+            let step = (wheel_y.abs() / ROW).ceil() as usize;
+            if wheel_y < 0.0 {
+                palette.scroll_offset = (palette.scroll_offset + step).min(max_scroll);
+            } else {
+                palette.scroll_offset = palette.scroll_offset.saturating_sub(step);
+            }
+            palette.cursor = palette.cursor.clamp(
+                palette.scroll_offset,
+                (palette.scroll_offset + MAX_ROWS - 1).min(found.len().saturating_sub(1)),
+            );
+        }
+    }
+    if palette.cursor < palette.scroll_offset {
+        palette.scroll_offset = palette.cursor;
+    } else if palette.cursor >= palette.scroll_offset + MAX_ROWS {
+        palette.scroll_offset = palette.cursor + 1 - MAX_ROWS;
+    }
+    palette.scroll_offset = palette.scroll_offset.min(max_scroll);
+    let first = palette.scroll_offset;
     let empty_msg = if found.is_empty() {
         lang.tr(Msg::NoMatches)
     } else {
@@ -272,13 +295,6 @@ fn palette_row(
         format!("{} ({}) — {}", e.title, e.keys, e.group)
     };
     glass::a11y_selected(&resp, egui::Role::ListBoxOption, active, row_label);
-    p.text(
-        r.left_center() + Vec2::new(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        &e.title,
-        egui::FontId::proportional(14.0),
-        if active { strong() } else { text_primary() },
-    );
     let mut right = r.right() - 12.0;
     if !e.keys.is_empty() {
         let g = p.layout_no_wrap(
@@ -298,12 +314,37 @@ fn palette_row(
         );
         right = kr.left() - 10.0;
     }
-    p.text(
-        Pos2::new(right, r.center().y),
-        Align2::RIGHT_CENTER,
-        e.group,
+    let group_galley = p.layout_no_wrap(
+        e.group.to_string(),
         egui::FontId::proportional(11.5),
         if active { accent() } else { text_muted() },
+    );
+    let group_left = right - group_galley.size().x;
+    p.galley(
+        Pos2::new(group_left, r.center().y - group_galley.size().y * 0.5),
+        group_galley,
+        if active { accent() } else { text_muted() },
+    );
+    let title_left = r.left() + 12.0;
+    let max_title_w = (group_left - title_left - 10.0).max(24.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        e.title.clone(),
+        egui::TextFormat::simple(
+            egui::FontId::proportional(14.0),
+            if active { strong() } else { text_primary() },
+        ),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+        max_width: max_title_w,
+    };
+    let title_galley = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(
+        Pos2::new(title_left, r.center().y - title_galley.size().y * 0.5),
+        title_galley,
+        if active { strong() } else { text_primary() },
     );
     glass::paint_focus_ring_rect(p, &resp, r.shrink2(Vec2::new(1.0, 2.0)), 12.0);
 }

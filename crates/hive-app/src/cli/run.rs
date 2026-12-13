@@ -1,6 +1,6 @@
 use super::common::{
     parse_frame_selector, AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs,
-    FrameSelector, MaterialsCliArgs, MAX_IMAGE_DIMENSION,
+    FrameSelector, MaterialsCliArgs, WindowFractionArgs, MAX_IMAGE_DIMENSION,
 };
 use clap::Args;
 use std::path::PathBuf;
@@ -172,7 +172,7 @@ pub struct AnalyzeArgs {
     pub include_curves: bool,
 
     #[command(flatten)]
-    pub analysis: AnalysisWindowArgs,
+    pub analysis: WindowFractionArgs,
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,

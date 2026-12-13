@@ -31,7 +31,14 @@ fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
     };
     vec![
         (mode.format_hint("Space"), Msg::PlayPause),
-        (mode.format_hint("."), Msg::StepForwardOnePass),
+        (
+            if mode == SingleKeyShortcutMode::Enabled {
+                ".".to_string()
+            } else {
+                String::new()
+            },
+            Msg::StepForwardOnePass,
+        ),
         (
             if mode == SingleKeyShortcutMode::Enabled {
                 ",".to_string()
@@ -46,8 +53,10 @@ fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
         ("Enter  /  ⇧ Enter".to_string(), Msg::HelpBrushApplyOrHold),
         ("Esc".to_string(), Msg::ClearSelectionClose),
         ("Ctrl/⌘ K".to_string(), Msg::CommandPalette),
+        ("Ctrl/⌘ L".to_string(), Msg::LabName),
         (help_key, Msg::ThisSheet),
         (mode.format_hint("F"), Msg::FitCamera),
+        (mode.format_hint("O"), Msg::CameraToggleOrthographic),
         ("← → ↑ ↓".to_string(), Msg::OrbitCameraPanIn2d),
         ("⇧ ← → ↑ ↓".to_string(), Msg::PanCamera),
         (format!("⇧ {alt} ← →"), Msg::RollCameraIn3d),
@@ -62,8 +71,8 @@ fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
             mode.format_pair_hint("[", "]", "   "),
             Msg::WorkbenchInspectorPanel,
         ),
-        ("Alt ← → ↑ ↓".to_string(), Msg::ResizeActivePanel),
-        ("Alt ,  /  .".to_string(), Msg::AdjustSharedSplitRatio),
+        (format!("{alt} ← → ↑ ↓"), Msg::ResizeActivePanel),
+        (format!("{alt} ,  /  ."), Msg::AdjustSharedSplitRatio),
         (mode.format_hint("T"), Msg::LightDarkPanels),
         ("Ctrl/⌘ O".to_string(), Msg::OpenYamlXyzTrajectory),
         ("Ctrl/⌘ S".to_string(), Msg::SaveYaml),
@@ -99,9 +108,33 @@ fn pointer_help_rows(lang: UiLang) -> Vec<(String, Msg)> {
             lang.tr(Msg::TwoFingerTrackpadGestures).to_string(),
             Msg::SlideToPanPinchToZoomTwistToRotateIn,
         ),
-        ("Drop .yml/.xyz".to_string(), Msg::LoadDroppedYamlOrXyz),
-        ("Grip".to_string(), Msg::DragAPanelsGripDockToAnyEdgeOrFloat),
-        ("Flick".to_string(), Msg::FlickAPanelToAnEdgePutItAway),
+        (
+            match lang {
+                UiLang::Zh => "拖入 .yml/.xyz",
+                UiLang::Uk => "Перетягніть .yml/.xyz",
+                UiLang::En => "Drop .yml/.xyz",
+            }
+            .to_string(),
+            Msg::LoadDroppedYamlOrXyz,
+        ),
+        (
+            match lang {
+                UiLang::Zh => "面板手柄",
+                UiLang::Uk => "Захоплення",
+                UiLang::En => "Grip",
+            }
+            .to_string(),
+            Msg::DragAPanelsGripDockToAnyEdgeOrFloat,
+        ),
+        (
+            match lang {
+                UiLang::Zh => "轻甩面板",
+                UiLang::Uk => "Смахнути",
+                UiLang::En => "Flick",
+            }
+            .to_string(),
+            Msg::FlickAPanelToAnEdgePutItAway,
+        ),
     ]
 }
 
@@ -295,15 +328,20 @@ fn help_rows_scroll(
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let out = scroll.show(ui, |ui| {
-        for (keys, msg) in rows {
-            ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
-            ui.label(
-                RichText::new(lang.tr(*msg))
-                    .size(13.0)
-                    .color(text_primary()),
-            );
-            ui.end_row();
-        }
+        egui::Grid::new("help_rows_grid")
+            .num_columns(2)
+            .spacing([18.0, 6.0])
+            .show(ui, |ui| {
+                for (keys, msg) in rows {
+                    ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
+                    ui.label(
+                        RichText::new(lang.tr(*msg))
+                            .size(13.0)
+                            .color(text_primary()),
+                    );
+                    ui.end_row();
+                }
+            });
     });
     ui.ctx().data_mut(|d| {
         d.insert_temp(

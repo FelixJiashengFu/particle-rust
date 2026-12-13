@@ -4,7 +4,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
 
 use crate::app_state::StudioState;
 use crate::ui::math::{formula, formula_styled};
-use crate::ui::theme::{accent, amber, compact_button, emerald, rose};
+use crate::ui::theme::{accent, amber, compact_button_enabled, emerald, rose};
 
 use super::cache::{AnalyticsCache, PlotBufferCache, ThermoField};
 use super::{draw_playhead_vline, read_plot_seek_time, section_header_with_csv, AnalyticsAction};
@@ -67,7 +67,7 @@ pub(super) fn thermo_section(
             state.chrome.lang.tr(Msg::ImportedXyzKineticPressureNote)
         ));
     }
-    thermo_toggles_row(ui, state, action);
+    thermo_toggles_row(ui, state, !cache.thermo_history.is_empty(), action);
     if let Some(latest) = cache.thermo_history.latest() {
         ui.horizontal_wrapped(|ui| {
             for expression in [
@@ -88,7 +88,12 @@ pub(super) fn thermo_section(
     thermo_plot(ui, state, cache, action);
 }
 
-fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut AnalyticsAction) {
+fn thermo_toggles_row(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    has_data: bool,
+    action: &mut AnalyticsAction,
+) {
     let lang = state.chrome.lang;
     ui.horizontal_wrapped(|ui| {
         for (enabled, caption, symbol) in [
@@ -127,7 +132,7 @@ fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut Analyti
                 formula(ui, symbol);
             });
         }
-        if compact_button(ui, lang.tr(Msg::Clear)).clicked() {
+        if compact_button_enabled(ui, has_data, lang.tr(Msg::Clear)).clicked() {
             *action = AnalyticsAction::ClearThermo;
         }
     });

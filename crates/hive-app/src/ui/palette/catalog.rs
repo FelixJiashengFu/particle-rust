@@ -20,10 +20,13 @@ pub(super) struct CatalogCtx {
 
 impl CatalogCtx {
     pub(super) fn both(&self, msg: Msg) -> (String, String) {
-        (
-            self.lang.tr(msg).to_string(),
-            self.other.tr(msg).to_string(),
-        )
+        let mut alts = Vec::with_capacity(2);
+        for alt in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+            if alt != self.lang {
+                alts.push(alt.tr(msg));
+            }
+        }
+        (self.lang.tr(msg).to_string(), alts.join(" "))
     }
 }
 
@@ -42,7 +45,12 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     };
     let mut out = Vec::new();
     push_playback_entries(&cx, state, &mut out);
-    out.push(entry(StudioAction::OpenLab,lang.tr(Msg::LabName),lang.tr(Msg::Action),"Ctrl/⌘ L",
+    let lab_key = if cfg!(target_os = "macos") {
+        "⌘ L"
+    } else {
+        "Ctrl L"
+    };
+    out.push(entry(StudioAction::OpenLab,lang.tr(Msg::LabName),lang.tr(Msg::Action),lab_key,
         "materials lab crystal strain vacancies diffraction experiment 材料实验室 晶胞 缺陷 空位 倒空间 参数扫描 Лабораторія матеріалів"));
     push_preset_and_tool_entries(&cx, &mut out);
     push_brush_entries(&cx, &mut out);
@@ -72,7 +80,12 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         StudioAction::StepOnce,
         e.0,
         group_action,
-        cx.shortcut_mode.format_hint("."),
+        // Alt+`.` stays "adjust split" in RequireAlt mode, so single-step has no key there.
+        if cx.shortcut_mode == SingleKeyShortcutMode::Enabled {
+            ".".to_string()
+        } else {
+            String::new()
+        },
         e.1,
     ));
     let e = cx.both(Msg::StepBackOneFrame);
