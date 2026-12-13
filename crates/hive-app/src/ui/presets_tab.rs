@@ -7,7 +7,7 @@ use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
 use crate::ui::glass;
 use crate::ui::i18n::{preset_text, UiLang};
 use crate::ui::theme::{
-    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge,
+    accent, accent_dim, amber, amber_dim, border, card_frame, emerald, emerald_dim, pill_badge,
     section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
@@ -277,7 +277,7 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                     ))
                     .size(11.0)
                     .monospace()
-                    .color(accent().linear_multiply(0.85)),
+                    .color(accent()),
                 )
                 .on_hover_text(&meta.force_summary);
             });
@@ -296,11 +296,7 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                         .fill(if is_active { accent_dim() } else { wash(18) })
                         .stroke(egui::Stroke::new(
                             1.0,
-                            if is_active {
-                                accent().gamma_multiply(0.75)
-                            } else {
-                                wash(28)
-                            },
+                            if is_active { accent() } else { border() },
                         ))
                         .corner_radius(egui::CornerRadius::same(7))
                         .inner_margin(egui::Margin::symmetric(8, 2))

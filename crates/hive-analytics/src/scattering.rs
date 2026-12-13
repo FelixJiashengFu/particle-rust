@@ -67,6 +67,32 @@ impl DirectSpectrum {
             })
             .collect())
     }
+
+    /// Return `(k*, S(k*))` for the highest-intensity reciprocal mode.
+    pub fn primary_peak_mode(&self) -> Option<(f64, f64)> {
+        self.modes
+            .iter()
+            .filter(|m| m.magnitude.is_finite() && m.s_k.is_finite())
+            .max_by(|a, b| {
+                a.s_k
+                    .total_cmp(&b.s_k)
+                    .then_with(|| b.magnitude.total_cmp(&a.magnitude))
+            })
+            .map(|m| (m.magnitude, m.s_k))
+    }
+}
+
+/// Return `(k*, S(k*))` for the highest-intensity radial shell.
+pub fn primary_peak_shell(shells: &[Shell]) -> Option<(f64, f64)> {
+    shells
+        .iter()
+        .filter(|s| s.k_mean.is_finite() && s.s_k.is_finite())
+        .max_by(|a, b| {
+            a.s_k
+                .total_cmp(&b.s_k)
+                .then_with(|| b.k_mean.total_cmp(&a.k_mean))
+        })
+        .map(|s| (s.k_mean, s.s_k))
 }
 
 fn reciprocal_grid(data: &Trajectory, k_max: f64) -> Result<Vec<Mode>> {
@@ -299,5 +325,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn primary_peak_finds_maximum_shell_and_mode() {
+        let data = film();
+        let spectrum = direct_structure_factor(&data, None, Some(4.0)).unwrap();
+        let shells = spectrum.radial_average(16).unwrap();
+        let (k_shell, s_shell) = primary_peak_shell(&shells).unwrap();
+        let max_shell = shells
+            .iter()
+            .map(|s| s.s_k)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(s_shell, max_shell);
+        assert!(k_shell > 0.0);
+
+        let (k_mode, s_mode) = spectrum.primary_peak_mode().unwrap();
+        let max_mode = spectrum
+            .modes
+            .iter()
+            .map(|m| m.s_k)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(s_mode, max_mode);
+        assert!(k_mode > 0.0);
+        assert_eq!(primary_peak_shell(&[]), None);
     }
 }

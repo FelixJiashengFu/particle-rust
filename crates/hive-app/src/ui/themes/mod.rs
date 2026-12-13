@@ -140,12 +140,12 @@ impl Accent {
     /// The accent on a dark and on a light theme (`Auto` falls back to blue).
     pub fn color(self, dark: bool) -> Color32 {
         let (d, l) = match self {
-            Self::Auto | Self::Blue => ((110, 200, 255), (0, 102, 210)),
-            Self::Vermilion => ((240, 112, 92), (188, 56, 40)),
-            Self::Jade => ((84, 214, 168), (8, 120, 88)),
-            Self::Amber => ((246, 188, 92), (154, 86, 10)),
-            Self::Violet => ((176, 150, 255), (112, 72, 214)),
-            Self::Rose => ((255, 126, 168), (190, 40, 102)),
+            Self::Auto | Self::Blue => ((110, 200, 255), (0, 84, 184)),
+            Self::Vermilion => ((250, 134, 114), (166, 44, 30)),
+            Self::Jade => ((84, 214, 168), (6, 102, 72)),
+            Self::Amber => ((246, 188, 92), (136, 74, 6)),
+            Self::Violet => ((188, 164, 255), (96, 58, 194)),
+            Self::Rose => ((255, 140, 178), (170, 30, 86)),
             Self::Graphite => ((226, 230, 238), (52, 56, 64)),
         };
         let (r, g, b) = if dark { d } else { l };

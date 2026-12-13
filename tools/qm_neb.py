@@ -4,7 +4,7 @@ from argparse import Namespace
 from pathlib import Path
 import numpy as np
 
-from molecular_qm import geometry, parser, run_cli
+from molecular_qm import geometry, parser, run_cli, staged_outputs
 from qm_engine import Engine, backend_options
 
 
@@ -42,48 +42,48 @@ def endpoints(args):
 def calculate(args):
     if args.images < 3 or args.steps < 1 or not 0 < args.fmax <= 0.1:
         raise ValueError("need >=3 images, positive step limit and 0 < fmax <= 0.1 eV/A")
-    if args.peak and args.peak.exists():
-        raise ValueError("choose a new path for the peak geometry")
-    ids, symbols, a, b = endpoints(args)
-    import ase
-    import pyscf
-    from ase import Atoms
-    from ase.mep import NEB
-    from ase.optimize import FIRE
+    with staged_outputs(peak=args.peak, message="choose a new path for the peak geometry") as stage:
+        ids, symbols, a, b = endpoints(args)
+        import ase
+        import pyscf
+        from ase import Atoms
+        from ase.mep import NEB
+        from ase.optimize import FIRE
 
-    engine = Engine(args)
-    images = [Atoms(symbols, positions=x) for x in np.linspace(a, b, args.images)]
-    for image in images:
-        image.calc = calculator(engine)
-        if np.min(image.get_all_distances()[np.triu_indices(len(ids), 1)]) < 0.2:
-            raise ValueError("linear path contains overlapping nuclei, check mapping and alignment")
-    ends = [float(np.linalg.norm(im.get_forces(), axis=1).max()) for im in (images[0], images[-1])]
-    if max(ends) > 0.02:
-        raise ValueError("relax both endpoints at this level to <= 0.02 eV/angstrom")
-    neb = NEB(images, method="improvedtangent", k=0.1)
-    if args.interpolate == "idpp":
-        neb.interpolate(method="idpp")
-    stages = []
-    for climb, tol in [(False, max(args.fmax, 0.05)), (True, args.fmax)]:
-        neb.climb = climb
-        opt = FIRE(neb, logfile=None, maxstep=0.08)
-        opt.run(fmax=tol, steps=args.steps)
-        residual = float(np.linalg.norm(neb.get_forces(), axis=1).max())
-        if not residual <= tol:
-            raise RuntimeError(f"NEB did not converge (climb={climb}, residual={residual} eV/A)")
-        stages.append(dict(climb=climb, steps=opt.nsteps, max_neb_force_ev_per_angstrom=residual))
-    energy = np.array([im.get_potential_energy() for im in images])
-    peak = int(np.argmax(energy))
-    if energy[peak] <= max(energy[0], energy[-1]):
-        raise RuntimeError("no interior barrier above both endpoints")
-    coords = np.array([im.positions for im in images])
-    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(coords, axis=0), axis=(1, 2)))]
-    if args.peak:
-        with args.peak.open("x", encoding="utf-8") as out:
-            print(len(ids), file=out)
-            print("CI-NEB saddle guess in angstrom, verify by Hessian", file=out)
-            for s, r in zip(symbols, coords[peak], strict=True):
-                print(s, *r, file=out)
+        engine = Engine(args)
+        images = [Atoms(symbols, positions=x) for x in np.linspace(a, b, args.images)]
+        for image in images:
+            image.calc = calculator(engine)
+            if np.min(image.get_all_distances()[np.triu_indices(len(ids), 1)]) < 0.2:
+                raise ValueError("linear path contains overlapping nuclei, check mapping and alignment")
+        ends = [float(np.linalg.norm(im.get_forces(), axis=1).max()) for im in (images[0], images[-1])]
+        if max(ends) > 0.02:
+            raise ValueError("relax both endpoints at this level to <= 0.02 eV/angstrom")
+        neb = NEB(images, method="improvedtangent", k=0.1)
+        if args.interpolate == "idpp":
+            neb.interpolate(method="idpp")
+        stages = []
+        for climb, tol in [(False, max(args.fmax, 0.05)), (True, args.fmax)]:
+            neb.climb = climb
+            opt = FIRE(neb, logfile=None, maxstep=0.08)
+            opt.run(fmax=tol, steps=args.steps)
+            residual = float(np.linalg.norm(neb.get_forces(), axis=1).max())
+            if not residual <= tol:
+                raise RuntimeError(f"NEB did not converge (climb={climb}, residual={residual} eV/A)")
+            stages.append(dict(climb=climb, steps=opt.nsteps, max_neb_force_ev_per_angstrom=residual))
+        energy = np.array([im.get_potential_energy() for im in images])
+        peak = int(np.argmax(energy))
+        if energy[peak] <= max(energy[0], energy[-1]):
+            raise RuntimeError("no interior barrier above both endpoints")
+        coords = np.array([im.positions for im in images])
+        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(coords, axis=0), axis=(1, 2)))]
+        if args.peak:
+            with stage["peak"].open("x", encoding="utf-8") as out:
+                print(len(ids), file=out)
+                print("CI-NEB saddle guess in angstrom, verify by Hessian", file=out)
+                for s, r in zip(symbols, coords[peak], strict=True):
+                    print(s, *r, file=out)
+            stage.publish()
     return dict(pyscf_version=pyscf.__version__, ase_version=ase.__version__, backend=engine.info,
                 method=args.method, basis=args.basis, charge=args.charge, multiplicity=args.multiplicity,
                 ids=ids, symbols=symbols, scf_calls=engine.calls, stages=stages,
