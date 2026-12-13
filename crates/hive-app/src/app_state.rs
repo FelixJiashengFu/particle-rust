@@ -1,10 +1,11 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use hive_core::{
-    parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
+    parse_yaml_config, validate_config, RuntimeOverrides, SimSettingsOverrides, SimulationConfig,
+    ValidationLevel, ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
+    MAX_SPECIES_COUNT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -385,6 +386,7 @@ pub struct SimConfigState {
     pub base_config: SimulationConfig,
     pub effective_config: SimulationConfig,
     pub overrides: RuntimeOverrides,
+    pub accepted_overrides: RuntimeOverrides,
     pub seed: u64,
     pub annealing_enabled: bool,
     pub annealing_stages_dirty: bool,
@@ -574,6 +576,7 @@ impl StudioState {
                 effective_config,
                 base_config: cfg,
                 overrides: RuntimeOverrides::default(),
+                accepted_overrides: RuntimeOverrides::default(),
                 seed,
                 annealing_enabled,
                 annealing_stages_dirty: false,
@@ -632,6 +635,13 @@ impl StudioState {
     /// Resets all runtime parameter overrides back to YAML defaults.
     pub fn reset_all_overrides(&mut self) {
         self.sim.overrides.clear();
+        // Keep the accepted snapshot until the engine confirms this reset.
+        self.recompute_effective();
+    }
+
+    /// Rolls `sim.overrides` and `sim.effective_config` back to the last engine-accepted snapshot.
+    pub fn rollback_overrides(&mut self) {
+        self.sim.overrides = self.sim.accepted_overrides.clone();
         self.recompute_effective();
     }
 
@@ -659,26 +669,69 @@ impl StudioState {
         }
         let mut next = self.sim.overrides.clone();
         next.params.insert(path.to_string(), value);
-        self.try_param_overrides(next)
+        self.commit_overrides_or_report(next)
     }
 
     /// Clears a single parameter override back to its base YAML value.
     pub fn clear_param_override(&mut self, path: &str) -> bool {
         let mut next = self.sim.overrides.clone();
-        next.params.remove(path).is_some() && self.try_param_overrides(next)
+        next.params.remove(path).is_some() && self.commit_overrides_or_report(next)
     }
 
-    // Reject e.g. a cutoff beyond the neighbor grid before Studio and the
-    // simulation engine can start displaying different parameter values.
-    fn try_param_overrides(&mut self, next: RuntimeOverrides) -> bool {
+    /// Applies a mutation to `overrides.sim`, validates it, and commits on success.
+    /// On validation failure, leaves state unchanged, shows a localized error toast, and returns false.
+    pub fn update_sim_overrides(&mut self, edit: impl FnOnce(&mut SimSettingsOverrides)) -> bool {
+        let mut next = self.sim.overrides.clone();
+        edit(&mut next.sim);
+        if next == self.sim.overrides {
+            return false;
+        }
+        self.commit_overrides_or_report(next)
+    }
+
+    /// Validates `next` against `base_config` via `hive_core::ensure_valid_config`, updating
+    /// `sim.overrides` and `sim.effective_config` only on success.
+    pub fn try_commit_overrides(&mut self, next: RuntimeOverrides) -> Result<(), String> {
         let effective = self.sim.base_config.apply_overrides(&next);
         if let Err(error) = hive_core::ensure_valid_config(&effective) {
             log::warn!("Invalid live parameter change: {error}");
-            return false;
+            return Err(error.to_string());
+        }
+        if let Some((path, &value)) = next.params.iter().find(|(_, v)| !v.is_finite()) {
+            let msg = format!("`{path}` must be a finite number (got {value}).");
+            log::warn!("Invalid live parameter change: {msg}");
+            return Err(msg);
         }
         self.sim.overrides = next;
         self.sim.effective_config = effective;
-        true
+        Ok(())
+    }
+
+    /// Validates and commits `next`, surfacing any validation error via a localized toast.
+    pub fn commit_overrides_or_report(&mut self, next: RuntimeOverrides) -> bool {
+        match self.try_commit_overrides(next) {
+            Ok(()) => true,
+            Err(error) => {
+                self.report_override_error(Msg::InvalidLiveParameter, &error);
+                false
+            }
+        }
+    }
+
+    /// Reports a localized override rejection toast, coalescing consecutive errors with the
+    /// same prefix so continuous slider drags do not flood the toast queue.
+    pub fn report_override_error(&mut self, prefix_msg: Msg, detail: &str) {
+        let prefix = self.chrome.lang.tr(prefix_msg);
+        let text = format!("{prefix}: {detail}");
+        if let Some(last) = self.chrome.toasts.last_mut() {
+            if last.kind == ToastKind::Error && last.text.starts_with(prefix) {
+                last.text = text;
+                last.elapsed = Duration::ZERO;
+                last.dismissed = false;
+                return;
+            }
+        }
+        self.set_status(text, true);
     }
 
     /// Re-runs live YAML parsing + `validate_config` as the user edits the YAML buffer.
@@ -801,18 +854,18 @@ impl StudioState {
                         .max((current as f32 * 0.92) as u32)
                         .max(1);
                     if next != current {
-                        self.sim.overrides.sim.passes_per_frame = Some(next);
-                        self.recompute_effective();
-                        passes_changed = true;
+                        let mut candidate = self.sim.overrides.clone();
+                        candidate.sim.passes_per_frame = Some(next);
+                        passes_changed = self.try_commit_overrides(candidate).is_ok();
                     }
                 } else if self.timing.fps_smoothed > self.timing.target_fps * 1.12
                     && current < MAX_PASSES_PER_FRAME
                 {
                     let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
-                        self.sim.overrides.sim.passes_per_frame = Some(next);
-                        self.recompute_effective();
-                        passes_changed = true;
+                        let mut candidate = self.sim.overrides.clone();
+                        candidate.sim.passes_per_frame = Some(next);
+                        passes_changed = self.try_commit_overrides(candidate).is_ok();
                     }
                 }
             }
@@ -1035,8 +1088,99 @@ mod tests {
         assert!(state.set_param_override(path, 2.1));
         assert!(!state.set_param_override(path, 3.0));
         assert_eq!(state.current_param_value(path, 0.0), 2.1);
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0]
+            .text
+            .starts_with(UiLang::En.tr(Msg::InvalidLiveParameter)));
         assert!(state.clear_param_override(path));
         assert_eq!(state.current_param_value(path, 0.0), 2.5);
+    }
+
+    #[test]
+    fn reject_periodic_boundary_when_shifted_lj_cutoff_exceeds_half_box() {
+        let yaml = r#"
+simulation:
+  count: 8
+  minGridSize: 5.0
+  dT: 0.002
+  boundary: soft_wall
+  threeDimensions: true
+  size: { width: 6.0, height: 6.0, depth: 6.0 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, mass: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 3.5 }
+"#;
+        let mut state = StudioState::from_yaml(yaml, None, None, 7, UiLang::En).unwrap();
+        assert_eq!(
+            state.sim.effective_config.simulation.boundary,
+            hive_core::BoundaryMode::SoftWall
+        );
+
+        let accepted = state.update_sim_overrides(|sim| {
+            sim.boundary = Some(hive_core::BoundaryMode::Periodic);
+        });
+        assert!(
+            !accepted,
+            "periodic boundary with rc >= 0.5 * L must be rejected"
+        );
+        assert!(state.sim.overrides.sim.boundary.is_none());
+        assert_eq!(
+            state.sim.effective_config.simulation.boundary,
+            hive_core::BoundaryMode::SoftWall
+        );
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0]
+            .text
+            .starts_with(UiLang::En.tr(Msg::InvalidLiveParameter)));
+
+        // Subsequent valid edit continues to apply normally.
+        assert!(state.update_sim_overrides(|sim| sim.dt = Some(0.004)));
+        assert!((state.sim.effective_config.simulation.dt - 0.004).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reject_non_finite_unclamped_sim_overrides_and_coalesce_drag_toasts() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        let orig_v2 = state.sim.effective_config.simulation.target_velocity;
+        let orig_strength = state
+            .sim
+            .effective_config
+            .simulation
+            .target_velocity_strength;
+        let orig_gamma = state.sim.effective_config.simulation.langevin_gamma;
+
+        assert!(!state.update_sim_overrides(|sim| sim.target_velocity = Some(f32::NAN)));
+        assert!(
+            !state.update_sim_overrides(|sim| sim.target_velocity_strength = Some(f32::INFINITY))
+        );
+        assert!(!state.update_sim_overrides(|sim| sim.langevin_gamma = Some(f32::NEG_INFINITY)));
+        assert!(!state.set_param_override("simulation.targetVelocity", f32::NAN));
+
+        assert!(state.sim.overrides.is_empty());
+        assert_eq!(
+            state.sim.effective_config.simulation.target_velocity,
+            orig_v2
+        );
+        assert_eq!(
+            state
+                .sim
+                .effective_config
+                .simulation
+                .target_velocity_strength,
+            orig_strength
+        );
+        assert_eq!(
+            state.sim.effective_config.simulation.langevin_gamma,
+            orig_gamma
+        );
+        // Repeated invalid edits coalesce into a single error toast rather than flooding.
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
     }
 
     #[test]

@@ -56,8 +56,8 @@ impl SimBackend {
             BackendChoice::Cpu => Self::Cpu(Box::new(CpuSimulation::try_new(cfg, seed)?)),
         };
         match &mut sim {
-            Self::Gpu(s) => s.update_overrides(overrides),
-            Self::Cpu(s) => s.update_overrides(overrides),
+            Self::Gpu(s) => s.update_overrides(overrides)?,
+            Self::Cpu(s) => s.update_overrides(overrides)?,
         }
         Ok(sim)
     }
@@ -667,7 +667,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
     let box_arr = cfg.simulation.size.as_array(is_3d);
 
     let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
-    sim.update_overrides(&overrides);
+    sim.update_overrides(&overrides)?;
     let t0 = Instant::now();
     step_chunked(args.steps, |c| sim.step(c));
 

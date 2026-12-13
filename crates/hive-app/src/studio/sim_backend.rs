@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
+use hive_core::{OverrideUpdateError, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut, InspectedParticle, RawSnapshotReadback};
 
 use crate::app_state::StudioState;
@@ -154,7 +154,10 @@ pub trait SimulationBackend {
     ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError>;
     /// Computes per-particle neighbour counts on demand if they are stale.
     fn ensure_local_count(&self) -> Result<(), SimLockError>;
-    fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError>;
+    fn update_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Result<(), OverrideUpdateError>, SimLockError>;
     fn set_brush(&self, brush: BrushState) -> Result<(), SimLockError>;
     fn reload_config(
         &self,
@@ -250,7 +253,10 @@ impl SimulationBackend for GpuSimHandle {
         self.with_sim("ensure_local_count", |sim| sim.ensure_local_count())
     }
 
-    fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
+    fn update_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Result<(), OverrideUpdateError>, SimLockError> {
         self.with_sim("update_overrides", |sim| sim.update_overrides(overrides))
     }
 
@@ -395,6 +401,7 @@ pub mod mock {
         readback_fails: bool,
         reload_fails: bool,
         trajectory_reload_fails: bool,
+        override_error: Option<OverrideUpdateError>,
         buffer_generation: u64,
         snapshot_requests: usize,
         particle_requests: Vec<u32>,
@@ -413,6 +420,7 @@ pub mod mock {
                     readback_fails: false,
                     reload_fails: false,
                     trajectory_reload_fails: false,
+                    override_error: None,
                     buffer_generation: 0,
                     snapshot_requests: 0,
                     particle_requests: Vec::new(),
@@ -442,6 +450,11 @@ pub mod mock {
         pub fn with_failing_trajectory_reloads(self, fails: bool) -> Self {
             self.inner.lock().unwrap().trajectory_reload_fails = fails;
             self
+        }
+
+        /// Configures the next `update_overrides` call(s) to fail with a typed engine error.
+        pub fn set_override_error(&self, err: Option<OverrideUpdateError>) {
+            self.inner.lock().unwrap().override_error = err;
         }
 
         pub fn snapshot_for_config(
@@ -566,15 +579,21 @@ pub mod mock {
             Ok(self.readback_snapshot()?.map(|snap| (stats, snap)))
         }
 
-        fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
+        fn update_overrides(
+            &self,
+            overrides: &RuntimeOverrides,
+        ) -> Result<Result<(), OverrideUpdateError>, SimLockError> {
             let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
                     context: "update_overrides",
                 });
             }
+            if let Some(err) = g.override_error.clone() {
+                return Ok(Err(err));
+            }
             g.log.overrides.push(overrides.clone());
-            Ok(())
+            Ok(Ok(()))
         }
 
         fn set_brush(&self, _brush: BrushState) -> Result<(), SimLockError> {
