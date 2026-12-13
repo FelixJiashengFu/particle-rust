@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
+from molecular_qm import geometry, metadata, parser, reference, run_cli, solve, staged_outputs
 
 
 HC_EV_NM = 1239.841984332
@@ -90,26 +90,30 @@ def plot(path, report, energy, density):
 def calculate(args):
     if args.multiplicity != 1:
         raise ValueError("only closed-shell singlet references are supported")
-    outputs = [p.resolve() for p in (args.spectrum_csv, args.plot_svg) if p]
-    if len(outputs) != len(set(outputs)) or any(p.exists() for p in outputs):
-        raise ValueError("choose a distinct new spectrum output path for each file")
-    ids, symbols, xyz = geometry(args)
-    mf = solve(reference(args, symbols, xyz))
-    rows = transitions(mf, args.states, args.tda)
-    result = metadata(args, ids, mf)
-    response = "TDHF" if args.method == "hf" else "TDDFT"
-    result.update(response=response, tamm_dancoff=args.tda, gauge="length",
-                  transitions=rows, partial_strength_sum=sum(r["oscillator_strength"] for r in rows))
-    if args.spectrum_csv or args.plot_svg:
-        energy, density = spectrum(rows, args.fwhm_ev)
-        result.update(fwhm_ev=args.fwhm_ev, profile_points=len(energy))
-    if args.plot_svg:
-        plot(args.plot_svg, result, energy, density)
-    if args.spectrum_csv:
-        with args.spectrum_csv.open("x", newline="", encoding="utf-8") as stream:
-            writer = csv.writer(stream)
-            writer.writerow(["energy_ev", "wavelength_nm", "strength_per_ev"])
-            writer.writerows(zip(energy, HC_EV_NM / energy, density))
+    with staged_outputs(
+        plot_svg=args.plot_svg,
+        spectrum_csv=args.spectrum_csv,
+        message="choose a distinct new spectrum output path for each file",
+    ) as stage:
+        ids, symbols, xyz = geometry(args)
+        mf = solve(reference(args, symbols, xyz))
+        rows = transitions(mf, args.states, args.tda)
+        result = metadata(args, ids, mf)
+        response = "TDHF" if args.method == "hf" else "TDDFT"
+        result.update(response=response, tamm_dancoff=args.tda, gauge="length",
+                      transitions=rows, partial_strength_sum=sum(r["oscillator_strength"] for r in rows))
+        if args.spectrum_csv or args.plot_svg:
+            energy, density = spectrum(rows, args.fwhm_ev)
+            result.update(fwhm_ev=args.fwhm_ev, profile_points=len(energy))
+        if args.plot_svg:
+            plot(stage["plot_svg"], result, energy, density)
+        if args.spectrum_csv:
+            with stage["spectrum_csv"].open("x", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["energy_ev", "wavelength_nm", "strength_per_ev"])
+                writer.writerows(zip(energy, HC_EV_NM / energy, density))
+        if args.plot_svg or args.spectrum_csv:
+            stage.publish()
     return result
 
 
