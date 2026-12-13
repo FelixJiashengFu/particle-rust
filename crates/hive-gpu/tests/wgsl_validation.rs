@@ -16,7 +16,7 @@ use hive_core::gpu_types::{
 use hive_gpu::glass::{GlassShapeGpu, MAX_GLASS_SHAPES};
 use hive_gpu::types::{
     BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, SwBondGpu,
-    ThermoStateGpu, VisualUniformsGpu,
+    ThermoStateGpu, TrailMetaGpu, TrailUniformsGpu, VisualUniformsGpu,
 };
 
 #[allow(dead_code)]
@@ -58,8 +58,8 @@ fn every_wgsl_shader_parses_and_validates() {
 
     assert_eq!(
         disk_names.len(),
-        19,
-        "expected 19 shaders on disk (including common_physics.wgsl, pick_particle.wgsl, and sw_three_body.wgsl), found {}",
+        21,
+        "expected 21 shaders on disk (including trail_update.wgsl and trails.wgsl), found {}",
         disk_names.len()
     );
     assert_eq!(
@@ -278,6 +278,24 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                     "first_instance",
                     offset_of!(DrawIndirectArgsGpu, first_instance),
                 ),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "TrailMetaGpu",
+            rust_size: size_of::<TrailMetaGpu>(),
+            fields: &[
+                ("head", offset_of!(TrailMetaGpu, head)),
+                ("count", offset_of!(TrailMetaGpu, count)),
+                ("_pad0", offset_of!(TrailMetaGpu, _pad0)),
+                ("_pad1", offset_of!(TrailMetaGpu, _pad1)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "TrailUniformsGpu",
+            rust_size: size_of::<TrailUniformsGpu>(),
+            fields: &[
+                ("counts", offset_of!(TrailUniformsGpu, counts)),
+                ("params", offset_of!(TrailUniformsGpu, params)),
             ],
         },
     ]

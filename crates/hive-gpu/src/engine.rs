@@ -347,6 +347,10 @@ impl GpuSimulation {
         self.particle_count
     }
 
+    pub(crate) fn next_orig_id(&self) -> u32 {
+        self.next_orig_id
+    }
+
     /// Returns whether the lazily allocated Stillinger-Weber 3-body neighbor buffers are currently allocated.
     pub fn has_sw_buffers(&self) -> bool {
         self.buffers.sw.is_some()

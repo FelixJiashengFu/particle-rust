@@ -29,6 +29,8 @@ pub const REDUCE_STATS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/r
 pub const SPATIAL_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/spatial_hash.wgsl"));
 pub const SW_THREE_BODY: &str =
     include_str!(concat!(env!("OUT_DIR"), "/shaders/sw_three_body.wgsl"));
+pub const TRAILS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/trails.wgsl"));
+pub const TRAIL_UPDATE: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/trail_update.wgsl"));
 pub const VERLET_HALF: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/verlet_half.wgsl"));
 
 /// All composed top-level WGSL shaders paired with their canonical file names.
@@ -51,5 +53,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("reduce_stats.wgsl", REDUCE_STATS),
     ("spatial_hash.wgsl", SPATIAL_HASH),
     ("sw_three_body.wgsl", SW_THREE_BODY),
+    ("trail_update.wgsl", TRAIL_UPDATE),
+    ("trails.wgsl", TRAILS),
     ("verlet_half.wgsl", VERLET_HALF),
 ];
