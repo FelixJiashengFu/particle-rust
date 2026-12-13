@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use crate::cli::{AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_analytics_params, resolve_materials_options, save_materials_csv, save_summary_json,
-    APP_VERSION,
+    resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
+    save_summary_json, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
@@ -436,8 +436,21 @@ fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<Sweep
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
     bundle.write_summary_json(&job.out_path)?;
-    if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
-        save_materials_csv(mat_path, mat)?;
+    if let Some(mat_path) = &job.materials_csv_path {
+        resolve_and_save_materials_csv(
+            mat_path,
+            bundle.materials.as_ref(),
+            &run.final_snap,
+            ctx.materials_opts,
+        )
+        .with_context(|| {
+            format!(
+                "Failed to export materials CSV for sweep condition {} (seed {}) to {}",
+                job.condition_index,
+                job.seed,
+                mat_path.display()
+            )
+        })?;
     }
     let observables = extract_numeric_observables(&bundle.summary_json);
     let file_name = job
@@ -1729,6 +1742,111 @@ mod tests {
         assert!(obs["materials.pair_count"]["mean"].is_number());
         assert!(obs["materials.coordination_a"]["mean"].is_number());
         assert!(obs["materials.overlap"]["mean"].is_number());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_out_materials_computes_on_demand_above_heavy_particle_guard() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_large_materials_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=20001".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 0,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: true,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
+        })
+        .expect("large-system sweep with --out-materials should succeed");
+
+        let mat_csv = sweep_dir.join("run_c000_s1_materials.csv");
+        assert!(
+            mat_csv.is_file(),
+            "expected on-demand materials CSV at {}",
+            mat_csv.display()
+        );
+        let csv_text = fs::read_to_string(&mat_csv).expect("read materials CSV");
+        assert!(
+            csv_text.lines().count() > 1,
+            "expected non-empty materials CSV, got: {csv_text}"
+        );
+
+        let run_summary: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("run_c000_s1.json")).expect("read run summary"),
+        )
+        .expect("parse run summary");
+        assert!(
+            run_summary["materials"].is_null(),
+            "summary.json materials should remain omitted above DEFAULT_MAX_HEAVY_PARTICLES"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_out_materials_propagates_morphology_error_with_context() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_materials_err_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=15000".to_string()],
+            seeds: Some(vec![7]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 0,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: true,
+            materials: crate::cli::MaterialsCliArgs {
+                materials_cutoff: Some(100.0),
+                ..Default::default()
+            },
+            analysis: AnalysisWindowArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
+        })
+        .expect_err("sweep should fail when materials_morphology exceeds MAX_CANDIDATES");
+
+        let full_msg = format!("{err:#}");
+        assert!(
+            full_msg.contains("condition 0"),
+            "expected condition index in error: {full_msg}"
+        );
+        assert!(
+            full_msg.contains("seed 7"),
+            "expected seed in error: {full_msg}"
+        );
+        assert!(
+            full_msg.contains("run_c000_s7_materials.csv"),
+            "expected target CSV path in error: {full_msg}"
+        );
+        assert!(
+            full_msg.contains("25 million"),
+            "expected materials_morphology cause in error: {full_msg}"
+        );
+        assert!(!sweep_dir.join("run_c000_s7_materials.csv").exists());
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

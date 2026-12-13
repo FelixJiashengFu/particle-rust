@@ -85,6 +85,8 @@ pub struct AnalyticsCache {
     pub order_history: Vec<[f64; 2]>,
     /// Particles in the last sampled snapshot (for per-particle quantities).
     pub n_particles: usize,
+    /// Simulation time of the snapshot currently shown in the viewport (drives plot playheads).
+    pub active_sim_time: Option<f64>,
     /// Simulation step at which heavy/snapshot observables were last computed.
     pub last_heavy_step: Option<u64>,
     /// Generation counters bumped whenever underlying raw histories change.
@@ -129,6 +131,7 @@ impl AnalyticsCache {
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
+            active_sim_time: None,
             last_heavy_step: None,
             thermo_gen: 0,
             msd_gen: 0,
@@ -428,6 +431,7 @@ impl AnalyticsCache {
         self.structure = None;
         self.density = None;
         self.order_history.clear();
+        self.active_sim_time = None;
         self.last_heavy_step = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.msd_gen = self.msd_gen.wrapping_add(1);
@@ -439,5 +443,30 @@ impl AnalyticsCache {
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
         self.cached_diffusion_fit = None;
+    }
+
+    /// Clears single-frame distribution/observable caches when the active snapshot changes
+    /// while the Analytics tab is hidden, preserving trajectory time-series histories.
+    pub fn clear_stale_distributions(&mut self, keep_order: bool, keep_clusters: bool) {
+        self.velocity_hist = None;
+        self.rdf = None;
+        self.shells = None;
+        self.structure = None;
+        self.density = None;
+        self.materials = None;
+        self.materials_pending = None;
+        self.materials_error = None;
+        self.velocity_gen = self.velocity_gen.wrapping_add(1);
+        self.rdf_gen = self.rdf_gen.wrapping_add(1);
+        self.density_gen = self.density_gen.wrapping_add(1);
+        if !keep_order {
+            self.order = None;
+            self.order_orig_ids.clear();
+            self.order_gen = self.order_gen.wrapping_add(1);
+        }
+        if !keep_clusters {
+            self.clusters = None;
+            self.cluster_gen = self.cluster_gen.wrapping_add(1);
+        }
     }
 }
