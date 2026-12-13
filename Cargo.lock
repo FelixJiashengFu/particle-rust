@@ -1692,6 +1692,7 @@ dependencies = [
  "hive-core",
  "hive-gpu",
  "image",
+ "libc",
  "log",
  "pollster 1.0.3",
  "rayon",

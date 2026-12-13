@@ -3,13 +3,42 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import stat
 import statistics
 
 
+MAX_JSON_BYTES = 1024 * 1024
+
+
 def read_json(path):
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    else:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise ValueError(f"expected a regular file: {path}")
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"expected a regular file: {path}")
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            raw = f.read(MAX_JSON_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(raw) > MAX_JSON_BYTES:
+        raise ValueError(
+            f"JSON file exceeds maximum allowed size of {MAX_JSON_BYTES} bytes: {path}"
+        )
+    return json.loads(raw.decode("utf-8"))
 
 
 def sign_test(positive, negative):
@@ -55,8 +84,6 @@ def read_condition(folder, manifest, index, metric):
         if run["file"] != filename:
             raise ValueError(f"expected file {filename}")
         path = folder / filename
-        if path.is_symlink():
-            raise ValueError(f"expected a local run file: {filename}")
         result = read_json(path)
         source = result["provenance"]
         if (source["seed"] != seed or result["step"] != manifest["steps"]
