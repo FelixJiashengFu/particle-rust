@@ -634,7 +634,13 @@ mod tests {
         lab.points = 2;
         lab.seeds = "13,27".into();
         let p = lab.scan_plan().unwrap();
-        let Output::Run(study) = worker::experiment(&lab.cfg, p, &|_, _| true).unwrap() else {
+        let Output::Run(study) = worker::experiment(
+            &lab.cfg,
+            p,
+            super::super::provenance::ProvenanceInput::default(),
+            &|_, _| true,
+        )
+        .unwrap() else {
             panic!("expected study")
         };
         lab.last = Some(study);
@@ -792,8 +798,13 @@ mod tests {
                 lab.plan.seeds = vec![17, 42];
                 lab.plan.order = 6;
                 let p = lab.scan_plan().unwrap();
-                let Output::Run(study) = worker::experiment(&lab.cfg, p, &|_, _| true).unwrap()
-                else {
+                let Output::Run(study) = worker::experiment(
+                    &lab.cfg,
+                    p,
+                    super::super::provenance::ProvenanceInput::default(),
+                    &|_, _| true,
+                )
+                .unwrap() else {
                     panic!()
                 };
                 lab.last = Some(study);
