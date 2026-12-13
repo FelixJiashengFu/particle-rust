@@ -73,6 +73,8 @@ pub struct AnalyticsController {
     pub cached_snapshot: Option<Arc<ParticleSnapshot>>,
     /// Bumped whenever `cached_snapshot` changes; keys the cached legend range.
     snapshot_gen: u64,
+    /// `snapshot_gen` at which visible Analytics distributions were last refreshed.
+    last_refreshed_snapshot_gen: u64,
     cached_legend_range: Option<((u64, u64, ColorModeChoice), LegendRange)>,
     /// Latest targeted single-particle GPU readback for the selected particle.
     pub inspected_particle: Option<InspectedParticle>,
@@ -109,6 +111,7 @@ impl AnalyticsController {
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
             cached_snapshot: Some(Arc::new(snap)),
             snapshot_gen: 1,
+            last_refreshed_snapshot_gen: 1,
             cached_legend_range: None,
             inspected_particle: None,
             last_stats: stats,
@@ -220,6 +223,7 @@ impl AnalyticsController {
         self.history.push((*snap).clone());
         self.replay_temperature = None;
         self.set_cached_snapshot(snap);
+        self.last_refreshed_snapshot_gen = self.snapshot_gen;
     }
 
     /// Live frames feed the rewind buffer at its capture stride; frames shown while replaying
@@ -237,9 +241,49 @@ impl AnalyticsController {
 
     /// Replaces the cached snapshot and invalidates everything derived from it.
     pub fn set_cached_snapshot(&mut self, snap: Arc<ParticleSnapshot>) {
+        self.cache.active_sim_time = Some(snap.sim_time);
         self.cached_snapshot = Some(snap);
         self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
         self.cached_legend_range = None;
+    }
+
+    /// Whether the Analytics inspector tab is currently open and active.
+    pub fn is_analytics_visible(state: &StudioState) -> bool {
+        state.chrome.panels.inspector.open && state.chrome.right_tab == RightTab::Analytics
+    }
+
+    /// Dispatches a step/scrub refresh and records `last_refreshed_snapshot_gen` when
+    /// `RightTab::Analytics` is visible and the worker job was submitted.
+    pub fn dispatch_step_refresh(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        targets: TargetedFlags,
+    ) -> bool {
+        let submitted = self.try_submit_targeted(state, sim, targets).is_some();
+        if submitted && Self::is_analytics_visible(state) {
+            self.last_refreshed_snapshot_gen = self.snapshot_gen;
+        }
+        submitted
+    }
+
+    /// Dispatches `step_refresh_targets` for the cached snapshot when `RightTab::Analytics`
+    /// is visible and `snapshot_gen` has advanced since the last refresh.
+    pub fn refresh_if_stale(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+    ) -> bool {
+        if !Self::is_analytics_visible(state)
+            || self.last_refreshed_snapshot_gen == self.snapshot_gen
+        {
+            return false;
+        }
+        let Some(n_particles) = self.cached_snapshot.as_ref().map(|s| s.len()) else {
+            return false;
+        };
+        let targets = Self::step_refresh_targets(state, n_particles);
+        self.dispatch_step_refresh(state, sim, targets)
     }
 
     /// The live data range of the current colour mode, cached per snapshot, order
@@ -289,8 +333,7 @@ impl AnalyticsController {
     }
 
     fn build_analytics_options(state: &StudioState) -> AnalyticsJobOptions {
-        let analytics_visible =
-            state.chrome.panels.inspector.open && state.chrome.right_tab == RightTab::Analytics;
+        let analytics_visible = Self::is_analytics_visible(state);
         let need_order = (state.analytics.auto_order && analytics_visible)
             || state.visuals.color_mode == ColorModeChoice::Order
             || state.tool.selected_orig_id.is_some();
@@ -454,6 +497,9 @@ impl AnalyticsController {
                     if let Some(snap) = res.snapshot {
                         self.capture_for_history(state, &snap);
                         self.set_cached_snapshot(snap);
+                        if res.velocity_hist.is_some() || res.density.is_some() {
+                            self.last_refreshed_snapshot_gen = self.snapshot_gen;
+                        }
                     }
                     if let Some((point, step, n_particles)) = res.thermo {
                         // Random starts overlap and relax violently (forces are clipped, so energy is not
@@ -573,7 +619,7 @@ impl AnalyticsController {
         action: AnalyticsAction,
     ) -> Option<DialogKind> {
         match action {
-            AnalyticsAction::None => {}
+            AnalyticsAction::None | AnalyticsAction::SeekTime(_) => {}
             AnalyticsAction::ClearThermo => {
                 self.cache.clear_thermo();
             }
@@ -838,6 +884,7 @@ impl AnalyticsController {
                 frame_count: self.history.len(),
                 bytes_used: self.history.bytes_used(),
                 max_bytes: self.history.max_bytes(),
+                capture_stride: self.history.stride(),
             },
         }
     }
@@ -852,6 +899,7 @@ fn populate_initial_analytics(
     stats: GpuStatsOut,
 ) {
     cache.clear_all();
+    cache.active_sim_time = Some(snap.sim_time);
     cache.push_thermo(compute_thermo(
         snap,
         &state.sim.effective_config,
@@ -1649,5 +1697,54 @@ mod tests {
             Duration::MAX,
             "missing worker must not trigger a repaint spin loop"
         );
+    }
+
+    #[test]
+    fn stale_snapshot_gen_refreshes_when_analytics_becomes_visible() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 7, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = false;
+        state.chrome.right_tab = RightTab::Visuals;
+
+        let snap0 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 0);
+        let snap1 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 40);
+        let backend = MockSimBackend::new(snap0.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap0, GpuStatsOut::default());
+        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+        ctrl.history.push(snap1);
+
+        // Scrub while Analytics is hidden: distributions are cleared and snapshot_gen advances.
+        crate::studio::replay::seek_to_frame(&mut state, &backend, &mut ctrl, 1);
+        assert!(ctrl.cache.velocity_hist.is_none());
+        assert!(ctrl.cache.materials.is_none());
+        assert!(
+            !ctrl.refresh_if_stale(&mut state, &backend),
+            "hidden Analytics must not dispatch a refresh"
+        );
+
+        // Open Inspector on RightTab::Analytics: refresh_if_stale dispatches once.
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = RightTab::Analytics;
+        assert!(ctrl.refresh_if_stale(&mut state, &backend));
+        assert!(
+            !ctrl.refresh_if_stale(&mut state, &backend),
+            "already-refreshed generation must not re-dispatch"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            if ctrl.cache.velocity_hist.is_some()
+                && ctrl.cache.density.is_some()
+                && ctrl.cache.materials.as_ref().is_some_and(|m| m.step == 40)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ctrl.cache.velocity_hist.is_some());
+        assert!(ctrl.cache.density.is_some());
+        assert_eq!(ctrl.cache.materials.as_ref().map(|m| m.step), Some(40));
     }
 }

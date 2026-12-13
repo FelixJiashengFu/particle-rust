@@ -2,7 +2,7 @@ use std::fmt;
 
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, SwTripletGpu, MAX_GRID_CELLS,
+    SpeciesGpu, SwTripletGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT,
 };
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
@@ -257,6 +257,30 @@ impl GpuLimitsValidator {
         self.validate_storage_buffer("prefix_sum_l3", 16)?;
 
         Ok((num_l1, num_l2))
+    }
+
+    /// Computes the maximum `particle_cap` supported on this device for pairwise
+    /// (`sw_enabled == false`) or Stillinger-Weber (`sw_enabled == true`) workloads,
+    /// bounded by `MAX_PARTICLE_COUNT`, compute workgroup limits, and storage buffer limits.
+    pub fn max_particle_cap(&self, sw_enabled: bool) -> usize {
+        let max_storage = self
+            .limits
+            .max_buffer_size
+            .min(self.limits.max_storage_buffer_binding_size);
+        let max_by_wg =
+            (self.limits.max_compute_workgroups_per_dimension as u64).saturating_mul(64);
+        let max_by_particles = max_storage / (std::mem::size_of::<ParticleGpu>() as u64);
+        let max_by_reaction_claims = max_storage.saturating_sub(12) / 4;
+        let mut cap = (MAX_PARTICLE_COUNT as u64)
+            .min(max_by_wg)
+            .min(max_by_particles)
+            .min(max_by_reaction_claims);
+        if sw_enabled {
+            let sw_bytes_per_particle =
+                (SW_MAX_BONDS_PER_PARTICLE as u64) * (std::mem::size_of::<SwBondGpu>() as u64);
+            cap = cap.min(max_storage / sw_bytes_per_particle);
+        }
+        usize::try_from(cap).unwrap_or(usize::MAX)
     }
 
     /// Validates the lazily allocated Stillinger-Weber buffers (`sw_bonds`, `sw_counts`, and
@@ -750,5 +774,41 @@ mod tests {
         // 64 species -> sw_triplets_buf = 64 * 64 * 65 / 2 * 16 = 2.13 MB <= 16 MiB.
         v.validate_simulation_workload_with_sw(64, 64, 1, 1024, true)
             .expect("64-species SW triplet table should fit within 16 MiB");
+    }
+
+    #[test]
+    fn max_particle_cap_computes_sw_and_pairwise_limits() {
+        let default_limits = wgpu::Limits {
+            max_buffer_size: 256 * 1024 * 1024,
+            max_storage_buffer_binding_size: 128 * 1024 * 1024,
+            ..Default::default()
+        };
+        let v = GpuLimitsValidator::new(default_limits);
+        assert_eq!(v.max_particle_cap(true), 131_072);
+        assert_eq!(v.max_particle_cap(false), MAX_PARTICLE_COUNT as usize);
+        v.validate_sw_buffers(131_072, 1)
+            .expect("131_072 SW particles must fit in 128 MiB binding limit");
+        assert!(v.validate_sw_buffers(131_073, 1).is_err());
+
+        let small_limits = wgpu::Limits {
+            max_buffer_size: 256 * 1024 * 1024,
+            max_storage_buffer_binding_size: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let v_small = GpuLimitsValidator::new(small_limits);
+        assert_eq!(v_small.max_particle_cap(true), 16_384);
+        assert_eq!(v_small.max_particle_cap(false), 262_144);
+        v_small
+            .validate_sw_buffers(16_384, 1)
+            .expect("16_384 SW particles must fit in 16 MiB binding limit");
+        assert!(v_small.validate_sw_buffers(16_385, 1).is_err());
+
+        let tiny_wg_limits = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 128,
+            ..Default::default()
+        };
+        let v_wg = GpuLimitsValidator::new(tiny_wg_limits);
+        assert_eq!(v_wg.max_particle_cap(false), 128 * 64);
+        assert_eq!(v_wg.max_particle_cap(true), 128 * 64);
     }
 }

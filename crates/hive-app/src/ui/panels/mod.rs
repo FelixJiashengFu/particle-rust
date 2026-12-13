@@ -15,8 +15,12 @@ mod widgets;
 pub const MIN_TARGET_SIZE: f32 = 24.0;
 pub(super) const CHROME_EDGE_HALF: f32 = MIN_TARGET_SIZE * 0.5;
 
+#[cfg(test)]
+pub use chrome::chrome;
 #[allow(unused_imports)]
-pub use chrome::{chrome, chrome_grip_rect, chrome_resize_zones, ChromeEvents};
+pub use chrome::{
+    chrome_grip, chrome_grip_rect, chrome_resize_handles, chrome_resize_zones, ChromeEvents,
+};
 #[allow(unused_imports)]
 pub use edges::{drop_target, flick_edge, resize_rect, Edges};
 #[allow(unused_imports)]

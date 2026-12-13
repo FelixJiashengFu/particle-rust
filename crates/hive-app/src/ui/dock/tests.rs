@@ -366,6 +366,7 @@ fn status_bar_renders_replay_timeline_and_dispatches_resume_live() {
             frame_count: 10,
             bytes_used: 2 * 1024 * 1024,
             max_bytes: 64 * 1024 * 1024,
+            capture_stride: 50,
         },
     };
 
@@ -387,4 +388,73 @@ fn status_bar_renders_replay_timeline_and_dispatches_resume_live() {
         action = a;
     });
     assert!(matches!(action, StudioAction::ReturnToLive));
+}
+
+#[test]
+fn status_bar_timeline_settings_popover_opens_and_emits_actions() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 600.0));
+    let state = test_state(UiLang::En);
+    let layout = test_layout(&state, screen);
+    let telemetry = Telemetry {
+        step: 100,
+        time: 1.0,
+        count: 128,
+        temperature: Some(1.0),
+        energy_drift: None,
+        timeline: TimelineInfo {
+            mode: PlaybackMode::Live,
+            frame_index: 1,
+            frame_count: 5,
+            bytes_used: 4 * 1024 * 1024,
+            max_bytes: 256 * 1024 * 1024,
+            capture_stride: 50,
+        },
+    };
+
+    // Narrow viewport (free width < 760) stays compact without expanding horizontally.
+    let mut bar_rect = Rect::NOTHING;
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        bar_rect = show_status_bar(c, &state, &layout, telemetry).1;
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        bar_rect = show_status_bar(c, &state, &layout, telemetry).1;
+    });
+    assert!(
+        bar_rect.width() < screen.width(),
+        "narrow status bar should remain compact: {bar_rect:?}"
+    );
+
+    // Click the Timeline settings button to open the popover.
+    let settings_pos =
+        button_center(&out, "Timeline settings").expect("Timeline settings button bounds");
+    let _ = run_frame(&ctx, screen, click_events(settings_pos), |c| {
+        let _ = show_status_bar(c, &state, &layout, telemetry);
+    });
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, telemetry);
+    });
+    let popup_out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, telemetry);
+    });
+
+    // Click 2× speed preset inside the popover.
+    let speed_pos = button_center(&popup_out, "2×").expect("2× speed button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(speed_pos), |c| {
+        action = show_status_bar(c, &state, &layout, telemetry).0;
+    });
+    assert!(matches!(action, StudioAction::SetReplaySpeed(s) if (s - 2.0).abs() < 1e-4));
+
+    // Click 128M budget preset inside the still-open popover.
+    let budget_pos = button_center(&popup_out, "128M").expect("128M budget button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(budget_pos), |c| {
+        action = show_status_bar(c, &state, &layout, telemetry).0;
+    });
+    assert!(matches!(
+        action,
+        StudioAction::SetHistoryMaxBytes(b) if b == 128 * 1024 * 1024
+    ));
 }
