@@ -11,6 +11,9 @@ check the exit status before using the CSV.
 Use `particle-hive-rs trajectory contact-survival` in the release binary or `python3 tools/contact_survival.py` with the same arguments.
 发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
 
+The Rust command uses a periodic cell list to find candidate pairs, then checks their minimum-image distances.
+原生命令先按周期网格查找候选粒子对，再检查最小镜像距离。
+
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
 

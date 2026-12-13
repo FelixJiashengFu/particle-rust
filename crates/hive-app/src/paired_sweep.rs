@@ -1,61 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
 
 use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::pipeline::ExportCaveats;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
-const MAX_JSON_BYTES: usize = 1024 * 1024;
-
-fn open_regular_file(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    #[cfg(not(unix))]
-    {
-        let meta = std::fs::symlink_metadata(path)
-            .with_context(|| format!("failed to inspect `{}`", path.display()))?;
-        ensure!(
-            meta.file_type().is_file(),
-            "expected regular file `{}`",
-            path.display()
-        );
-    }
-    let file = options
-        .open(path)
-        .with_context(|| format!("failed to open `{}`", path.display()))?;
-    let meta = file
-        .metadata()
-        .with_context(|| format!("failed to inspect `{}`", path.display()))?;
-    ensure!(
-        meta.file_type().is_file(),
-        "expected regular file `{}`",
-        path.display()
-    );
-    Ok(file)
-}
-
-fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let file = open_regular_file(path)?;
-    let mut buf = Vec::new();
-    let limit = (MAX_JSON_BYTES as u64).saturating_add(1);
-    file.take(limit)
-        .read_to_end(&mut buf)
-        .with_context(|| format!("failed to read `{}`", path.display()))?;
-    ensure!(
-        buf.len() <= MAX_JSON_BYTES,
-        "JSON file `{}` exceeds maximum allowed size of {MAX_JSON_BYTES} bytes",
-        path.display()
-    );
-    serde_json::from_slice(&buf).with_context(|| format!("invalid JSON in `{}`", path.display()))
-}
+#[cfg(test)]
+use hive_analytics::sweep::MAX_JSON_BYTES;
+#[cfg(test)]
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,37 +48,14 @@ pub struct Args {
     p_adjust: PAdjustMethod,
 }
 
-type Params = BTreeMap<String, Value>;
-
-#[derive(Deserialize)]
-struct Manifest {
-    steps: u64,
-    seeds: Vec<u64>,
-    fixed_overrides: Params,
-    conditions: Vec<Condition>,
-    runs: Vec<Run>,
-}
-
-#[derive(Deserialize)]
-struct Condition {
-    condition_index: usize,
-    params: Params,
-}
-
-#[derive(Deserialize)]
-struct Run {
-    condition_index: usize,
-    seed: u64,
-    file: String,
-}
-
-#[derive(Serialize)]
-struct Pair {
-    seed: u64,
-    baseline: f64,
-    candidate: f64,
-    delta: f64,
-}
+use hive_analytics::holm_bonferroni;
+#[cfg(test)]
+use hive_analytics::sign_test;
+use hive_analytics::sweep::{
+    paired_summary as compute_summary, read_json_file, sweep_run_filename,
+    PairedObservation as Pair, PairedSummary as PairSummaryStats, SweepManifest as Manifest,
+    SweepParams as Params, SWEEP_SUMMARY_FILENAME,
+};
 
 struct RunCaveatRecord {
     condition_index: usize,
@@ -165,40 +98,17 @@ struct CaveatsSummary {
     flagged_runs: Vec<FlaggedRun>,
 }
 
-struct PairSummaryStats {
-    n: usize,
-    mean_delta: f64,
-    median_delta: f64,
-    sd_delta: f64,
-    sem_delta: f64,
-    positive: usize,
-    negative: usize,
-    ties: usize,
-    raw_p: Option<f64>,
-}
-
-impl PairSummaryStats {
-    fn to_json(&self, adjusted: Option<(Option<f64>, Option<f64>, Option<f64>)>) -> Value {
-        let mut obj = json!({
-            "n": self.n,
-            "mean_delta": self.mean_delta,
-            "median_delta": self.median_delta,
-            "sd_delta": self.sd_delta,
-            "sem_delta": self.sem_delta,
-            "positive": self.positive,
-            "negative": self.negative,
-            "ties": self.ties,
-            "sign_test_p": self.raw_p.filter(|&p| p > 0.0),
-            "p_underflow": self.raw_p == Some(0.0),
-        });
-        if let Some((selected, holm, bh)) = adjusted {
-            let map = obj.as_object_mut().expect("summary is a JSON object");
-            map.insert("sign_test_p_adjusted".into(), json!(selected));
-            map.insert("sign_test_p_holm".into(), json!(holm));
-            map.insert("sign_test_p_bh".into(), json!(bh));
-        }
-        obj
+fn summary_json(
+    stats: &PairSummaryStats,
+    adjusted: Option<(Option<f64>, Option<f64>, Option<f64>)>,
+) -> Value {
+    let mut obj = json!(stats);
+    if let Some((selected, holm, bh)) = adjusted {
+        obj["sign_test_p_adjusted"] = json!(selected);
+        obj["sign_test_p_holm"] = json!(holm);
+        obj["sign_test_p_bh"] = json!(bh);
     }
+    obj
 }
 
 fn read_condition<'a>(
@@ -225,7 +135,7 @@ fn read_condition<'a>(
     let mut runs = Vec::new();
 
     for run in manifest.runs.iter().filter(|r| r.condition_index == index) {
-        let name = format!("run_c{index:03}_s{}.json", run.seed);
+        let name = sweep_run_filename(index, run.seed);
         let path = args.folder.join(&name);
         ensure!(run.file == name, "expected local run {name}");
         let data: Value = read_json_file(&path).with_context(|| format!("invalid run {name}"))?;
@@ -402,32 +312,6 @@ fn aggregate_caveats(runs: &[&RunCaveatRecord]) -> CaveatsSummary {
         flagged_runs,
     }
 }
-
-use hive_analytics::sign_test;
-
-/// Holm-Bonferroni step-down adjusted p-values. `None` entries (all-tie comparisons)
-/// are excluded from the family size `m` and remain `None`.
-fn holm_bonferroni(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
-    let mut testable: Vec<(usize, f64)> = p_values
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &p)| p.map(|v| (i, v)))
-        .collect();
-    let m = testable.len();
-    let mut adjusted = vec![None; p_values.len()];
-    if m == 0 {
-        return adjusted;
-    }
-    testable.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    let mut running_max = 0.0f64;
-    for (rank, (idx, p)) in testable.into_iter().enumerate() {
-        let candidate = ((m - rank) as f64 * p).min(1.0);
-        running_max = running_max.max(candidate);
-        adjusted[idx] = Some(running_max);
-    }
-    adjusted
-}
-
 /// Benjamini-Hochberg step-up adjusted p-values (FDR). `None` entries are excluded
 /// from the family size `m` and remain `None`.
 fn benjamini_hochberg(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
@@ -449,31 +333,6 @@ fn benjamini_hochberg(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
         adjusted[idx] = Some(running_min);
     }
     adjusted
-}
-
-fn compute_summary(pairs: &[Pair]) -> Result<PairSummaryStats> {
-    let mut deltas: Vec<_> = pairs.iter().map(|p| p.delta).collect();
-    deltas.sort_unstable_by(f64::total_cmp);
-    let n = deltas.len();
-    let positive = deltas.iter().filter(|&&x| x > 0.0).count();
-    let negative = deltas.iter().filter(|&&x| x < 0.0).count();
-    let median_delta = deltas[(n - 1) / 2].midpoint(deltas[n / 2]);
-    let mean_delta = deltas.iter().sum::<f64>() / n as f64;
-    let sd_delta =
-        (deltas.iter().map(|x| (x - mean_delta).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
-    ensure!(sd_delta.is_finite(), "non-finite paired statistics");
-    let raw_p = sign_test(positive, negative);
-    Ok(PairSummaryStats {
-        n,
-        mean_delta,
-        median_delta,
-        sd_delta,
-        sem_delta: sd_delta / (n as f64).sqrt(),
-        positive,
-        negative,
-        ties: n - positive - negative,
-        raw_p,
-    })
 }
 
 fn resolve_candidates(args: &Args, manifest: &Manifest) -> Result<Vec<usize>> {
@@ -511,7 +370,7 @@ fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
         ensure!(seen_metrics.insert(m.as_str()), "duplicate metric {m}");
     }
 
-    let manifest: Manifest = read_json_file(&args.folder.join("sweep_summary.json"))?;
+    let manifest: Manifest = read_json_file(&args.folder.join(SWEEP_SUMMARY_FILENAME))?;
     let seeds: BTreeSet<_> = manifest.seeds.iter().copied().collect();
     ensure!(
         seeds.len() >= 2 && seeds.len() == manifest.seeds.len(),
@@ -552,7 +411,7 @@ fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
             "candidate_condition": cand_idx,
             "baseline_params": baseline.params,
             "candidate_params": cand.params,
-            "summary": stats.to_json(None),
+            "summary": summary_json(&stats, None),
             "pairs": pairs,
             "caveats": caveats,
         });
@@ -598,7 +457,16 @@ fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
         }
     }
 
-    let raw_ps: Vec<Option<f64>> = pending.iter().map(|c| c.stats.raw_p).collect();
+    let raw_ps: Vec<Option<f64>> = pending
+        .iter()
+        .map(|c| {
+            if c.stats.p_underflow {
+                Some(0.0)
+            } else {
+                c.stats.sign_test_p
+            }
+        })
+        .collect();
     let holm_ps = holm_bonferroni(&raw_ps);
     let bh_ps = benjamini_hochberg(&raw_ps);
 
@@ -617,7 +485,7 @@ fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
                 "candidate_condition": c.candidate_condition,
                 "baseline_params": baseline.params,
                 "candidate_params": c.candidate_params,
-                "summary": c.stats.to_json(Some((selected, holm_ps[i], bh_ps[i]))),
+                "summary": summary_json(&c.stats, Some((selected, holm_ps[i], bh_ps[i]))),
                 "pairs": c.pairs,
                 "caveats": c.caveats,
             })

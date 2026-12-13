@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use glam::DVec3;
 use hive_core::{BoundaryMode, ParticleSnapshot};
 
 const MAX_DENSE_CELLS: usize = 262_144;
@@ -794,6 +795,130 @@ fn hash_bucket_axis_dist(p: f64, b: i32, cell: f64) -> f64 {
     axis_aabb_dist(p, lo, hi)
 }
 
+/// Dense periodic cell list for `f64` orthorhombic trajectory frames (2D or 3D).
+///
+/// Each cell has side length `actual_cell[d] = cell[d] / dims[d] >= cutoff`, so visiting
+/// the 3^d periodic neighborhood of a query point is guaranteed to include every particle
+/// within `cutoff` under minimum-image periodic boundaries.
+pub(crate) struct PeriodicGridF64 {
+    is_3d: bool,
+    cell: DVec3,
+    dims: [usize; 3],
+    actual_cell: [f64; 3],
+    offsets: Vec<usize>,
+    items: Vec<usize>,
+}
+
+impl PeriodicGridF64 {
+    pub fn build(
+        positions: &[DVec3],
+        subset: &[usize],
+        cell: DVec3,
+        is_3d: bool,
+        cutoff: f64,
+    ) -> Self {
+        let cell_size = (cutoff + 4.0 * f64::EPSILON * cell.max_element()).max(1e-9);
+        let mut dims = [
+            (cell.x / cell_size).floor().max(1.0) as usize,
+            (cell.y / cell_size).floor().max(1.0) as usize,
+            if is_3d {
+                (cell.z / cell_size).floor().max(1.0) as usize
+            } else {
+                1
+            },
+        ];
+        cap_dims(&mut dims, is_3d);
+        let actual_cell = [
+            cell.x / dims[0] as f64,
+            cell.y / dims[1] as f64,
+            if is_3d { cell.z / dims[2] as f64 } else { 1.0 },
+        ];
+        let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
+        let mut counts = vec![0usize; total_cells];
+        let mut entries = Vec::with_capacity(subset.len());
+        for &idx in subset {
+            let pos = positions[idx];
+            if pos.is_finite() {
+                let flat = periodic_cell_f64(pos, cell, actual_cell, dims, is_3d);
+                counts[flat] += 1;
+                entries.push((idx, flat));
+            }
+        }
+        let offsets = prefix_sum_offsets(&counts);
+        let mut cursor = offsets[..total_cells].to_vec();
+        let mut items = vec![0usize; offsets[total_cells]];
+        for (idx, flat) in entries {
+            items[cursor[flat]] = idx;
+            cursor[flat] += 1;
+        }
+        Self {
+            is_3d,
+            cell,
+            dims,
+            actual_cell,
+            offsets,
+            items,
+        }
+    }
+
+    pub fn for_each_candidate(&self, pos: DVec3, visitor: impl FnMut(usize)) {
+        self.visit(pos, None, visitor);
+    }
+
+    /// Visit each periodic cell at most once, including searches spanning a box face.
+    /// Distances are checked against the original coordinates by the caller.
+    pub fn for_each_candidate_within(&self, pos: DVec3, radius: f64, visitor: impl FnMut(usize)) {
+        self.visit(pos, Some(radius), visitor);
+    }
+
+    fn visit(&self, pos: DVec3, radius: Option<f64>, mut visitor: impl FnMut(usize)) {
+        if !pos.is_finite() {
+            return;
+        }
+        let range = |axis: usize| {
+            let dim = self.dims[axis];
+            let width = self.actual_cell[axis];
+            let center = ((pos[axis].rem_euclid(self.cell[axis]) / width).floor() as isize)
+                .clamp(0, dim as isize - 1);
+            periodic_axis_range(center, radius.unwrap_or(width), width, dim)
+        };
+        let x = range(0);
+        let y = range(1);
+        let z = if self.is_3d { range(2) } else { 0..1 };
+        for i in x {
+            let nx = i.rem_euclid(self.dims[0] as isize) as usize;
+            for j in y.clone() {
+                let ny = j.rem_euclid(self.dims[1] as isize) as usize;
+                for k in z.clone() {
+                    let nz = k.rem_euclid(self.dims[2] as isize) as usize;
+                    let flat = (nz * self.dims[1] + ny) * self.dims[0] + nx;
+                    for &idx in &self.items[self.offsets[flat]..self.offsets[flat + 1]] {
+                        visitor(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn periodic_cell_f64(
+    pos: DVec3,
+    cell: DVec3,
+    actual_cell: [f64; 3],
+    dims: [usize; 3],
+    is_3d: bool,
+) -> usize {
+    let ix = ((pos.x.rem_euclid(cell.x) / actual_cell[0]).floor() as usize).min(dims[0] - 1);
+    let iy = ((pos.y.rem_euclid(cell.y) / actual_cell[1]).floor() as usize).min(dims[1] - 1);
+    let iz = if is_3d {
+        ((pos.z.rem_euclid(cell.z) / actual_cell[2]).floor() as usize).min(dims[2] - 1)
+    } else {
+        0
+    };
+    (iz * dims[1] + iy) * dims[0] + ix
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -1131,5 +1256,58 @@ mod tests {
                 assert!(seen_hash.contains(&j));
             }
         }
+    }
+
+    #[test]
+    fn build_periodic_dvec3_2d_and_3d_exact_boundary_and_unwrapped() {
+        let min_image = |dr: DVec3, cell: DVec3| dr - cell * (dr / cell).map(f64::round_ties_even);
+
+        // 3D periodic cell with exact cutoff straddling faces and large unwrapped offsets
+        let cell_3d = DVec3::new(10.0, 12.0, 14.0);
+        let cutoff = 2.5;
+        let positions_3d = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(10.0 - cutoff, 0.0, 0.0), // exact cutoff across x=0
+            DVec3::new(-cutoff, 12.0, 14.0),     // negative/boundary exact cutoff
+            DVec3::new(1e7 * 10.0 + 1.0, -1e7 * 12.0 + 1.0, 14.0 - 1.0), // large unwrapped
+            DVec3::new(5.0, 6.0, 7.0),           // far center
+        ];
+        let grid_3d = PeriodicGridF64::build(
+            &positions_3d,
+            &(0..positions_3d.len()).collect::<Vec<_>>(),
+            cell_3d,
+            true,
+            cutoff,
+        );
+        for (i, &pi) in positions_3d.iter().enumerate() {
+            let mut seen = HashSet::new();
+            grid_3d.for_each_candidate(pi, |j| {
+                assert!(seen.insert(j));
+            });
+            for (j, &pj) in positions_3d.iter().enumerate() {
+                let r2 = min_image(pj - pi, cell_3d).length_squared();
+                if r2 <= cutoff * cutoff {
+                    assert!(seen.contains(&j), "3D missed neighbor {j} for {i}");
+                }
+            }
+        }
+
+        // 2D periodic cell with subset
+        let cell_2d = DVec3::new(10.0, 10.0, 1.0);
+        let positions_2d = vec![
+            DVec3::new(0.2, 0.2, 0.0),
+            DVec3::new(9.8, 9.8, 0.0), // straddles (0, 0) corner, dist = sqrt(0.32)
+            DVec3::new(2.7, 0.2, 0.0), // exact cutoff = 2.5 along x
+            DVec3::new(5.0, 5.0, 0.0), // far
+        ];
+        let subset = [1usize, 2, 3];
+        let grid_2d = PeriodicGridF64::build(&positions_2d, &subset, cell_2d, false, cutoff);
+        let mut seen = HashSet::new();
+        grid_2d.for_each_candidate(positions_2d[0], |j| {
+            assert!(seen.insert(j));
+        });
+        assert!(!seen.contains(&0), "excluded index should not appear");
+        assert!(seen.contains(&1), "corner-straddling 2D neighbor missing");
+        assert!(seen.contains(&2), "exact-cutoff 2D neighbor missing");
     }
 }

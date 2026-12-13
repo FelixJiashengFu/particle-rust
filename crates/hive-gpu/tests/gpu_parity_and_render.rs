@@ -4678,7 +4678,9 @@ annealing:
 
             let mut fresh =
                 GpuSimulation::new_headless(&effective_cfg, seed).expect("fresh GPU init");
-            fresh.update_overrides(overrides).expect("valid reference overrides");
+            fresh
+                .update_overrides(overrides)
+                .expect("valid reference overrides");
             fresh.step(12);
             let fresh_snap = fresh.readback_snapshot().expect("fresh snapshot");
             let fresh_stats = fresh.readback_stats().expect("fresh stats");

@@ -1,3 +1,7 @@
+use hive_analytics::sweep::{
+    sweep_run_filename, sweep_run_materials_filename, SweepCondition as ManifestCondition,
+    SweepManifest, SWEEP_SUMMARY_FILENAME,
+};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -827,11 +831,11 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut jobs = Vec::with_capacity(total_jobs);
     for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let out_path = stage_dir.join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let out_path = stage_dir.join(sweep_run_filename(cond_idx, seed));
             let thermo_csv_path = stage_dir.join(format!("run_c{cond_idx:03}_s{seed}_thermo.csv"));
             let materials_csv_path = args
                 .out_materials
-                .then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}_materials.csv")));
+                .then(|| stage_dir.join(sweep_run_materials_filename(cond_idx, seed)));
             let bundle_dir = args
                 .out_bundles
                 .then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}")));
@@ -1018,7 +1022,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "runs": runs_json,
     });
 
-    let summary_path = stage_dir.join("sweep_summary.json");
+    let summary_path = stage_dir.join(SWEEP_SUMMARY_FILENAME);
     save_summary_json(&summary_path, &sweep_summary)?;
 
     let table_path = stage_dir.join("sweep_table.csv");
@@ -1086,23 +1090,10 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "Sweep complete: {} runs in {:.2}s -> {}, {}",
         outcomes.len(),
         total_wall_secs,
-        args.out_dir.join("sweep_summary.json").display(),
+        args.out_dir.join(SWEEP_SUMMARY_FILENAME).display(),
         args.out_dir.join("sweep_table.csv").display()
     );
     Ok(())
-}
-
-#[derive(serde::Deserialize)]
-struct SweepManifest {
-    conditions: Vec<ManifestCondition>,
-}
-
-#[derive(serde::Deserialize)]
-struct ManifestCondition {
-    condition_index: usize,
-    #[serde(default)]
-    params: BTreeMap<String, Value>,
-    run_files: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -1119,7 +1110,15 @@ fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
     if !meta.is_file() {
         bail!("{label} JSON `{}` is not a regular file.", path.display());
     }
-    let file = File::open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
         .with_context(|| format!("failed to open {label} JSON `{}`", path.display()))?;
     if !file
         .metadata()
@@ -1150,7 +1149,7 @@ fn resolve_directory_summary_files(
     condition: Option<usize>,
     pool: bool,
 ) -> Result<Vec<CompareInputFile>> {
-    let manifest_path = dir.join("sweep_summary.json");
+    let manifest_path = dir.join(SWEEP_SUMMARY_FILENAME);
     if !manifest_path.try_exists()? {
         if let Some(idx) = condition {
             bail!("{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.", dir.display());
@@ -1241,6 +1240,7 @@ fn resolve_directory_summary_files(
             );
         }
         for name in &cond.run_files {
+            let name = Path::new(name);
             if name.components().any(|c| {
                 !matches!(
                     c,
@@ -2758,7 +2758,7 @@ fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             sweep_dir.display()
         );
     }
-    let manifest_path = sweep_dir.join("sweep_summary.json");
+    let manifest_path = sweep_dir.join(SWEEP_SUMMARY_FILENAME);
     if !manifest_path.try_exists()? {
         bail!(
             "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.",
@@ -3196,11 +3196,11 @@ particles:
         assert!(sweep_dir.join("run_c000_s2.json").is_file());
         assert!(sweep_dir.join("run_c001_s1.json").is_file());
         assert!(sweep_dir.join("run_c001_s2.json").is_file());
-        assert!(sweep_dir.join("sweep_summary.json").is_file());
+        assert!(sweep_dir.join(SWEEP_SUMMARY_FILENAME).is_file());
         assert!(sweep_dir.join("sweep_table.csv").is_file());
 
         let summary_val: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
         assert_eq!(summary_val["total_runs"], 4);
@@ -3519,7 +3519,7 @@ particles:
         );
 
         let summary_val: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
         let obs = &summary_val["conditions"][0]["observables"];
@@ -4520,7 +4520,7 @@ particles:
             std::env::temp_dir().join(format!("hive_compare_manifest_{}", std::process::id()));
         let dir = root.join("sweep");
         fs::create_dir_all(&dir).unwrap();
-        let manifest = dir.join("sweep_summary.json");
+        let manifest = dir.join(SWEEP_SUMMARY_FILENAME);
         let run = br#"{"thermodynamics":{"temperature":1.2}}"#;
         fs::write(dir.join("valid.json"), run).unwrap();
         fs::write(dir.join("stale.json"), run).unwrap();
@@ -4691,7 +4691,7 @@ interactions:
                     execute_sweep_job(&exec_ctx, &job, None).expect("fresh GPU sweep job");
 
                 let reused_json: Value = serde_json::from_str(
-                    &fs::read_to_string(sweep_dir.join(format!("run_c{cond_idx:03}_s{seed}.json")))
+                    &fs::read_to_string(sweep_dir.join(sweep_run_filename(cond_idx, seed)))
                         .unwrap(),
                 )
                 .unwrap();
@@ -4916,7 +4916,7 @@ interactions:
 
         // Verify order_history.stats.* observables propagate into sweep_summary.json and sweep_table.csv.
         let sweep_summary: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
         let obs = &sweep_summary["conditions"][0]["observables"];
@@ -5149,7 +5149,7 @@ interactions:
 
         // Verify sweep_summary.json records relative bundle_dir on every run
         let sweep_summary: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
         let runs = sweep_summary["runs"].as_array().unwrap();
@@ -5352,7 +5352,7 @@ interactions:
         assert!(run0.get("curves").is_none());
         assert!(!sweep_dir.join("run_c000_s1").exists());
         let sweep_sum: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
         assert!(sweep_sum["runs"][0].get("bundle_dir").is_none());
@@ -5420,7 +5420,7 @@ interactions:
         .expect("1-seed sweep on 01_morse_liquids");
 
         let summary: Value = serde_json::from_str(
-            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+            &fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap(),
         )
         .unwrap();
 
@@ -6080,7 +6080,7 @@ particles:
         // 3. Oversized sweep_summary.json manifest is also rejected cleanly.
         let sweep_dir = root.join("oversized_sweep");
         fs::create_dir_all(&sweep_dir).unwrap();
-        fs::write(sweep_dir.join("sweep_summary.json"), &oversized_bytes).unwrap();
+        fs::write(sweep_dir.join(SWEEP_SUMMARY_FILENAME), &oversized_bytes).unwrap();
         let manifest_err =
             resolve_summary_json_files(std::slice::from_ref(&sweep_dir), "baseline", None, false)
                 .expect_err("oversized sweep manifest should be rejected");
