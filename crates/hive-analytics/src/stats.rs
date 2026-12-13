@@ -217,6 +217,15 @@ pub fn benjamini_hochberg_fdr(p_values: &[Option<f64>]) -> Vec<Option<f64>> {
     }
     out
 }
+/// Strict statistics retain the same optional uncertainty fields as ensemble_stats.
+pub type StrictEnsembleStats = EnsembleStats;
+
+pub fn strict_ensemble_stats(values: &[f64]) -> Option<StrictEnsembleStats> {
+    if values.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    ensemble_stats(values)
+}
 
 /// Summary of one time series.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1608,6 +1617,28 @@ mod tests {
         assert!((qs[3].unwrap() - 0.16 / 3.0).abs() < 1e-12);
         assert!((qs[0].unwrap() - 0.16 / 3.0).abs() < 1e-12);
         assert!((qs[4].unwrap() - 0.20).abs() < 1e-12);
+    }
+
+    #[test]
+    fn strict_ensemble_stats_rejects_non_finite_and_omits_single_seed_sem() {
+        assert!(strict_ensemble_stats(&[]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::NAN]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::INFINITY]).is_none());
+        assert!(strict_ensemble_stats(&[1.0, f64::NEG_INFINITY]).is_none());
+
+        let s1 = strict_ensemble_stats(&[4.2]).unwrap();
+        assert_eq!(s1.n, 1);
+        assert!((s1.mean - 4.2).abs() < 1e-12);
+        assert!(s1.std.is_none());
+        assert!(s1.sem.is_none());
+        assert!((s1.min - 4.2).abs() < 1e-12);
+        assert!((s1.max - 4.2).abs() < 1e-12);
+
+        let s3 = strict_ensemble_stats(&[1.0, 3.0, 5.0]).unwrap();
+        assert_eq!(s3.n, 3);
+        assert!((s3.mean - 3.0).abs() < 1e-12);
+        assert!((s3.std.unwrap() - 2.0).abs() < 1e-12);
+        assert!((s3.sem.unwrap() - 2.0 / 3.0_f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]

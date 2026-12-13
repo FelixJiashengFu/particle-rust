@@ -22,7 +22,10 @@ pub use gpu_types::{
     SpeciesGpu,
 };
 pub use init::{init_particles, try_init_particles, InitializedParticles};
-pub use presets::{builtin_presets, find_preset, PresetInfo};
+pub use presets::{
+    builtin_presets, find_preset, find_preset_lab_defaults, LabMetricDefault, LabProbeDefaults,
+    PresetInfo,
+};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
     canonicalize_param_path, ensure_valid_config, parse_yaml_config, serialize_yaml_config,

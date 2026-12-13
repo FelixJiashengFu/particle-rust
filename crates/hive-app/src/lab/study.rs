@@ -2,6 +2,8 @@ use super::provenance::{ProvenanceInput, StudyProvenance};
 use super::reading::{
     estimate_with_counts, Estimate, Metric, MetricSummary, PairedTest, Reading, Trial,
 };
+use crate::experiment::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
+use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{ensure, Context, Result};
 use hive_analytics::{
     holm_bonferroni, is_drift_significant,
@@ -11,8 +13,8 @@ use hive_analytics::{
     series_stats, sign_test, split_rhat,
 };
 use hive_core::{
-    ensure_valid_config, serialize_yaml_config, BoundaryMode, CpuSimulation, ParticleSnapshot,
-    SimulationConfig, MAX_YAML_BYTES,
+    ensure_valid_config, find_preset_lab_defaults, serialize_yaml_config, BoundaryMode,
+    CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig, MAX_YAML_BYTES,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -71,20 +73,8 @@ impl Plan {
             self.values.len() <= 12 && (1..=16).contains(&self.seeds.len()),
             "Use up to 12 conditions and 1–16 seeds"
         );
-        ensure!(
-            self.values
-                .iter()
-                .enumerate()
-                .all(|(i, x)| x.is_finite() && !self.values[..i].contains(x)),
-            "Scan values must be distinct and finite"
-        );
-        ensure!(
-            self.seeds
-                .iter()
-                .enumerate()
-                .all(|(i, x)| !self.seeds[..i].contains(x)),
-            "Duplicate seed"
-        );
+        validate_finite_values(&self.values, true, "scan values")?;
+        validate_unique_seeds(&self.seeds, 16, "seeds")?;
         ensure!(
             (1..=64).contains(&self.samples)
                 && self.steps <= 100_000
@@ -295,7 +285,6 @@ impl Study {
 }
 
 pub fn defaults(cfg: &SimulationConfig) -> (Probe, Metric) {
-    use Metric::*;
     let mut probe = Probe {
         center: None,
         neighbor: None,
@@ -303,47 +292,20 @@ pub fn defaults(cfg: &SimulationConfig) -> (Probe, Metric) {
         target: None,
         angle_deg: None,
     };
-    let names = cfg.species_names();
-    let matches = |a: &str, b: &str| names.iter().any(|x| x == a) && names.iter().any(|x| x == b);
-    let (a, b, r, z, angle, metric) = if matches("C", "C") && !cfg.simulation.three_dimensions {
-        ("C", "C", 1.85, Some(3), Some(120.), AngleRms)
-    } else if matches("Mo", "S") {
-        ("Mo", "S", 2.22, Some(6), None, DistanceSd)
-    } else if matches("Pb", "Br") {
-        ("Pb", "Br", 2.08, Some(6), None, DistanceSd)
-    } else if matches("Cr", "Ni") {
-        ("Cr", "Ni", 2.04, None, None, Distance)
-    } else if matches("Guest", "Link") {
-        ("Guest", "Link", 1.55, None, None, Coordination)
-    } else if matches("Joint", "Joint") {
-        ("Joint", "Joint", 2.42, Some(4), None, DistanceSd)
-    } else if matches("B", "N") {
-        ("B", "N", 1.85, Some(3), Some(120.), AngleRms)
-    } else if matches("C", "C") && cfg.simulation.three_dimensions {
-        (
-            "C",
-            "C",
-            1.85,
-            Some(4),
-            Some((-1.0f64 / 3.).acos().to_degrees()),
-            AngleRms,
-        )
-    } else if matches("Ca", "F") {
-        ("Ca", "F", 1.85, Some(8), None, DistanceSd)
-    } else if matches("Ni", "Al") {
-        ("Ni", "Al", 1.87, Some(8), None, DistanceSd)
-    } else if matches("Li", "Site") {
-        ("Li", "Site", 2.6, None, None, Coordination)
-    } else if matches("Cation", "Anion") {
-        ("Cation", "Anion", 1.65, None, None, Coordination)
-    } else {
-        return (probe, Coordination);
+    let Some(preset) = find_preset_lab_defaults(cfg) else {
+        return (probe, Metric::Coordination);
     };
-    probe.center = cfg.species_index(a);
-    probe.neighbor = cfg.species_index(b);
-    probe.target = z;
-    probe.angle_deg = angle;
-    probe.cutoff = r;
+    probe.center = cfg.species_index(preset.center);
+    probe.neighbor = cfg.species_index(preset.neighbor);
+    probe.cutoff = preset.cutoff;
+    probe.target = preset.target;
+    probe.angle_deg = preset.angle_deg;
+    let metric = match preset.metric {
+        LabMetricDefault::Coordination => Metric::Coordination,
+        LabMetricDefault::Distance => Metric::Distance,
+        LabMetricDefault::DistanceSd => Metric::DistanceSd,
+        LabMetricDefault::AngleRms => Metric::AngleRms,
+    };
     (probe, metric)
 }
 
@@ -366,10 +328,7 @@ pub fn scan_config(
             spec.min,
             spec.max
         );
-        ensure!(
-            cfg.set_param_by_path(path, val) && cfg.get_param_by_path(path) == Some(val),
-            "Parameter cannot be applied exactly: {path}"
-        );
+        apply_param_mutation(&mut cfg, path, val, true, path)?;
     }
     ensure_valid_config(&cfg)?;
     Ok(cfg)
@@ -796,11 +755,17 @@ pub fn run_with_provenance(
             for sample in 1..=plan.samples {
                 let target = plan.discard + (plan.steps - plan.discard) * sample / plan.samples;
                 while sim.step_count() < u64::from(target) {
-                    let batch = (target - sim.step_count() as u32).min(16);
-                    sim.step(batch);
-                    done += u64::from(batch);
+                    let batch =
+                        (target - sim.step_count() as u32).min(CANCELLABLE_STEP_CHUNK as u32);
+                    step_cpu_cancellable(
+                        &mut sim,
+                        u64::from(batch),
+                        CANCELLABLE_STEP_CHUNK,
+                        &mut done,
+                        total,
+                        &mut progress,
+                    )?;
                     post_discard.push(record_thermo(&sim, &cfg)?);
-                    ensure!(progress(done, total), "Cancelled");
                 }
                 let frame = sim.snapshot();
                 let stats = sim.stats();
@@ -990,5 +955,55 @@ mod tests {
         let outlier = compute_example_outlier(&study.conditions[0].trials);
         assert!(outlier.is_outlier);
         assert!(outlier.max_abs_z.unwrap() > 2.0);
+    }
+
+    #[test]
+    fn defaults_resolve_preset_metadata_and_custom_bond_fallback() {
+        let cases = [
+            ("15", "Cation", "Anion", 1.65, None, Metric::Coordination),
+            ("16", "Cation", "Anion", 1.65, None, Metric::Coordination),
+            ("17", "Li", "Site", 2.6, None, Metric::Coordination),
+            ("21", "C", "C", 1.85, Some(3), Metric::AngleRms),
+            ("22", "Mo", "S", 2.22, Some(6), Metric::DistanceSd),
+            ("23", "Pb", "Br", 2.08, Some(6), Metric::DistanceSd),
+            ("24", "Cr", "Ni", 2.04, None, Metric::Distance),
+            ("25", "Guest", "Link", 1.55, None, Metric::Coordination),
+            ("26", "Joint", "Joint", 2.42, Some(4), Metric::DistanceSd),
+            ("27", "B", "N", 1.85, Some(3), Metric::AngleRms),
+            ("28", "C", "C", 1.85, Some(4), Metric::AngleRms),
+            ("29", "Ca", "F", 1.85, Some(8), Metric::DistanceSd),
+            ("30", "Ni", "Al", 1.87, Some(8), Metric::DistanceSd),
+        ];
+        for (id, center, neighbor, cutoff, target, metric) in cases {
+            let cfg = parse_yaml_config(find_preset(id).unwrap().yaml).unwrap();
+            let (probe, got_metric) = defaults(&cfg);
+            assert_eq!(probe.center, cfg.species_index(center), "preset {id}");
+            assert_eq!(probe.neighbor, cfg.species_index(neighbor), "preset {id}");
+            assert_eq!(probe.cutoff, cutoff, "preset {id}");
+            assert_eq!(probe.target, target, "preset {id}");
+            assert_eq!(got_metric, metric, "preset {id}");
+        }
+
+        // Custom YAML without preset match falls back to bond-rule cutoff and Coordination.
+        let custom_yaml = r#"
+simulation:
+  count: 8
+  size:
+    width: 10.0
+    height: 10.0
+particles:
+  X:
+    mass: 1.0
+bond_rules:
+  - { pair: "X-X", cutoff: 2.35 }
+"#;
+        let custom_cfg = parse_yaml_config(custom_yaml).unwrap();
+        let (probe, metric) = defaults(&custom_cfg);
+        assert_eq!(probe.center, None);
+        assert_eq!(probe.neighbor, None);
+        assert_eq!(probe.cutoff, 2.35);
+        assert_eq!(probe.target, None);
+        assert_eq!(probe.angle_deg, None);
+        assert_eq!(metric, Metric::Coordination);
     }
 }

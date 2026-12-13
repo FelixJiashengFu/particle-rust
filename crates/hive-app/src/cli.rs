@@ -467,15 +467,36 @@ impl Default for AnalysisWindowArgs {
     }
 }
 
-#[derive(Debug, Clone, Args)]
-pub struct RunArgs {
+/// Shared positional `CONFIG_YML` and `--preset` config-source arguments.
+#[derive(Debug, Clone, Default, Args)]
+pub struct ConfigSourceArgs {
     /// Path to YAML simulation configuration file
-    #[arg(value_name = "CONFIG_YML")]
+    #[arg(value_name = "CONFIG_YML", conflicts_with = "preset")]
     pub config: Option<PathBuf>,
 
     /// Built-in preset ID (alternative to positional CONFIG_YML)
     #[arg(long)]
     pub preset: Option<String>,
+}
+
+impl ConfigSourceArgs {
+    pub fn load(&self, default_preset: &str) -> anyhow::Result<crate::config_io::LoadedConfig> {
+        crate::config_io::load_config_source(
+            self.config.as_deref(),
+            self.preset.as_deref(),
+            default_preset,
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.config.is_none() && self.preset.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    #[command(flatten)]
+    pub source: ConfigSourceArgs,
 
     /// Number of simulation steps to advance
     #[arg(long, default_value_t = 1000)]
@@ -647,13 +668,8 @@ pub struct AnalyzeArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct SweepArgs {
-    /// Path to YAML simulation configuration file
-    #[arg(value_name = "CONFIG_YML")]
-    pub config: Option<PathBuf>,
-
-    /// Built-in preset ID (alternative to positional CONFIG_YML)
-    #[arg(long)]
-    pub preset: Option<String>,
+    #[command(flatten)]
+    pub source: ConfigSourceArgs,
 
     /// Repeatable parameter sweep axis with explicit comma-separated values: `PATH=V1,V2,...`
     #[arg(long = "param", value_name = "PATH=V1,V2,...")]
@@ -1012,7 +1028,7 @@ mod tests {
         match cli.command {
             Some(Command::Run(r)) => {
                 assert_eq!(
-                    r.config,
+                    r.source.config,
                     Some(PathBuf::from("presets/01_morse_liquids.yml"))
                 );
                 assert_eq!(r.steps, 250);
@@ -1048,7 +1064,7 @@ mod tests {
         .expect("parse run with thermo-every");
         match cli.command {
             Some(Command::Run(r)) => {
-                assert_eq!(r.preset.as_deref(), Some("18_oled_host_guest"));
+                assert_eq!(r.source.preset.as_deref(), Some("18_oled_host_guest"));
                 assert_eq!(r.steps, 1000);
                 assert_eq!(r.xyz_every, Some(500));
                 assert_eq!(r.analysis.thermo_every, Some(5));
@@ -1188,7 +1204,10 @@ mod tests {
         match cli.command {
             Some(Command::Render(r)) => {
                 assert!(r.config.is_none());
-                assert_eq!(r.preset.as_deref(), Some("19_oled_bilayer_interface"));
+                assert_eq!(
+                    r.preset.as_deref(),
+                    Some("19_oled_bilayer_interface")
+                );
                 assert_eq!(r.steps, 1500);
                 assert_eq!(r.width, 1440);
                 assert_eq!(r.height, 900);
@@ -1352,7 +1371,7 @@ mod tests {
         .expect("parse sweep");
         match cli.command {
             Some(Command::Sweep(s)) => {
-                assert_eq!(s.preset.as_deref(), Some("06_stillinger_weber_3d"));
+                assert_eq!(s.source.preset.as_deref(), Some("06_stillinger_weber_3d"));
                 assert_eq!(
                     s.linspace,
                     vec!["interactions.stillinger_weber.Si-Si-Si.lambda=10:30:5"]

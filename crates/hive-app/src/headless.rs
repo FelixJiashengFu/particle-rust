@@ -335,14 +335,10 @@ pub(crate) fn drive_headless_simulation(
 
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
-    if args.config.is_none() && args.preset.is_none() {
+    if args.source.is_empty() {
         bail!("`run` requires either <CONFIG_YML> or --preset <id>.");
     }
-    let loaded = load_config_source(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        "01_morse_liquids",
-    )?;
+    let loaded = args.source.load("01_morse_liquids")?;
     let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
@@ -1188,8 +1184,10 @@ interactions:
 
     fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> RunArgs {
         RunArgs {
-            config: Some(config),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(config),
+                preset: None,
+            },
             steps,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1284,8 +1282,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 1000,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1350,8 +1350,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 4500,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1404,8 +1406,10 @@ interactions:
         std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path.clone()),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path.clone()),
+                preset: None,
+            },
             steps: 100,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1445,8 +1449,10 @@ interactions:
         assert!(!json["statistics"]["thermo"].is_null());
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 0,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1568,8 +1574,10 @@ interactions:
     #[test]
     fn cmd_run_requires_config_or_preset() {
         let res = cmd_run(RunArgs {
-            config: None,
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: None,
+            },
             steps: 5,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1616,8 +1624,10 @@ interactions:
         let xyz_path = dir.path("traj.xyz");
 
         cmd_run(RunArgs {
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 60,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -1731,8 +1741,10 @@ interactions:
         let standalone_csv = dir.path("standalone_materials.csv");
 
         cmd_run(RunArgs {
-            config: None,
-            preset: Some("18_oled_host_guest".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("18_oled_host_guest".to_string()),
+            },
             steps: 20,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -2002,8 +2014,10 @@ annealing:
         cmd_run(RunArgs {
             materials: Default::default(),
             analytics: Default::default(),
-            config: Some(cfg_path),
-            preset: None,
+            source: crate::cli::ConfigSourceArgs {
+                config: Some(cfg_path),
+                preset: None,
+            },
             steps: 40,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -2109,8 +2123,10 @@ annealing:
 
         cmd_run(RunArgs {
             xyz_include_analytics: Default::default(),
-            config: None,
-            preset: Some("07_ionic_nacl_crystal".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("07_ionic_nacl_crystal".to_string()),
+            },
             steps: 50,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -2200,8 +2216,10 @@ annealing:
         let custom_json = dir.path("custom_summary.json");
         cmd_run(RunArgs {
             xyz_include_analytics: Default::default(),
-            config: None,
-            preset: Some("07_ionic_nacl_crystal".to_string()),
+            source: crate::cli::ConfigSourceArgs {
+                config: None,
+                preset: Some("07_ionic_nacl_crystal".to_string()),
+            },
             steps: 5,
             backend: BackendChoice::Cpu,
             seed: 42,
@@ -2285,8 +2303,8 @@ annealing:
 
         // 2D preset rejects --density-axis z
         let mut bad_axis = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
-        bad_axis.config = None;
-        bad_axis.preset = Some("01_morse_liquids".to_string());
+        bad_axis.source.config = None;
+        bad_axis.source.preset = Some("01_morse_liquids".to_string());
         bad_axis.analytics.density_axis = Some("z".to_string());
         assert!(cmd_run(bad_axis).is_err());
         assert!(!json_path.exists());
@@ -2294,8 +2312,8 @@ annealing:
         // Non-positive or non-finite --dbscan-radius fails before simulation instead of falling back to 3.6
         for bad_r in [0.0, -2.0, f32::NAN, f32::INFINITY] {
             let mut bad_radius = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
-            bad_radius.config = None;
-            bad_radius.preset = Some("19_oled_bilayer_interface".to_string());
+            bad_radius.source.config = None;
+            bad_radius.source.preset = Some("19_oled_bilayer_interface".to_string());
             bad_radius.analytics.dbscan_radius = Some(bad_r);
             assert!(cmd_run(bad_radius).is_err());
             assert!(!json_path.exists());
@@ -2303,8 +2321,8 @@ annealing:
 
         // Unknown --dbscan-species fails before simulation
         let mut bad_species = cpu_run_args(dir.path("unused.yml"), 5, json_path.clone());
-        bad_species.config = None;
-        bad_species.preset = Some("19_oled_bilayer_interface".to_string());
+        bad_species.source.config = None;
+        bad_species.source.preset = Some("19_oled_bilayer_interface".to_string());
         bad_species.analytics.dbscan_species = Some(vec!["UnknownSpecies".to_string()]);
         assert!(cmd_run(bad_species).is_err());
         assert!(!json_path.exists());
@@ -2320,8 +2338,8 @@ annealing:
 
         // 1. Default structural params on preset 19 (OLED bilayer)
         let mut args = cpu_run_args(dir.path("unused.yml"), 15, json_path.clone());
-        args.config = None;
-        args.preset = Some("19_oled_bilayer_interface".to_string());
+        args.source.config = None;
+        args.source.preset = Some("19_oled_bilayer_interface".to_string());
         args.set = vec!["simulation.count=64".to_string()];
         args.out_clusters = Some(clusters_path.clone());
         args.out_density = Some(density_path.clone());
@@ -2378,8 +2396,8 @@ annealing:
         let clusters_ovr = dir.path("clusters_override.csv");
         let density_ovr = dir.path("density_override.csv");
         let mut ovr_args = cpu_run_args(dir.path("unused.yml"), 15, json_ovr.clone());
-        ovr_args.config = None;
-        ovr_args.preset = Some("19_oled_bilayer_interface".to_string());
+        ovr_args.source.config = None;
+        ovr_args.source.preset = Some("19_oled_bilayer_interface".to_string());
         ovr_args.set = vec!["simulation.count=64".to_string()];
         ovr_args.out_clusters = Some(clusters_ovr.clone());
         ovr_args.out_density = Some(density_ovr.clone());
