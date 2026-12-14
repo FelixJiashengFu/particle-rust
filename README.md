@@ -6,37 +6,6 @@
 
 English is the default on every launch. Click **EN** in the upper right to cycle through **EN → 中文 → УКР → FR → DE → EN**. The tooltip always starts with **Switch language** and lists the five languages by their own names. The materials lab, molecular workbench and both interactive HTML reports also support all five languages. [Release notes](docs/release-notes/v0.12.0.md)
 
-## Molecular conformers and contact mixing
-
-**Particle HIVE is now Particle/Dance.** The simulator, materials lab, trajectory formats and research tools remain available. Release archives include `particle-dance` alongside `particle-hive-rs` and retain support for `HIVE_BIN` and saved preferences.
-
-Open **Presets → ZAO Workbench · Molecules** to rotate the offline aspirin example. Start [ZAO Workbench](https://github.com/FelixJiashengFu/zao-workbench) locally to generate RDKit conformers from SMILES, compare relative energies and export XYZ and SDF. Optional 2048-dimensional ZAO embeddings need separate model access and weights. Molecular coordinates use angstroms. The simulator keeps its reduced units.
-
-![Aspirin conformers in the Particle/Dance molecular workbench](docs/assets/zao-en.webp)
-
-Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.12.0.md)
-
-```sh
-./particle-dance gui --zao
-./particle-dance trajectory mixing docs/phase-gallery/frames/colloid-demixing.xyz.gz \
-  --cutoff 3.6 --format html --out mixing.html
-```
-
-## Materials lab
-
-Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **27 presets**, including **10 advanced materials** numbered **21–30**.
-
-![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
-
-Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.12.0.md)
-
-```sh
-./particle-hive-rs gui --lab --preset 21
-./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 --out graphene-lab
-```
-
-Open `graphene-lab/index.html` for an offline comparison. Each study also includes editable YAML, frame and site CSVs, reciprocal modes and a complete JSON record. These reduced-unit models use illustrative parameters. The native lab runs without Python.
-
 ## How particles order and disperse
 
 <picture>
@@ -741,3 +710,34 @@ bond_rules:
 - Licensed under the **MIT License** — see [LICENSE](LICENSE) (Copyright © 2026 FelixJiashengFu).
 - The liquid glass shading is ported from [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) by Bilal Abdullah Gürşen (MIT; [docs](https://liquidglass.onemorethink.dev/docs)) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive), whose pioneering YAML-driven force-field sandbox design made this Rust + `wgpu` + `egui` implementation possible with support for both documented YAML interaction layouts.
+
+## Molecular conformers and contact mixing
+
+**Particle HIVE is now Particle/Dance.** The simulator, materials lab, trajectory formats and research tools remain available. Release archives include `particle-dance` alongside `particle-hive-rs` and retain support for `HIVE_BIN` and saved preferences.
+
+Open **Presets → ZAO Workbench · Molecules** to rotate the offline aspirin example. Start [ZAO Workbench](https://github.com/FelixJiashengFu/zao-workbench) locally to generate RDKit conformers from SMILES, compare relative energies and export XYZ and SDF. Optional 2048-dimensional ZAO embeddings need separate model access and weights. Molecular coordinates use angstroms. The simulator keeps its reduced units.
+
+![Aspirin conformers in the Particle/Dance molecular workbench](docs/assets/zao-en.webp)
+
+Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.12.0.md)
+
+```sh
+./particle-dance gui --zao
+./particle-dance trajectory mixing docs/phase-gallery/frames/colloid-demixing.xyz.gz \
+  --cutoff 3.6 --format html --out mixing.html
+```
+
+## Materials lab
+
+Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **27 presets**, including **10 advanced materials** numbered **21–30**.
+
+![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
+
+Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.12.0.md)
+
+```sh
+./particle-hive-rs gui --lab --preset 21
+./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 --out graphene-lab
+```
+
+Open `graphene-lab/index.html` for an offline comparison. Each study also includes editable YAML, frame and site CSVs, reciprocal modes and a complete JSON record. These reduced-unit models use illustrative parameters. The native lab runs without Python.
