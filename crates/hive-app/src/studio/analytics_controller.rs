@@ -403,6 +403,10 @@ impl AnalyticsController {
 
     /// Polls non-blocking GPU readbacks, drains completed background analytics results
     /// (discarding any stale epochs), and flushes debounced slider refreshes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn poll_async_readbacks_and_worker(
         &mut self,
         state: &mut StudioState,
@@ -635,6 +639,10 @@ impl AnalyticsController {
 
     /// Handles an analytics UI action. Returns the export dialog the user asked for, if any
     /// and if there is data to export.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn handle_analytics_action(
         &mut self,
         state: &mut StudioState,

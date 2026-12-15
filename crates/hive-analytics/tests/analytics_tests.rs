@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use std::f32::consts::SQRT_2;
 
 use hive_analytics::{

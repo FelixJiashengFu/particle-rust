@@ -52,6 +52,10 @@ pub(super) fn execute_sweep_job(
     execute_sweep_job_with_gpu(ctx, job, reusable_gpu, false)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn execute_sweep_job_with_gpu(
     ctx: &SweepExecContext<'_>,
     job: &SweepJob,
@@ -259,6 +263,10 @@ pub(super) fn write_sweep_table_csv(
 }
 
 /// Executes the `sweep` subcommand.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     if args.source.is_empty() {
         bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");

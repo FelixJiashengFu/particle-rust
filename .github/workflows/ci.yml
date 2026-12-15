@@ -41,6 +41,10 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check Rust file-length ratchet
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/check-file-lengths.py
+
       - name: Check workspace targets
         run: cargo check --locked --workspace --all-targets
 

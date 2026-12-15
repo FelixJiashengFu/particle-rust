@@ -50,6 +50,10 @@ pub struct ClusterResult {
 }
 
 /// Runs MIC-aware, spatial-grid accelerated DBSCAN over `snapshot`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) -> ClusterResult {
     let n = snapshot.len();
     let out_len = bounded_orig_id_len(snapshot);

@@ -91,6 +91,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
 
 /// Initializes particles deterministically from `config` and `seed`, enforcing particle/species
 /// limits and using fallible reservations to prevent unchecked OOM aborts.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn try_init_particles(
     config: &SimulationConfig,
     seed: u64,

@@ -428,6 +428,10 @@ impl PanelController {
         self.handle_chrome(ctx, state, id, layout, rect, events);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     fn handle_chrome(
         &mut self,
         ctx: &egui::Context,

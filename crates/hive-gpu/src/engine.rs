@@ -795,6 +795,10 @@ impl GpuSimulation {
     }
 
     /// Advances the simulation by `passes` physics timesteps on the GPU.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn step(&mut self, passes: u32) {
         if passes == 0 {
             return;
@@ -1292,6 +1296,10 @@ impl GpuSimulation {
     }
 
     /// Spawns an additional particle at `pos` with velocity `vel`, returning its assigned `orig_id`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn spawn_particle(&mut self, species_idx: usize, pos: [f32; 3], vel: [f32; 3]) -> u32 {
         let sp_count = self.effective_config.species_count();
         if sp_count == 0 {

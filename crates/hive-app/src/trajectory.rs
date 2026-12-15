@@ -463,6 +463,10 @@ fn write_json_summary(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn run(analysis: Analysis) -> Result<()> {
     match analysis {
         Analysis::Mixing(args) => mixing::run(args),
@@ -1389,6 +1393,10 @@ mod tests {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn run_bundle(args: BundleArgs) -> Result<()> {
     let loaded_cfg = match &args.config {
         Some(path) => Some(load_config_source(

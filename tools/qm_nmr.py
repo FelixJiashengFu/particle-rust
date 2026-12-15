@@ -17,7 +17,7 @@ def reference_values(report, ids, method, basis):
         sites = {row["id"]: row for row in report["sites"]}
         if len(sites) != len(report["sites"]):
             raise ValueError("duplicate sites in reference")
-        groups = {}
+        groups: dict[str, list[float]] = {}
         for idx in ids:
             atom = sites[idx]
             value = float(atom["isotropic_ppm"])

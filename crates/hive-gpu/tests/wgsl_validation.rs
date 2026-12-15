@@ -3,6 +3,8 @@
 //! corresponding Rust `#[repr(C)]` `Pod` struct. Runs on CPU only, so CI catches broken shaders
 //! and ABI drift without a GPU adapter.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{HashMap, HashSet};
 use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};

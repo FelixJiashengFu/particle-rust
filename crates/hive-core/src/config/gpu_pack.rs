@@ -172,6 +172,10 @@ impl SimulationConfig {
     }
 
     /// Builds the `n * n` GPU pairwise interaction table with species-limit and overflow guards.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn try_to_gpu_pair_table(&self) -> anyhow::Result<Vec<PairInteractionGpu>> {
         let n = self.particles.len();
         if n == 0 {

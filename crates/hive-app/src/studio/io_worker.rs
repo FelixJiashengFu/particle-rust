@@ -342,6 +342,10 @@ impl IoWorker {
     }
 
     /// Applies a single completed dialog outcome on the UI thread.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn apply_dialog_outcome<B: SimulationBackend>(
         outcome: DialogOutcome,
         ctx: &egui::Context,
@@ -755,6 +759,10 @@ impl IoWorker {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
     let picked = match kind {
         DialogKind::OpenYaml => rfd::AsyncFileDialog::new()

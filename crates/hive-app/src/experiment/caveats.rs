@@ -263,6 +263,10 @@ pub(super) fn format_float_list(vals: &[f64]) -> String {
         .join(", ")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn check_within_ensemble_heterogeneity(
     runs: &[RunMetadata],
     label: &str,
@@ -402,6 +406,10 @@ pub(super) fn check_within_ensemble_heterogeneity(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn check_compatibility(
     base_runs: &[RunMetadata],
     cand_runs: &[RunMetadata],

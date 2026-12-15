@@ -64,6 +64,10 @@ struct DetectedBond {
     wraps_periodic: bool,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn detect_bonds_inner(
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,

@@ -37,7 +37,9 @@ def analyze(selected, args):
     previous_step = None
     for frame in selected:
         current = {}
-        values, counts, gained, lost = [], [], [], []
+        values, counts = [], []
+        gained: list[int] = []
+        lost: list[int] = []
         for particle, q, fourth, shell in sites(frame, args.species, args.cutoff):
             current[particle] = shell
             values.append(q)

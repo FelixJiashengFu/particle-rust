@@ -564,6 +564,10 @@ impl StudioState {
         Ok(state)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     fn from_parsed_config(
         cfg: SimulationConfig,
         yaml_text: String,

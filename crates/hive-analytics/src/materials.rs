@@ -100,6 +100,10 @@ impl Components {
 
 /// Unique contact pairs use a strict cutoff with the snapshot's boundary conditions.
 /// For identical species the mean degree is 2*pairs/N and isolated beads count as components.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn materials_morphology(
     snapshot: &ParticleSnapshot,
     options: MaterialsOptions,

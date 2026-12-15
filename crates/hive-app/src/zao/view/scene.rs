@@ -35,6 +35,10 @@ impl Scene {
     pub fn reset(&mut self) {
         self.rotation = Self::default().rotation;
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn show(&mut self, ui: &mut Ui, mol: &Molecule, l: UiLang) {
         let (r, response) = ui.allocate_exact_size(
             vec2(

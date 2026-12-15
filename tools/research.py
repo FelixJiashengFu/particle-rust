@@ -100,7 +100,7 @@ def _seal(
             print(sha256(p), p.name, sep="  ", file=stream)
 
 
-def verify(directory):
+def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     """Verify exact local contents, without opening paths taken from a checksum file."""
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -164,7 +164,7 @@ def _safe_local_file(directory, name):
 
 
 def _lab_condition_series(samples_path, column):
-    grouped = {}
+    grouped: dict[tuple[int, int], list[tuple[str, str, str]]] = {}
     with samples_path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(
@@ -181,7 +181,9 @@ def _lab_condition_series(samples_path, column):
     return grouped
 
 
-def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, detect=True):
+def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
+    directory, *, column=None, start_step=0, stop_step=None, detect=True
+):
     """Compute per-condition PyMBAR and split-chain R-hat diagnostics for a hive-study/2 bundle."""
     import sampling
 
@@ -343,7 +345,7 @@ def _select_sk_start_step(diagnostics, xyz_steps, start_step=None):
     return auto_start, "auto", []
 
 
-def _generate(
+def _generate(  # noqa: C901 - legacy function predating C901 gate
     directory,
     config,
     binary,

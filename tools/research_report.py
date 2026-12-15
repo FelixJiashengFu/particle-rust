@@ -112,12 +112,12 @@ def _figure(title, traces, xkey, ykey, caption):
     for i, line in enumerate(series):
         points, dots = [], []
         move = True
-        for x, y in line:
-            if y is None:
+        for x_val, y_val in line:
+            if y_val is None:
                 move = True
                 continue
-            px = 90 + (x - xmin) * 420 / (xmax - xmin) if xmax > xmin else 300
-            py = 18 + (ymax - y) * 180 / (ymax - ymin)
+            px = 90 + (x_val - xmin) * 420 / (xmax - xmin) if xmax > xmin else 300
+            py = 18 + (ymax - y_val) * 180 / (ymax - ymin)
             if move or xkey == "k_mean":
                 dots.append(f'<circle cx="{px:.2f}" cy="{py:.2f}" r="2.7"/>')
             points.append(f"{'M' if move else 'L'}{px:.2f},{py:.2f}")

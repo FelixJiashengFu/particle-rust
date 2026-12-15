@@ -182,6 +182,10 @@ impl Panel {
         back
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     fn controls(&mut self, ui: &mut Ui, l: UiLang) {
         let busy = self.busy();
         let mut generate = false;

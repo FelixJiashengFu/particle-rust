@@ -11,6 +11,7 @@ import statistics
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 MAX_JSON = 1024 * 1024
 MAX_STUDY_JSON = 16 * MAX_JSON
@@ -147,7 +148,7 @@ def _validate_v1(directory, raw):
     return meta
 
 
-def _validate_v2(directory, raw):
+def _validate_v2(directory, raw):  # noqa: C901 - legacy function predating C901 gate
     kind = raw.get("study_kind")
     _require(kind in ("research", "sweep", "lab"))
     seeds = _validate_seeds(raw.get("seeds"))
@@ -575,7 +576,7 @@ def _curve(root, study, seed, suffix, offset, limit):
                 )
             rows = []
             for record in islice(records, offset, offset + limit + 1):
-                row = {}
+                row: dict[str, int | float | None] = {}
                 for key, value in zip(keys, record, strict=True):
                     _require(len(value) <= 64)
                     if not value and suffix == "order" and key not in ORDER:
@@ -586,7 +587,8 @@ def _curve(root, study, seed, suffix, offset, limit):
                         row[key] = x
                 if suffix == "order":
                     _require(row["dimensions"] == (2 if "global_psi6" in row else 3))
-                    _require(0 <= row["qualified_fraction"] <= 1)
+                    qfrac = row["qualified_fraction"]
+                    _require(qfrac is not None and 0 <= qfrac <= 1)
                     _require(
                         all((row[k] is None) == (row["qualified_sites"] == 0) for k in keys[len(ORDER) :])
                     )
@@ -602,7 +604,7 @@ def _curve(root, study, seed, suffix, offset, limit):
 
 def list_studies_data(root, offset=0, limit=10):
     _page(offset, limit)
-    studies = []
+    studies: list[dict[str, Any]] = []
     skip = offset
     for name in sorted(os.listdir(root)):
         try:
@@ -618,7 +620,7 @@ def list_studies_data(root, offset=0, limit=10):
     return dict(studies=studies, next_offset=None)
 
 
-def sampling_diagnostics_data(root, study, column=None):
+def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy function predating C901 gate
     if column is not None and not COLUMN_RE.fullmatch(column):
         raise ValueError("invalid observable column name")
     with _bundle(root, study) as (directory, meta):
@@ -775,7 +777,7 @@ def study_conditions_data(root, study, offset=0, limit=20):
         elif kind == "lab":
             raw_manifest = _json(directory, "manifest.json")
             _, manifest_conds = _validate_v2(directory, raw_manifest)
-            obs_by_cond = {c["condition_index"]: {} for c in manifest_conds}
+            obs_by_cond: dict[int, dict[str, Any]] = {c["condition_index"]: {} for c in manifest_conds}
             seeds_by_cond = {c["condition_index"]: len(meta["seeds"]) for c in manifest_conds}
             with _read(directory, "summary.csv", MAX_CSV) as src:
                 reader = csv.DictReader(src)
@@ -862,7 +864,7 @@ def _lab_condition_values(directory, manifest_conds, seeds, index, metric):
     matches = [c for c in manifest_conds if c["condition_index"] == index]
     _require(len(matches) == 1)
     params = matches[0]["params"]
-    per_seed = {s: [] for s in seeds}
+    per_seed: dict[int, list[float]] = {s: [] for s in seeds}
     with _read(directory, "samples.csv", MAX_CSV) as src:
         reader = csv.DictReader(src)
         _require(
@@ -928,7 +930,7 @@ def paired_comparison_data(root, study, baseline, candidate, metric):
         )
 
 
-def server(root):
+def server(root):  # noqa: C901 - legacy function predating C901 gate
     # https://pypi.org/project/mcp/1.30.0/ (FastMCP v1)
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations

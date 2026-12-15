@@ -656,6 +656,10 @@ impl CachedPairInvariants {
 /// Evaluates all active pairwise potentials using precomputed [`CachedPairInvariants`] and
 /// hoisted Tersoff bond-order factor `b_ij`.
 #[inline]
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn eval_pairwise_entry_cached(
     entry: &PairInteractionGpu,
     cache: &CachedPairInvariants,

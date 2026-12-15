@@ -409,6 +409,10 @@ impl ViewportController {
         ));
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     fn interact(
         &mut self,
         resp: &egui::Response,

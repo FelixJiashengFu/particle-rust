@@ -210,6 +210,10 @@ fn read_condition<'a>(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn aggregate_caveats(runs: &[&RunCaveatRecord]) -> CaveatsSummary {
     let mut non_canonical_count = 0usize;
     let mut non_canonical_seeds = BTreeSet::new();
@@ -378,6 +382,10 @@ fn resolve_candidates(args: &Args, manifest: &Manifest) -> Result<Vec<usize>> {
     Ok(args.candidate.clone())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn compare(args: &Args) -> Result<(Value, CaveatsSummary)> {
     let mut seen_metrics = BTreeSet::new();
     for m in &args.metric {

@@ -355,6 +355,10 @@ impl GpuLimitsValidator {
     /// Validates all storage buffers, staging buffers, uniform ring buffers, prefix-sum
     /// levels, compute workgroup counts, and optional Stillinger-Weber neighbor buffers
     /// required for a simulation workload.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn validate_simulation_workload_with_sw(
         &self,
         particle_count: usize,

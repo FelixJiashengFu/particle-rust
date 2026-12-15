@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;

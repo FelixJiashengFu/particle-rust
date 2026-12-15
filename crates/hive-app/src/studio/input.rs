@@ -627,6 +627,10 @@ fn match_single_key_shortcut(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn apply_action<B: SimulationBackend>(
     ctx: &egui::Context,
     action: StudioAction,

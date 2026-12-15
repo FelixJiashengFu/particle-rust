@@ -446,6 +446,10 @@ impl Drop for AnalyticsWorker {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
     // Newer epoch always replaces older epoch completely.
     if existing.sim_epoch() != incoming.sim_epoch() {
@@ -686,6 +690,10 @@ fn worker_loop<F>(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
     match job {
         AnalyticsJob::FullSnapshot {

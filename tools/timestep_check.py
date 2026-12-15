@@ -8,6 +8,7 @@ import subprocess
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import numpy as np
 
@@ -41,7 +42,8 @@ def check(binary, out, *, seed=42, backend="cpu"):
     with TemporaryDirectory(prefix=".nve-", dir=out.parent) as tmp:
         folder = Path(tmp) / "result"
         folder.mkdir()
-        runs, simulations = [], []
+        runs: list[dict[str, Any]] = []
+        simulations = []
         for stride in (1, 2, 4):
             dt = 0.008 / stride
             name = f"nve-{dt:.3f}"

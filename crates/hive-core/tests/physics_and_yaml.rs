@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,

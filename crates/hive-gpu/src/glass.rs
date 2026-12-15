@@ -369,6 +369,10 @@ pub struct GlassCompositor {
 }
 
 impl GlassCompositor {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("glass_backdrop_sampler"),

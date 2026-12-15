@@ -48,7 +48,7 @@ def endpoints(args):
     return ids, symbols, a, b
 
 
-def calculate(args):
+def calculate(args):  # noqa: C901 - legacy function predating C901 gate
     if args.images < 3 or args.steps < 1 or not 0 < args.fmax <= 0.1:
         raise ValueError("need >=3 images, positive step limit and 0 < fmax <= 0.1 eV/A")
     with staged_outputs(peak=args.peak, message="choose a new path for the peak geometry") as stage:

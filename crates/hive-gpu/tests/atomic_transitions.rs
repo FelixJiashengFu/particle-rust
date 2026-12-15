@@ -1,6 +1,8 @@
 //! Integration tests for atomic GPU transitions, Stillinger-Weber buffer shrinking,
 //! and limit-aware `spawn_particle` capacity clamping.
 
+#![allow(clippy::too_many_lines)]
+
 use std::sync::{Arc, Mutex};
 
 use hive_core::{parse_yaml_config, BoundaryMode, ParticleSnapshot, RuntimeOverrides};

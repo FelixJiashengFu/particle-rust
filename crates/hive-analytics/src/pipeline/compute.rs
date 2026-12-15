@@ -222,6 +222,10 @@ fn reconcile_order_history(
     order_history
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn compute_heavy_observables(
     input: &AnalyticsExportInput<'_>,
     params: &AnalyticsParams,

@@ -22,6 +22,10 @@ pub struct RdfResult {
 /// Respects Periodic Minimum Image Convention (`snapshot.min_image_delta`), uses exact 2D
 /// (`2*pi*r*dr * rho`) and 3D (`(4/3)*pi*(r_hi^3 - r_lo^3) * rho`) shell volumes, and caps
 /// sampled reference centers at 8,000 when `N > 8,000` to keep large systems interactive.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn compute_rdf(
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,

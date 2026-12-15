@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 mod actions;
 mod analytics_worker;
 mod app_state;

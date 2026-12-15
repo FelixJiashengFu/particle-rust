@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
-
 pub mod analytics_tab;
 pub mod annealing_tab;
 pub mod appearance_tab;

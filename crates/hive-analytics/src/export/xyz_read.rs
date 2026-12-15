@@ -555,6 +555,10 @@ impl ParsedRow {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn parse_particle_row(
     line: &str,
     required_cols: usize,
@@ -714,6 +718,10 @@ impl ParsedBudget {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn read_frame_particle_rows<R: BufRead>(
     reader: &mut R,
     line_buf: &mut String,

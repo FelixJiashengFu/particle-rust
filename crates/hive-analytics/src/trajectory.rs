@@ -156,6 +156,10 @@ impl Trajectory {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;

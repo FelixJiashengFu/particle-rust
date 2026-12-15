@@ -51,3 +51,4 @@ nonstandard_style = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+too_many_lines = "warn"

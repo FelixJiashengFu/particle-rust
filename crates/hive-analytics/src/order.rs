@@ -247,6 +247,10 @@ pub fn compute_primary_global_order_with_cutoff(
 }
 
 /// Computes order metrics with optional species filtering and explicit or automatic cutoff.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn compute_order_metrics_with_options(
     snapshot: &ParticleSnapshot,
     options: &OrderOptions,

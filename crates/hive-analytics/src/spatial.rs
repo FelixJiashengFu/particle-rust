@@ -46,6 +46,10 @@ enum GridBackend {
 
 impl SpatialGrid {
     /// Builds a spatial grid over `snapshot` particles (or only `subset` indices if provided).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn build(snapshot: &ParticleSnapshot, subset: Option<&[usize]>, cell_size: f32) -> Self {
         let cell_size = cell_size.max(1e-3);
         let is_3d = snapshot.is_3d;
@@ -242,6 +246,10 @@ impl SpatialGrid {
     }
 
     /// Visits every candidate neighbor snapshot index in the 3^d cell neighborhood of `pos`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn for_each_candidate(&self, pos: [f32; 3], mut visitor: impl FnMut(usize)) {
         if !is_finite_pos(pos, self.is_3d) {
             return;
@@ -357,6 +365,10 @@ impl SpatialGrid {
 
     /// Visits candidate neighbor snapshot indices in cells whose minimum distance to `pos` is
     /// within `radius`, respecting Periodic MIC for periodic grids and AABB distance otherwise.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn for_each_candidate_within(
         &self,
         pos: [f32; 3],

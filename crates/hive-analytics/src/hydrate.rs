@@ -177,6 +177,10 @@ pub fn align_frames_to_config(
 
 /// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
 /// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn hydrate_trajectory(
     parsed_frames: Vec<ExtendedXyzFrame>,
     options: &TrajectoryHydrationOptions<'_>,
