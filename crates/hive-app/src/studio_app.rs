@@ -166,7 +166,7 @@ impl StudioApp {
         let gpu_sim = GpuSimulation::new_with_device(
             Arc::new(rs.device.clone()),
             Arc::new(rs.queue.clone()),
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             state.sim.seed,
         )?;
         let snap = gpu_sim
@@ -185,8 +185,8 @@ impl StudioApp {
             glass: GlassCompositor::new(&rs.device, rs.target_format),
         });
 
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
         let mut analytics = AnalyticsController::new(&state, snap, stats);
         analytics.attach_epoch(initial_epoch);
@@ -229,12 +229,12 @@ impl StudioApp {
         use crate::lab::view::{Action, Laboratory};
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
-            if self.session.state.runtime.recording.is_some() {
+            if self.session.state.runtime.is_recording() {
                 self.session.io.stop_recording(&mut self.session.state);
             }
-            let live = if self.session.state.sim.playback_mode == PlaybackMode::Replay {
+            let live = if self.session.state.sim.is_replaying() {
                 self.session.analytics.history.current()
-            } else if self.session.state.sim.effective_config.simulation.count as usize
+            } else if self.session.state.sim.effective_config().simulation.count as usize
                 <= hive_analytics::local::MAX_LAB_PARTICLES
             {
                 crate::studio::sim_backend::readback_or_report(
@@ -247,7 +247,7 @@ impl StudioApp {
                 None
             };
             let mut lab = Laboratory::new(
-                self.session.state.sim.effective_config.clone(),
+                self.session.state.sim.effective_config().clone(),
                 self.session.state.sim.active_preset_id.clone(),
                 live,
                 self.session.state.sim.seed,
@@ -264,7 +264,7 @@ impl StudioApp {
         let action = lab.show(
             ui,
             &mut self.session.state.chrome.lang,
-            self.session.state.yaml.dirty,
+            self.session.state.yaml.is_dirty(),
         );
         if self.session.state.chrome.lang != old_lang {
             ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -272,16 +272,15 @@ impl StudioApp {
             ));
         }
         if !lab.busy() {
-            self.session.state.timing.frame_count =
-                self.session.state.timing.frame_count.saturating_add(1);
+            self.session.state.timing.bump_frame_count();
             self.automation.handle_automated_exit_and_screenshot(
                 &ctx,
-                self.session.state.timing.frame_count,
+                self.session.state.timing.frame_count(),
                 |_, _| anyhow::bail!("Laboratory window screenshot unavailable"),
             );
         }
         if let Action::Load(yaml, seed) = &action {
-            if self.session.state.yaml.dirty {
+            if self.session.state.yaml.is_dirty() {
                 return;
             }
             let prev = std::mem::replace(&mut self.session.state.sim.seed, *seed);
@@ -300,7 +299,7 @@ impl StudioApp {
         }
         if !matches!(action, Action::Stay) {
             self.session.state.runtime.lab_open = false;
-            self.session.state.timing.last_frame_time = None;
+            self.session.state.timing.reset_frame_timer();
             self.laboratory = None;
             ctx.request_repaint();
         }
@@ -308,8 +307,8 @@ impl StudioApp {
 
     fn step_simulation(&mut self, ctx: &egui::Context) -> (u64, f64, usize) {
         let mut passes_executed = 0u32;
-        if !self.session.state.sim.paused && !self.session.state.runtime.gpu_fault {
-            match self.session.state.sim.playback_mode {
+        if !self.session.state.sim.paused && !self.session.state.runtime.has_gpu_fault() {
+            match self.session.state.sim.playback_mode() {
                 PlaybackMode::Live => {
                     if self.session.state.sim.annealing_enabled
                         && self.session.state.sim.annealing_stages_dirty
@@ -320,7 +319,7 @@ impl StudioApp {
                         .session
                         .state
                         .sim
-                        .effective_config
+                        .effective_config()
                         .simulation
                         .passes_per_frame
                         .clamp(1, MAX_PASSES_PER_FRAME);
@@ -420,7 +419,7 @@ impl StudioApp {
             .session
             .camera
             .export_camera(self.session.panels.layout.as_ref());
-        if self.session.state.runtime.recording.is_some() {
+        if self.session.state.runtime.is_recording() {
             let ppp = ctx.pixels_per_point();
             let size = [
                 (screen.width().max(0.0) * ppp).round() as u32,
@@ -434,8 +433,10 @@ impl StudioApp {
                 viewport.render_scene_rgba(st, sim, export_cam, clusters, sz)
             });
         }
-        self.session.io.finalize_recording(&mut self.session.state);
-        let frame_count = self.session.state.timing.frame_count;
+        self.session
+            .io
+            .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
+        let frame_count = self.session.state.timing.frame_count();
         let state = &self.session.state;
         let sim = &self.session.sim;
         let clusters = self.session.analytics.cache.clusters.as_ref();
@@ -458,7 +459,7 @@ fn poll_background_io_with_backend<B: SimulationBackend>(
         [u32; 2],
     ) -> Result<()>,
 ) {
-    session.io.poll_studio_shot(&mut session.state);
+    session.io.poll_studio_shot(&mut session.state.chrome);
     for outcome in session.io.poll_dialog_outcomes() {
         IoWorker::apply_dialog_outcome(outcome, ctx, session, &mut render_png);
     }
@@ -493,8 +494,10 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self) {
-        self.session.state.runtime.recording = None;
-        self.session.io.finalize_recording(&mut self.session.state);
+        self.session.state.runtime.stop_recording();
+        self.session
+            .io
+            .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -523,7 +526,7 @@ impl eframe::App for StudioApp {
             let lang = state.chrome.lang;
             if panel.show(ui, &mut state.chrome.lang) {
                 state.runtime.zao_open = false;
-                state.timing.last_frame_time = None;
+                state.timing.reset_frame_timer();
                 ctx.request_repaint();
             }
             if lang != state.chrome.lang {
@@ -532,10 +535,10 @@ impl eframe::App for StudioApp {
                 ));
             }
             if !panel.busy() {
-                state.timing.frame_count = state.timing.frame_count.saturating_add(1);
+                state.timing.bump_frame_count();
                 self.automation.handle_automated_exit_and_screenshot(
                     &ctx,
-                    state.timing.frame_count,
+                    state.timing.frame_count(),
                     |_, _| anyhow::bail!("ZAO panel screenshot unavailable"),
                 );
             }
@@ -558,7 +561,7 @@ impl eframe::App for StudioApp {
         let layout = self
             .session
             .panels
-            .compute_layout(&ctx, &self.session.state, screen);
+            .compute_layout(&ctx, &self.session.state.chrome, screen);
         self.session.camera.update_for_frame(
             &ctx,
             &mut self.session.state,
@@ -664,7 +667,7 @@ mod tests {
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
                 .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
         let sim = MockSimBackend::new(snap.clone());
         let camera = CameraController::new([20.0, 20.0, 1.0], false);
         let analytics = AnalyticsController::new(&state, snap, Default::default());
@@ -690,8 +693,8 @@ mod tests {
             std::process::id(),
             line!()
         ));
-        write_test_trajectory(&path_a, &session.state.sim.effective_config, 3);
-        write_test_trajectory(&path_b, &session.state.sim.effective_config, 5);
+        write_test_trajectory(&path_a, session.state.sim.effective_config(), 3);
+        write_test_trajectory(&path_b, session.state.sim.effective_config(), 5);
 
         let prepared_a = replay::prepare_trajectory_from_path(
             &path_a,
@@ -731,7 +734,7 @@ mod tests {
 
         poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
 
-        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(
             session.state.sim.active_file_path.as_deref(),
             Some(path_b.as_path())
@@ -771,7 +774,7 @@ mod tests {
             |_, _, _, _, _| Ok(()),
         );
         assert!(session.io.load_generation() > gen_c);
-        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Live);
 
         session
             .io
@@ -785,7 +788,7 @@ mod tests {
         poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
 
         assert_eq!(
-            session.state.sim.playback_mode,
+            session.state.sim.playback_mode(),
             PlaybackMode::Live,
             "stale trajectory result must not overwrite YAML reload"
         );
@@ -814,7 +817,7 @@ mod tests {
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
                 .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
         let sim = MockSimBackend::new(snap.clone());
         let camera = CameraController::new([20.0, 20.0, 1.0], false);
         let analytics = AnalyticsController::new(&state, snap, Default::default());
@@ -835,7 +838,7 @@ mod tests {
             std::process::id(),
             line!()
         ));
-        write_test_trajectory(&path, &session.state.sim.effective_config, 4);
+        write_test_trajectory(&path, session.state.sim.effective_config(), 4);
 
         #[derive(Debug)]
         struct TestDroppedFile(PathBuf);
@@ -860,23 +863,24 @@ mod tests {
 
         // Immediately after drop, GUI thread did not commit synchronously.
         assert_eq!(session.io.load_generation(), 1);
-        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(session.sim.log_snapshot_reloads(), 0);
         assert_eq!(session.sim.log_snapshot().1, 0);
         assert_eq!(session.sim.log_snapshot_uploads(), 0);
 
         // Wait for the background worker to finish and poll on the UI side.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && session.state.sim.playback_mode != PlaybackMode::Replay {
+        while Instant::now() < deadline && session.state.sim.playback_mode() != PlaybackMode::Replay
+        {
             poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
-            if session.state.sim.playback_mode != PlaybackMode::Replay {
+            if session.state.sim.playback_mode() != PlaybackMode::Replay {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
 
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
         assert!(session.state.sim.paused);
         assert_eq!(session.analytics.history.len(), 4);
         assert_eq!(session.sim.log_snapshot_reloads(), 1);
@@ -896,7 +900,7 @@ mod tests {
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
                 .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
         let sim = MockSimBackend::new(snap.clone());
         let camera = CameraController::new([20.0, 20.0, 1.0], false);
         let analytics = AnalyticsController::new(&state, snap, Default::default());
@@ -945,7 +949,7 @@ mod tests {
                 .any(|t| t.kind == ToastKind::Error),
             "expected error toast for missing trajectory"
         );
-        assert_eq!(session.state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(session.sim.log_snapshot_reloads(), 0);
         assert_eq!(session.sim.log_snapshot().1, 0);
         assert_eq!(session.sim.log_snapshot_uploads(), 0);

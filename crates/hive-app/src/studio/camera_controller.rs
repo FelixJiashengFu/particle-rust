@@ -5,7 +5,9 @@ use hive_core::ParticleSnapshot;
 use hive_gpu::{Camera3D, CameraPreset, InspectedParticle};
 
 use crate::actions::CameraAction;
-use crate::app_state::StudioState;
+use crate::app_state::{
+    RuntimeStatusState, SimConfigState, StudioState, ToolState, UiChromeState, VisualSettingsState,
+};
 use crate::ui::dock::StudioLayout;
 use crate::ui::panels::PanelId;
 
@@ -77,12 +79,12 @@ impl CameraController {
         preset: CameraPreset,
         glide: bool,
     ) {
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let mut target = self.camera;
         target.apply_preset(preset, box_arr, is_3d);
         if let Some(layout) = layout {
-            let (center, size) = Self::settled_free_region(state, layout.screen);
+            let (center, size) = Self::settled_free_region(&state.chrome, layout.screen);
             let aspect = layout.screen.width() / layout.screen.height().max(1.0);
             target.frame_in_region(center, size, aspect);
             self.settled_free = Some((center, size));
@@ -100,25 +102,24 @@ impl CameraController {
     }
 
     /// The free region once the panels have finished moving (normalised centre and size).
-    pub fn settled_free_region(state: &StudioState, screen: Rect) -> ([f32; 2], [f32; 2]) {
-        let target_shown = PanelId::ALL.map(|id| {
-            if state.chrome.panels.get(id).open {
-                1.0
-            } else {
-                0.0
-            }
-        });
-        StudioLayout::compute(screen, &state.chrome.panels, target_shown, None)
-            .free_region_normalized()
+    pub fn settled_free_region(chrome: &UiChromeState, screen: Rect) -> ([f32; 2], [f32; 2]) {
+        let target_shown =
+            PanelId::ALL.map(|id| if chrome.panels.get(id).open { 1.0 } else { 0.0 });
+        StudioLayout::compute(screen, &chrome.panels, target_shown, None).free_region_normalized()
     }
 
     /// When panels dock, undock, hide or the window resizes, the free part of the scene
     /// moves: carry the view along (gliding) so what was centred stays centred.
-    pub fn follow_free_region(&mut self, state: &StudioState, screen: Rect, dragging_panel: bool) {
+    pub fn follow_free_region(
+        &mut self,
+        chrome: &UiChromeState,
+        screen: Rect,
+        dragging_panel: bool,
+    ) {
         if dragging_panel {
             return;
         }
-        let settled = Self::settled_free_region(state, screen);
+        let settled = Self::settled_free_region(chrome, screen);
         let Some(prev) = self.settled_free.replace(settled) else {
             return;
         };
@@ -133,7 +134,7 @@ impl CameraController {
         // Mid-glide, aim from where the glide was going.
         let mut to = self.camera_glide.as_ref().map_or(self.camera, |g| g.to);
         to.reframe_region(prev, settled, aspect);
-        if state.chrome.glass.motion {
+        if chrome.glass.motion {
             self.camera_glide = Some(CameraGlide {
                 from: from_cam,
                 to,
@@ -145,17 +146,17 @@ impl CameraController {
         }
     }
 
-    /// Mirrors `state.visuals.orthographic` onto the camera, seeding the ortho extent from the
+    /// Mirrors `visuals.orthographic` onto the camera, seeding the ortho extent from the
     /// current perspective view so the toggle does not jump.
-    pub fn sync_projection(&mut self, state: &StudioState) {
-        if self.camera.orthographic == state.visuals.orthographic {
+    pub fn sync_projection(&mut self, visuals: &VisualSettingsState) {
+        if self.camera.orthographic == visuals.orthographic {
             return;
         }
-        if state.visuals.orthographic {
+        if visuals.orthographic {
             self.camera.ortho_half_height =
                 (self.camera.distance * (self.camera.fov_y_rad * 0.5).tan()).max(0.5);
         }
-        self.camera.orthographic = state.visuals.orthographic;
+        self.camera.orthographic = visuals.orthographic;
     }
 
     pub fn handle_camera_action(
@@ -165,11 +166,12 @@ impl CameraController {
         action: CameraAction,
     ) {
         if action == CameraAction::ToggleOrthographic {
-            state.visuals.orthographic = !state.visuals.orthographic;
-            self.sync_projection(state);
+            let visuals = &mut state.visuals;
+            visuals.orthographic = !visuals.orthographic;
+            self.sync_projection(visuals);
             return;
         }
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
         let aspect = layout.map_or(16.0 / 9.0, |l| {
             (l.screen.width() / l.screen.height().max(1.0)).max(1e-3)
         });
@@ -196,7 +198,8 @@ impl CameraController {
             | CameraAction::ResetRoll
             | CameraAction::ToggleOrthographic => unreachable!(),
         };
-        state.runtime.follow_selected = false;
+        let runtime = &mut state.runtime;
+        runtime.follow_selected = false;
         self.frame_camera(state, layout, preset, true);
     }
 
@@ -213,18 +216,30 @@ impl CameraController {
             self.pending_fit = false;
             self.frame_camera(state, Some(layout), CameraPreset::AutoFit, false);
         }
-        self.follow_free_region(state, layout.screen, dragging_panel);
-        self.sync_projection(state);
-        self.animate_camera(state, follow.snapshot, follow.live_particle, dt);
+        self.follow_free_region(&state.chrome, layout.screen, dragging_panel);
+        self.sync_projection(&state.visuals);
+        self.animate_camera(
+            &state.sim,
+            &state.chrome,
+            &state.tool,
+            &mut state.runtime,
+            follow.snapshot,
+            follow.live_particle,
+            dt,
+        );
         if state.chrome.auto_rotate || state.runtime.follow_selected || self.is_gliding() {
             ctx.request_repaint();
         }
     }
 
     /// Glides, turns (auto-rotate) and follows, once per frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn animate_camera(
         &mut self,
-        state: &mut StudioState,
+        sim: &SimConfigState,
+        chrome: &UiChromeState,
+        tool: &ToolState,
+        runtime: &mut RuntimeStatusState,
         cached_snapshot: Option<&ParticleSnapshot>,
         live_particle: Option<&InspectedParticle>,
         dt: f32,
@@ -237,13 +252,13 @@ impl CameraController {
                 self.camera_glide = None;
             }
         }
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        if state.chrome.auto_rotate && is_3d && self.camera_glide.is_none() {
+        let is_3d = sim.effective_config().simulation.three_dimensions;
+        if chrome.auto_rotate && is_3d && self.camera_glide.is_none() {
             self.camera
-                .orbit(-state.chrome.auto_rotate_speed.to_radians() * dt, 0.0);
+                .orbit(-chrome.auto_rotate_speed.to_radians() * dt, 0.0);
         }
-        if state.runtime.follow_selected {
-            let target = state.tool.selected_orig_id.and_then(|oid| {
+        if runtime.follow_selected {
+            let target = tool.selected_orig_id.and_then(|oid| {
                 // Prefer the live targeted readback over the (older) cached snapshot.
                 if let Some(lp) = live_particle.filter(|p| p.orig_id == oid) {
                     let p = lp.particle.pos_radius;
@@ -255,7 +270,7 @@ impl CameraController {
             });
             match target {
                 Some(p) => {
-                    let box_size = state.sim.effective_config.simulation.size;
+                    let box_size = sim.effective_config().simulation.size;
                     let jump = (p - self.camera.target).length();
                     // A particle wrapping through a periodic boundary jumps across the box:
                     // cut to it instead of flying through the whole box.
@@ -266,7 +281,7 @@ impl CameraController {
                         self.camera.target += (p - self.camera.target) * k;
                     }
                 }
-                None => state.runtime.follow_selected = false,
+                None => runtime.follow_selected = false,
             }
         }
     }
@@ -417,8 +432,8 @@ mod tests {
         let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
         let mut state =
             StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let mut ctrl = CameraController::new(box_arr, is_3d);
 
         // Trigger a glide to TopXY with motion enabled.
@@ -430,28 +445,60 @@ mod tests {
         if let Some(ref mut g) = ctrl.camera_glide {
             g.start = Instant::now() - CAMERA_GLIDE - Duration::from_millis(10);
         }
-        ctrl.animate_camera(&mut state, None, None, 0.016);
+        ctrl.animate_camera(
+            &state.sim,
+            &state.chrome,
+            &state.tool,
+            &mut state.runtime,
+            None,
+            None,
+            0.016,
+        );
         assert!(!ctrl.is_gliding());
 
         // Auto-rotate orbits the camera yaw in 3D.
         let yaw_before = ctrl.camera.yaw;
         state.chrome.auto_rotate = true;
         state.chrome.auto_rotate_speed = 30.0;
-        ctrl.animate_camera(&mut state, None, None, 0.5);
+        ctrl.animate_camera(
+            &state.sim,
+            &state.chrome,
+            &state.tool,
+            &mut state.runtime,
+            None,
+            None,
+            0.5,
+        );
         assert!((ctrl.camera.yaw - yaw_before).abs() > 1e-3);
 
         // Follow selected particle smoothly tracks position and snaps on periodic wrap.
-        let mut snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 4, 1);
+        let mut snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 4, 1);
         snap.positions[1] = [10.0, 12.0, 5.0];
         state.tool.selected_orig_id = Some(snap.orig_ids[1]);
         state.runtime.follow_selected = true;
         ctrl.camera.target = glam::Vec3::new(9.0, 12.0, 5.0);
-        ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
+        ctrl.animate_camera(
+            &state.sim,
+            &state.chrome,
+            &state.tool,
+            &mut state.runtime,
+            Some(&snap),
+            None,
+            0.1,
+        );
         assert!(ctrl.camera.target.x > 9.0 && ctrl.camera.target.x < 10.0);
 
         // Periodic wrap jump snaps directly.
         snap.positions[1] = [100.0, 100.0, 5.0];
-        ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
+        ctrl.animate_camera(
+            &state.sim,
+            &state.chrome,
+            &state.tool,
+            &mut state.runtime,
+            Some(&snap),
+            None,
+            0.1,
+        );
         assert_eq!(ctrl.camera.target, glam::Vec3::new(100.0, 100.0, 5.0));
     }
 
@@ -524,7 +571,7 @@ mod tests {
         let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
         let mut state =
             StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-        let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+        let box_arr = state.sim.effective_config().simulation.size.as_array(true);
         let mut ctrl = CameraController::new(box_arr, true);
         state.chrome.glass.motion = true;
         state.runtime.follow_selected = true;

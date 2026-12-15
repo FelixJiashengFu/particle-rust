@@ -1,7 +1,7 @@
 use egui::{Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use hive_core::{serialize_yaml_config, ValidationLevel};
 
-use crate::app_state::StudioState;
+use crate::app_state::{SimConfigState, UiChromeState, YamlEditorState};
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
@@ -39,24 +39,23 @@ fn warning_summary(lang: UiLang, count: usize) -> String {
 }
 
 fn validation_status_summary(
-    state: &StudioState,
+    yaml: &YamlEditorState,
+    lang: UiLang,
     err_count: usize,
     warn_count: usize,
 ) -> (String, bool) {
-    let lang = state.chrome.lang;
     let (separator, colon) = match lang {
         UiLang::Zh => ("，", "："),
         UiLang::Fr => (", ", " : "),
         _ => (", ", ": "),
     };
-    if let Some(err) = &state.yaml.parse_error {
+    if let Some(err) = yaml.parse_error() {
         let summary = format!("{}{colon}{err}", lang.tr(Msg::SyntaxError));
         return (summary, true);
     }
     if err_count > 0 {
-        let first_err = state
-            .yaml
-            .validation
+        let first_err = yaml
+            .validation()
             .iter()
             .find(|m| m.level == ValidationLevel::Error)
             .map(|m| m.message.as_str());
@@ -74,7 +73,7 @@ fn validation_status_summary(
     if warn_count > 0 {
         summary.push_str(&format!("{separator}{}", warning_summary(lang, warn_count)));
     }
-    if state.yaml.dirty {
+    if yaml.is_dirty() {
         summary.push_str(separator);
         summary.push_str(lang.tr(Msg::Modified));
     }
@@ -82,13 +81,18 @@ fn validation_status_summary(
 }
 
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
-pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
-    let lang = state.chrome.lang;
+pub fn show_yaml_tab(
+    ui: &mut Ui,
+    yaml: &mut YamlEditorState,
+    sim: &SimConfigState,
+    chrome: &mut UiChromeState,
+) -> YamlAction {
+    let lang = chrome.lang;
     section_header(ui, lang.tr(Msg::LiveYamlConfigurationEditor));
 
-    let (mut action, focus_editor) = yaml_toolbar(ui, state, lang);
+    let (mut action, focus_editor) = yaml_toolbar(ui, yaml, sim, chrome);
 
-    if state.yaml_can_apply()
+    if yaml.can_apply()
         && ui.input(|i| {
             i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter)
         })
@@ -96,14 +100,14 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         action = YamlAction::ApplyHotReload;
     }
 
-    yaml_validation_banner(ui, state, lang);
+    yaml_validation_banner(ui, yaml, lang);
     ui.add_space(4.0);
 
     ScrollArea::vertical()
         .id_salt("yaml_editor_scroll")
         .show(ui, |ui| {
             let resp = ui.add(
-                TextEdit::multiline(&mut state.yaml.text)
+                TextEdit::multiline(&mut yaml.text)
                     .font(egui::TextStyle::Monospace)
                     .code_editor()
                     .desired_width(f32::INFINITY)
@@ -114,14 +118,20 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                 resp.request_focus();
             }
             if resp.changed() {
-                state.revalidate_yaml_buffer();
+                yaml.revalidate();
             }
         });
 
     action
 }
 
-fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlAction, bool) {
+fn yaml_toolbar(
+    ui: &mut Ui,
+    yaml: &mut YamlEditorState,
+    sim: &SimConfigState,
+    chrome: &mut UiChromeState,
+) -> (YamlAction, bool) {
+    let lang = chrome.lang;
     let mut action = YamlAction::None;
     let mut focus_editor = false;
     ui.horizontal_wrapped(|ui| {
@@ -136,30 +146,30 @@ fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlActi
             .on_hover_text(lang.tr(Msg::SerializeCurrentEffectiveConfiguration))
             .clicked()
         {
-            match serialize_yaml_config(&state.sim.effective_config) {
+            match serialize_yaml_config(sim.effective_config()) {
                 Ok(text) => {
-                    state.yaml.text = text;
-                    state.revalidate_yaml_buffer();
+                    yaml.text = text;
+                    yaml.revalidate();
                 }
                 Err(e) => {
-                    state.set_status(format!("{}: {e}", lang.tr(Msg::YamlSerializeFailed)), true);
+                    chrome.set_status(format!("{}: {e}", lang.tr(Msg::YamlSerializeFailed)), true);
                 }
             }
         }
         if ui
             .add_enabled(
-                !state.yaml.text.is_empty(),
+                !yaml.text.is_empty(),
                 egui::Button::new(lang.tr(Msg::Clear)),
             )
             .on_hover_text(lang.tr(Msg::ClearTheYamlDraftInTheEditor))
             .clicked()
         {
-            state.yaml.text.clear();
-            state.revalidate_yaml_buffer();
+            yaml.text.clear();
+            yaml.revalidate();
             focus_editor = true;
         }
         if ui
-            .add_enabled(state.yaml.dirty, egui::Button::new(lang.tr(Msg::Revert)))
+            .add_enabled(yaml.is_dirty(), egui::Button::new(lang.tr(Msg::Revert)))
             .clicked()
         {
             action = YamlAction::RevertToActive;
@@ -172,7 +182,7 @@ fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlActi
         };
         if ui
             .add_enabled(
-                state.yaml_can_apply(),
+                yaml.can_apply(),
                 egui::Button::new(RichText::new(apply_label).color(accent())),
             )
             .clicked()
@@ -183,28 +193,26 @@ fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlActi
     (action, focus_editor)
 }
 
-fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
-    let has_parse_err = state.yaml.parse_error.is_some();
-    let err_count = state
-        .yaml
-        .validation
+fn yaml_validation_banner(ui: &mut Ui, yaml: &YamlEditorState, lang: UiLang) {
+    let has_parse_err = yaml.parse_error().is_some();
+    let err_count = yaml
+        .validation()
         .iter()
         .filter(|m| m.level == ValidationLevel::Error)
         .count();
-    let warn_count = state
-        .yaml
-        .validation
+    let warn_count = yaml
+        .validation()
         .iter()
         .filter(|m| m.level == ValidationLevel::Warning)
         .count();
-    let (status_summary, is_alert) = validation_status_summary(state, err_count, warn_count);
+    let (status_summary, is_alert) = validation_status_summary(yaml, lang, err_count, warn_count);
 
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if let Some(err) = &state.yaml.parse_error {
+        if let Some(err) = yaml.parse_error() {
             ui.horizontal(|ui| {
                 pill_badge(ui, lang.tr(Msg::SyntaxError), rose(), rose_dim());
-                if state.yaml.dirty {
+                if yaml.is_dirty() {
                     pill_badge(ui, lang.tr(Msg::Unapplied), amber(), amber_dim());
                 }
             });
@@ -225,14 +233,14 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
                     let w_txt = warning_summary(lang, warn_count);
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
-                if state.yaml.dirty {
+                if yaml.is_dirty() {
                     pill_badge(ui, lang.tr(Msg::Modified), amber(), amber_dim());
                 }
             });
         }
 
-        if !has_parse_err && !state.yaml.validation.is_empty() {
-            let mut ordered: Vec<_> = state.yaml.validation.iter().collect();
+        if !has_parse_err && !yaml.validation().is_empty() {
+            let mut ordered: Vec<_> = yaml.validation().iter().collect();
             ordered.sort_by_key(|m| match m.level {
                 ValidationLevel::Error => 0u8,
                 ValidationLevel::Warning => 1u8,
@@ -272,6 +280,7 @@ fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::StudioState;
     use hive_core::{builtin_presets, ValidationMessage};
 
     #[test]
@@ -279,21 +288,24 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
-        let active = serialize_yaml_config(&state.sim.effective_config).unwrap();
+        let active = serialize_yaml_config(state.sim.effective_config()).unwrap();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let frame = |state: &mut StudioState, events| {
+        let frame = |yaml: &mut YamlEditorState,
+                     sim: &SimConfigState,
+                     chrome: &mut UiChromeState,
+                     events| {
             let input = egui::RawInput {
                 events,
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                assert_eq!(show_yaml_tab(ui, state), YamlAction::None);
+                assert_eq!(show_yaml_tab(ui, yaml, sim, chrome), YamlAction::None);
             });
             output.textures_delta.clear();
             output
         };
-        let tree = frame(&mut state, vec![])
+        let tree = frame(&mut state.yaml, &state.sim, &mut state.chrome, vec![])
             .platform_output
             .accesskit_update
             .unwrap();
@@ -309,7 +321,9 @@ mod tests {
         );
         for pressed in [true, false] {
             frame(
-                &mut state,
+                &mut state.yaml,
+                &state.sim,
+                &mut state.chrome,
                 vec![
                     egui::Event::PointerMoved(center),
                     egui::Event::PointerButton {
@@ -322,15 +336,17 @@ mod tests {
             );
         }
         assert!(state.yaml.text.is_empty());
-        assert!(state.yaml.dirty);
+        assert!(state.yaml.is_dirty());
         assert!(!state.yaml_can_apply());
         assert_eq!(
-            serialize_yaml_config(&state.sim.effective_config).unwrap(),
+            serialize_yaml_config(state.sim.effective_config()).unwrap(),
             active
         );
 
         frame(
-            &mut state,
+            &mut state.yaml,
+            &state.sim,
+            &mut state.chrome,
             vec![egui::Event::Paste(preset.yaml.to_string())],
         );
         assert_eq!(state.yaml.text, preset.yaml);
@@ -347,7 +363,7 @@ mod tests {
 
         // 1. Valid YAML -> Role::Status, Live::Polite
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_yaml_tab(ui, &mut state);
+            let _ = show_yaml_tab(ui, &mut state.yaml, &state.sim, &mut state.chrome);
         });
         out.textures_delta.clear();
         let update = out
@@ -367,7 +383,7 @@ mod tests {
         state.yaml.text = "simulation: [unclosed".into();
         state.revalidate_yaml_buffer();
         let mut out_err = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_yaml_tab(ui, &mut state);
+            let _ = show_yaml_tab(ui, &mut state.yaml, &state.sim, &mut state.chrome);
         });
         out_err.textures_delta.clear();
         let update_err = out_err
@@ -388,13 +404,15 @@ mod tests {
             .starts_with("SYNTAX ERROR:"));
 
         // 3. Semantic validation error -> Role::Alert, Live::Assertive
-        state.yaml.parse_error = None;
-        state.yaml.validation = vec![ValidationMessage {
-            level: ValidationLevel::Error,
-            message: "dt must be positive".into(),
-        }];
+        state.yaml.set_validation_for_test(
+            None,
+            vec![ValidationMessage {
+                level: ValidationLevel::Error,
+                message: "dt must be positive".into(),
+            }],
+        );
         let mut out_val = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_yaml_tab(ui, &mut state);
+            let _ = show_yaml_tab(ui, &mut state.yaml, &state.sim, &mut state.chrome);
         });
         out_val.textures_delta.clear();
         let update_val = out_val
@@ -421,7 +439,7 @@ mod tests {
             ctx.enable_accesskit();
 
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                let _ = show_yaml_tab(ui, &mut state);
+                let _ = show_yaml_tab(ui, &mut state.yaml, &state.sim, &mut state.chrome);
             });
             out.textures_delta.clear();
             let update = out

@@ -9,7 +9,7 @@ mod tests;
 use egui::{Color32, RichText, ScrollArea, Sense, Slider, Stroke, Ui, Vec2};
 use hive_gpu::BackdropPattern;
 
-use crate::app_state::StudioState;
+use crate::app_state::UiChromeState;
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
@@ -50,29 +50,33 @@ pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
 }
 
 /// Renders the Appearance tab.
-pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
+pub fn show_appearance_tab(
+    ui: &mut Ui,
+    appearance: &mut AppearanceState,
+    chrome: &mut UiChromeState,
+) {
+    let lang = chrome.lang;
     ScrollArea::vertical()
         .id_salt("appearance_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            interface_font_section(ui, lang, &mut state.appearance);
-            theme_picker_section(
-                ui,
-                lang,
-                &mut state.appearance,
-                &mut state.chrome.theme_filter,
-            );
-            accent_and_panels_section(ui, lang, &mut state.appearance);
+            interface_font_section(ui, lang, appearance);
+            theme_picker_section(ui, lang, appearance, &mut chrome.theme_filter);
+            accent_and_panels_section(ui, lang, appearance);
 
             section_header(ui, lang.tr(Msg::CustomBackdrop));
-            custom_editor(ui, lang, &mut state.appearance);
+            custom_editor(ui, lang, appearance);
 
             section_header(ui, lang.tr(Msg::LiquidGlass));
-            glass_editor(ui, lang, state);
+            glass_editor(
+                ui,
+                lang,
+                &mut chrome.glass,
+                &mut chrome.single_key_shortcuts,
+            );
 
             section_header(ui, lang.tr(Msg::Notifications));
-            notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
+            notifications_editor(ui, lang, &mut chrome.toast_prefs);
             ui.add_space(8.0);
         });
 }

@@ -19,6 +19,7 @@ use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
 use crate::choices::ColorModeChoice;
+#[cfg(test)]
 use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
@@ -70,7 +71,7 @@ fn apply_historical_frame(
     // Only the temperature follows the scrubbed frame; the thermo series stays untouched so no
     // out-of-order points are appended (the virial is not needed for it).
     analytics.replay_temperature =
-        Some(compute_thermo(&snap, &state.sim.effective_config, 0.0).temperature);
+        Some(compute_thermo(&snap, state.sim.effective_config(), 0.0).temperature);
     analytics.cache.last_sample_step = snap.step;
     analytics.cache.n_particles = snap.len();
     analytics.inspected_particle = None;
@@ -122,12 +123,12 @@ pub fn step_back(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
     if let Some(snap) = analytics.history.step_back() {
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -138,7 +139,7 @@ pub fn step_forward(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if let Some(snap) = analytics.history.step_forward() {
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -151,12 +152,12 @@ pub fn seek_to_frame(
     analytics: &mut AnalyticsController,
     idx: usize,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
     if let Some(snap) = analytics.history.set_cursor(idx) {
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -186,14 +187,14 @@ pub fn toggle_play(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    if state.sim.playback_mode == PlaybackMode::Replay
+    if state.sim.is_replaying()
         && state.sim.paused
         && !analytics.history.can_step_forward()
         && analytics.history.len() > 1
     {
         seek_to_frame(state, sim, analytics, 0);
     }
-    state.sim.paused = !state.sim.paused;
+    state.sim.toggle_paused();
     analytics.last_replay_tick = Instant::now();
 }
 
@@ -217,7 +218,7 @@ pub fn tick_replay(
                 apply_historical_frame(state, sim, analytics, snap);
             }
         }
-        None => state.sim.paused = true,
+        None => state.sim.pause(),
     }
 }
 
@@ -229,7 +230,7 @@ pub fn return_to_live(
 ) {
     let lang = state.chrome.lang;
     if AnalyticsController::is_live(state) {
-        state.sim.paused = false;
+        state.sim.resume();
         return;
     }
     analytics.history.truncate_after_cursor();
@@ -257,8 +258,8 @@ pub fn return_to_live(
         Err(err) => sim.report_lock_error(state, &err),
     }
     analytics.replay_temperature = None;
-    state.sim.playback_mode = PlaybackMode::Live;
-    state.sim.paused = false;
+    state.sim.enter_live();
+    state.sim.resume();
     sync_overrides_to_gpu(state, sim);
     state.notify(
         lang.tr(Msg::ResumedLiveSimulationFromFrame),
@@ -366,7 +367,7 @@ pub fn commit_prepared_trajectory(
     // GPU first: reload config and upload frame zero atomically so a failure leaves
     // both the running simulation and interface state untouched.
     let stats = match sim.reload_config_with_snapshot(
-        &new_state.sim.effective_config,
+        new_state.sim.effective_config(),
         &RuntimeOverrides::default(),
         &hydrated.frames[0],
     ) {
@@ -390,9 +391,8 @@ pub fn commit_prepared_trajectory(
 
     state.carry_interface_to(&mut new_state);
     *state = new_state;
-    state.tool.selected_orig_id = None;
-    state.runtime.follow_selected = false;
-    state.runtime.recording = None;
+    state.tool.reset_for_sim_reset();
+    state.runtime.clear_for_reset();
 
     let first_frame = Arc::clone(&hydrated.frames[0]);
     let first_temperature = hydrated.first_temperature;
@@ -492,7 +492,7 @@ mod tests {
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
                 .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
         let sim = MockSimBackend::new(snap.clone());
         let analytics = AnalyticsController::new(&state, snap, Default::default());
         (state, sim, analytics)
@@ -506,7 +506,8 @@ mod tests {
         count: u64,
     ) {
         for i in 1..count {
-            let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, i * 50);
+            let snap =
+                MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, i * 50);
             analytics.history.push(Arc::new(snap));
         }
         // The mock engine is at the tip.
@@ -522,7 +523,7 @@ mod tests {
         step_back(&mut state, &sim, &mut analytics);
 
         assert!(state.sim.paused);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(analytics.history.cursor(), 2);
         assert_eq!(sim.step_count().unwrap(), 100);
         assert_eq!(sim.log_snapshot_uploads(), 1);
@@ -543,7 +544,7 @@ mod tests {
         assert_eq!(analytics.history.last_step(), Some(80), "tip captured");
         assert_eq!(analytics.history.len(), 3);
         assert_eq!(analytics.history.cursor(), 0);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
     }
 
     #[test]
@@ -555,7 +556,7 @@ mod tests {
 
         return_to_live(&mut state, &sim, &mut analytics);
 
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert!(!state.sim.paused);
         assert_eq!(
             analytics.history.len(),
@@ -620,7 +621,7 @@ mod tests {
         push_frames(&state, &sim, &mut analytics, 3);
         seek_to_frame(&mut state, &sim, &mut analytics, 1);
         state.sim.paused = false;
-        state.timing.frame_count = 2;
+        state.timing.set_frame_count_for_test(2);
         let ctx = egui::Context::default();
         analytics.poll_if_needed(&ctx, &mut state, &sim, 12);
         assert_eq!(sim.readback_requests().0, 0);
@@ -648,7 +649,7 @@ mod tests {
         // Leaving the live tip needs a tip readback: on failure nothing changes.
         sim.step(30).unwrap();
         step_back(&mut state, &sim, &mut analytics);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(sim.log_snapshot_uploads(), 0);
     }
 
@@ -659,12 +660,15 @@ mod tests {
         state.sim.paused = false;
 
         crate::studio::input::step_once(&mut state, &sim, &mut analytics);
-        assert!(state.runtime.gpu_fault, "the fault indicator is raised");
+        assert!(
+            state.runtime.has_gpu_fault(),
+            "the fault indicator is raised"
+        );
         assert!(state.sim.paused, "stepping pauses");
 
         crate::studio::input::reset_simulation(&mut state, &sim, &mut analytics);
         assert!(
-            !state.runtime.gpu_fault,
+            !state.runtime.has_gpu_fault(),
             "reset clears the poison and the fault"
         );
         assert_eq!(sim.log_snapshot().1, 1, "the engine was reinitialised");
@@ -695,7 +699,7 @@ mod tests {
         assert_eq!(frames.last().unwrap().step, 80);
 
         // While replaying, the GPU holds a recorded frame: the buffer is exported as it is.
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         let frames = trajectory_frames_for_export(&mut state, &sim, &analytics).unwrap();
         assert_eq!(frames.len(), 2);
     }
@@ -704,7 +708,7 @@ mod tests {
     fn loading_a_trajectory_file_shows_its_first_frame_paused_in_replay() {
         let (mut state, sim, mut analytics) = setup();
         state.tool.selected_orig_id = Some(3);
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         analytics.cache.thermo_history.set_capacity(2);
         let frames: Vec<_> = (0..4)
             .map(|i| {
@@ -726,7 +730,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert!(ok);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
         assert!(state.sim.paused);
         assert_eq!(state.sim.active_file_path.as_deref(), Some(path.as_path()));
         assert!(
@@ -755,7 +759,7 @@ mod tests {
         seek_to_frame(&mut state, &sim, &mut analytics, 2);
         assert_eq!(sim.step_count().unwrap(), 20);
         return_to_live(&mut state, &sim, &mut analytics);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(analytics.history.len(), 3);
         assert!(!analytics.history.is_loaded_from_file());
     }
@@ -776,7 +780,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert!(!ok);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(sim.log_snapshot().1, 0, "no reload");
         assert_eq!(sim.log_snapshot_uploads(), 0);
     }
@@ -795,7 +799,7 @@ mod tests {
             Path::new("/definitely/not/here.xyz"),
         );
         assert!(!ok);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(analytics.history.len(), before);
         assert_eq!(sim.log_snapshot_uploads(), 0);
     }
@@ -804,7 +808,7 @@ mod tests {
     fn failed_trajectory_gpu_upload_leaves_studio_and_backend_synchronized() {
         let (mut state, sim, mut analytics) = setup();
         let sim = sim.with_failing_trajectory_reloads(true);
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         let frames = vec![MockSimBackend::snapshot_for_config(&cfg, 12, 0)];
         let path = std::env::temp_dir().join(format!(
             "hive_replay_gpu_fail_{}_{}.xyz",
@@ -823,7 +827,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert!(!ok, "failed GPU trajectory upload must return false");
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(state.sim.active_preset_id, before_preset);
         assert_eq!(state.sim.active_file_path, before_file);
         assert_eq!(sim.step_count().unwrap(), before_step);
@@ -843,7 +847,7 @@ mod tests {
     #[test]
     fn loading_six_frame_trajectory_hydrates_thermo_msd_and_order_history() {
         let (mut state, sim, mut analytics) = setup();
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         let path = std::env::temp_dir().join(format!(
             "hive_replay_hydrate_{}_{}.xyz",
             std::process::id(),
@@ -886,9 +890,13 @@ mod tests {
         assert!(ok);
         assert_eq!(analytics.cache.thermo_history.len(), 6);
         assert_eq!(analytics.cache.kinetic_only_pressure_through_step, Some(50));
-        let export_config = crate::export_helpers::export_config_from_ui(&state, false);
+        let export_config = crate::export_helpers::export_config_from_ui(
+            &state.analytics,
+            &state.analytics_sim,
+            false,
+        );
         let provenance = crate::export_helpers::provenance_from_studio(
-            &state,
+            &state.sim,
             &export_config,
             "gpu",
             analytics.cache.kinetic_only_pressure_through_step,
@@ -929,7 +937,7 @@ mod tests {
         assert!(
             hive_analytics::diffusion_fit_with_origin(
                 analytics.cache.msd_tracker.history(),
-                state.sim.effective_config.simulation.three_dimensions,
+                state.sim.effective_config().simulation.three_dimensions,
                 0.2,
                 Some(analytics.cache.msd_tracker.origin_time()),
             )
@@ -948,7 +956,7 @@ mod tests {
     #[test]
     fn backward_scrubbing_keeps_order_history_and_return_to_live_truncates_it() {
         let (mut state, sim, mut analytics) = setup();
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         analytics.history.clear();
         analytics.cache.order_history.clear();
 
@@ -975,7 +983,7 @@ mod tests {
 
         // Scrub backward to frame 2 (sim_time = 2.0).
         seek_to_frame(&mut state, &sim, &mut analytics, 2);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
 
         // Simulate targeted order refresh arriving while in Replay mode.
         let earlier_ord = hive_analytics::OrderMetrics {
@@ -1002,7 +1010,7 @@ mod tests {
 
         // Resuming live from frame 2 (sim_time = 2.0) truncates future samples.
         return_to_live(&mut state, &sim, &mut analytics);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(analytics.cache.order_history.len(), 3);
         assert!(analytics.cache.order_history.iter().all(|p| p[0] <= 2.0));
     }
@@ -1015,12 +1023,12 @@ mod tests {
         analytics.attach_epoch(sim.sim_epoch().expect("sim_epoch"));
 
         let snap_10 = Arc::new(MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             20,
             10,
         ));
         let snap_20 = Arc::new(MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             20,
             20,
         ));
@@ -1088,7 +1096,7 @@ mod tests {
     #[test]
     fn seek_to_time_jumps_to_nearest_buffered_frame_and_updates_active_time() {
         let (mut state, sim, mut analytics) = setup();
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         for i in 1..=3u64 {
             let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
             snap.sim_time = i as f64 * 1.0;
@@ -1098,7 +1106,7 @@ mod tests {
 
         seek_to_time(&mut state, &sim, &mut analytics, 1.85);
         assert!(state.sim.paused);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(analytics.history.cursor(), 2);
         assert_eq!(sim.step_count().unwrap(), 100);
         assert_eq!(analytics.cache.active_sim_time, Some(2.0));
@@ -1128,7 +1136,7 @@ mod tests {
     #[test]
     fn trajectory_exceeding_history_budget_is_rejected_without_mutating_run() {
         let (mut state, sim, mut analytics) = setup();
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         analytics.history.set_max_bytes(4096);
         let before_len = analytics.history.len();
 
@@ -1162,7 +1170,7 @@ mod tests {
 
         assert!(!ok);
         assert_eq!(sim.log_snapshot_reloads(), 0);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert_eq!(analytics.history.len(), before_len);
         assert_eq!(sim.log_snapshot().1, 0, "no reload on budget failure");
         assert_eq!(sim.log_snapshot_uploads(), 0);
@@ -1236,7 +1244,7 @@ mod tests {
 
         // return_to_live shares Arc pointer with history and cached_snapshot
         return_to_live(&mut state, &sim, &mut analytics);
-        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
         assert!(Arc::ptr_eq(
             analytics.cached_snapshot.as_ref().unwrap(),
             &buffered[1]

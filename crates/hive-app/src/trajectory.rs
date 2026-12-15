@@ -1892,7 +1892,7 @@ mod bundle_tests {
             UiLang::En,
         )
         .expect("init studio state");
-        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let init_snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 0);
         let sim = MockSimBackend::new(init_snap.clone());
         let mut analytics = AnalyticsController::new(&state, init_snap, Default::default());
         let mut camera = CameraController::new([20.0, 20.0, 1.0], false);

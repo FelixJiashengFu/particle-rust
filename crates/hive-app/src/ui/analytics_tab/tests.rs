@@ -102,7 +102,14 @@ fn plot_buffers_rebuild_only_when_their_data_changes() {
     let ctx = egui::Context::default();
     let frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = show_analytics_tab(ui, state, cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                cache,
+            );
         });
         out.textures_delta.clear();
     };
@@ -390,7 +397,14 @@ fn headless_analytics_plotting_sections_render_all_plots_and_buffers() {
             ..Default::default()
         },
         |ui| {
-            action = show_analytics_tab(ui, &mut state, &mut cache);
+            action = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                &mut cache,
+            );
         },
     );
     out.textures_delta.clear();
@@ -424,7 +438,14 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
             ..Default::default()
         },
         |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                &mut cache,
+            );
         },
     );
     out.textures_delta.clear();
@@ -444,7 +465,14 @@ fn dbscan_species_combo_links_accesskit_label() {
 
     let mut action = AnalyticsAction::None;
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        clusters_section(ui, &mut state, &cache, &mut action);
+        clusters_section(
+            ui,
+            &mut state.analytics_sim,
+            &state.sim,
+            state.chrome.lang,
+            &cache,
+            &mut action,
+        );
     });
     out.textures_delta.clear();
     let update = out
@@ -487,7 +515,14 @@ fn analytics_sliders_link_accesskit_labels_in_all_locales() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                &mut cache,
+            );
         });
         out.textures_delta.clear();
         let update = out
@@ -549,7 +584,7 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
                 StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
             let mut cache = populated_analytics_cache();
             let snapshot =
-                hive_core::CpuSimulation::new(&state.sim.effective_config, 42).snapshot();
+                hive_core::CpuSimulation::new(state.sim.effective_config(), 42).snapshot();
             cache.materials = Some(
                 hive_analytics::materials_morphology(&snapshot, state.analytics_sim.materials)
                     .unwrap(),
@@ -567,7 +602,14 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
                         ..Default::default()
                     },
                     |ui| {
-                        show_analytics_tab(ui, &mut state, &mut cache);
+                        show_analytics_tab(
+                            ui,
+                            &mut state.analytics,
+                            &mut state.analytics_sim,
+                            &state.sim,
+                            &mut state.chrome,
+                            &mut cache,
+                        );
                     },
                 );
                 if let Some(update) = &out.platform_output.accesskit_update {
@@ -630,7 +672,14 @@ fn thermo_plot_click_emits_seek_time_and_drag_is_ignored() {
             },
             |ui| {
                 let start_y = ui.cursor().top();
-                action = show_analytics_tab(ui, state, cache);
+                action = show_analytics_tab(
+                    ui,
+                    &mut state.analytics,
+                    &mut state.analytics_sim,
+                    &state.sim,
+                    &mut state.chrome,
+                    cache,
+                );
                 // The thermo plot sits near the top of the Analytics tab.
                 plot_rect = egui::Rect::from_min_max(
                     egui::pos2(20.0, start_y + 150.0),
@@ -743,7 +792,14 @@ fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_l
                     ..Default::default()
                 },
                 |ui| {
-                    show_analytics_tab(ui, &mut state, &mut cache);
+                    show_analytics_tab(
+                        ui,
+                        &mut state.analytics,
+                        &mut state.analytics_sim,
+                        &state.sim,
+                        &mut state.chrome,
+                        &mut cache,
+                    );
                 },
             );
             last_update = out.platform_output.accesskit_update.take();
@@ -847,7 +903,11 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
     for lang in UiLang::ALL {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("valid preset");
-        state.sim.effective_config.simulation.three_dimensions = true;
+        state
+            .sim
+            .effective_config_mut_for_test()
+            .simulation
+            .three_dimensions = true;
         state.analytics_sim.density_axis = 0; // x
         state.analytics_sim.materials.axis = 2; // z
         let mut cache = AnalyticsCache::new();
@@ -865,7 +925,14 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
                     ..Default::default()
                 },
                 |ui| {
-                    show_analytics_tab(ui, state, cache);
+                    show_analytics_tab(
+                        ui,
+                        &mut state.analytics,
+                        &mut state.analytics_sim,
+                        &state.sim,
+                        &mut state.chrome,
+                        cache,
+                    );
                 },
             );
             let update = out
@@ -1252,7 +1319,14 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
                 ..Default::default()
             },
             |ui| {
-                let _ = show_analytics_tab(ui, state, cache);
+                let _ = show_analytics_tab(
+                    ui,
+                    &mut state.analytics,
+                    &mut state.analytics_sim,
+                    &state.sim,
+                    &mut state.chrome,
+                    cache,
+                );
             },
         );
         out.textures_delta.clear();

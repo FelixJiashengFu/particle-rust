@@ -153,7 +153,7 @@ fn custom_pattern_combo_and_sliders_link_accesskit_labels() {
     ctx.enable_accesskit();
 
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        show_appearance_tab(ui, &mut state);
+        show_appearance_tab(ui, &mut state.appearance, &mut state.chrome);
     });
     out.textures_delta.clear();
     let update = out

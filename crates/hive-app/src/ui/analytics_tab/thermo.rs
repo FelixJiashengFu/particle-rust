@@ -2,7 +2,8 @@ use crate::ui::i18n::Msg;
 use egui::{Color32, Ui};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
 
-use crate::app_state::StudioState;
+use crate::app_state::AnalyticsUiState;
+use crate::ui::i18n::UiLang;
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{accent, amber, compact_button_enabled, emerald, rose};
 
@@ -35,8 +36,7 @@ fn series_orange() -> Color32 {
     }
 }
 
-fn thermo_series_mask(state: &StudioState) -> u8 {
-    let a = &state.analytics;
+fn thermo_series_mask(a: &AnalyticsUiState) -> u8 {
     (u8::from(a.show_ke))
         | (u8::from(a.show_pe) << 1)
         | (u8::from(a.show_tot) << 2)
@@ -47,11 +47,11 @@ fn thermo_series_mask(state: &StudioState) -> u8 {
 
 pub(super) fn thermo_section(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    lang: UiLang,
     cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N1ThermodynamicsTimeSeries),
@@ -64,10 +64,16 @@ pub(super) fn thermo_section(
     if let Some(step) = cache.kinetic_only_pressure_through_step {
         ui.label(format!(
             "{} {step}.",
-            state.chrome.lang.tr(Msg::ImportedXyzKineticPressureNote)
+            lang.tr(Msg::ImportedXyzKineticPressureNote)
         ));
     }
-    thermo_toggles_row(ui, state, !cache.thermo_history.is_empty(), action);
+    thermo_toggles_row(
+        ui,
+        analytics,
+        lang,
+        !cache.thermo_history.is_empty(),
+        action,
+    );
     if let Some(latest) = cache.thermo_history.latest() {
         ui.horizontal_wrapped(|ui| {
             for expression in [
@@ -81,52 +87,40 @@ pub(super) fn thermo_section(
         });
     }
     ui.checkbox(
-        &mut state.analytics.robust_y,
+        &mut analytics.robust_y,
         lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
     )
     .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
-    thermo_plot(ui, state, cache, action);
+    thermo_plot(ui, analytics, lang, cache, action);
 }
 
 fn thermo_toggles_row(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    lang: UiLang,
     has_data: bool,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
     ui.horizontal_wrapped(|ui| {
         for (enabled, caption, symbol) in [
+            (&mut analytics.show_ke, lang.tr(Msg::KineticEnergy), "K"),
             (
-                &mut state.analytics.show_ke,
-                lang.tr(Msg::KineticEnergy),
-                "K",
-            ),
-            (
-                &mut state.analytics.show_pe,
+                &mut analytics.show_pe,
                 lang.tr(Msg::ColorModePotentialEnergy),
                 "U",
             ),
             (
-                &mut state.analytics.show_tot,
+                &mut analytics.show_tot,
                 lang.tr(Msg::TotalEnergy),
                 r"E_{\mathrm{tot}}",
             ),
+            (&mut analytics.show_temp, lang.tr(Msg::Temperature), "T"),
             (
-                &mut state.analytics.show_temp,
-                lang.tr(Msg::Temperature),
-                "T",
-            ),
-            (
-                &mut state.analytics.show_msqv,
+                &mut analytics.show_msqv,
                 lang.tr(Msg::MeanSquaredSpeed),
                 "⟨v^2⟩",
             ),
-            (
-                &mut state.analytics.show_pressure,
-                lang.tr(Msg::Pressure),
-                "P",
-            ),
+            (&mut analytics.show_pressure, lang.tr(Msg::Pressure), "P"),
         ] {
             ui.checkbox(enabled, caption).on_hover_ui(|ui| {
                 formula(ui, symbol);
@@ -140,18 +134,16 @@ fn thermo_toggles_row(
 
 fn thermo_plot(
     ui: &mut Ui,
-    state: &StudioState,
+    a: &AnalyticsUiState,
+    lang: UiLang,
     cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
-    let robust = state
-        .analytics
+    let robust = a
         .robust_y
-        .then(|| cache.robust_range(thermo_series_mask(state)))
+        .then(|| cache.robust_range(thermo_series_mask(a)))
         .flatten();
     let pts = cache.thermo_history.points();
-    let a = &state.analytics;
     let lines: [(bool, &str, Color32, ThermoField); 6] = [
         (a.show_ke, lang.tr(Msg::KineticEnergy), series_blue(), |p| {
             p.kinetic_energy

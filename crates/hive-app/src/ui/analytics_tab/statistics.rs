@@ -1,7 +1,7 @@
 use egui::{RichText, Slider, Ui};
 use hive_analytics::{Ensemble, SeriesStats, ThermoSummary};
 
-use crate::app_state::StudioState;
+use crate::app_state::{AnalyticsSimState, AnalyticsUiState, SimConfigState, UiChromeState};
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled, formula_styled_focusable};
@@ -15,9 +15,16 @@ use super::{ensemble_of, format_pm, format_short, parse_percent_fraction};
 
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
-pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCache) {
-    let lang = state.chrome.lang;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+pub(super) fn statistics_card(
+    ui: &mut Ui,
+    analytics: &mut AnalyticsUiState,
+    analytics_sim: &AnalyticsSimState,
+    sim: &SimConfigState,
+    chrome: &mut UiChromeState,
+    cache: &mut AnalyticsCache,
+) {
+    let lang = chrome.lang;
+    let is_3d = sim.effective_config().simulation.three_dimensions;
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.vertical(|ui| {
         labeled_slider(
@@ -26,21 +33,17 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
                 .size(11.5)
                 .strong()
                 .color(text_secondary()),
-            Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
+            Slider::new(&mut analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(parse_percent_fraction),
         )
         .on_hover_text(lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd));
     });
-    let (ensemble, canonical) =
-        ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
+    let (ensemble, canonical) = ensemble_of(sim.effective_config(), sim.annealing_enabled);
     let n_particles = cache.n_particles.max(1);
-    let Some(sum) = cache.thermo_summary(
-        n_particles,
-        is_3d,
-        ensemble,
-        state.analytics.stats_discard as f64,
-    ) else {
+    let Some(sum) =
+        cache.thermo_summary(n_particles, is_3d, ensemble, analytics.stats_discard as f64)
+    else {
         ui.label(
             RichText::new(lang.tr(Msg::NotEnoughSamplesYet4Needed))
                 .size(11.0)
@@ -55,8 +58,8 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
         statistics_cv_row(ui, lang, ensemble, canonical, sum);
         statistics_samples_and_copy(
             ui,
-            state,
-            lang,
+            (analytics, analytics_sim, sim),
+            chrome,
             canonical,
             sum,
             kinetic_only_pressure_through_step,
@@ -123,12 +126,13 @@ fn statistics_cv_row(
 
 fn statistics_samples_and_copy(
     ui: &mut Ui,
-    state: &mut StudioState,
-    lang: UiLang,
+    (analytics, analytics_sim, sim): (&AnalyticsUiState, &AnalyticsSimState, &SimConfigState),
+    chrome: &mut UiChromeState,
     canonical: bool,
     sum: &ThermoSummary,
     kinetic_only_pressure_through_step: Option<u64>,
 ) {
+    let lang = chrome.lang;
     let g = sum.temperature.inefficiency.max(1.0);
     let samples_label = format!(
         "{} n = {}, {} g ≈ {g:.1}, {} n_eff ≈ {:.0}",
@@ -167,9 +171,10 @@ fn statistics_samples_and_copy(
         .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
         .clicked()
     {
-        let export_cfg = crate::export_helpers::export_config_from_ui(state, false);
+        let export_cfg =
+            crate::export_helpers::export_config_from_ui(analytics, analytics_sim, false);
         let provenance = crate::export_helpers::provenance_from_studio(
-            state,
+            sim,
             &export_cfg,
             "gpu",
             kinetic_only_pressure_through_step,
@@ -177,8 +182,8 @@ fn statistics_samples_and_copy(
         let caveats = hive_analytics::ExportCaveats {
             canonical_fluctuations: canonical,
             non_canonical_reason: hive_analytics::non_canonical_reason(
-                &state.sim.effective_config,
-                state.sim.annealing_enabled,
+                sim.effective_config(),
+                sim.annealing_enabled,
             ),
             drift_significant: Some(hive_analytics::DriftSignificance::from_thermo_summary(sum)),
             omitted_reason: None,
@@ -186,7 +191,7 @@ fn statistics_samples_and_copy(
         };
         let md = hive_analytics::format_thermo_markdown_table(sum, &provenance, &caveats);
         ui.ctx().copy_text(md);
-        state.notify(
+        chrome.notify(
             lang.tr(Msg::CopiedMarkdownTable),
             crate::ui::toasts::ToastKind::Success,
         );

@@ -14,7 +14,9 @@ mod thermo;
 
 use egui::{RichText, ScrollArea, Ui, Vec2};
 
-use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::app_state::{
+    ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState, UiChromeState,
+};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -346,9 +348,9 @@ const SECTIONS: [Msg; 9] = [
 const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
 
 /// Scrolls this section to the top when its chip was clicked.
-fn jump_anchor(ui: &mut Ui, state: &mut StudioState, k: u8) {
-    if state.analytics_sim.jump_to == Some(k) {
-        state.analytics_sim.jump_to = None;
+fn jump_anchor(ui: &mut Ui, analytics_sim: &mut AnalyticsSimState, k: u8) {
+    if analytics_sim.jump_to == Some(k) {
+        analytics_sim.jump_to = None;
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
 }
@@ -356,11 +358,14 @@ fn jump_anchor(ui: &mut Ui, state: &mut StudioState, k: u8) {
 /// Renders all 5 scientific analytics plots & interactive DBSCAN controls.
 pub fn show_analytics_tab(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    analytics_sim: &mut AnalyticsSimState,
+    sim: &SimConfigState,
+    chrome: &mut UiChromeState,
     cache: &mut AnalyticsCache,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
-    let lang = state.chrome.lang;
+    let lang = chrome.lang;
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -374,17 +379,17 @@ pub fn show_analytics_tab(
                 )
                 .clicked()
             {
-                state.analytics_sim.jump_to = Some(k as u8);
+                analytics_sim.jump_to = Some(k as u8);
             }
         }
     });
     ui.add_space(2.0);
     if matches!(
-        state.analytics_sim.active_brush,
+        analytics_sim.active_brush,
         Some(ActivePlotBrush::Density { axis, .. })
-            if axis != state.analytics_sim.density_axis && axis != state.analytics_sim.materials.axis
+            if axis != analytics_sim.density_axis && axis != analytics_sim.materials.axis
     ) {
-        state.analytics_sim.active_brush = None;
+        analytics_sim.active_brush = None;
     }
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
@@ -395,24 +400,39 @@ pub fn show_analytics_tab(
                 .spacing()
                 .slider_width
                 .min((ui.available_width() - 160.0).clamp(80.0, 140.0));
-            jump_anchor(ui, state, 0);
-            thermo::thermo_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 1);
-            statistics::statistics_card(ui, state, cache);
-            jump_anchor(ui, state, 2);
-            distributions::velocity_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 3);
-            distributions::rdf_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 4);
-            order_msd::order_msd_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 5);
-            clusters::clusters_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 6);
-            structure_density::structure_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, 7);
-            structure_density::density_section(ui, state, cache, &mut action);
-            jump_anchor(ui, state, MATERIALS_SECTION as u8);
-            super::materials_tab::materials_section(ui, state, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 0);
+            thermo::thermo_section(ui, analytics, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 1);
+            statistics::statistics_card(ui, analytics, analytics_sim, sim, chrome, cache);
+            jump_anchor(ui, analytics_sim, 2);
+            distributions::velocity_section(ui, analytics, analytics_sim, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 3);
+            distributions::rdf_section(ui, analytics, analytics_sim, sim, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 4);
+            order_msd::order_msd_section(ui, analytics, sim, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 5);
+            clusters::clusters_section(ui, analytics_sim, sim, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 6);
+            structure_density::structure_section(ui, lang, cache, &mut action);
+            jump_anchor(ui, analytics_sim, 7);
+            structure_density::density_section(
+                ui,
+                analytics,
+                analytics_sim,
+                sim,
+                lang,
+                cache,
+                &mut action,
+            );
+            jump_anchor(ui, analytics_sim, MATERIALS_SECTION as u8);
+            super::materials_tab::materials_section(
+                ui,
+                analytics_sim,
+                sim,
+                chrome,
+                cache,
+                &mut action,
+            );
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(

@@ -20,32 +20,40 @@ pub fn apply_startup_overrides(
     help_focus: &mut ModalFocusState,
     gui_args: &GuiArgs,
 ) {
+    let StudioState {
+        appearance,
+        chrome,
+        runtime,
+        tool,
+        analytics_sim,
+        ..
+    } = state;
     if let Some(theme) = &gui_args.theme {
         match find_theme(theme) {
-            Some(t) => state.appearance.theme_id = t.id.to_string(),
+            Some(t) => appearance.theme_id = t.id.to_string(),
             None => log::warn!("unknown theme {theme:?}; see `particle-hive-rs themes`"),
         }
     }
     if let Some(layout) = gui_args.layout {
-        state.chrome.panels.apply_preset(layout.to_preset());
+        chrome.panels.apply_preset(layout.to_preset());
     }
     match gui_args.ui_demo {
-        Some(UiDemo::LabScan) => state.runtime.lab_open = true,
+        Some(UiDemo::LabScan) => runtime.lab_open = true,
         Some(UiDemo::Palette) => palette.open(ctx),
         Some(UiDemo::Help) => {
-            state.runtime.help_open = true;
+            runtime.help_open = true;
             help_focus.on_open(ctx);
         }
-        Some(UiDemo::Analytics) => state.chrome.right_tab = RightTab::Analytics,
-        Some(UiDemo::Brush) => state.tool.active_tool = InteractiveTool::Vortex,
-        Some(UiDemo::Appearance) => state.chrome.right_tab = RightTab::Appearance,
+        Some(UiDemo::Analytics) => chrome.right_tab = RightTab::Analytics,
+        Some(UiDemo::Brush) => tool.select_tool(InteractiveTool::Vortex),
+        Some(UiDemo::Appearance) => chrome.right_tab = RightTab::Appearance,
         Some(UiDemo::Materials) => {
-            state.chrome.right_tab = RightTab::Analytics;
-            state.analytics_sim.jump_to = Some(8);
+            chrome.right_tab = RightTab::Analytics;
+            analytics_sim.jump_to = Some(8);
         }
         Some(UiDemo::Stats) => {
-            state.chrome.right_tab = RightTab::Analytics;
-            state.analytics_sim.jump_to = Some(1);
+            chrome.right_tab = RightTab::Analytics;
+            analytics_sim.jump_to = Some(1);
         }
         Some(UiDemo::Inspect) | None => {}
     }

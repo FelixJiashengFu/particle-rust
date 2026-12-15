@@ -187,7 +187,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
                     .fixed_pos(Pos2::new(20.0, 20.0))
                     .show(ctx, |ui| {
                         let mut action = StudioAction::None;
-                        layout_menu(ui, &mut state, &mut action);
+                        layout_menu(ui, &mut state.chrome, &mut action);
                     });
             });
 
@@ -234,7 +234,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
                     .fixed_pos(Pos2::new(20.0, 20.0))
                     .show(ctx, |ui| {
                         let mut action = StudioAction::None;
-                        layout_menu(ui, &mut state, &mut action);
+                        layout_menu(ui, &mut state.chrome, &mut action);
                     });
             });
 
@@ -276,7 +276,11 @@ fn camera_pill_navigate_step_buttons_have_24px_targets_and_unique_accesskit_labe
         ctx.enable_accesskit();
         theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
         let mut state = test_state(lang);
-        state.sim.effective_config.simulation.three_dimensions = true;
+        state
+            .sim
+            .effective_config_mut_for_test()
+            .simulation
+            .three_dimensions = true;
         let layout = DockLayout::compute(screen, &state.chrome.panels, [1.0, 1.0], None);
 
         let trigger = lang.tr(Msg::NavigateSingleClickOrbitPanZoomParticle);
@@ -357,8 +361,20 @@ fn dock_controls_and_timeline_scrubber_emit_accesskit_names() {
 
     let mut run = || {
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_top_bar(ui.ctx(), &mut state, &layout);
-            let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+            let _ = show_top_bar(
+                ui.ctx(),
+                &mut state.sim,
+                &mut state.chrome,
+                &state.runtime,
+                &layout,
+            );
+            let _ = show_tool_rail(
+                ui.ctx(),
+                &mut state.tool,
+                &state.chrome,
+                &state.sim,
+                &layout,
+            );
             let _ = show_status_bar(ui.ctx(), &state, &layout, telemetry);
         });
         out.textures_delta.clear();
@@ -482,7 +498,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(replay_node.label(), Some("Replaying"));
 
     // Recording frame 1 -> announces "Recording" once; frame 2 keeps identical label
-    state.runtime.recording = Some(RecordingState {
+    state.runtime.start_recording(RecordingState {
         dir: PathBuf::from("/tmp"),
         every: 1,
         frames_written: 1,
@@ -499,7 +515,7 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     assert_eq!(rec1_node.live(), Some(egui::accesskit::Live::Polite));
     assert_eq!(rec1_node.label(), Some("Recording"));
 
-    state.runtime.recording.as_mut().unwrap().frames_written = 2;
+    state.runtime.recording_mut().unwrap().frames_written = 2;
     let rec2 = run_status(&state, PlaybackMode::Live);
     let (rec2_id, rec2_node) = rec2
         .nodes
@@ -514,8 +530,8 @@ fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
     );
 
     // GPU fault -> Role::Alert, Live::Assertive on the same stable node ID
-    state.runtime.recording = None;
-    state.runtime.gpu_fault = true;
+    state.runtime.stop_recording();
+    state.runtime.mark_gpu_fault();
     let fault = run_status(&state, PlaybackMode::Live);
     let (fault_id, fault_node) = fault
         .nodes
@@ -549,8 +565,20 @@ fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
                         ..Default::default()
                     },
                     |ui| {
-                        let _ = show_top_bar(ui.ctx(), &mut state, &layout);
-                        let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+                        let _ = show_top_bar(
+                            ui.ctx(),
+                            &mut state.sim,
+                            &mut state.chrome,
+                            &state.runtime,
+                            &layout,
+                        );
+                        let _ = show_tool_rail(
+                            ui.ctx(),
+                            &mut state.tool,
+                            &state.chrome,
+                            &state.sim,
+                            &layout,
+                        );
                         let _ = show_camera_pill(ui.ctx(), &state, &layout, false);
                     },
                 );
@@ -626,7 +654,7 @@ fn layout_menu_dock_and_rail_selectables_emit_unique_labels_and_toggled_state() 
                 .fixed_pos(Pos2::new(20.0, 20.0))
                 .show(ctx, |ui| {
                     let mut action = StudioAction::None;
-                    layout_menu(ui, &mut state, &mut action);
+                    layout_menu(ui, &mut state.chrome, &mut action);
                 });
         });
 

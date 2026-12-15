@@ -1,7 +1,7 @@
 use egui::{RichText, Ui, Vec2};
 
 use crate::actions::StudioAction;
-use crate::app_state::StudioState;
+use crate::app_state::UiChromeState;
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
@@ -12,8 +12,8 @@ use crate::ui::panels::{
 use crate::ui::theme::{labeled_compact_button, labeled_selectable, text_muted, text_secondary};
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
-pub(super) fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
-    let lang = state.chrome.lang;
+pub(super) fn layout_menu(ui: &mut Ui, chrome: &mut UiChromeState, action: &mut StudioAction) {
+    let lang = chrome.lang;
     let resp = glass::icon_button(ui, 32.0, false, lang.tr(Msg::LayoutMenu), |p, r, c| {
         icons::paint(p, Icon::Layout, r, c)
     })
@@ -25,16 +25,16 @@ pub(super) fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut Stu
             layout_presets_section(ui, lang, action);
             ui.separator();
             for id in PanelId::ALL {
-                panel_dock_row(ui, state, id, lang, action);
-                let place = *state.chrome.panels.get(id);
+                panel_dock_row(ui, chrome, id, lang, action);
+                let place = *chrome.panels.get(id);
                 panel_size_row(ui, id, place, lang, action);
             }
-            if state.chrome.panels.shares_edge() {
+            if chrome.panels.shares_edge() {
                 ui.separator();
-                split_controls_row(ui, state.chrome.panels.split, lang, action);
+                split_controls_row(ui, chrome.panels.split, lang, action);
             }
             ui.separator();
-            rail_side_row(ui, &mut state.chrome.panels.rail, lang);
+            rail_side_row(ui, &mut chrome.panels.rail, lang);
         });
 }
 
@@ -54,7 +54,7 @@ fn layout_presets_section(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) 
 
 fn panel_dock_row(
     ui: &mut Ui,
-    state: &StudioState,
+    chrome: &UiChromeState,
     id: PanelId,
     lang: UiLang,
     action: &mut StudioAction,
@@ -62,7 +62,7 @@ fn panel_dock_row(
     ui.label(RichText::new(id.label(lang)).size(11.5).color(text_muted()));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let current = state.chrome.panels.get(id).side;
+        let current = chrome.panels.get(id).side;
         for side in [
             DockSide::Left,
             DockSide::Right,

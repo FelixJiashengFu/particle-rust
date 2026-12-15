@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use egui::{Key, Modifiers, ViewportCommand};
 use hive_analytics::compute_thermo;
-use hive_core::{ParticleSnapshot, PresetInfo, RuntimeOverrides, ValidationLevel};
+use hive_core::{ParticleSnapshot, PresetInfo, RuntimeOverrides};
 use hive_gpu::{CameraPreset, GpuStatsOut};
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::analytics_worker::TargetedFlags;
-use crate::app_state::{InteractiveTool, RightTab, SingleKeyShortcutMode, StudioState};
+use crate::app_state::{
+    InteractiveTool, RightTab, SingleKeyShortcutMode, StudioState, UiChromeState,
+};
 use crate::config_io::read_yaml_file_bounded;
-use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::io_worker::DialogKind;
 use crate::studio::panel_controller::PanelEvents;
@@ -25,26 +26,7 @@ use crate::ui::themes::UiTone;
 use crate::ui::toasts::ToastKind;
 
 pub fn effective_overrides_for_gpu(state: &StudioState, step: u64) -> RuntimeOverrides {
-    let mut ov = state.sim.overrides.clone();
-    if !state.sim.annealing_enabled {
-        if ov.sim.target_velocity.is_none() {
-            ov.sim.target_velocity = Some(state.sim.base_config.simulation.target_velocity);
-        }
-        if ov.sim.target_velocity_strength.is_none() {
-            ov.sim.target_velocity_strength =
-                Some(state.sim.base_config.simulation.target_velocity_strength);
-        }
-    } else if state.sim.annealing_stages_dirty {
-        if let Some((v2, strength, _, _)) = state.sim.effective_config.anneal_target_at_step(step) {
-            if ov.sim.target_velocity.is_none() {
-                ov.sim.target_velocity = Some(v2);
-            }
-            if ov.sim.target_velocity_strength.is_none() {
-                ov.sim.target_velocity_strength = Some(strength);
-            }
-        }
-    }
-    ov
+    state.sim.effective_overrides_for_gpu(step)
 }
 
 pub fn sync_overrides_to_gpu(state: &mut StudioState, sim: &dyn SimulationBackend) {
@@ -58,7 +40,7 @@ pub fn sync_overrides_to_gpu(state: &mut StudioState, sim: &dyn SimulationBacken
     let ov = effective_overrides_for_gpu(state, step);
     match sim.update_overrides(&ov) {
         Ok(Ok(())) => {
-            state.sim.accepted_overrides = state.sim.overrides.clone();
+            state.sim.accept_overrides();
         }
         Ok(Err(err)) => {
             state.rollback_overrides();
@@ -99,7 +81,7 @@ pub fn reload_simulation_from_yaml<B: SimulationBackend>(
             // Reload from the new config first: if the GPU rejects it (limits, allocation),
             // the current simulation and interface state stay untouched.
             let (snap, stats) = match sim.reload_config(
-                &new_state.sim.effective_config,
+                new_state.sim.effective_config(),
                 &RuntimeOverrides::default(),
                 new_state.sim.seed,
             ) {
@@ -114,7 +96,7 @@ pub fn reload_simulation_from_yaml<B: SimulationBackend>(
                 }
             };
             state.carry_interface_to(&mut new_state);
-            new_state.sim.accepted_overrides = new_state.sim.overrides.clone();
+            new_state.sim.accept_overrides();
             *state = new_state;
             restart_after_reload(state, sim, analytics, snap, stats);
             if reset_camera {
@@ -132,20 +114,7 @@ pub fn reload_simulation_from_yaml<B: SimulationBackend>(
 
 /// One-line summary of a config's error-level validation messages.
 pub fn invalid_config_message(state: &StudioState) -> String {
-    let errors: Vec<&str> = state
-        .yaml
-        .validation
-        .iter()
-        .filter(|m| m.level == ValidationLevel::Error)
-        .map(|m| m.message.as_str())
-        .collect();
-    format!(
-        "{} ({}: {}): {}",
-        state.chrome.lang.tr(Msg::InvalidSimulationConfig),
-        state.chrome.lang.tr(Msg::Errors),
-        errors.len(),
-        errors.join("; ")
-    )
+    state.yaml.invalid_config_message(state.chrome.lang)
 }
 
 /// Restarts analytics on a freshly (re)initialised simulation and moves the worker to the
@@ -158,7 +127,7 @@ fn restart_after_reload(
     stats: GpuStatsOut,
 ) {
     // A fresh run is live; `restart_analytics` starts its timeline over.
-    state.sim.playback_mode = PlaybackMode::Live;
+    state.sim.enter_live();
     let sim_epoch = match sim.sim_epoch() {
         Ok(epoch) => epoch,
         Err(err) => {
@@ -197,7 +166,7 @@ pub fn reset_simulation(
 ) {
     // Reset is the recovery path from a poisoned engine lock: clear it, then reinitialise.
     sim.recover_from_poison();
-    let cfg = state.sim.base_config.clone();
+    let cfg = state.sim.base_config().clone();
     let ov = effective_overrides_for_gpu(state, 0);
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
         Ok(Err(err)) => {
@@ -206,9 +175,8 @@ pub fn reset_simulation(
             return;
         }
         Ok(Ok((snap, stats))) => {
-            state.sim.accepted_overrides = state.sim.overrides.clone();
-            state.runtime.recording = None;
-            state.runtime.gpu_fault = false;
+            state.sim.accept_overrides();
+            state.runtime.clear_for_reset();
             let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
             restart_after_reload(state, sim, analytics, snap, stats);
             if need_order {
@@ -227,12 +195,16 @@ pub fn reset_simulation(
             return;
         }
     }
-    state.sim.annealing_stages_dirty = false;
-    state.tool.selected_orig_id = None;
-    state.tool.clear_brush_actuation();
-    state.runtime.follow_selected = false;
-    let msg = state.chrome.lang.tr(Msg::SimulationReset).to_string();
-    state.set_status(msg, false);
+    let StudioState {
+        sim: sim_cfg,
+        tool,
+        chrome,
+        ..
+    } = state;
+    sim_cfg.annealing_stages_dirty = false;
+    tool.reset_for_sim_reset();
+    let msg = chrome.lang.tr(Msg::SimulationReset).to_string();
+    chrome.set_status(msg, false);
 }
 
 pub fn step_once(
@@ -241,7 +213,7 @@ pub fn step_once(
     analytics: &mut AnalyticsController,
 ) {
     // Replaying: "step" moves one buffered frame forward instead of advancing the GPU run.
-    if state.sim.playback_mode == PlaybackMode::Replay {
+    if state.sim.is_replaying() {
         replay::step_forward(state, sim, analytics);
         return;
     }
@@ -253,7 +225,7 @@ pub fn step_once(
         analytics.last_stats = stats;
         analytics.cache.push_thermo(compute_thermo(
             &snap,
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             analytics.last_stats.sum_virial,
         ));
         analytics.cache.sample_msd(&snap);
@@ -305,21 +277,24 @@ pub fn cycle_particle(
             .collect();
         cycle_particle_id(&visible_ids, state.tool.selected_orig_id, delta)
     });
-    if next != state.tool.selected_orig_id {
-        state.runtime.follow_selected = false;
-        analytics.inspected_particle = None;
+    {
+        let StudioState { tool, runtime, .. } = state;
+        if next != tool.selected_orig_id {
+            runtime.follow_selected = false;
+            analytics.inspected_particle = None;
+        }
+        tool.selected_orig_id = next;
     }
-    state.tool.selected_orig_id = next;
     if let Some(oid) = next {
         analytics.request_particle_readback(state, sim, oid);
     }
 }
 
 /// The panel that keyboard resize steps act on: the front panel if open, else the other one.
-fn active_resize_panel(state: &StudioState, front_panel: PanelId) -> Option<PanelId> {
-    if state.chrome.panels.get(front_panel).open {
+fn active_resize_panel(chrome: &UiChromeState, front_panel: PanelId) -> Option<PanelId> {
+    if chrome.panels.get(front_panel).open {
         Some(front_panel)
-    } else if state.chrome.panels.get(front_panel.other()).open {
+    } else if chrome.panels.get(front_panel.other()).open {
         Some(front_panel.other())
     } else {
         None
@@ -409,11 +384,11 @@ pub fn process_global_inputs<B: SimulationBackend>(
     let is_3d = session
         .state
         .sim
-        .effective_config
+        .effective_config()
         .simulation
         .three_dimensions;
     let active_tool = session.state.tool.active_tool;
-    let resize_target = active_resize_panel(&session.state, session.panels.front_panel);
+    let resize_target = active_resize_panel(&session.state.chrome, session.panels.front_panel);
     ctx.input(|i| {
         // Character keys go through the mode-aware matcher (WCAG 2.1.4) first, so in
         // `RequireAlt` mode Alt+<key> means the single-key shortcut.
@@ -637,12 +612,10 @@ pub fn apply_action<B: SimulationBackend>(
     match action {
         StudioAction::None => {}
         StudioAction::SetReplaySpeed(speed) => {
-            if speed.is_finite() && speed > 0.0 {
-                session.state.sim.replay_speed = speed.clamp(0.1, 16.0);
-            }
+            session.state.sim.set_replay_speed(speed);
         }
         StudioAction::ToggleReplayLoop => {
-            session.state.sim.replay_loop = !session.state.sim.replay_loop;
+            session.state.sim.toggle_replay_loop();
         }
         StudioAction::SetCaptureStride(stride) => {
             session.analytics.history.set_stride(stride);
@@ -725,9 +698,10 @@ pub fn apply_action<B: SimulationBackend>(
                 .handle_camera_action(&mut session.state, layout.as_ref(), cam)
         }
         StudioAction::ToggleLanguage => {
-            session.state.chrome.lang = session.state.chrome.lang.toggle();
+            let chrome = &mut session.state.chrome;
+            chrome.lang = chrome.lang.toggle();
             ctx.send_viewport_cmd(ViewportCommand::Title(
-                studio_window_title(session.state.chrome.lang).to_string(),
+                studio_window_title(chrome.lang).to_string(),
             ));
         }
         StudioAction::ToggleLeft => session.state.chrome.panels.toggle(PanelId::Workbench),
@@ -738,85 +712,55 @@ pub fn apply_action<B: SimulationBackend>(
                 .refresh_if_stale(&mut session.state, &session.sim);
         }
         StudioAction::SetTool(t) => {
-            if t != session.state.tool.active_tool {
-                session.state.tool.clear_brush_actuation();
-            }
-            session.state.tool.active_tool = t;
+            session.state.tool.select_tool(t);
         }
         StudioAction::MoveBrushReticle(dx, dy) => {
-            const BRUSH_RETICLE_STEP_UV: f32 = 0.05;
-            session.state.tool.brush_cursor_uv[0] = (session.state.tool.brush_cursor_uv[0]
-                + f32::from(dx) * BRUSH_RETICLE_STEP_UV)
-                .clamp(0.0, 1.0);
-            session.state.tool.brush_cursor_uv[1] = (session.state.tool.brush_cursor_uv[1]
-                - f32::from(dy) * BRUSH_RETICLE_STEP_UV)
-                .clamp(0.0, 1.0);
+            session.state.tool.nudge_brush_reticle(dx, dy);
             ctx.request_repaint();
         }
         StudioAction::CenterBrushReticle => {
-            session.state.tool.brush_cursor_uv = [0.5, 0.5];
+            session.state.tool.center_brush_reticle();
             ctx.request_repaint();
         }
         StudioAction::ApplyBrushOnce => {
-            const FORCE_BRUSH_PULSE_FRAMES: u8 = 6;
-            if session.state.tool.active_tool.is_brush() {
-                if session.state.tool.active_tool == InteractiveTool::Spawn {
-                    session.state.tool.brush_pulse_frames = 1;
-                } else {
-                    session.state.tool.brush_pulse_frames = session
-                        .state
-                        .tool
-                        .brush_pulse_frames
-                        .max(FORCE_BRUSH_PULSE_FRAMES);
-                }
+            if session.state.tool.trigger_brush_pulse() {
                 ctx.request_repaint();
             }
         }
         StudioAction::ToggleBrushLatch => {
-            if session.state.tool.active_tool.is_brush()
-                && session.state.tool.active_tool != InteractiveTool::Spawn
-            {
-                session.state.tool.brush_latched = !session.state.tool.brush_latched;
-                let status = if session.state.tool.brush_latched {
+            if let Some(latched) = session.state.tool.toggle_brush_latch() {
+                let status = if latched {
                     lang.tr(Msg::BrushHeld)
                 } else {
                     lang.tr(Msg::BrushReleased)
                 };
+                let tool = session.state.tool.active_tool;
                 session.state.notify(
-                    format!(
-                        "{}: {status}",
-                        tool_label(lang, session.state.tool.active_tool)
-                    ),
+                    format!("{}: {status}", tool_label(lang, tool)),
                     ToastKind::Info,
                 );
                 ctx.request_repaint();
-            } else {
-                session.state.tool.brush_latched = false;
             }
         }
         StudioAction::ToggleAutoRotate => {
-            session.state.chrome.auto_rotate = !session.state.chrome.auto_rotate;
-            if session.state.chrome.auto_rotate
-                && !session
-                    .state
-                    .sim
-                    .effective_config
-                    .simulation
-                    .three_dimensions
-            {
-                session
-                    .state
-                    .notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
+            let StudioState { chrome, sim, .. } = &mut session.state;
+            chrome.auto_rotate = !chrome.auto_rotate;
+            if chrome.auto_rotate && !sim.effective_config().simulation.three_dimensions {
+                chrome.notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
             }
         }
         StudioAction::ToggleFollow => {
-            if session.state.tool.selected_orig_id.is_some() {
-                session.state.runtime.follow_selected = !session.state.runtime.follow_selected;
+            let StudioState {
+                tool,
+                runtime,
+                chrome,
+                ..
+            } = &mut session.state;
+            if tool.selected_orig_id.is_some() {
+                runtime.follow_selected = !runtime.follow_selected;
             } else {
-                session.state.runtime.follow_selected = false;
-                session
-                    .state
-                    .notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
+                runtime.follow_selected = false;
+                chrome.notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
             }
         }
         StudioAction::ToggleRecording => session.io.toggle_recording(&mut session.state, ctx),
@@ -824,64 +768,76 @@ pub fn apply_action<B: SimulationBackend>(
             if session.palette.open {
                 session.palette.close(ctx);
             } else {
-                session.state.tool.clear_brush_actuation();
-                if session.state.runtime.help_open {
-                    session.state.runtime.help_open = false;
+                let StudioState { tool, runtime, .. } = &mut session.state;
+                tool.clear_brush_actuation();
+                if runtime.help_open {
+                    runtime.help_open = false;
                     session.help_focus.on_close(ctx);
                 }
                 session.palette.open(ctx);
             }
         }
         StudioAction::ToggleHelp => {
-            if session.state.runtime.help_open {
-                session.state.runtime.help_open = false;
+            let StudioState { tool, runtime, .. } = &mut session.state;
+            if runtime.help_open {
+                runtime.help_open = false;
                 session.help_focus.on_close(ctx);
             } else {
-                session.state.tool.clear_brush_actuation();
+                tool.clear_brush_actuation();
                 if session.palette.open {
                     session.palette.close(ctx);
                 }
-                session.state.runtime.help_open = true;
+                runtime.help_open = true;
                 session.help_focus.on_open(ctx);
             }
         }
         StudioAction::ToggleTransparency => {
-            session.state.chrome.glass.transparency = !session.state.chrome.glass.transparency;
+            let chrome = &mut session.state.chrome;
+            chrome.glass.transparency = !chrome.glass.transparency;
         }
         StudioAction::SetColorMode(mode) => {
-            session.state.visuals.color_mode = mode;
+            {
+                let visuals = &mut session.state.visuals;
+                visuals.color_mode = mode;
+            }
             session
                 .analytics
                 .on_color_mode_changed(&mut session.state, &session.sim);
         }
         StudioAction::OpenLab => {
             session.state.tool.clear_brush_actuation();
-            if session.state.runtime.recording.is_some() {
+            if session.state.runtime.is_recording() {
                 session.io.stop_recording(&mut session.state);
             }
-            session.state.runtime.lab_open = true;
+            let runtime = &mut session.state.runtime;
+            runtime.lab_open = true;
             ctx.request_repaint();
         }
         StudioAction::OpenAppearance => {
-            let p = session.state.chrome.panels.get_mut(PanelId::Inspector);
+            let chrome = &mut session.state.chrome;
+            let p = chrome.panels.get_mut(PanelId::Inspector);
             let was_open = p.open;
             p.open = true;
             session.panels.front_panel = PanelId::Inspector;
-            if was_open && session.state.chrome.right_tab == RightTab::Appearance {
-                session.state.chrome.right_tab = RightTab::Visuals;
+            if was_open && chrome.right_tab == RightTab::Appearance {
+                chrome.right_tab = RightTab::Visuals;
             } else {
-                session.state.chrome.right_tab = RightTab::Appearance;
+                chrome.right_tab = RightTab::Appearance;
             }
         }
         StudioAction::SetTheme(t) => {
-            session.state.appearance.theme_id = t.id.to_string();
-            session.state.notify(
+            let StudioState {
+                appearance, chrome, ..
+            } = &mut session.state;
+            appearance.theme_id = t.id.to_string();
+            chrome.notify(
                 format!("{}: {}", lang.tr(Msg::Theme), t.name(lang)),
                 ToastKind::Info,
             );
         }
         StudioAction::ToggleTone => {
-            session.state.appearance.tone = if session.state.appearance.is_dark() {
+            let appearance = &mut session.state.appearance;
+            appearance.tone = if appearance.is_dark() {
                 UiTone::Light
             } else {
                 UiTone::Dark
@@ -898,7 +854,7 @@ pub fn apply_action<B: SimulationBackend>(
             if let Some(layout) = layout {
                 session
                     .panels
-                    .dock_panel(&mut session.state, id, side, &layout);
+                    .dock_panel(&mut session.state.chrome, id, side, &layout);
             } else {
                 session.state.chrome.panels.dock(id, side, None);
             }
@@ -914,16 +870,18 @@ pub fn apply_action<B: SimulationBackend>(
             session.state.chrome.panels.adjust_split(delta);
         }
         StudioAction::SetSingleKeyShortcutMode(mode) => {
-            session.state.chrome.single_key_shortcuts = mode;
-            session.state.notify(
+            let chrome = &mut session.state.chrome;
+            chrome.single_key_shortcuts = mode;
+            chrome.notify(
                 format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), mode.label(lang)),
                 ToastKind::Info,
             );
         }
         StudioAction::CycleSingleKeyShortcutMode => {
-            let next = session.state.chrome.single_key_shortcuts.cycle();
-            session.state.chrome.single_key_shortcuts = next;
-            session.state.notify(
+            let chrome = &mut session.state.chrome;
+            let next = chrome.single_key_shortcuts.cycle();
+            chrome.single_key_shortcuts = next;
+            chrome.notify(
                 format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), next.label(lang)),
                 ToastKind::Info,
             );
@@ -1028,10 +986,10 @@ mod tests {
             UiLang::En,
         )
         .expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 10, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 10, 0);
         let sim = MockSimBackend::new(snap.clone());
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let camera = CameraController::new(box_arr, is_3d);
         let panels = PanelController::default();
         let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
@@ -1199,7 +1157,7 @@ mod tests {
         let previous = session.state.sim.active_preset_id.clone();
         load_preset(&mut session, &builtin_presets()[1]);
         assert_eq!(session.state.sim.active_preset_id, previous);
-        assert!(session.state.runtime.gpu_fault);
+        assert!(session.state.runtime.has_gpu_fault());
         assert!(session
             .state
             .chrome
@@ -1213,7 +1171,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 6, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 6, 0);
         let sim = MockSimBackend::new(snap.clone()).with_poisoned(true);
         let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
 
@@ -1226,11 +1184,11 @@ mod tests {
                 .any(|t| t.kind == ToastKind::Error),
             "expected an error toast when backend reports lock poison"
         );
-        assert!(state.runtime.gpu_fault);
+        assert!(state.runtime.has_gpu_fault());
 
         // Reset is the recovery path: it clears the poison and reinitialises the engine.
         reset_simulation(&mut state, &sim, &mut analytics);
-        assert!(!state.runtime.gpu_fault);
+        assert!(!state.runtime.has_gpu_fault());
         assert!(sim.step_count().is_ok());
     }
 
@@ -1680,12 +1638,7 @@ mod tests {
         // in both 3D and 2D modes, while the slider itself still receives the arrow keys.
         let initial_val = slider_val;
         for is_3d in [true, false] {
-            session
-                .state
-                .sim
-                .effective_config
-                .simulation
-                .three_dimensions = is_3d;
+            session.state.sim.set_three_dimensions_for_test(is_3d);
             for (key, mods) in [
                 (Key::ArrowRight, Modifiers::NONE),
                 (Key::ArrowLeft, Modifiers::NONE),
@@ -1735,12 +1688,7 @@ mod tests {
 
         // Once focus leaves the slider, arrow keys resume camera orbit/pan.
         ctx.memory_mut(|m| m.surrender_focus(slider_id));
-        session
-            .state
-            .sim
-            .effective_config
-            .simulation
-            .three_dimensions = true;
+        session.state.sim.set_three_dimensions_for_test(true);
         let (mut raw, modifiers) = key_raw_input(Key::ArrowRight, Modifiers::NONE);
         raw.screen_rect = Some(screen);
         ctx.begin_pass(raw);
@@ -1852,14 +1800,14 @@ mod tests {
             UiLang::En,
         )
         .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
         let sim = MockSimBackend::new(snap);
 
         // 1. Commit and sync a valid override: engine accepts it and snapshot advances.
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.005)));
         sync_overrides_to_gpu(&mut state, &sim);
-        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.005));
-        assert!((state.sim.effective_config.simulation.dt - 0.005).abs() < 1e-6);
+        assert_eq!(state.sim.accepted_overrides().sim.dt, Some(0.005));
+        assert!((state.sim.effective_config().simulation.dt - 0.005).abs() < 1e-6);
 
         // 2. Next override passes Studio validation but fails GPU prefix-sum limit.
         sim.set_override_error(Some(OverrideUpdateError::GpuLimitExceeded(
@@ -1870,12 +1818,12 @@ mod tests {
 
         // Studio must roll back overrides and effective_config to the last accepted snapshot.
         assert!(!state.has_param_override("simulation.minGridSize"));
-        assert_eq!(state.sim.overrides, state.sim.accepted_overrides);
-        assert_eq!(state.sim.overrides.sim.dt, Some(0.005));
-        assert!((state.sim.effective_config.simulation.dt - 0.005).abs() < 1e-6);
+        assert_eq!(state.sim.overrides(), state.sim.accepted_overrides());
+        assert_eq!(state.sim.overrides().sim.dt, Some(0.005));
+        assert!((state.sim.effective_config().simulation.dt - 0.005).abs() < 1e-6);
         assert_eq!(
-            state.sim.effective_config.simulation.min_grid_size,
-            state.sim.base_config.simulation.min_grid_size
+            state.sim.effective_config().simulation.min_grid_size,
+            state.sim.base_config().simulation.min_grid_size
         );
 
         // Localized error toast is displayed.
@@ -1889,15 +1837,15 @@ mod tests {
             .contains("prefix-sum cell limit exceeded"));
 
         // Exported provenance and YAML match the active engine configuration.
-        let export_cfg = export_config_from_ui(&state, false);
-        let prov = provenance_from_studio(&state, &export_cfg, "gpu", None);
-        assert_eq!(prov.overrides, state.sim.accepted_overrides);
+        let export_cfg = export_config_from_ui(&state.analytics, &state.analytics_sim, false);
+        let prov = provenance_from_studio(&state.sim, &export_cfg, "gpu", None);
+        assert_eq!(&prov.overrides, state.sim.accepted_overrides());
         assert!((prov.dt - 0.005).abs() < 1e-6);
-        let exported_yaml = serialize_yaml_config(&state.sim.effective_config).unwrap();
+        let exported_yaml = serialize_yaml_config(state.sim.effective_config()).unwrap();
         let reparsed = hive_core::parse_yaml_config(&exported_yaml).unwrap();
         assert!((reparsed.simulation.dt - 0.005).abs() < 1e-6);
         assert!(
-            (reparsed.simulation.min_grid_size - state.sim.base_config.simulation.min_grid_size)
+            (reparsed.simulation.min_grid_size - state.sim.base_config().simulation.min_grid_size)
                 .abs()
                 < 1e-6
         );
@@ -1906,8 +1854,8 @@ mod tests {
         sim.set_override_error(None);
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.006)));
         sync_overrides_to_gpu(&mut state, &sim);
-        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.006));
-        assert!((state.sim.effective_config.simulation.dt - 0.006).abs() < 1e-6);
+        assert_eq!(state.sim.accepted_overrides().sim.dt, Some(0.006));
+        assert!((state.sim.effective_config().simulation.dt - 0.006).abs() < 1e-6);
     }
 
     #[test]
@@ -1925,36 +1873,37 @@ mod tests {
             UiLang::En,
         )
         .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let camera = CameraController::new(box_arr, is_3d);
         let analytics = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
         let sim = MockSimBackend::new(snap);
 
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.007)));
         sync_overrides_to_gpu(&mut state, &sim);
-        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.007));
+        assert_eq!(state.sim.accepted_overrides().sim.dt, Some(0.007));
 
         // A rejected reset must preserve the last engine-accepted configuration.
         sim.set_override_error(Some(OverrideUpdateError::GpuLimitExceeded("limit".into())));
         state.reset_all_overrides();
         sync_overrides_to_gpu(&mut state, &sim);
-        assert_eq!(state.sim.overrides.sim.dt, Some(0.007));
-        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.007));
+        assert_eq!(state.sim.overrides().sim.dt, Some(0.007));
+        assert_eq!(state.sim.accepted_overrides().sim.dt, Some(0.007));
 
         sim.set_override_error(None);
         state.reset_all_overrides();
         sync_overrides_to_gpu(&mut state, &sim);
-        assert!(state.sim.accepted_overrides.is_empty());
+        assert!(state.sim.accepted_overrides().is_empty());
 
         // A subsequent engine error rolls back to empty overrides, not the old 0.007.
         sim.set_override_error(Some(OverrideUpdateError::GpuLimitExceeded("limit".into())));
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.009)));
         sync_overrides_to_gpu(&mut state, &sim);
-        assert!(state.sim.overrides.is_empty());
+        assert!(state.sim.overrides().is_empty());
         assert!(
-            (state.sim.effective_config.simulation.dt - state.sim.base_config.simulation.dt).abs()
+            (state.sim.effective_config().simulation.dt - state.sim.base_config().simulation.dt)
+                .abs()
                 < 1e-6
         );
 
@@ -1962,7 +1911,7 @@ mod tests {
         sim.set_override_error(None);
         assert!(state.update_sim_overrides(|s| s.dt = Some(0.008)));
         sync_overrides_to_gpu(&mut state, &sim);
-        assert_eq!(state.sim.accepted_overrides.sim.dt, Some(0.008));
+        assert_eq!(state.sim.accepted_overrides().sim.dt, Some(0.008));
 
         let mut session = StudioSession {
             sim,
@@ -1983,8 +1932,8 @@ mod tests {
         );
         assert!(reloaded);
         let state = &session.state;
-        assert!(state.sim.overrides.is_empty());
-        assert!(state.sim.accepted_overrides.is_empty());
+        assert!(state.sim.overrides().is_empty());
+        assert!(state.sim.accepted_overrides().is_empty());
     }
 
     fn run_nav_key(

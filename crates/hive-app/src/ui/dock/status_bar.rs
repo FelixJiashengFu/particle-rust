@@ -86,10 +86,10 @@ pub fn show_status_bar(
 
 fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
     let lang = state.chrome.lang;
-    let (dot, label, live_summary, is_alert) = if state.runtime.gpu_fault {
+    let (dot, label, live_summary, is_alert) = if state.runtime.has_gpu_fault() {
         let text = lang.tr(Msg::GpuFaultResetToRecover).to_string();
         (rose(), text.clone(), text, true)
-    } else if let Some(rec) = &state.runtime.recording {
+    } else if let Some(rec) = state.runtime.recording() {
         (
             rose(),
             format!("REC {}", rec.frames_written),
@@ -134,11 +134,11 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
                 .monospace()
                 .color(text_secondary())
         };
-        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed())));
         if wide && tl.mode == PlaybackMode::Live {
             ui.label(mono(format!(
                 "{:.0} {}",
-                state.timing.sims_per_sec,
+                state.timing.sims_per_sec(),
                 lang.tr(Msg::StepsS)
             )));
         }
@@ -173,7 +173,7 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
             )
             .on_hover_text(lang.tr(Msg::SnapshotRingBufferMemoryUsedCap));
         }
-        let dim = if state.sim.effective_config.simulation.three_dimensions {
+        let dim = if state.sim.effective_config().simulation.three_dimensions {
             "3D"
         } else {
             "2D"

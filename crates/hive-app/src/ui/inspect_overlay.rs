@@ -72,7 +72,7 @@ fn resolve_inspector_data<'a>(
 ) -> Option<InspectorData<'a>> {
     let lang = state.chrome.lang;
     let sel_oid = state.tool.selected_orig_id?;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
     let (type_id, pos, vel, frc, pe, local_n) =
         if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
             let (p, a) = (&lp.particle, &lp.aux);
@@ -98,7 +98,7 @@ fn resolve_inspector_data<'a>(
         };
     let sp_name = state
         .sim
-        .effective_config
+        .effective_config()
         .particles
         .get(type_id)
         .map(|s| s.name.as_str())
@@ -125,7 +125,7 @@ fn resolve_inspector_data<'a>(
     };
     let sp_color = state
         .sim
-        .effective_config
+        .effective_config()
         .species_def(type_id)
         .map(|d| d.color_rgba())
         .unwrap_or([1.0, 1.0, 1.0, 1.0]);
@@ -395,7 +395,7 @@ mod tests {
         let preset = &hive_core::builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let sim = hive_core::CpuSimulation::new(&state.sim.effective_config, 1);
+        let sim = hive_core::CpuSimulation::new(state.sim.effective_config(), 1);
         let snap = sim.snapshot();
         state.tool.selected_orig_id = Some(snap.orig_ids[0]);
         state.runtime.follow_selected = false;
@@ -461,7 +461,7 @@ mod tests {
         state.tool.selected_orig_id = Some(0);
         state.visuals.color_mode = crate::choices::ColorModeChoice::Speed;
         let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             4,
             0,
         );
