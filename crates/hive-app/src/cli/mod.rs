@@ -7,7 +7,7 @@ mod sweep;
 mod tests;
 pub use self::common::{
     AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs, FrameSelector,
-    MaterialsCliArgs, WindowFractionArgs,
+    MaterialsCliArgs, OfflineTrajectoryArgs, WindowFractionArgs,
 };
 pub use self::gui::GuiArgs;
 pub use self::render::RenderArgs;

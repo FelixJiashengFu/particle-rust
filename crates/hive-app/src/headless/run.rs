@@ -40,8 +40,12 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     ensure_valid_config(&cfg)?;
 
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
-    let analytics_params =
-        resolve_analytics_params(&cfg, &args.analysis, &args.analytics, materials_opts)?;
+    let analytics_params = resolve_analytics_params(
+        &cfg,
+        &args.analysis.window_fractions(),
+        &args.analytics,
+        materials_opts,
+    )?;
 
     let mut sim = SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?;
 

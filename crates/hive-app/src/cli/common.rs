@@ -176,7 +176,7 @@ pub struct AnalyticsCliArgs {
 }
 
 /// Equilibration and MSD fit window fractions for trajectory post-analysis (`analyze`, `trajectory bundle`).
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Copy, Args)]
 pub struct WindowFractionArgs {
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
     #[arg(
@@ -238,6 +238,16 @@ pub struct AnalysisWindowArgs {
     pub msd_fit_skip: f64,
 }
 
+impl AnalysisWindowArgs {
+    /// Extracts the equilibration and MSD fit window fractions for analytics parameter resolution.
+    pub fn window_fractions(&self) -> WindowFractionArgs {
+        WindowFractionArgs {
+            equilibration_discard: self.equilibration_discard,
+            msd_fit_skip: self.msd_fit_skip,
+        }
+    }
+}
+
 impl Default for AnalysisWindowArgs {
     fn default() -> Self {
         Self {
@@ -245,6 +255,120 @@ impl Default for AnalysisWindowArgs {
             order_every: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        }
+    }
+}
+
+/// Shared offline trajectory analysis arguments flattened into both `analyze` and `trajectory bundle`.
+#[derive(Debug, Clone, Args)]
+pub struct OfflineTrajectoryArgs {
+    /// Path to Extended XYZ trajectory file (plain `.xyz` or gzipped `.xyz.gz`)
+    #[arg(value_name = "TRAJECTORY_XYZ")]
+    pub trajectory: PathBuf,
+
+    /// Optional YAML simulation configuration file for species colors, masses, ensemble, and bond rules
+    #[arg(long, value_name = "CONFIG_YML", conflicts_with = "preset")]
+    pub config: Option<PathBuf>,
+
+    /// Optional built-in preset ID for species colors, masses, ensemble, and bond rules
+    #[arg(long, conflicts_with = "config")]
+    pub preset: Option<String>,
+
+    /// Inclusive lower simulation step bound
+    #[arg(long)]
+    pub start_step: Option<u64>,
+
+    /// Inclusive upper simulation step bound
+    #[arg(long)]
+    pub stop_step: Option<u64>,
+
+    /// Target frame index (0-based within the filtered step window) or `last`
+    #[arg(
+        long,
+        value_name = "INDEX|last",
+        default_value_t = FrameSelector::Last,
+        value_parser = parse_frame_selector
+    )]
+    pub frame: FrameSelector,
+
+    /// Export thermodynamics time-series CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
+
+    /// Export run summary JSON path
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
+
+    /// Export material morphology slab table CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+
+    #[command(flatten)]
+    pub analysis: WindowFractionArgs,
+
+    #[command(flatten)]
+    pub analytics: AnalyticsCliArgs,
+
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
+}
+
+#[cfg(test)]
+impl OfflineTrajectoryArgs {
+    pub fn for_trajectory(trajectory: PathBuf) -> Self {
+        Self {
+            trajectory,
+            config: None,
+            preset: None,
+            start_step: None,
+            stop_step: None,
+            frame: FrameSelector::Last,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_dir: None,
+            include_curves: false,
+            analysis: WindowFractionArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
+            materials: MaterialsCliArgs::default(),
         }
     }
 }

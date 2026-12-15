@@ -1,6 +1,6 @@
 use super::common::{
-    parse_frame_selector, AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs,
-    FrameSelector, MaterialsCliArgs, WindowFractionArgs, MAX_IMAGE_DIMENSION,
+    AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs, MaterialsCliArgs,
+    OfflineTrajectoryArgs, MAX_IMAGE_DIMENSION,
 };
 use clap::Args;
 use std::path::PathBuf;
@@ -106,74 +106,6 @@ pub struct RunArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct AnalyzeArgs {
-    /// Path to Extended XYZ trajectory file (plain `.xyz` or gzipped `.xyz.gz`)
-    #[arg(value_name = "TRAJECTORY_XYZ")]
-    pub trajectory: PathBuf,
-
-    /// Optional YAML simulation configuration file for species colors, masses, and bond rules
-    #[arg(long, value_name = "CONFIG_YML", conflicts_with = "preset")]
-    pub config: Option<PathBuf>,
-
-    /// Optional built-in preset ID for species colors, masses, and bond rules
-    #[arg(long, conflicts_with = "config")]
-    pub preset: Option<String>,
-
-    /// Target frame index (0-based) or `last` for static observables
-    #[arg(
-        long,
-        value_name = "INDEX|last",
-        default_value_t = FrameSelector::Last,
-        value_parser = parse_frame_selector
-    )]
-    pub frame: FrameSelector,
-
-    /// Export thermodynamics time-series CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_csv: Option<PathBuf>,
-
-    /// Export run summary JSON path
-    #[arg(long, value_name = "PATH")]
-    pub out_json: Option<PathBuf>,
-
-    /// Export speed distribution and Maxwell-Boltzmann CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_speeds: Option<PathBuf>,
-
-    /// Export radial distribution function g(r) CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_rdf: Option<PathBuf>,
-
-    /// Export mean-squared displacement MSD(t) CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_msd: Option<PathBuf>,
-
-    /// Export per-particle DBSCAN cluster assignments CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_clusters: Option<PathBuf>,
-
-    /// Export static structure factor S(q) CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_sq: Option<PathBuf>,
-
-    /// Export slab density profile CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_density: Option<PathBuf>,
-
-    /// Export material morphology slab table CSV path
-    #[arg(long, value_name = "PATH")]
-    pub out_materials: Option<PathBuf>,
-
-    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
-    #[arg(long, value_name = "DIR")]
-    pub out_dir: Option<PathBuf>,
-
-    /// Embed raw curve arrays directly inside summary.json under "curves"
-    #[arg(long, default_value_t = false)]
-    pub include_curves: bool,
-
     #[command(flatten)]
-    pub analysis: WindowFractionArgs,
-
-    #[command(flatten)]
-    pub materials: MaterialsCliArgs,
+    pub offline: OfflineTrajectoryArgs,
 }

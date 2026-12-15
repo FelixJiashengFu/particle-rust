@@ -1508,27 +1508,15 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
 
     // 1. Analyze plain .xyz with inferred config and full bundle directory
     let bundle_dir = dir.path("bundle_xyz");
+    let mut offline_xyz = crate::cli::OfflineTrajectoryArgs::for_trajectory(xyz_path.clone());
+    offline_xyz.out_dir = Some(bundle_dir.clone());
+    offline_xyz.include_curves = true;
+    offline_xyz.analysis = crate::cli::WindowFractionArgs {
+        equilibration_discard: 0.25,
+        msd_fit_skip: 0.3,
+    };
     cmd_analyze(AnalyzeArgs {
-        trajectory: xyz_path.clone(),
-        config: None,
-        preset: None,
-        frame: FrameSelector::Last,
-        out_csv: None,
-        out_json: None,
-        out_speeds: None,
-        out_rdf: None,
-        out_msd: None,
-        out_clusters: None,
-        out_sq: None,
-        out_density: None,
-        out_materials: None,
-        out_dir: Some(bundle_dir.clone()),
-        include_curves: true,
-        analysis: crate::cli::WindowFractionArgs {
-            equilibration_discard: 0.25,
-            msd_fit_skip: 0.3,
-        },
-        materials: Default::default(),
+        offline: offline_xyz,
     })
     .expect("analyze plain .xyz");
 
@@ -1574,24 +1562,20 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
     let density_gz = dir.path("frame1_density.csv");
     let materials_gz = dir.path("frame1_materials.csv");
 
+    let mut offline_gz = crate::cli::OfflineTrajectoryArgs::for_trajectory(gz_path.clone());
+    offline_gz.config = Some(cfg_path.clone());
+    offline_gz.frame = FrameSelector::Index(1);
+    offline_gz.out_csv = Some(csv_gz.clone());
+    offline_gz.out_json = Some(json_gz.clone());
+    offline_gz.out_speeds = Some(speeds_gz.clone());
+    offline_gz.out_rdf = Some(rdf_gz.clone());
+    offline_gz.out_msd = Some(msd_gz.clone());
+    offline_gz.out_clusters = Some(clusters_gz.clone());
+    offline_gz.out_sq = Some(sq_gz.clone());
+    offline_gz.out_density = Some(density_gz.clone());
+    offline_gz.out_materials = Some(materials_gz.clone());
     cmd_analyze(AnalyzeArgs {
-        trajectory: gz_path.clone(),
-        config: Some(cfg_path),
-        preset: None,
-        frame: FrameSelector::Index(1),
-        out_csv: Some(csv_gz.clone()),
-        out_json: Some(json_gz.clone()),
-        out_speeds: Some(speeds_gz.clone()),
-        out_rdf: Some(rdf_gz.clone()),
-        out_msd: Some(msd_gz.clone()),
-        out_clusters: Some(clusters_gz.clone()),
-        out_sq: Some(sq_gz.clone()),
-        out_density: Some(density_gz.clone()),
-        out_materials: Some(materials_gz.clone()),
-        out_dir: None,
-        include_curves: false,
-        analysis: crate::cli::WindowFractionArgs::default(),
-        materials: Default::default(),
+        offline: offline_gz,
     })
     .expect("analyze .xyz.gz at frame 1");
 
@@ -1605,11 +1589,11 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
     );
     assert_eq!(
         summary_gz["provenance"]["kinetic_only_pressure_through_step"],
-        20
+        5
     );
-    assert_eq!(summary_gz["thermodynamics"]["samples_recorded"], 5);
-    assert_eq!(summary_gz["msd"]["samples_recorded"], 5);
-    assert_eq!(summary_gz["order_history"]["samples_recorded"], 5);
+    assert_eq!(summary_gz["thermodynamics"]["samples_recorded"], 2);
+    assert_eq!(summary_gz["msd"]["samples_recorded"], 2);
+    assert_eq!(summary_gz["order_history"]["samples_recorded"], 2);
     for p in [
         &csv_gz,
         &speeds_gz,
@@ -1624,25 +1608,33 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         assert!(meta.len() > 0, "expected non-empty CSV {}", p.display());
     }
 
+    // 2b. Analyze .xyz.gz at --frame 0 -> step 0 temperature, 1 sample, kinetic_only_pressure_through_step 0
+    let json_frame0 = dir.path("frame0_summary.json");
+    let mut offline_f0 = crate::cli::OfflineTrajectoryArgs::for_trajectory(gz_path.clone());
+    offline_f0.config = Some(cfg_path);
+    offline_f0.frame = FrameSelector::Index(0);
+    offline_f0.out_json = Some(json_frame0.clone());
+    cmd_analyze(AnalyzeArgs {
+        offline: offline_f0,
+    })
+    .expect("analyze .xyz.gz at frame 0");
+    let summary_f0: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_frame0).expect("read frame0 summary"))
+            .expect("parse frame0 summary");
+    assert_eq!(summary_f0["step"], 0);
+    assert_eq!(
+        summary_f0["provenance"]["kinetic_only_pressure_through_step"],
+        0
+    );
+    assert_eq!(summary_f0["thermodynamics"]["samples_recorded"], 1);
+    assert_eq!(summary_f0["msd"]["samples_recorded"], 1);
+    assert_eq!(summary_f0["order_history"]["samples_recorded"], 1);
+
     // 3. Out-of-range --frame must fail with an error mentioning the frame count (5)
+    let mut offline_oob = crate::cli::OfflineTrajectoryArgs::for_trajectory(gz_path);
+    offline_oob.frame = FrameSelector::Index(99);
     let err = cmd_analyze(AnalyzeArgs {
-        trajectory: gz_path,
-        config: None,
-        preset: None,
-        frame: FrameSelector::Index(99),
-        out_csv: None,
-        out_json: None,
-        out_speeds: None,
-        out_rdf: None,
-        out_msd: None,
-        out_clusters: None,
-        out_sq: None,
-        out_density: None,
-        out_materials: None,
-        out_dir: None,
-        include_curves: false,
-        analysis: crate::cli::WindowFractionArgs::default(),
-        materials: Default::default(),
+        offline: offline_oob,
     })
     .unwrap_err()
     .to_string();

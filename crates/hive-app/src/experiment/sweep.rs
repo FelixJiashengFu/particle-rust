@@ -72,8 +72,12 @@ fn execute_sweep_job_with_gpu(
     })?;
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params =
-        resolve_analytics_params(&cfg, ctx.analysis, ctx.analytics, ctx.materials_opts)?;
+    export_cfg.params = resolve_analytics_params(
+        &cfg,
+        &ctx.analysis.window_fractions(),
+        ctx.analytics,
+        ctx.materials_opts,
+    )?;
     export_cfg.include_curves = ctx.include_curves;
 
     let mut sim = match reusable_gpu {
@@ -286,7 +290,12 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
     let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
-    let _ = resolve_analytics_params(&base_cfg, &args.analysis, &args.analytics, materials_opts)?;
+    let _ = resolve_analytics_params(
+        &base_cfg,
+        &args.analysis.window_fractions(),
+        &args.analytics,
+        materials_opts,
+    )?;
 
     let condition_count = checked_grid_len(&axes)?;
     let total_jobs = checked_total_jobs(condition_count, seeds.len())?;

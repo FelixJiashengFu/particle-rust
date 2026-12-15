@@ -49,8 +49,8 @@ pub use export::{
     MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use hydrate::{
-    config_from_trajectory_frame, hydrate_trajectory, HydratedTrajectory,
-    TrajectoryHydrationOptions,
+    config_from_trajectory_frame, hydrate_trajectory, reconcile_config_to_snapshot,
+    HydratedTrajectory, TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};

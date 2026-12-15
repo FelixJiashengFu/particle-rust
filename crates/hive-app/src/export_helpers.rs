@@ -114,13 +114,13 @@ pub fn resolve_materials_options(
 /// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
 pub fn resolve_analytics_params(
     cfg: &SimulationConfig,
-    analysis: &crate::cli::AnalysisWindowArgs,
+    window: &crate::cli::WindowFractionArgs,
     cli: &crate::cli::AnalyticsCliArgs,
     materials: Option<MaterialsOptions>,
 ) -> Result<AnalyticsParams> {
     let mut params = AnalyticsParams::for_config(cfg);
-    params.stats_discard = analysis.equilibration_discard;
-    params.msd_fit_skip = analysis.msd_fit_skip;
+    params.stats_discard = window.equilibration_discard;
+    params.msd_fit_skip = window.msd_fit_skip;
     params.materials = materials;
     params.materials_pairs = materials
         .map(|opts| AnalyticsParams::default_materials_pairs(cfg, opts))
@@ -860,13 +860,11 @@ mod tests {
 
     #[test]
     fn resolve_analytics_params_validates_and_applies_overrides() {
-        use crate::cli::{AnalysisWindowArgs, AnalyticsCliArgs};
+        use crate::cli::{AnalyticsCliArgs, WindowFractionArgs};
 
         let nacl_preset = hive_core::find_preset("07_ionic_nacl_crystal").expect("nacl preset");
         let nacl_cfg = parse_yaml_config(nacl_preset.yaml).expect("parse nacl");
-        let analysis = AnalysisWindowArgs {
-            order_every: Default::default(),
-            thermo_every: None,
+        let analysis = WindowFractionArgs {
             equilibration_discard: 0.25,
             msd_fit_skip: 0.35,
         };

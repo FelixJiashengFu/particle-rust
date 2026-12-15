@@ -993,14 +993,14 @@ fn parse_analyze_subcommand_and_frame_selector() {
     .expect("parse analyze defaults");
     match cli.command {
         Some(Command::Analyze(a)) => {
-            assert_eq!(a.trajectory, PathBuf::from("run.xyz.gz"));
-            assert!(a.config.is_none());
-            assert!(a.preset.is_none());
-            assert_eq!(a.frame, FrameSelector::Last);
-            assert_eq!(a.out_dir, Some(PathBuf::from("./analysis")));
-            assert_eq!(a.analysis.equilibration_discard, 0.3);
-            assert_eq!(a.analysis.msd_fit_skip, 0.2);
-            assert!(a.include_curves);
+            assert_eq!(a.offline.trajectory, PathBuf::from("run.xyz.gz"));
+            assert!(a.offline.config.is_none());
+            assert!(a.offline.preset.is_none());
+            assert_eq!(a.offline.frame, FrameSelector::Last);
+            assert_eq!(a.offline.out_dir, Some(PathBuf::from("./analysis")));
+            assert_eq!(a.offline.analysis.equilibration_discard, 0.3);
+            assert_eq!(a.offline.analysis.msd_fit_skip, 0.2);
+            assert!(a.offline.include_curves);
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -1011,6 +1011,10 @@ fn parse_analyze_subcommand_and_frame_selector() {
         "run.xyz",
         "--preset",
         "18_oled_host_guest",
+        "--start-step",
+        "10",
+        "--stop-step",
+        "200",
         "--frame",
         "12",
         "--out-json",
@@ -1021,17 +1025,58 @@ fn parse_analyze_subcommand_and_frame_selector() {
         "Host",
         "--materials-species-b",
         "Guest",
+        "--rdf-r-max",
+        "14.5",
+        "--rdf-bins",
+        "64",
+        "--sq-q-points",
+        "96",
+        "--density-axis",
+        "z",
+        "--density-bins",
+        "24",
+        "--velocity-bins",
+        "20",
+        "--dbscan-radius",
+        "3.5",
+        "--dbscan-min-points",
+        "4",
+        "--dbscan-species",
+        "Host,Guest",
+        "--max-heavy-particles",
+        "5000",
     ])
-    .expect("parse analyze with frame and preset");
+    .expect("parse analyze with frame, preset, step window, and analytics flags");
     match cli_frame.command {
         Some(Command::Analyze(a)) => {
-            assert_eq!(a.trajectory, PathBuf::from("run.xyz"));
-            assert_eq!(a.preset.as_deref(), Some("18_oled_host_guest"));
-            assert_eq!(a.frame, FrameSelector::Index(12));
-            assert_eq!(a.out_json, Some(PathBuf::from("summary.json")));
-            assert_eq!(a.out_rdf, Some(PathBuf::from("rdf.csv")));
-            assert_eq!(a.materials.materials_species_a.as_deref(), Some("Host"));
-            assert_eq!(a.materials.materials_species_b.as_deref(), Some("Guest"));
+            assert_eq!(a.offline.trajectory, PathBuf::from("run.xyz"));
+            assert_eq!(a.offline.preset.as_deref(), Some("18_oled_host_guest"));
+            assert_eq!(a.offline.start_step, Some(10));
+            assert_eq!(a.offline.stop_step, Some(200));
+            assert_eq!(a.offline.frame, FrameSelector::Index(12));
+            assert_eq!(a.offline.out_json, Some(PathBuf::from("summary.json")));
+            assert_eq!(a.offline.out_rdf, Some(PathBuf::from("rdf.csv")));
+            assert_eq!(
+                a.offline.materials.materials_species_a.as_deref(),
+                Some("Host")
+            );
+            assert_eq!(
+                a.offline.materials.materials_species_b.as_deref(),
+                Some("Guest")
+            );
+            assert_eq!(a.offline.analytics.rdf_r_max, Some(14.5));
+            assert_eq!(a.offline.analytics.rdf_bins, Some(64));
+            assert_eq!(a.offline.analytics.sq_q_points, Some(96));
+            assert_eq!(a.offline.analytics.density_axis.as_deref(), Some("z"));
+            assert_eq!(a.offline.analytics.density_bins, Some(24));
+            assert_eq!(a.offline.analytics.velocity_bins, Some(20));
+            assert_eq!(a.offline.analytics.dbscan_radius, Some(3.5));
+            assert_eq!(a.offline.analytics.dbscan_min_points, Some(4));
+            assert_eq!(
+                a.offline.analytics.dbscan_species,
+                Some(vec!["Host".to_string(), "Guest".to_string()])
+            );
+            assert_eq!(a.offline.analytics.max_heavy_particles, Some(5000));
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -1213,6 +1258,8 @@ fn parse_trajectory_bundle_flags() {
         "10",
         "--stop-step",
         "200",
+        "--frame",
+        "3",
         "--config",
         "run.yml",
         "--equilibration-discard",
@@ -1225,6 +1272,26 @@ fn parse_trajectory_bundle_flags() {
         "Guest",
         "--materials-cutoff",
         "2.5",
+        "--rdf-r-max",
+        "12.0",
+        "--rdf-bins",
+        "48",
+        "--sq-q-points",
+        "64",
+        "--density-axis",
+        "y",
+        "--density-bins",
+        "16",
+        "--velocity-bins",
+        "18",
+        "--dbscan-radius",
+        "2.8",
+        "--dbscan-min-points",
+        "5",
+        "--dbscan-species",
+        "Host",
+        "--max-heavy-particles",
+        "2500",
         "--include-curves",
         "--out-dir",
         "./reanalyzed",
@@ -1240,24 +1307,73 @@ fn parse_trajectory_bundle_flags() {
     .expect("parse trajectory bundle");
     match cli.command {
         Some(Command::Trajectory(crate::trajectory::Analysis::Bundle(b))) => {
-            assert_eq!(b.trajectory, PathBuf::from("run.xyz.gz"));
-            assert_eq!(b.start_step, Some(10));
-            assert_eq!(b.stop_step, Some(200));
-            assert_eq!(b.config, Some(PathBuf::from("run.yml")));
-            assert_eq!(b.analysis.equilibration_discard, 0.4);
-            assert_eq!(b.analysis.msd_fit_skip, 0.2);
-            assert_eq!(b.materials.materials_species_a.as_deref(), Some("Host"));
-            assert_eq!(b.materials.materials_species_b.as_deref(), Some("Guest"));
-            assert_eq!(b.materials.materials_cutoff, Some(2.5));
-            assert!(b.include_curves);
-            assert_eq!(b.out_dir, Some(PathBuf::from("./reanalyzed")));
-            assert_eq!(b.out_json, Some(PathBuf::from("summary.json")));
-            assert_eq!(b.out_csv, Some(PathBuf::from("thermo.csv")));
-            assert_eq!(b.out_msd, Some(PathBuf::from("msd.csv")));
-            assert_eq!(b.out_materials, Some(PathBuf::from("mat.csv")));
+            assert_eq!(b.offline.trajectory, PathBuf::from("run.xyz.gz"));
+            assert_eq!(b.offline.start_step, Some(10));
+            assert_eq!(b.offline.stop_step, Some(200));
+            assert_eq!(b.offline.frame, FrameSelector::Index(3));
+            assert_eq!(b.offline.config, Some(PathBuf::from("run.yml")));
+            assert_eq!(b.offline.analysis.equilibration_discard, 0.4);
+            assert_eq!(b.offline.analysis.msd_fit_skip, 0.2);
+            assert_eq!(
+                b.offline.materials.materials_species_a.as_deref(),
+                Some("Host")
+            );
+            assert_eq!(
+                b.offline.materials.materials_species_b.as_deref(),
+                Some("Guest")
+            );
+            assert_eq!(b.offline.materials.materials_cutoff, Some(2.5));
+            assert_eq!(b.offline.analytics.rdf_r_max, Some(12.0));
+            assert_eq!(b.offline.analytics.rdf_bins, Some(48));
+            assert_eq!(b.offline.analytics.sq_q_points, Some(64));
+            assert_eq!(b.offline.analytics.density_axis.as_deref(), Some("y"));
+            assert_eq!(b.offline.analytics.density_bins, Some(16));
+            assert_eq!(b.offline.analytics.velocity_bins, Some(18));
+            assert_eq!(b.offline.analytics.dbscan_radius, Some(2.8));
+            assert_eq!(b.offline.analytics.dbscan_min_points, Some(5));
+            assert_eq!(
+                b.offline.analytics.dbscan_species,
+                Some(vec!["Host".to_string()])
+            );
+            assert_eq!(b.offline.analytics.max_heavy_particles, Some(2500));
+            assert!(b.offline.include_curves);
+            assert_eq!(b.offline.out_dir, Some(PathBuf::from("./reanalyzed")));
+            assert_eq!(b.offline.out_json, Some(PathBuf::from("summary.json")));
+            assert_eq!(b.offline.out_csv, Some(PathBuf::from("thermo.csv")));
+            assert_eq!(b.offline.out_msd, Some(PathBuf::from("msd.csv")));
+            assert_eq!(b.offline.out_materials, Some(PathBuf::from("mat.csv")));
         }
         other => panic!("unexpected command: {other:?}"),
     }
+
+    // --preset works on trajectory bundle and conflicts with --config
+    let cli_preset = Cli::try_parse_from([
+        "particle-hive-rs",
+        "trajectory",
+        "bundle",
+        "run.xyz",
+        "--preset",
+        "01_morse_liquids",
+    ])
+    .expect("parse trajectory bundle --preset");
+    match cli_preset.command {
+        Some(Command::Trajectory(crate::trajectory::Analysis::Bundle(b))) => {
+            assert_eq!(b.offline.preset.as_deref(), Some("01_morse_liquids"));
+            assert_eq!(b.offline.frame, FrameSelector::Last);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert!(Cli::try_parse_from([
+        "particle-hive-rs",
+        "trajectory",
+        "bundle",
+        "run.xyz",
+        "--config",
+        "run.yml",
+        "--preset",
+        "01_morse_liquids",
+    ])
+    .is_err());
 }
 
 #[test]

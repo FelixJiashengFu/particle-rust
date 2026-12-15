@@ -1,11 +1,11 @@
-//! UI-agnostic trajectory hydration shared between Studio GUI replay and CLI `trajectory bundle`.
+//! UI-agnostic trajectory hydration shared between Studio GUI replay and CLI offline trajectory analysis.
 
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
 use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
+    ensure_valid_config, BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig,
+    SpeciesSpec, ThermostatMode,
 };
 
 use crate::export::ExtendedXyzFrame;
@@ -90,6 +90,42 @@ pub fn config_from_trajectory_frame(frame: &ParticleSnapshot, name: String) -> S
     }
 }
 
+/// Reconciles a user-supplied `SimulationConfig` against the actual geometry and particle
+/// count of a trajectory snapshot, adjusting `min_grid_size` if required for grid validation.
+pub fn reconcile_config_to_snapshot(
+    cfg: &SimulationConfig,
+    snapshot: &ParticleSnapshot,
+) -> Result<SimulationConfig> {
+    let mut reconciled = cfg.clone();
+    let is_3d = snapshot.is_3d;
+    let width = snapshot.box_size[0].max(1.0);
+    let height = snapshot.box_size[1].max(1.0);
+    let depth = if is_3d {
+        snapshot.box_size[2].max(1.0)
+    } else {
+        1.0
+    };
+    reconciled.simulation.count = snapshot.len() as u32;
+    reconciled.simulation.three_dimensions = is_3d;
+    reconciled.simulation.boundary = snapshot.boundary;
+    reconciled.simulation.size.width = width;
+    reconciled.simulation.size.height = height;
+    reconciled.simulation.size.depth = depth;
+    let max_dim = if is_3d {
+        width.max(height).max(depth)
+    } else {
+        width.max(height)
+    };
+    if ensure_valid_config(&reconciled).is_err() {
+        reconciled.simulation.min_grid_size = reconciled
+            .simulation
+            .min_grid_size
+            .max((max_dim / 32.0).max(2.0));
+    }
+    ensure_valid_config(&reconciled)?;
+    Ok(reconciled)
+}
+
 /// Options controlling how parsed Extended XYZ frames are filtered and hydrated.
 #[derive(Debug, Clone, Default)]
 pub struct TrajectoryHydrationOptions<'a> {
@@ -101,12 +137,19 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub start_step: Option<u64>,
     /// Inclusive upper step bound.
     pub stop_step: Option<u64>,
+    /// Optional 0-based frame index cap within the step-filtered frames.
+    /// When set, series hydration and retained frames are truncated through `0..=max_frame_index`.
+    pub max_frame_index: Option<usize>,
     /// Optional capacity cap for `ThermoHistory` (defaults to retained frame count).
     pub thermo_capacity: Option<usize>,
     /// Optional capacity cap for `MsdTracker` (defaults to retained frame count).
     pub msd_capacity: Option<usize>,
     /// Optional capacity cap for `order_history` (unbounded when `None`).
     pub order_history_capacity: Option<usize>,
+    /// When `Some(max_heavy_particles)`, recompute primary global order for frames lacking
+    /// embedded order columns whose particle count is `<= max_heavy_particles`.
+    /// When `None`, only embedded per-frame order columns are collected.
+    pub fallback_order_max_particles: Option<usize>,
 }
 
 /// Hydrated analytics series and retained snapshots produced from an Extended XYZ trajectory.
@@ -123,6 +166,8 @@ pub struct HydratedTrajectory {
     pub order_history: Vec<[f64; 2]>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
+    pub last_order: Option<OrderMetrics>,
+    pub last_order_complete: bool,
 }
 
 /// Preserve shared metadata when a user-supplied configuration changes species order.
@@ -219,19 +264,35 @@ pub fn hydrate_trajectory(
         );
     }
 
+    if let Some(max_idx) = options.max_frame_index {
+        if max_idx >= retained.len() {
+            bail!(
+                "Frame index {max_idx} is out of range: trajectory has {} frame(s) (valid indices: 0..={})",
+                retained.len(),
+                retained.len() - 1
+            );
+        }
+        retained.truncate(max_idx + 1);
+    }
+
     let config = match options.config {
         Some(cfg) => {
             align_frames_to_config(&mut retained, cfg)?;
-            cfg.clone()
+            let target_snap = &retained[retained.len() - 1].snapshot;
+            reconcile_config_to_snapshot(cfg, target_snap)?
         }
         None => {
             let name = options.name.unwrap_or("trajectory.xyz").to_string();
-            config_from_trajectory_frame(&retained[0].snapshot, name)
+            let target_snap = &retained[retained.len() - 1].snapshot;
+            let cfg = config_from_trajectory_frame(target_snap, name);
+            ensure_valid_config(&cfg)?;
+            cfg
         }
     };
 
     let frame_count = retained.len();
     let first_order_complete = retained[0].order_complete;
+    let last_order_complete = retained[frame_count - 1].order_complete;
     let mut frames = Vec::with_capacity(frame_count);
     let mut frame_orders = Vec::with_capacity(frame_count);
     for parsed in retained {
@@ -261,18 +322,44 @@ pub fn hydrate_trajectory(
         msd_tracker.sample(frame);
     }
 
-    // Seed order_history from embedded per-frame order metrics when present.
+    // Seed order_history from embedded per-frame order metrics, or optionally recompute
+    // primary global order when embedded columns are absent.
+    const ORDER_CUTOFF_REFRESH_EVERY: usize = 8;
     let mut order_history: Vec<[f64; 2]> = Vec::new();
-    if frame_orders.iter().any(Option::is_some) {
+    let has_embedded_order = frame_orders.iter().any(Option::is_some);
+    if has_embedded_order || options.fallback_order_max_particles.is_some() {
+        let mut fallback_cutoff: Option<f32> = None;
+        let mut fallback_samples_taken: usize = 0;
         for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
-            if let Some(ord) = maybe_ord {
-                let value = if frame.is_3d {
+            let value = if let Some(ord) = maybe_ord {
+                let v = if frame.is_3d {
                     ord.q6_global
                 } else {
                     ord.psi6_global
                 } as f64;
-                if value.is_finite() && order_history.last().is_none_or(|p| frame.sim_time > p[0]) {
-                    order_history.push([frame.sim_time, value]);
+                Some(v)
+            } else if let Some(max_heavy) = options.fallback_order_max_particles {
+                if frame.len() <= max_heavy {
+                    if fallback_samples_taken.is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY) {
+                        fallback_cutoff = None;
+                    }
+                    let (primary, cutoff) = crate::order::compute_primary_global_order_with_cutoff(
+                        frame,
+                        fallback_cutoff,
+                    );
+                    fallback_cutoff = cutoff;
+                    fallback_samples_taken += 1;
+                    Some(primary as f64)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(v) = value {
+                if v.is_finite() && order_history.last().is_none_or(|p| frame.sim_time > p[0]) {
+                    order_history.push([frame.sim_time, v]);
                     if let Some(cap) = options.order_history_capacity {
                         if order_history.len() > cap {
                             let excess = order_history.len() - cap;
@@ -284,7 +371,12 @@ pub fn hydrate_trajectory(
         }
     }
 
-    let first_order = frame_orders.into_iter().next().flatten();
+    let last_order = frame_orders.pop().flatten();
+    let first_order = if frame_count == 1 {
+        last_order.clone()
+    } else {
+        frame_orders.into_iter().next().flatten()
+    };
 
     Ok(HydratedTrajectory {
         config,
@@ -296,6 +388,8 @@ pub fn hydrate_trajectory(
         order_history,
         first_order,
         first_order_complete,
+        last_order,
+        last_order_complete,
     })
 }
 
@@ -534,5 +628,149 @@ mod tests {
         assert!(msg.contains("Config species mismatch"), "got: {msg}");
         assert!(msg.contains("Guest"), "got: {msg}");
         assert!(msg.contains("Si"), "got: {msg}");
+    }
+
+    #[test]
+    fn config_override_reconciles_box_size_and_derived_rdf_cutoff() {
+        let mut frames: Vec<_> = (0..3)
+            .map(|i| {
+                let mut f =
+                    make_frame(i * 10, i as f64 * 0.5, BoundaryMode::Periodic, &["A"], true);
+                f.snapshot.box_size = [40.0, 40.0, 0.0];
+                f
+            })
+            .collect();
+        frames[0].snapshot.box_size = [40.0, 40.0, 0.0];
+
+        // Supply a config with a much larger box (200x200) and mismatched particle count/boundary.
+        let mut big_cfg = config_from_trajectory_frame(&frames[0].snapshot, "big.yml".into());
+        big_cfg.simulation.count = 500;
+        big_cfg.simulation.size = BoxSize {
+            width: 200.0,
+            height: 200.0,
+            depth: 200.0,
+        };
+        big_cfg.simulation.three_dimensions = true;
+        big_cfg.simulation.boundary = BoundaryMode::SoftWall;
+
+        let hydrated = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                config: Some(&big_cfg),
+                ..Default::default()
+            },
+        )
+        .expect("reconcile config to 40x40 trajectory");
+
+        assert_eq!(hydrated.config.simulation.count, 8);
+        assert!(!hydrated.config.simulation.three_dimensions);
+        assert_eq!(hydrated.config.simulation.boundary, BoundaryMode::Periodic);
+        assert_eq!(hydrated.config.simulation.size.width, 40.0);
+        assert_eq!(hydrated.config.simulation.size.height, 40.0);
+        let params = crate::AnalyticsParams::for_config(&hydrated.config);
+        assert!(
+            (params.rdf_r_max - 18.0).abs() < 1e-6,
+            "expected rdf_r_max 18.0 for 40x40 box, got {}",
+            params.rdf_r_max
+        );
+    }
+
+    #[test]
+    fn max_frame_index_truncates_series_and_rejects_out_of_range() {
+        let frames: Vec<_> = (0..5)
+            .map(|i| make_frame(i * 10, i as f64 * 0.5, BoundaryMode::Periodic, &["A"], true))
+            .collect();
+
+        // Filter to steps 10..=40 (4 frames: steps 10, 20, 30, 40) and select frame index 1 (step 20).
+        let hydrated = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                start_step: Some(10),
+                stop_step: Some(40),
+                max_frame_index: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("truncated hydration");
+
+        assert_eq!(hydrated.frames.len(), 2);
+        assert_eq!(hydrated.frames[0].step, 10);
+        assert_eq!(hydrated.frames[1].step, 20);
+        assert_eq!(hydrated.thermo_history.len(), 2);
+        assert_eq!(hydrated.kinetic_only_pressure_through_step, Some(20));
+        assert_eq!(hydrated.msd_tracker.history().len(), 2);
+        assert_eq!(hydrated.order_history.len(), 2);
+        assert!(hydrated.last_order_complete);
+        assert!(hydrated.last_order.is_some());
+
+        // Frame 0 only -> single sample for all series.
+        let frame0 = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                max_frame_index: Some(0),
+                ..Default::default()
+            },
+        )
+        .expect("frame 0 hydration");
+        assert_eq!(frame0.frames.len(), 1);
+        assert_eq!(frame0.thermo_history.len(), 1);
+        assert_eq!(frame0.kinetic_only_pressure_through_step, Some(0));
+        assert_eq!(frame0.msd_tracker.history().len(), 1);
+        assert_eq!(frame0.order_history.len(), 1);
+        assert!(frame0.first_order.is_some());
+        assert!(frame0.last_order.is_some());
+
+        // Out-of-range index fails with frame count in message.
+        let err = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                max_frame_index: Some(5),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("5"), "got: {err}");
+    }
+
+    #[test]
+    fn fallback_order_recomputation_is_opt_in_and_respects_particle_cap() {
+        let frames: Vec<_> = (0..3)
+            .map(|i| {
+                make_frame(
+                    i * 10,
+                    i as f64 * 0.5,
+                    BoundaryMode::Periodic,
+                    &["A"],
+                    false,
+                )
+            })
+            .collect();
+
+        // Default (Studio replay) does not recompute missing order columns.
+        let fast = hydrate_trajectory(frames.clone(), &TrajectoryHydrationOptions::default())
+            .expect("fast hydrate");
+        assert!(fast.order_history.is_empty());
+
+        // Opt-in fallback recomputes for frames <= cap.
+        let recomputed = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                fallback_order_max_particles: Some(100),
+                ..Default::default()
+            },
+        )
+        .expect("fallback order hydrate");
+        assert_eq!(recomputed.order_history.len(), 3);
+
+        // Cap smaller than particle count (8) skips fallback recomputation.
+        let capped = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                fallback_order_max_particles: Some(4),
+                ..Default::default()
+            },
+        )
+        .expect("capped fallback hydrate");
+        assert!(capped.order_history.is_empty());
     }
 }

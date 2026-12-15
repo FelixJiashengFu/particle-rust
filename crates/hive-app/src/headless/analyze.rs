@@ -1,27 +1,24 @@
-use super::driver::OrderCutoffCache;
-use crate::cli::AnalyzeArgs;
-use crate::config_io::load_config_source;
+use crate::cli::{AnalyzeArgs, FrameSelector, OfflineTrajectoryArgs};
+use crate::config_io::{load_config_source, LoadedConfig};
 use crate::export_helpers::{
-    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
-    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
-    save_thermo_csv, save_velocity_csv, APP_VERSION,
+    resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, APP_VERSION,
 };
-use crate::orchestration::default_cluster_options;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use hive_analytics::{
     compute_rdf, compute_thermo, compute_velocity_histogram, config_from_trajectory_frame,
-    dbscan_clusters, density_profile, number_density, read_extended_xyz_frames, structure_factor,
-    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-    ClusterResult, DensityProfile, ExtendedXyzFrame, MsdTracker, RdfResult, RunProvenance,
-    StructureFactor, ThermoHistory,
+    dbscan_clusters, density_profile, hydrate_trajectory, number_density, read_extended_xyz_frames,
+    reconcile_config_to_snapshot, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, ClusterOptions, ClusterResult, DensityProfile,
+    HydratedTrajectory, RdfResult, RunProvenance, StructureFactor, TrajectoryHydrationOptions,
+    VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ensure_valid_config, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use std::path::Path;
 
 pub(super) struct ResolvedTrajectoryConfig {
     pub(super) config: SimulationConfig,
-    preset_id: Option<String>,
-    config_path: Option<String>,
 }
 
 pub(super) fn resolve_trajectory_config(
@@ -32,36 +29,8 @@ pub(super) fn resolve_trajectory_config(
 ) -> Result<ResolvedTrajectoryConfig> {
     if config.is_some() || preset.is_some() {
         let loaded = load_config_source(config, preset, "01_morse_liquids")?;
-        let mut cfg = loaded.config;
-        let is_3d = snapshot.is_3d;
-        let width = snapshot.box_size[0].max(1.0);
-        let height = snapshot.box_size[1].max(1.0);
-        let depth = if is_3d {
-            snapshot.box_size[2].max(1.0)
-        } else {
-            1.0
-        };
-        cfg.simulation.count = snapshot.len() as u32;
-        cfg.simulation.three_dimensions = is_3d;
-        cfg.simulation.boundary = snapshot.boundary;
-        cfg.simulation.size.width = width;
-        cfg.simulation.size.height = height;
-        cfg.simulation.size.depth = depth;
-        let max_dim = if is_3d {
-            width.max(height).max(depth)
-        } else {
-            width.max(height)
-        };
-        if ensure_valid_config(&cfg).is_err() {
-            cfg.simulation.min_grid_size =
-                cfg.simulation.min_grid_size.max((max_dim / 32.0).max(2.0));
-        }
-        ensure_valid_config(&cfg)?;
-        return Ok(ResolvedTrajectoryConfig {
-            config: cfg,
-            preset_id: loaded.preset_id,
-            config_path: loaded.file_path.map(|p| p.display().to_string()),
-        });
+        let cfg = reconcile_config_to_snapshot(&loaded.config, snapshot)?;
+        return Ok(ResolvedTrajectoryConfig { config: cfg });
     }
 
     let name = trajectory_path
@@ -71,277 +40,285 @@ pub(super) fn resolve_trajectory_config(
         .to_string();
     let cfg = config_from_trajectory_frame(snapshot, name);
     ensure_valid_config(&cfg)?;
-    Ok(ResolvedTrajectoryConfig {
-        config: cfg,
-        preset_id: None,
-        config_path: Some(trajectory_path.display().to_string()),
-    })
-}
-
-struct Series {
-    history: ThermoHistory,
-    msd: MsdTracker,
-    order_history: Vec<[f64; 2]>,
-}
-
-fn collect_series(
-    parsed_frames: &[ExtendedXyzFrame],
-    cfg: &SimulationConfig,
-    max_heavy_particles: usize,
-) -> Series {
-    // Hydrate thermodynamic time series with zero virial across all loaded frames.
-    let mut history = ThermoHistory::new(parsed_frames.len().max(1));
-    for frame in parsed_frames {
-        history.push(compute_thermo(&frame.snapshot, cfg, 0.0));
-    }
-
-    // Hydrate MSD time series from frame 0 as the reference origin across all loaded frames.
-    let mut msd = MsdTracker::with_capacity(parsed_frames.len().max(1));
-    for frame in parsed_frames {
-        msd.sample(&frame.snapshot);
-    }
-
-    // Build order_history from embedded per-frame order metrics or recompute when absent.
-    let mut order_history: Vec<[f64; 2]> = Vec::with_capacity(parsed_frames.len());
-    let mut order_cache = OrderCutoffCache::new();
-    for frame in parsed_frames {
-        if let Some(ref ord) = frame.order {
-            let value = if frame.snapshot.is_3d {
-                ord.q6_global
-            } else {
-                ord.psi6_global
-            } as f64;
-            if value.is_finite()
-                && order_history
-                    .last()
-                    .is_none_or(|p| frame.snapshot.sim_time > p[0] + 1e-12)
-            {
-                order_history.push([frame.snapshot.sim_time, value]);
-            }
-        } else {
-            order_cache.record_sample(&mut order_history, &frame.snapshot, max_heavy_particles);
-        }
-    }
-
-    Series {
-        history,
-        msd,
-        order_history,
-    }
+    Ok(ResolvedTrajectoryConfig { config: cfg })
 }
 
 struct SnapshotExports {
-    computed_rdf: Option<RdfResult>,
-    computed_clusters: Option<ClusterResult>,
+    velocity_hist: Option<VelocityHistogram>,
+    rdf: Option<RdfResult>,
+    structure_factor: Option<StructureFactor>,
+    density_profile: Option<DensityProfile>,
+    clusters: Option<ClusterResult>,
 }
 
-fn write_series(
-    args: &AnalyzeArgs,
+fn write_standalone_exports(
+    args: &OfflineTrajectoryArgs,
     cfg: &SimulationConfig,
     export_cfg: &AnalyticsExportConfig,
     target_snap: &ParticleSnapshot,
-    series: &Series,
+    hydrated: &HydratedTrajectory,
 ) -> Result<SnapshotExports> {
-    let Series { history, msd, .. } = series;
+    let params = &export_cfg.params;
     let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
-    let computed_rdf = need_rdf.then(|| {
-        compute_rdf(
-            target_snap,
-            cfg,
-            export_cfg.params.rdf_r_max,
-            export_cfg.params.rdf_bins,
-        )
+    let rdf = need_rdf.then(|| compute_rdf(target_snap, cfg, params.rdf_r_max, params.rdf_bins));
+
+    let clusters = args.out_clusters.is_some().then(|| {
+        let cluster_opts = ClusterOptions {
+            species_filter: params.dbscan_species_filter.clone(),
+            radius: params.dbscan_radius,
+            min_points: params.dbscan_min_points,
+        };
+        dbscan_clusters(target_snap, &cluster_opts)
     });
-    let computed_clusters = args
-        .out_clusters
+
+    let velocity_hist = args
+        .out_speeds
         .is_some()
-        .then(|| dbscan_clusters(target_snap, &default_cluster_options(cfg)));
+        .then(|| compute_velocity_histogram(target_snap, params.velocity_bins));
+
+    let sq = if args.out_sq.is_some() {
+        let rho = number_density(target_snap);
+        rdf.as_ref().and_then(|r| {
+            structure_factor(
+                &r.r_bins,
+                &r.total_gr,
+                rho,
+                target_snap.is_3d,
+                params.sq_q_points,
+            )
+        })
+    } else {
+        None
+    };
+
+    let density = if args.out_density.is_some() {
+        density_profile(target_snap, params.density_axis, params.density_bins)
+    } else {
+        None
+    };
 
     if let Some(csv_path) = &args.out_csv {
-        save_thermo_csv(csv_path, history, &cfg.species_names())?;
+        save_thermo_csv(csv_path, &hydrated.thermo_history, &cfg.species_names())?;
         println!("Wrote Thermodynamics CSV: {}", csv_path.display());
     }
-
     if let Some(speeds_path) = &args.out_speeds {
-        let vh = compute_velocity_histogram(target_snap, export_cfg.params.velocity_bins);
-        save_velocity_csv(speeds_path, &vh)?;
-        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+        if let Some(vh) = &velocity_hist {
+            save_velocity_csv(speeds_path, vh)?;
+            println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+        }
     }
-
     if let Some(rdf_path) = &args.out_rdf {
-        if let Some(rdf) = &computed_rdf {
-            save_rdf_csv(rdf_path, rdf)?;
+        if let Some(r) = &rdf {
+            save_rdf_csv(rdf_path, r)?;
             println!("Wrote RDF CSV: {}", rdf_path.display());
         }
     }
-
     if let Some(msd_path) = &args.out_msd {
-        save_msd_csv(msd_path, msd.history(), &cfg.species_names())?;
+        save_msd_csv(
+            msd_path,
+            hydrated.msd_tracker.history(),
+            &cfg.species_names(),
+        )?;
         println!("Wrote MSD CSV: {}", msd_path.display());
     }
-
     if let Some(clusters_path) = &args.out_clusters {
-        if let Some(cl) = &computed_clusters {
+        if let Some(cl) = &clusters {
             save_clusters_csv(clusters_path, cl)?;
             println!("Wrote Clusters CSV: {}", clusters_path.display());
         }
     }
-
     if let Some(sq_path) = &args.out_sq {
-        let rho = number_density(target_snap);
-        let sq = computed_rdf
-            .as_ref()
-            .and_then(|rdf| {
-                structure_factor(
-                    &rdf.r_bins,
-                    &rdf.total_gr,
-                    rho,
-                    target_snap.is_3d,
-                    export_cfg.params.sq_q_points,
-                )
-            })
-            .unwrap_or(StructureFactor {
-                q: Vec::new(),
-                s: Vec::new(),
-                peak: None,
-            });
-        save_structure_factor_csv(sq_path, &sq)?;
+        let empty = StructureFactor {
+            q: Vec::new(),
+            s: Vec::new(),
+            peak: None,
+        };
+        save_structure_factor_csv(sq_path, sq.as_ref().unwrap_or(&empty))?;
         println!("Wrote Structure Factor CSV: {}", sq_path.display());
     }
-
     if let Some(density_path) = &args.out_density {
-        let prof = density_profile(
-            target_snap,
-            export_cfg.params.density_axis,
-            export_cfg.params.density_bins,
-        )
-        .unwrap_or(DensityProfile {
-            axis: export_cfg.params.density_axis,
+        let empty = DensityProfile {
+            axis: params.density_axis,
             centers: Vec::new(),
             total: Vec::new(),
             per_species: Vec::new(),
             segregation: 0.0,
-        });
-        save_density_profile_csv(density_path, &prof)?;
+        };
+        save_density_profile_csv(density_path, density.as_ref().unwrap_or(&empty))?;
         println!("Wrote Density Profile CSV: {}", density_path.display());
     }
 
     Ok(SnapshotExports {
-        computed_rdf,
-        computed_clusters,
+        velocity_hist,
+        rdf,
+        structure_factor: sq,
+        density_profile: density,
+        clusters,
     })
 }
 
-fn load_analysis_frames(
-    args: &AnalyzeArgs,
-) -> Result<(Vec<ExtendedXyzFrame>, usize, ResolvedTrajectoryConfig)> {
-    let mut parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
-    let frame_idx = args.frame.resolve(parsed_frames.len())?;
-    let resolved = resolve_trajectory_config(
-        args.config.as_deref(),
-        args.preset.as_deref(),
-        &args.trajectory,
-        &parsed_frames[frame_idx].snapshot,
-    )?;
-    if args.config.is_some() || args.preset.is_some() {
-        hive_analytics::hydrate::align_frames_to_config(&mut parsed_frames, &resolved.config)?;
-    }
-    Ok((parsed_frames, frame_idx, resolved))
-}
-
-fn build_analyze_export_config(
+fn build_offline_provenance(
+    args: &OfflineTrajectoryArgs,
+    loaded_cfg: Option<&LoadedConfig>,
     cfg: &SimulationConfig,
-    args: &AnalyzeArgs,
-    materials_opts: Option<hive_analytics::MaterialsOptions>,
-) -> AnalyticsExportConfig {
-    let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
-    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    export_cfg.params.materials = materials_opts;
-    export_cfg.params.materials_pairs = materials_opts
-        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-    export_cfg.params = export_cfg.params.sanitized();
-    export_cfg.include_curves = args.include_curves;
-    export_cfg
+    export_cfg: &AnalyticsExportConfig,
+    kinetic_only_pressure_through_step: Option<u64>,
+) -> RunProvenance {
+    let (preset_id, config_path) = match loaded_cfg {
+        Some(loaded) => (
+            loaded.preset_id.clone(),
+            loaded.file_path.as_ref().map(|p| p.display().to_string()),
+        ),
+        None => (None, Some(args.trajectory.display().to_string())),
+    };
+    let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+        app_version: APP_VERSION.to_string(),
+        seed: 0,
+        preset_id,
+        config_path,
+        dt: cfg.simulation.dt,
+        backend: "trajectory".to_string(),
+        annealing: !cfg.annealing.is_empty(),
+        overrides: RuntimeOverrides::default(),
+        analytics_params: export_cfg.params.clone(),
+    });
+    provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+    provenance
 }
 
-/// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
-pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
-    let (parsed_frames, frame_idx, resolved) = load_analysis_frames(&args)?;
-    let cfg = resolved.config;
-    let target_frame = &parsed_frames[frame_idx];
-    let target_snap = &target_frame.snapshot;
-    let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
-    let export_cfg = build_analyze_export_config(&cfg, &args, materials_opts);
-
-    let series = collect_series(&parsed_frames, &cfg, export_cfg.params.max_heavy_particles);
-    let SnapshotExports {
-        computed_rdf,
-        computed_clusters,
-    } = write_series(&args, &cfg, &export_cfg, target_snap, &series)?;
-    let Series {
-        history,
-        msd,
-        order_history,
-    } = series;
-    let kinetic_only_pressure_through_step = history.latest().map(|p| p.step);
-
-    let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
-    let mut bundle_materials = None;
-    if need_bundle {
-        let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
-            app_version: APP_VERSION.to_string(),
-            seed: 0,
-            preset_id: resolved.preset_id,
-            config_path: resolved.config_path,
-            dt: cfg.simulation.dt,
-            backend: "trajectory".to_string(),
-            annealing: !cfg.annealing.is_empty(),
-            overrides: RuntimeOverrides::default(),
-            analytics_params: export_cfg.params.clone(),
-        });
-        provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
-
-        let heavy_allowed = target_snap.len() <= export_cfg.params.max_heavy_particles;
-        let cached = CachedObservables {
-            step: Some(target_snap.step),
-            rdf: heavy_allowed.then_some(computed_rdf.as_ref()).flatten(),
-            order: heavy_allowed
-                .then(|| {
-                    target_frame
-                        .order_complete
-                        .then_some(target_frame.order.as_ref())
-                        .flatten()
-                })
-                .flatten(),
-            clusters: heavy_allowed
-                .then_some(computed_clusters.as_ref())
-                .flatten(),
-            ..Default::default()
-        };
-
-        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
-            config: &cfg,
-            snapshot: target_snap,
-            thermo_history: &history,
-            virial: 0.0,
-            msd_history: Some(msd.history()),
-            msd_origin_time: Some(msd.origin_time()),
-            order_history: Some(&order_history),
-            wall_secs: None,
-            export_config: export_cfg.clone(),
-            provenance,
-            cached,
-            force_recompute: false,
-        });
-        super::export::write_bundle_outputs(
-            &bundle,
-            args.out_json.as_deref(),
-            args.out_dir.as_deref(),
-        )?;
-        bundle_materials = bundle.materials;
+#[allow(clippy::too_many_arguments)]
+fn write_offline_bundle(
+    args: &OfflineTrajectoryArgs,
+    loaded_cfg: Option<&LoadedConfig>,
+    cfg: &SimulationConfig,
+    export_cfg: &AnalyticsExportConfig,
+    target_snap: &ParticleSnapshot,
+    hydrated: &HydratedTrajectory,
+    standalone: &SnapshotExports,
+) -> Result<Option<hive_analytics::MaterialMorphology>> {
+    if args.out_json.is_none() && args.out_dir.is_none() {
+        return Ok(None);
     }
+
+    let provenance = build_offline_provenance(
+        args,
+        loaded_cfg,
+        cfg,
+        export_cfg,
+        hydrated.kinetic_only_pressure_through_step,
+    );
+    let heavy_allowed = target_snap.len() <= export_cfg.params.max_heavy_particles;
+    let cached = CachedObservables {
+        step: Some(target_snap.step),
+        velocity_hist: standalone.velocity_hist.as_ref(),
+        density_profile: standalone.density_profile.as_ref(),
+        rdf: heavy_allowed.then_some(standalone.rdf.as_ref()).flatten(),
+        structure_factor: heavy_allowed
+            .then_some(standalone.structure_factor.as_ref())
+            .flatten(),
+        order: heavy_allowed
+            .then(|| {
+                hydrated
+                    .last_order_complete
+                    .then_some(hydrated.last_order.as_ref())
+                    .flatten()
+            })
+            .flatten(),
+        clusters: heavy_allowed
+            .then_some(standalone.clusters.as_ref())
+            .flatten(),
+        ..Default::default()
+    };
+
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: cfg,
+        snapshot: target_snap,
+        thermo_history: &hydrated.thermo_history,
+        virial: 0.0,
+        msd_history: Some(hydrated.msd_tracker.history()),
+        msd_origin_time: Some(hydrated.msd_tracker.origin_time()),
+        order_history: Some(&hydrated.order_history),
+        wall_secs: None,
+        export_config: export_cfg.clone(),
+        provenance,
+        cached,
+        force_recompute: false,
+    });
+    super::export::write_bundle_outputs(
+        &bundle,
+        args.out_json.as_deref(),
+        args.out_dir.as_deref(),
+    )?;
+    Ok(bundle.materials)
+}
+
+/// Shared offline trajectory analysis pipeline used by both `analyze` and `trajectory bundle`.
+pub(crate) fn run_offline_trajectory_analysis(args: &OfflineTrajectoryArgs) -> Result<()> {
+    let loaded_cfg = if args.config.is_some() || args.preset.is_some() {
+        Some(load_config_source(
+            args.config.as_deref(),
+            args.preset.as_deref(),
+            "01_morse_liquids",
+        )?)
+    } else {
+        None
+    };
+
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let fallback_name = args
+        .trajectory
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz");
+    let max_frame_index = match args.frame {
+        FrameSelector::Last => None,
+        FrameSelector::Index(idx) => Some(idx),
+    };
+    let fallback_order_max_particles = Some(
+        args.analytics
+            .max_heavy_particles
+            .unwrap_or(DEFAULT_MAX_HEAVY_PARTICLES),
+    );
+
+    let hydrated = hydrate_trajectory(
+        parsed_frames,
+        &TrajectoryHydrationOptions {
+            name: Some(fallback_name),
+            config: loaded_cfg.as_ref().map(|c| &c.config),
+            start_step: args.start_step,
+            stop_step: args.stop_step,
+            max_frame_index,
+            thermo_capacity: None,
+            msd_capacity: None,
+            order_history_capacity: None,
+            fallback_order_max_particles,
+        },
+    )?;
+
+    let cfg = &hydrated.config;
+    let target_snap = hydrated
+        .frames
+        .last()
+        .context("hydrated trajectory contains no frames")?;
+    let target_idx = hydrated.frames.len() - 1;
+
+    let materials_opts = resolve_materials_options(cfg, &args.materials)?;
+    let analytics_params =
+        resolve_analytics_params(cfg, &args.analysis, &args.analytics, materials_opts)?;
+    let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
+    export_cfg.params = analytics_params;
+    export_cfg.include_curves = args.include_curves;
+
+    let standalone = write_standalone_exports(args, cfg, &export_cfg, target_snap, &hydrated)?;
+    let bundle_materials = write_offline_bundle(
+        args,
+        loaded_cfg.as_ref(),
+        cfg,
+        &export_cfg,
+        target_snap,
+        &hydrated,
+        &standalone,
+    )?;
 
     if let Some(materials_path) = &args.out_materials {
         resolve_and_save_materials_csv(
@@ -353,12 +330,16 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
-    let target_thermo = compute_thermo(target_snap, &cfg, 0.0);
+    let target_thermo = hydrated
+        .thermo_history
+        .latest()
+        .cloned()
+        .unwrap_or_else(|| compute_thermo(target_snap, cfg, 0.0));
     println!(
         "Analyzed `{}` ({} frames, target frame {} at step {}, N={}) | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
         cfg.name,
-        parsed_frames.len(),
-        frame_idx,
+        hydrated.frames.len(),
+        target_idx,
         target_snap.step,
         target_snap.len(),
         target_thermo.temperature,
@@ -367,4 +348,9 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         target_thermo.total_energy
     );
     Ok(())
+}
+
+/// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
+pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
+    run_offline_trajectory_analysis(&args.offline)
 }
