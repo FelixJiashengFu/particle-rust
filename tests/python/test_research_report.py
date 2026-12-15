@@ -179,6 +179,27 @@ class ResearchReportTests(unittest.TestCase):
             '<a href="a&amp;b&quot;c&lt;d&gt;.csv">a&amp;b&quot;c&lt;d&gt;.csv</a>',
         )
 
+    def test_v2_diagnostics_conditions_payload(self):
+        self.add_run(17, dim=2)
+        v2_diag = dict(
+            schema="hive-diagnostics/2",
+            study_kind="research",
+            column="potential_energy",
+            detect=True,
+            conditions=[
+                dict(
+                    condition_index=0,
+                    params={},
+                    runs=[dict(seed=17, **self.diagnostics["runs"][0])],
+                    replicas=None,
+                )
+            ],
+        )
+        (self.directory / "diagnostics.json").write_text(json.dumps(v2_diag), encoding="utf-8")
+        page = write_report(self.directory).read_text(encoding="utf-8")
+        self.assertEqual(page.count('role="img"'), 4)
+        self.assertIn("Seed 17", page)
+
 
 if __name__ == "__main__":
     unittest.main()

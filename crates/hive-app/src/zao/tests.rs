@@ -175,9 +175,31 @@ fn local_zao_bundle_is_complete_and_never_clobbers_existing_data() {
             .count(),
         23
     );
-    assert!(fs::read_to_string(out.join("SHA256SUMS.txt"))
-        .unwrap()
-        .contains("molecule.json"));
+    let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
+    assert!(sums.contains("molecule.json"));
+    assert!(sums.contains("manifest.json"));
+    let manifest: crate::study_bundle::StudyManifestV2 =
+        serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest.schema, crate::study_bundle::STUDY_SCHEMA_V2);
+    assert_eq!(manifest.study_kind, crate::study_bundle::StudyKind::Zao);
+    assert_eq!(manifest.backend, "zao");
+    assert_eq!(manifest.units, "angstrom");
+    assert_eq!(
+        manifest.artifacts.molecule_json.as_deref(),
+        Some("molecule.json")
+    );
+    assert_eq!(
+        manifest.artifacts.energies_csv.as_deref(),
+        Some("energies.csv")
+    );
+    assert_eq!(
+        manifest.artifacts.ensemble_sdf.as_deref(),
+        Some("ensemble.sdf")
+    );
+    assert_eq!(
+        manifest.artifacts.embedding_csv.as_deref(),
+        Some("embedding.csv")
+    );
     assert!(study.export(&out).is_err());
 }
 

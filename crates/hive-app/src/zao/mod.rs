@@ -13,7 +13,11 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::study_bundle::{publish_staged_dir, seal_bundle, validate_output_dir};
+use crate::export_helpers::APP_VERSION;
+use crate::study_bundle::{
+    publish_staged_dir, seal_bundle, validate_output_dir, write_manifest_json, DiagnosticsStatus,
+    StudyArtifacts, StudyKind, StudyManifestV2, STUDY_SCHEMA_V2,
+};
 use molecule::Molecule;
 
 #[derive(Debug, Clone, clap::Args)]
@@ -205,6 +209,32 @@ impl Study {
             }
             fs::write(dir.join("embedding.csv"), csv)?;
         }
+        let manifest = StudyManifestV2 {
+            schema: STUDY_SCHEMA_V2.to_string(),
+            study_kind: StudyKind::Zao,
+            name: "Particle/Dance · ZAO Workbench".to_string(),
+            preset: None,
+            backend: "zao".to_string(),
+            seeds: vec![u64::from(self.ensemble.seed)],
+            steps: 0,
+            units: "angstrom".to_string(),
+            binary_version: APP_VERSION.to_string(),
+            config_sha256: None,
+            parameter_axes: Vec::new(),
+            conditions: Vec::new(),
+            artifacts: StudyArtifacts {
+                molecule_json: Some("molecule.json".to_string()),
+                energies_csv: Some("energies.csv".to_string()),
+                ensemble_sdf: Some("ensemble.sdf".to_string()),
+                embedding_csv: self.embedding.as_ref().map(|_| "embedding.csv".to_string()),
+                diagnostics: None,
+                ro_crate: "ro-crate-metadata.json".to_string(),
+                ..Default::default()
+            },
+            diagnostics: DiagnosticsStatus::unavailable(),
+            openmm_passed: None,
+        };
+        write_manifest_json(dir, &manifest)?;
         seal_bundle(dir, "Particle/Dance · ZAO Workbench", "RDKit conformers in angstrom, force-field energies in kcal/mol. Any 4D embedding comes from a separate ZAO SMILES job.")?;
         publish_staged_dir(dir, out, false).context("publish ZAO bundle")
     }

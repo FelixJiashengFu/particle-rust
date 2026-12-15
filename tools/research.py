@@ -7,13 +7,22 @@ import json
 import math
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from bundle_contract import (
+    SCHEMA_V1,
+    SCHEMA_V2,
+    collect_bundle_files,
+    is_safe_flat_filename,
+    required_legacy_v1_files,
+    required_v2_files,
+    validate_manifest_v2,
+)
 
 
 def sha256(path):
@@ -29,20 +38,11 @@ def _json(path, value, *, overwrite=False):
 
 
 def _files(directory):
-    for p in sorted(directory.iterdir()):
-        if (
-            p.is_symlink()
-            or not p.is_file()
-            or p.stat().st_nlink != 1
-            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", p.name)
-        ):
-            raise ValueError("expected a flat bundle with regular files and no links")
-        if p.name != "SHA256SUMS.txt":
-            yield p
+    return collect_bundle_files(directory)
 
 
 def _write_ro_crate(directory, *, name, description):
-    payload = [p for p in _files(directory) if p.name != "ro-crate-metadata.json"]
+    payload = collect_bundle_files(directory, include_ro_crate=False)
     try:
         from rocrate.rocrate import ROCrate
 
@@ -51,8 +51,8 @@ def _write_ro_crate(directory, *, name, description):
         crate.name = name
         crate.description = description
         crate.root_dataset["license"] = "No data reuse license specified. Ask the data owner."
-        for path in payload:
-            crate.add_file(path, dest_path=path.name, properties={"contentSize": str(path.stat().st_size)})
+        for relpath, path in payload:
+            crate.add_file(path, dest_path=relpath, properties={"contentSize": str(path.stat().st_size)})
         crate.metadata.write(directory)
         return
     except ImportError:
@@ -71,13 +71,13 @@ def _write_ro_crate(directory, *, name, description):
             "name": name,
             "description": description,
             "license": "No data reuse license specified. Ask the data owner.",
-            "hasPart": [{"@id": p.name} for p in payload],
+            "hasPart": [{"@id": relpath} for relpath, _ in payload],
         },
     ]
-    for path in payload:
+    for relpath, path in payload:
         graph.append(
             {
-                "@id": path.name,
+                "@id": relpath,
                 "@type": "File",
                 "contentSize": str(path.stat().st_size),
             }
@@ -96,8 +96,8 @@ def _seal(
     _write_ro_crate(directory, name=name, description=description)
     mode = "w" if overwrite else "x"
     with (directory / "SHA256SUMS.txt").open(mode, encoding="ascii", newline="\n") as stream:
-        for p in _files(directory):
-            print(sha256(p), p.name, sep="  ", file=stream)
+        for relpath, path in collect_bundle_files(directory):
+            print(sha256(path), relpath, sep="  ", file=stream)
 
 
 def verify(directory):
@@ -108,7 +108,7 @@ def verify(directory):
     hashes = directory / "SHA256SUMS.txt"
     if hashes.is_symlink() or not hashes.is_file():
         raise ValueError("missing or invalid checksum file")
-    entries = {p.name: sha256(p) for p in _files(directory)}
+    entries = {relpath: sha256(path) for relpath, path in collect_bundle_files(directory)}
     if not {"manifest.json", "ro-crate-metadata.json"}.issubset(entries):
         raise ValueError("incomplete research bundle")
     try:
@@ -118,32 +118,12 @@ def verify(directory):
     if not isinstance(manifest, dict):
         raise ValueError("invalid manifest.json")
     schema = manifest.get("schema")
-    if schema == "hive-research/1":
-        required = {"manifest.json", "config.yml", "index.html", "diagnostics.json", "ro-crate-metadata.json"}
-    elif schema == "hive-study/2":
-        kind = manifest.get("study_kind")
-        if kind == "sweep":
-            required = {"manifest.json", "ro-crate-metadata.json", "sweep_summary.json", "sweep_table.csv"}
-        elif kind == "lab":
-            required = {
-                "manifest.json",
-                "ro-crate-metadata.json",
-                "study.json",
-                "summary.csv",
-                "samples.csv",
-                "sites.csv",
-                "modes.csv",
-                "index.html",
-            }
-        elif kind == "research":
-            required = {"manifest.json", "ro-crate-metadata.json", "config.yml", "index.html"}
-        else:
-            raise ValueError(f"unsupported study_kind in hive-study/2 manifest: {kind!r}")
-        artifacts = manifest.get("artifacts")
-        if isinstance(artifacts, dict):
-            for value in artifacts.values():
-                if isinstance(value, str):
-                    required.add(value)
+    if schema == SCHEMA_V1:
+        # Isolated legacy read-only verification path for archived hive-research/1 bundles.
+        required = required_legacy_v1_files()
+    elif schema == SCHEMA_V2:
+        meta, _ = validate_manifest_v2(manifest)
+        required = required_v2_files(meta["study_kind"], manifest)
     else:
         raise ValueError(f"unsupported manifest schema: {schema!r}")
     if not required.issubset(entries):
@@ -155,7 +135,7 @@ def verify(directory):
 
 
 def _safe_local_file(directory, name):
-    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+    if not is_safe_flat_filename(name):
         raise ValueError(f"unsafe bundle filename: {name!r}")
     path = directory / name
     if path.is_symlink() or not path.is_file():
@@ -188,9 +168,11 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
     directory = Path(directory)
     verify(directory)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("schema") != "hive-study/2":
+    if manifest.get("schema") != SCHEMA_V2:
         raise ValueError("diagnose requires a hive-study/2 bundle")
     kind = manifest.get("study_kind")
+    if kind == "zao":
+        raise ValueError("diagnose is not supported for zao conformer bundles")
     seeds = manifest.get("seeds")
     conditions = manifest.get("conditions")
     if not isinstance(seeds, list) or not seeds or not isinstance(conditions, list) or not conditions:
@@ -234,6 +216,7 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
                 }
             )
     elif kind == "lab":
+        min_samples = getattr(sampling, "MIN_SAMPLES", 8)
         samples_path = _safe_local_file(directory, "samples.csv")
         grouped = _lab_condition_series(samples_path, column)
         with TemporaryDirectory(prefix=".hive-diag-") as tmp:
@@ -245,6 +228,17 @@ def diagnose_bundle(directory, *, column=None, start_step=0, stop_step=None, det
                     rows = grouped.get((idx, seed))
                     if not rows:
                         raise ValueError(f"samples.csv missing rows for condition {idx}, seed {seed}")
+                    in_window = [
+                        row
+                        for row in rows
+                        if int(row[0]) >= start_step and (stop_step is None or int(row[0]) <= stop_step)
+                    ]
+                    if len(in_window) < min_samples:
+                        raise ValueError(
+                            f"insufficient samples for condition {idx}, seed {seed}: "
+                            f"found {len(in_window)} sample(s) in samples.csv, at least {min_samples} "
+                            f"required (re-run lab with --samples {min_samples} or higher)"
+                        )
                     csv_path = tmp_dir / f"cond-{idx:03}-seed-{seed}.csv"
                     with csv_path.open("w", encoding="utf-8", newline="") as out_f:
                         writer = csv.writer(out_f)
@@ -362,8 +356,12 @@ def _generate(
     from sampling import diagnose_bundle
 
     shutil.copyfile(config, directory / "config.yml")
+    binary_text = _execute(directory, binary, ["--version"]).strip()
+    binary_version = binary_text.split()[-1] if binary_text else "0.0.0"
     manifest = dict(
-        schema="hive-research/1",
+        schema=SCHEMA_V2,
+        study_kind="research",
+        name=Path(config).stem or "Particle/Dance ensemble",
         seeds=seeds,
         steps=steps,
         backend=backend,
@@ -373,17 +371,38 @@ def _generate(
         k_max=k_max,
         check_lj=check_lj,
         units="reduced",
+        binary_version=binary_version,
         commands=[],
-        binary=_execute(directory, binary, ["--version"]).strip(),
+        binary=binary_text,
         binary_sha256=sha256(binary),
         config_sha256=sha256(directory / "config.yml"),
+        parameter_axes=[],
+        conditions=[
+            {
+                "condition_index": 0,
+                "params": {},
+                "run_files": [f"seed-{seed}.json" for seed in seeds],
+                "thermo_files": [f"seed-{seed}.csv" for seed in seeds],
+                "config_file": "config.yml",
+            }
+        ],
+        artifacts={
+            "diagnostics": "diagnostics.json",
+            "report_html": "index.html",
+            "ro_crate": "ro-crate-metadata.json",
+        },
+        diagnostics={
+            "status": "available",
+            "file": "diagnostics.json",
+            "column": "potential_energy",
+        },
         python=platform.python_version(),
         platform=platform.system() + "-" + platform.machine(),
         packages={
             name: version(name) for name in ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")
         },
     )
-    modules = ["research", "sampling", "local_order", "hive_xyz", "research_report"]
+    modules = ["bundle_contract", "research", "sampling", "local_order", "hive_xyz", "research_report"]
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
         modules.append("openmm_check")
@@ -453,6 +472,16 @@ def _generate(
     manifest["openmm_passed"] = all(comparisons) if check_lj else None
     diagnostics = diagnose_bundle(thermo, orders)
     sk_start_step, sk_window_mode, sk_warnings = _select_sk_start_step(diagnostics, xyz_steps, start_step)
+    diagnostics["schema"] = "hive-diagnostics/2"
+    diagnostics["study_kind"] = "research"
+    diagnostics["conditions"] = [
+        {
+            "condition_index": 0,
+            "params": {},
+            "runs": [dict(seed=seed, **row) for seed, row in zip(seeds, diagnostics["runs"], strict=True)],
+            "replicas": diagnostics["replicas"],
+        }
+    ]
     diagnostics["sk_start_step"] = sk_start_step
     diagnostics["sk_window_mode"] = sk_window_mode
     diagnostics["warnings"] = sk_warnings

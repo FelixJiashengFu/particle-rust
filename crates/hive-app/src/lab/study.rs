@@ -49,7 +49,7 @@ impl Plan {
             seeds: vec![17, 42, 73],
             steps: 600,
             discard: 300,
-            samples: 6,
+            samples: 8,
             probe: defaults(cfg).0,
             axes: [0, 1],
             order: 32,

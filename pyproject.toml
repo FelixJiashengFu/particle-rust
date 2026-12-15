@@ -46,6 +46,7 @@ dev = [
 [tool.setuptools]
 package-dir = { "" = "tools" }
 py-modules = [
+    "bundle_contract",
     "charge_transport",
     "contact_survival",
     "hive_xyz",
@@ -86,6 +87,7 @@ ignore = ["E501", "B905"]
 [tool.ruff.lint.isort]
 known-first-party = [
     "_paths",
+    "bundle_contract",
     "charge_transport",
     "contact_survival",
     "hive_xyz",
