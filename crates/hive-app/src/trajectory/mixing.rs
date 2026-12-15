@@ -105,8 +105,6 @@ fn write_csv(w: &mut impl Write, report: &MixingSeries, pairs: bool) -> Result<(
 }
 
 fn write_html(w: &mut impl Write, report: &MixingSeries) -> Result<()> {
-    // The browser parses a raw-text element before decoding JSON. Escape '<'
-    // so even a species named "</script>" cannot terminate the data element.
     let mut payload = serde_json::to_value(report)?;
     for (item, frame) in payload["frames"]
         .as_array_mut()
@@ -117,11 +115,12 @@ fn write_html(w: &mut impl Write, report: &MixingSeries) -> Result<()> {
         // Preserve steps larger than Number.MAX_SAFE_INTEGER in the HTML viewer.
         item["step"] = serde_json::Value::String(frame.step.to_string());
     }
-    let data = serde_json::to_string(&payload)?.replace('<', "\\u003c");
-    let (before, after) = include_str!("mixing.html")
-        .split_once("<!--DATA-->")
-        .context("missing report data slot")?;
-    write!(w, "{before}{data}{after}")?;
+    let html = crate::report::render_html(
+        include_str!("mixing.html"),
+        &payload,
+        crate::report::MIXING_TRANSLATIONS_JSON,
+    )?;
+    w.write_all(html.as_bytes())?;
     Ok(())
 }
 
@@ -177,4 +176,45 @@ pub(super) fn run(args: Args) -> Result<()> {
         render(io::stdout().lock(), &args, &report)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_html_escapes_all_five_chars_and_enforces_strict_csp() {
+        let report = MixingSeries {
+            schema: "hive-mixing/1",
+            dimensions: 2,
+            cutoff: 3.6,
+            every: 1,
+            species: vec!["</script>&\u{2028}\u{2029}".to_owned(), "B".to_owned()],
+            frames: vec![MixingFrame {
+                step: 9007199254740993,
+                time: 1.25,
+                species_counts: vec![1, 1],
+                contacts: 1,
+                unlike: 1,
+                unlike_fraction: Some(1.0),
+                random_unlike: Some(1.0),
+                mixing_ratio: Some(1.0),
+                domains: 2,
+                largest_domain: 1,
+                largest_by_species: vec![1, 1],
+                pairs: vec![],
+            }],
+        };
+        let mut buf = Vec::new();
+        write_html(&mut buf, &report).unwrap();
+        let html = String::from_utf8(buf).unwrap();
+        assert!(html.contains(r#"\u003c/script\u003e\u0026\u2028\u2029"#));
+        assert!(!html.contains('\u{2028}'));
+        assert!(!html.contains('\u{2029}'));
+        assert!(html.contains("base-uri 'none'"));
+        assert!(html.contains("form-action 'none'"));
+        assert!(html.contains("--hive-bg:"));
+        assert!(!html.contains("http://"));
+        assert!(!html.contains("https://"));
+    }
 }

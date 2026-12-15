@@ -1,12 +1,15 @@
-"""Check offline report linkage and missing-data behavior."""
+"""Check offline report linkage, CSP, 5-locale rendering, warning parity, and missing-data behavior."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths  # noqa: F401
-from research_report import _links, write_report
+from research_report import SUPPORTED_LOCALES, _links, warning_text, write_report
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ResearchReportTests(unittest.TestCase):
@@ -42,9 +45,9 @@ class ResearchReportTests(unittest.TestCase):
                 value = "0," if missing or step == 3 else "0.5,0.9"
                 print(f"{step},{dim},12,2,3,{value}", file=f)
 
-    def render(self):
+    def render(self, lang="en"):
         (self.directory / "diagnostics.json").write_text(json.dumps(self.diagnostics), encoding="utf-8")
-        return write_report(self.directory).read_text(encoding="utf-8")
+        return write_report(self.directory, lang=lang).read_text(encoding="utf-8")
 
     def test_two_replicas_and_gaps(self):
         self.add_run(17)
@@ -53,6 +56,13 @@ class ResearchReportTests(unittest.TestCase):
             rhat=1.61, common_start_step=2, warnings=["check_replica_agreement"]
         )
         page = self.render()
+        self.assertIn('<html lang="en">', page)
+        self.assertIn(
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+            page,
+        )
+        self.assertNotIn("script-src", page)
+        self.assertIn("--hive-bg:", page)
         self.assertEqual(page.count('role="img"'), 4)
         self.assertIn("1.61", page)
         self.assertIn("Check replica agreement", page)
@@ -79,9 +89,9 @@ class ResearchReportTests(unittest.TestCase):
                 (self.directory / f"seed-{seed}-openmm.json").write_text(json.dumps(result), encoding="utf-8")
         self.diagnostics["replicas"] = dict(rhat=None, common_start_step=0, warnings=["constant"])
         page = self.render()
-        self.assertIn("Seed 17 · 通过 / PASS", page)
-        self.assertIn("Seed 42 · 未通过 / FAIL", page)
-        self.assertIn("Seed 73 · 未对照 / Not run", page)
+        self.assertIn("Seed 17 · PASS", page)
+        self.assertIn("Seed 42 · FAIL", page)
+        self.assertIn("Seed 73 · Not run", page)
         self.assertIn("0.000427", page)
         self.assertIn("0.00011", page)
         self.assertIn('href="seed-42-openmm.json"', page)
@@ -167,10 +177,67 @@ class ResearchReportTests(unittest.TestCase):
         self.assertIn("Multi-observable summary", page)
         self.assertIn("mean_q6", page)
         self.assertIn("step ≥ 200", page)
-        self.assertIn("6 帧 / frames", page)
+        self.assertIn("6 frames", page)
         self.assertNotIn("Full window, k ≠ 0", page)
         self.assertIn("fell back to latest frame", page)
         self.assertNotIn("http", page.replace("http-equiv", ""))
+
+    def test_renders_all_five_locales_with_strict_csp(self):
+        expected_headings = {
+            "en": "Sampling &amp; structure",
+            "zh": "采样与结构",
+            "uk": "Вибірка та структура",
+            "fr": "Échantillonnage et structure",
+            "de": "Stichproben &amp; Struktur",
+        }
+        for lang in SUPPORTED_LOCALES:
+            with self.subTest(lang=lang):
+                td = TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                self.directory = Path(td.name)
+                self.diagnostics = dict(column="potential_energy", detect=True, runs=[], replicas=None)
+                self.add_run(17)
+                self.add_run(42)
+                self.diagnostics["replicas"] = dict(
+                    rhat=1.25, common_start_step=2, warnings=["check_replica_agreement"]
+                )
+                page = self.render(lang=lang)
+                self.assertIn(f'<html lang="{lang}">', page)
+                self.assertIn(expected_headings[lang], page)
+                self.assertIn("base-uri 'none'", page)
+                self.assertIn("form-action 'none'", page)
+                self.assertNotIn("<script", page)
+                self.assertNotIn("http", page.replace("http-equiv", ""))
+
+        with self.assertRaisesRegex(ValueError, "unsupported locale"):
+            write_report(self.directory, lang="es")
+
+    def test_warning_code_parity_with_sampling_and_research_and_aliases(self):
+        catalog_path = REPO_ROOT / "crates" / "hive-app" / "locales" / "reports.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        known_codes = set(catalog["warnings"]) | set(catalog["warning_aliases"])
+
+        sampling_src = (REPO_ROOT / "tools" / "sampling.py").read_text(encoding="utf-8")
+        research_src = (REPO_ROOT / "tools" / "research.py").read_text(encoding="utf-8")
+        emitted = set(re.findall(r'warnings(?:"\])?\.append\("([a-z0-9_]+)"\)', sampling_src))
+        emitted |= set(re.findall(r'warnings\s*=\s*\["([a-z0-9_]+)"\]', sampling_src))
+        emitted |= set(re.findall(r'return\s+[^,\n]+,\s*"auto",\s*\["([a-z0-9_]+)"\]', research_src))
+        self.assertGreaterEqual(len(emitted), 9)
+        for code in sorted(emitted):
+            self.assertIn(code, known_codes, f"warning code {code!r} missing from reports.json")
+            for lang in SUPPORTED_LOCALES:
+                text = warning_text(code, lang)
+                self.assertNotEqual(text, code, f"warning {code!r} not localized for {lang}")
+
+        for lang in SUPPORTED_LOCALES:
+            self.assertEqual(
+                warning_text("low_effective_count", lang),
+                warning_text("low_effective_samples", lang),
+            )
+            self.assertEqual(
+                warning_text("high_rhat", lang),
+                warning_text("check_replica_agreement", lang),
+            )
 
     def test_links_escape_html_and_quotes(self):
         rendered = _links(['a&b"c<d>.csv'])

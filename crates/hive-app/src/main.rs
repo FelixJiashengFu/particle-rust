@@ -12,6 +12,7 @@ mod lab;
 mod orchestration;
 mod paired_sweep;
 mod png_worker;
+mod report;
 mod studio;
 mod studio_app;
 mod study_bundle;
