@@ -11,6 +11,8 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::caveats::CaveatsSummary;
+use crate::pipeline::AnalyticsParams;
 use crate::stats::EnsembleStats;
 
 /// Canonical filename for a sweep manifest inside a sweep output directory.
@@ -43,6 +45,8 @@ pub struct SweepCondition {
     pub n_seeds: usize,
     #[serde(default)]
     pub run_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<CaveatsSummary>,
     #[serde(default)]
     pub observables: BTreeMap<String, EnsembleStats>,
 }
@@ -52,6 +56,10 @@ pub struct SweepRun {
     pub condition_index: usize,
     pub seed: u64,
     pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermo_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_dir: Option<String>,
     #[serde(default)]
     pub wall_seconds: f64,
 }
@@ -78,6 +86,10 @@ pub struct SweepManifest {
     pub total_runs: usize,
     #[serde(default)]
     pub wall_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_summary: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytics_params: Option<AnalyticsParams>,
     pub conditions: Vec<SweepCondition>,
     #[serde(default)]
     pub runs: Vec<SweepRun>,
@@ -507,5 +519,83 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("missing sweep condition 99"), "{msg}");
         assert!(msg.contains("0, 1"), "{msg}");
+    }
+
+    #[test]
+    fn full_sweep_manifest_round_trips_all_optional_fields() {
+        use crate::caveats::summarize_caveats;
+        use crate::pipeline::{DriftSignificance, ExportCaveats};
+        use hive_core::SimulationConfig;
+
+        let caveat = ExportCaveats {
+            canonical_fluctuations: false,
+            non_canonical_reason: Some("Berendsen thermostat".to_string()),
+            drift_significant: Some(DriftSignificance {
+                temperature: true,
+                kinetic: false,
+                potential: false,
+                total: false,
+                pressure: false,
+            }),
+            omitted_reason: Some("too many particles".to_string()),
+            omitted_observables: vec!["rdf".to_string()],
+        };
+        let cond_caveats = summarize_caveats([Some(&caveat)]);
+        let analytics_params = AnalyticsParams::for_config(&SimulationConfig::default());
+        let provenance_summary = json!({
+            "schema_version": "2.0.0",
+            "preset_id": "01_morse_liquids",
+            "canonical_fluctuations": false,
+            "non_canonical_runs": 1,
+        });
+
+        let manifest = SweepManifest {
+            name: "roundtrip_test".to_string(),
+            preset: Some("01_morse_liquids".to_string()),
+            config: None,
+            backend: "cpu".to_string(),
+            steps: 50,
+            seeds: vec![17],
+            fixed_overrides: BTreeMap::from([("simulation.dt".to_string(), json!(0.005))]),
+            axes: vec![SweepAxis {
+                path: "simulation.target_temp".to_string(),
+                values: vec![json!(1.0)],
+            }],
+            total_runs: 1,
+            wall_seconds: 1.25,
+            provenance_summary: Some(provenance_summary.clone()),
+            analytics_params: Some(analytics_params.clone()),
+            conditions: vec![SweepCondition {
+                condition_index: 0,
+                params: BTreeMap::from([("simulation.target_temp".to_string(), json!(1.0))]),
+                n_seeds: 1,
+                run_files: vec!["run_c000_s17.json".to_string()],
+                caveats: Some(cond_caveats.clone()),
+                observables: BTreeMap::new(),
+            }],
+            runs: vec![SweepRun {
+                condition_index: 0,
+                seed: 17,
+                file: "run_c000_s17.json".to_string(),
+                thermo_file: Some("run_c000_s17_thermo.csv".to_string()),
+                bundle_dir: Some("run_c000_s17_bundle".to_string()),
+                wall_seconds: 1.25,
+            }],
+        };
+
+        let encoded = serde_json::to_string_pretty(&manifest).unwrap();
+        let decoded: SweepManifest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, manifest);
+        assert_eq!(decoded.provenance_summary, Some(provenance_summary));
+        assert_eq!(decoded.analytics_params, Some(analytics_params));
+        assert_eq!(decoded.conditions[0].caveats, Some(cond_caveats));
+        assert_eq!(
+            decoded.runs[0].thermo_file.as_deref(),
+            Some("run_c000_s17_thermo.csv")
+        );
+        assert_eq!(
+            decoded.runs[0].bundle_dir.as_deref(),
+            Some("run_c000_s17_bundle")
+        );
     }
 }

@@ -1,6 +1,7 @@
 use hive_analytics::sweep::{
-    sweep_run_filename, sweep_run_materials_filename, SweepCondition as ManifestCondition,
-    SweepManifest, SWEEP_SUMMARY_FILENAME,
+    sweep_run_filename, sweep_run_materials_filename, SweepAxis as ManifestSweepAxis,
+    SweepCondition as ManifestCondition, SweepManifest, SweepParams, SweepRun,
+    SWEEP_SUMMARY_FILENAME,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,9 +12,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    ensemble_stats, format_csv_field, to_finite_json_value, write_finite_json_pretty,
-    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-    EnsembleStats, ExportCaveats, MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
+    ensemble_stats, format_csv_field, summarize_caveats, to_finite_json_value,
+    write_finite_json_pretty, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    CachedObservables, CaveatsSummary, EnsembleStats, ExportCaveats, MaterialsOptions,
+    RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use hive_core::{ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;

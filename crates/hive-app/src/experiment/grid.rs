@@ -15,6 +15,15 @@ pub struct SweepAxis {
     pub values: Vec<f32>,
 }
 
+impl From<&SweepAxis> for hive_analytics::sweep::SweepAxis {
+    fn from(axis: &SweepAxis) -> Self {
+        Self {
+            path: axis.path.clone(),
+            values: axis.values.iter().map(|&v| serde_json::json!(v)).collect(),
+        }
+    }
+}
+
 /// Parses and validates `--param PATH=V1,V2,...`.
 pub fn parse_param_axis(spec: &str, base_cfg: &SimulationConfig) -> Result<SweepAxis> {
     let Some((raw_path, raw_vals)) = spec.split_once('=') else {
