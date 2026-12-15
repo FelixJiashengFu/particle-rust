@@ -357,7 +357,12 @@ fn dock_controls_and_timeline_scrubber_emit_accesskit_names() {
 
     let mut run = || {
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+            let _ = show_top_bar(
+                ui.ctx(),
+                &mut state,
+                &layout,
+                crate::studio::SelectionCounts::default(),
+            );
             let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
             let _ = show_status_bar(ui.ctx(), &state, &layout, telemetry);
         });
@@ -549,7 +554,12 @@ fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
                         ..Default::default()
                     },
                     |ui| {
-                        let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+                        let _ = show_top_bar(
+                            ui.ctx(),
+                            &mut state,
+                            &layout,
+                            crate::studio::SelectionCounts::default(),
+                        );
                         let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
                         let _ = show_camera_pill(ui.ctx(), &state, &layout, false);
                     },

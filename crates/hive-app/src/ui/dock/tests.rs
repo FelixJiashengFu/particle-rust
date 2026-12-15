@@ -84,28 +84,53 @@ fn top_bar_dispatches_play_language_and_palette_actions() {
     let layout = test_layout(&state, screen);
 
     let _ = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_top_bar(c, &mut state, &layout);
+        let _ = show_top_bar(
+            c,
+            &mut state,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     let out = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_top_bar(c, &mut state, &layout);
+        let _ = show_top_bar(
+            c,
+            &mut state,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
 
     let play_pos = button_center(&out, "Play").expect("Play button bounds");
     let mut action = StudioAction::None;
     let _ = run_frame(&ctx, screen, click_events(play_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::TogglePlay));
 
     let lang_pos = button_center(&out, "EN").expect("English language switch");
     let _ = run_frame(&ctx, screen, click_events(lang_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::ToggleLanguage));
 
     let search_pos = button_center(&out, "Search").expect("Search button bounds");
     let _ = run_frame(&ctx, screen, click_events(search_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::OpenPalette));
 }
@@ -149,11 +174,21 @@ fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
                     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
                     let layout = test_layout(&state, screen);
                     let render = |c: &egui::Context| {
-                        let _ = show_top_bar(c, &mut state, &layout);
+                        let _ = show_top_bar(
+                            c,
+                            &mut state,
+                            &layout,
+                            crate::studio::SelectionCounts::default(),
+                        );
                     };
                     let _ = run_frame(&ctx, screen, vec![], render);
                     let out = run_frame(&ctx, screen, vec![], |c| {
-                        let _ = show_top_bar(c, &mut state, &layout);
+                        let _ = show_top_bar(
+                            c,
+                            &mut state,
+                            &layout,
+                            crate::studio::SelectionCounts::default(),
+                        );
                     });
                     let area = |id| {
                         egui::AreaState::load(&ctx, egui::Id::unique(id))
@@ -217,6 +252,7 @@ fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
                     step: 12_345_678,
                     time: 12_345.6,
                     count: 1_000_000,
+                    visible_count: None,
                     temperature: Some(1.25),
                     energy_drift: Some(0.010),
                     timeline: TimelineInfo {
@@ -364,6 +400,7 @@ fn status_bar_renders_replay_timeline_and_dispatches_resume_live() {
         step: 120,
         time: 1.25,
         count: 512,
+        visible_count: None,
         temperature: Some(0.85),
         energy_drift: Some(0.002),
         timeline: TimelineInfo {
@@ -407,6 +444,7 @@ fn status_bar_timeline_settings_popover_opens_and_emits_actions() {
         step: 100,
         time: 1.0,
         count: 128,
+        visible_count: None,
         temperature: Some(1.0),
         energy_drift: None,
         timeline: TimelineInfo {
@@ -586,4 +624,64 @@ fn brush_popover_dispatches_reticle_nudge_center_apply_hold_and_spawn() {
         action = show_tool_rail(c, &mut state, &layout).0;
     });
     assert!(matches!(action, StudioAction::ApplyBrushOnce));
+}
+
+#[test]
+fn status_bar_shows_visible_over_total_only_when_filtered() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let state = test_state(UiLang::En);
+    let layout = test_layout(&state, screen);
+
+    let unfiltered = Telemetry {
+        step: 10,
+        time: 0.5,
+        count: 100,
+        visible_count: None,
+        temperature: Some(1.0),
+        energy_drift: None,
+        timeline: TimelineInfo::default(),
+    };
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, unfiltered);
+    });
+    let out_unfiltered = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, unfiltered);
+    });
+    let up_unfiltered = out_unfiltered
+        .platform_output
+        .accesskit_update
+        .expect("unfiltered update");
+    assert!(
+        !up_unfiltered.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("/ 100"))
+        }),
+        "unfiltered status bar must not show `visible / total`"
+    );
+
+    let filtered = Telemetry {
+        visible_count: Some(25),
+        ..unfiltered
+    };
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, filtered);
+    });
+    let out_filtered = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, filtered);
+    });
+    let up_filtered = out_filtered
+        .platform_output
+        .accesskit_update
+        .expect("filtered update");
+    assert!(
+        up_filtered.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("25 / 100"))
+        }),
+        "filtered status bar must show `25 / 100`"
+    );
 }

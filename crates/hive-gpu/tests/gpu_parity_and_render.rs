@@ -4950,3 +4950,117 @@ particles:
     assert_eq!(empty_stats.sum_virial, 0.0);
     assert_eq!(empty_gpu.sync_readback_staging_metrics(), (0, 0));
 }
+
+#[test]
+fn gpu_metric_minmax_excludes_hidden_particles_and_falls_back_when_none_visible() {
+    let yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 100.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 7).unwrap();
+
+    // Two slow species-A particles on the left, one fast species-B outlier on the right.
+    gpu.spawn_particle(0, [5.0, 20.0, 0.0], [1.0, 0.0, 0.0]);
+    gpu.spawn_particle(0, [8.0, 20.0, 0.0], [3.0, 0.0, 0.0]);
+    gpu.spawn_particle(1, [35.0, 20.0, 0.0], [20.0, 0.0, 0.0]);
+
+    let base_vis = VisualOptions {
+        color_mode: ColorMode::Speed,
+        ..Default::default()
+    };
+
+    // Unfiltered: includes all 3 particles -> [1.0, 20.0].
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&base_vis)
+        .expect("unfiltered bounds");
+    assert!(
+        (lo - 1.0).abs() < 1e-3 && (hi - 20.0).abs() < 1e-3,
+        "got [{lo}, {hi}]"
+    );
+
+    // Hide species B -> only species A remains -> [1.0, 3.0].
+    let species_hidden = VisualOptions {
+        species_visibility_mask: 0b01,
+        ..base_vis.clone()
+    };
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&species_hidden)
+        .expect("species-filtered bounds");
+    assert!(
+        (lo - 1.0).abs() < 1e-3 && (hi - 3.0).abs() < 1e-3,
+        "got [{lo}, {hi}]"
+    );
+
+    // Slab slice keeping x in [0, 20] excludes the outlier at x=35 -> [1.0, 3.0].
+    let slab_sliced = VisualOptions {
+        slab_axis_mask: 1,
+        slab_min: [0.0, 0.0, 0.0],
+        slab_max: [20.0, 40.0, 40.0],
+        ..base_vis.clone()
+    };
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&slab_sliced)
+        .expect("slab-filtered bounds");
+    assert!(
+        (lo - 1.0).abs() < 1e-3 && (hi - 3.0).abs() < 1e-3,
+        "got [{lo}, {hi}]"
+    );
+
+    // ScalarFilterMode::Hide keeping speed <= 5.0 excludes the outlier -> [1.0, 3.0].
+    let scalar_hide = VisualOptions {
+        scalar_filter_mode: hive_gpu::ScalarFilterMode::Hide,
+        scalar_filter_metric: ColorMode::Speed,
+        scalar_filter_min: 0.0,
+        scalar_filter_max: 5.0,
+        ..base_vis.clone()
+    };
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&scalar_hide)
+        .expect("scalar-hide bounds");
+    assert!(
+        (lo - 1.0).abs() < 1e-3 && (hi - 3.0).abs() < 1e-3,
+        "got [{lo}, {hi}]"
+    );
+
+    // ScalarFilterMode::Dim keeps dimmed particles visible -> still [1.0, 20.0].
+    let scalar_dim = VisualOptions {
+        scalar_filter_mode: hive_gpu::ScalarFilterMode::Dim,
+        ..scalar_hide
+    };
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&scalar_dim)
+        .expect("scalar-dim bounds");
+    assert!(
+        (lo - 1.0).abs() < 1e-3 && (hi - 20.0).abs() < 1e-3,
+        "got [{lo}, {hi}]"
+    );
+
+    // Zero visible particles -> safe finite fallback [0.0, 1.0].
+    let none_visible = VisualOptions {
+        species_visibility_mask: 0,
+        ..base_vis
+    };
+    let [lo, hi] = gpu
+        .readback_metric_bounds_for_test(&none_visible)
+        .expect("zero-visible bounds");
+    assert!(
+        lo.is_finite() && hi.is_finite(),
+        "non-finite bounds [{lo}, {hi}]"
+    );
+    assert!(
+        (lo - 0.0).abs() < 1e-6 && (hi - 1.0).abs() < 1e-6,
+        "expected [0, 1], got [{lo}, {hi}]"
+    );
+}

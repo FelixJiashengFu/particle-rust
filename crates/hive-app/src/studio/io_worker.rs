@@ -440,10 +440,24 @@ impl IoWorker {
                     // A native dialog may stay open while the simulation advances. Compute
                     // optional per-particle annotations on the exact snapshot being written.
                     let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
-                    let order = (within_guard && analytics.cache.order.is_some())
+                    let use_selection = state.export_uses_active_selection();
+                    let need_order_for_filter = use_selection
+                        && state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+                        && state.filters.scalar_filter_metric
+                            == crate::choices::ColorModeChoice::Order;
+                    let need_clusters_for_filter = use_selection
+                        && (state.filters.hide_cluster_noise
+                            || state.filters.isolate_cluster_id.is_some()
+                            || matches!(
+                                state.analytics_sim.active_brush,
+                                Some(crate::app_state::ActivePlotBrush::ClusterSize { .. })
+                            ));
+                    let order = (within_guard
+                        && (analytics.cache.order.is_some() || need_order_for_filter))
                         .then(|| hive_analytics::compute_order_metrics(&snap, None));
-                    let clusters =
-                        (within_guard && analytics.cache.clusters.is_some()).then(|| {
+                    let clusters = (within_guard
+                        && (analytics.cache.clusters.is_some() || need_clusters_for_filter))
+                        .then(|| {
                             hive_analytics::dbscan_clusters(
                                 &snap,
                                 &hive_analytics::ClusterOptions {
@@ -456,11 +470,31 @@ impl IoWorker {
                                 },
                             )
                         });
+                    let (export_snap, export_order) = if use_selection {
+                        let indices = crate::export_helpers::selection_indices_for_snapshot(
+                            state,
+                            &snap,
+                            order.as_ref(),
+                            clusters.as_ref(),
+                        );
+                        if indices.is_empty() {
+                            state.notify(
+                                lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                                ToastKind::Info,
+                            );
+                        }
+                        let filtered_order = order.as_ref().map(|o| {
+                            crate::export_helpers::filter_order_metrics_by_indices(o, &indices)
+                        });
+                        (snap.filter_by_indices(&indices), filtered_order)
+                    } else {
+                        (snap, order)
+                    };
                     match save_xyz(
                         &path,
-                        &snap,
+                        &export_snap,
                         &state.sim.effective_config,
-                        order.as_ref(),
+                        export_order.as_ref(),
                         clusters.as_ref(),
                         false,
                     ) {
@@ -481,6 +515,12 @@ impl IoWorker {
                 else {
                     return;
                 };
+                if state.export_uses_active_selection() && frames.iter().all(|f| f.is_empty()) {
+                    state.notify(
+                        lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                        ToastKind::Info,
+                    );
+                }
                 match save_trajectory_xyz(&path, &frames, &state.sim.effective_config) {
                     Ok(()) => state.notify(
                         format!(
@@ -525,6 +565,17 @@ impl IoWorker {
                         analytics.last_stats = stats;
                     }
                     let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
+                    if bundle
+                        .provenance
+                        .selection
+                        .as_ref()
+                        .is_some_and(|s| s.matched_particles == 0)
+                    {
+                        state.notify(
+                            lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                            ToastKind::Info,
+                        );
+                    }
                     match bundle.write_summary_json(&path) {
                         Ok(()) => state.notify(
                             format!("{}: {}", lang.tr(Msg::Exported), path.display()),
@@ -546,6 +597,17 @@ impl IoWorker {
                         analytics.last_stats = stats;
                     }
                     let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
+                    if bundle
+                        .provenance
+                        .selection
+                        .as_ref()
+                        .is_some_and(|s| s.matched_particles == 0)
+                    {
+                        state.notify(
+                            lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                            ToastKind::Info,
+                        );
+                    }
                     match bundle.write_bundle_dir(&path) {
                         Ok(manifest) => state.notify(
                             format!(
@@ -908,6 +970,10 @@ fn build_and_sync_export_bundle(
         "gpu",
         include_curves,
     );
+    // Do not overwrite live full-system Analytics tab caches with subset-filtered observables.
+    if state.export_uses_active_selection() {
+        return bundle;
+    }
     let cache = &mut analytics.cache;
     cache.set_velocity_hist(Some(bundle.velocity_hist.clone()));
     if let Some(rdf) = &bundle.rdf {

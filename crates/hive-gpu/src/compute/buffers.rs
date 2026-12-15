@@ -578,7 +578,9 @@ impl GpuBuffers {
         let thermo_state = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("thermo_state"),
             contents: bytemuck::bytes_of(&ThermoStateGpu::default()),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
         });
 
         StatsBuffers {

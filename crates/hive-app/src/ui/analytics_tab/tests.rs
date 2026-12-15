@@ -102,7 +102,7 @@ fn plot_buffers_rebuild_only_when_their_data_changes() {
     let ctx = egui::Context::default();
     let frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = show_analytics_tab(ui, state, cache);
+            let _ = show_analytics_tab(ui, state, cache, crate::studio::SelectionCounts::default());
         });
         out.textures_delta.clear();
     };
@@ -390,7 +390,12 @@ fn headless_analytics_plotting_sections_render_all_plots_and_buffers() {
             ..Default::default()
         },
         |ui| {
-            action = show_analytics_tab(ui, &mut state, &mut cache);
+            action = show_analytics_tab(
+                ui,
+                &mut state,
+                &mut cache,
+                crate::studio::SelectionCounts::default(),
+            );
         },
     );
     out.textures_delta.clear();
@@ -424,7 +429,12 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
             ..Default::default()
         },
         |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state,
+                &mut cache,
+                crate::studio::SelectionCounts::default(),
+            );
         },
     );
     out.textures_delta.clear();
@@ -444,7 +454,13 @@ fn dbscan_species_combo_links_accesskit_label() {
 
     let mut action = AnalyticsAction::None;
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        clusters_section(ui, &mut state, &cache, &mut action);
+        clusters_section(
+            ui,
+            &mut state,
+            &cache,
+            crate::studio::SelectionCounts::default(),
+            &mut action,
+        );
     });
     out.textures_delta.clear();
     let update = out
@@ -487,7 +503,12 @@ fn analytics_sliders_link_accesskit_labels_in_all_locales() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state,
+                &mut cache,
+                crate::studio::SelectionCounts::default(),
+            );
         });
         out.textures_delta.clear();
         let update = out
@@ -567,7 +588,12 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
                         ..Default::default()
                     },
                     |ui| {
-                        show_analytics_tab(ui, &mut state, &mut cache);
+                        show_analytics_tab(
+                            ui,
+                            &mut state,
+                            &mut cache,
+                            crate::studio::SelectionCounts::default(),
+                        );
                     },
                 );
                 if let Some(update) = &out.platform_output.accesskit_update {
@@ -630,7 +656,8 @@ fn thermo_plot_click_emits_seek_time_and_drag_is_ignored() {
             },
             |ui| {
                 let start_y = ui.cursor().top();
-                action = show_analytics_tab(ui, state, cache);
+                action =
+                    show_analytics_tab(ui, state, cache, crate::studio::SelectionCounts::default());
                 // The thermo plot sits near the top of the Analytics tab.
                 plot_rect = egui::Rect::from_min_max(
                     egui::pos2(20.0, start_y + 150.0),
@@ -743,7 +770,12 @@ fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_l
                     ..Default::default()
                 },
                 |ui| {
-                    show_analytics_tab(ui, &mut state, &mut cache);
+                    show_analytics_tab(
+                        ui,
+                        &mut state,
+                        &mut cache,
+                        crate::studio::SelectionCounts::default(),
+                    );
                 },
             );
             last_update = out.platform_output.accesskit_update.take();
@@ -865,7 +897,7 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
                     ..Default::default()
                 },
                 |ui| {
-                    show_analytics_tab(ui, state, cache);
+                    show_analytics_tab(ui, state, cache, crate::studio::SelectionCounts::default());
                 },
             );
             let update = out
@@ -1030,6 +1062,7 @@ fn headless_brush_status_row_applies_and_clears_without_dragging() {
                         id_salt: "test_velocity_brush",
                         kind: BrushKind::Velocity,
                         active_label,
+                        matched_count: None,
                     },
                     draft,
                     active_brush,
@@ -1252,7 +1285,8 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
                 ..Default::default()
             },
             |ui| {
-                let _ = show_analytics_tab(ui, state, cache);
+                let _ =
+                    show_analytics_tab(ui, state, cache, crate::studio::SelectionCounts::default());
             },
         );
         out.textures_delta.clear();
@@ -1446,4 +1480,51 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
             "Escape must dismiss analytics popover `{popup_substr}`"
         );
     }
+}
+
+#[test]
+fn brush_status_row_displays_matched_count_when_provided() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut draft = (0.5, 2.0);
+    let mut active_brush = Some(ActivePlotBrush::Velocity { min: 0.5, max: 2.0 });
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                brush_status_row(
+                    ui,
+                    UiLang::En,
+                    BrushBarSpec {
+                        id_salt: "matched_count_brush",
+                        kind: BrushKind::Velocity,
+                        active_label: Some("Speed 0.50–2.00".to_string()),
+                        matched_count: Some((12, 50)),
+                    },
+                    &mut draft,
+                    &mut active_brush,
+                );
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let update = out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit update");
+    assert!(
+        update.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("(12 / 50)"))
+        }),
+        "expected `(12 / 50)` matched count in brush status row"
+    );
 }

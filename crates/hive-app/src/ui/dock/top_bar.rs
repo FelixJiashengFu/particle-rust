@@ -3,11 +3,12 @@ use egui::{Align2, AtomExt, ComboBox, Pos2, RichText, Slider, Ui};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::StudioAction;
-use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::app_state::{ExportScope, SingleKeyShortcutMode, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::glass;
 use crate::ui::i18n::preset_text;
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{accent, rose, text_secondary};
+use crate::ui::theme::{accent, amber, rose, text_muted, text_secondary};
 
 use super::layout_menu::layout_menu;
 use super::{
@@ -20,6 +21,7 @@ pub fn show_top_bar(
     ctx: &egui::Context,
     state: &mut StudioState,
     layout: &StudioLayout,
+    selection: SelectionCounts,
 ) -> StudioAction {
     let mut action = StudioAction::None;
     let s = layout.screen;
@@ -51,7 +53,7 @@ pub fn show_top_bar(
         Pos2::new((left.right() + right.left()) * 0.5, y)
     };
     bar_pill(ctx, "dock_center", Align2::CENTER_TOP, center, |ui| {
-        top_bar_center(ui, state, &mut action);
+        top_bar_center(ui, state, selection, &mut action);
     });
 
     action
@@ -148,7 +150,12 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     }
 }
 
-fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
+fn top_bar_center(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    selection: SelectionCounts,
+    action: &mut StudioAction,
+) {
     let lang = state.chrome.lang;
     let current = state
         .sim
@@ -195,6 +202,8 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         *action = StudioAction::SaveYaml;
     }
     ui.menu_button(RichText::new(lang.tr(Msg::Export)).size(12.5), |ui| {
+        export_scope_controls(ui, state, selection);
+        ui.separator();
         for (act, label) in [
             (StudioAction::SavePng, lang.tr(Msg::ScenePng19201080)),
             (
@@ -204,6 +213,10 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
             (
                 StudioAction::ExportXyz,
                 lang.tr(Msg::ExportExtendedXyzCurrentFrame),
+            ),
+            (
+                StudioAction::ExportTrajectoryXyz,
+                lang.tr(Msg::ExportTrajectoryExtendedXyz),
             ),
             (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
             (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
@@ -218,6 +231,43 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
             }
         }
     });
+}
+
+fn export_scope_controls(ui: &mut Ui, state: &mut StudioState, selection: SelectionCounts) {
+    let lang = state.chrome.lang;
+    let filter_active = state.has_any_selection_filter();
+    ui.label(
+        RichText::new(lang.tr(Msg::ExportScope))
+            .size(11.0)
+            .color(text_muted()),
+    );
+    ui.radio_value(
+        &mut state.filters.export_scope,
+        ExportScope::AllParticles,
+        lang.tr(Msg::ExportAllParticles),
+    );
+    let sel_label = if filter_active && selection.total > 0 {
+        format!(
+            "{} ({} / {})",
+            lang.tr(Msg::ExportActiveSelection),
+            selection.selected,
+            selection.total
+        )
+    } else {
+        lang.tr(Msg::ExportActiveSelection).to_string()
+    };
+    ui.radio_value(
+        &mut state.filters.export_scope,
+        ExportScope::ActiveSelection,
+        sel_label,
+    );
+    if state.export_uses_active_selection() && selection.total > 0 && selection.selected == 0 {
+        ui.label(
+            RichText::new(lang.tr(Msg::ExportEmptySelectionWarning))
+                .size(10.5)
+                .color(amber()),
+        );
+    }
 }
 
 fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {

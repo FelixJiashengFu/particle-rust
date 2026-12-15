@@ -15,6 +15,7 @@ mod thermo;
 use egui::{RichText, ScrollArea, Ui, Vec2};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -358,6 +359,7 @@ pub fn show_analytics_tab(
     ui: &mut Ui,
     state: &mut StudioState,
     cache: &mut AnalyticsCache,
+    selection: SelectionCounts,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
     let lang = state.chrome.lang;
@@ -400,19 +402,19 @@ pub fn show_analytics_tab(
             jump_anchor(ui, state, 1);
             statistics::statistics_card(ui, state, cache);
             jump_anchor(ui, state, 2);
-            distributions::velocity_section(ui, state, cache, &mut action);
+            distributions::velocity_section(ui, state, cache, selection, &mut action);
             jump_anchor(ui, state, 3);
             distributions::rdf_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 4);
             order_msd::order_msd_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 5);
-            clusters::clusters_section(ui, state, cache, &mut action);
+            clusters::clusters_section(ui, state, cache, selection, &mut action);
             jump_anchor(ui, state, 6);
             structure_density::structure_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 7);
-            structure_density::density_section(ui, state, cache, &mut action);
+            structure_density::density_section(ui, state, cache, selection, &mut action);
             jump_anchor(ui, state, MATERIALS_SECTION as u8);
-            super::materials_tab::materials_section(ui, state, cache, &mut action);
+            super::materials_tab::materials_section(ui, state, cache, selection, &mut action);
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(

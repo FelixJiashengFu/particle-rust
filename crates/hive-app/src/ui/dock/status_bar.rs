@@ -16,6 +16,8 @@ pub struct Telemetry {
     pub step: u64,
     pub time: f64,
     pub count: usize,
+    /// When any filter, slab slice, or plot brush is active, the number of visible particles.
+    pub visible_count: Option<usize>,
     pub temperature: Option<f32>,
     /// Relative drift of the total energy since the last reset, when the run is microcanonical.
     pub energy_drift: Option<f64>,
@@ -142,7 +144,11 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
                 lang.tr(Msg::StepsS)
             )));
         }
-        crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
+        if let Some(vis) = t.visible_count {
+            ui.label(mono(format!("N={vis} / {}", t.count)));
+        } else {
+            crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
+        }
         ui.label(mono(format!("{} {}", lang.tr(Msg::StepLower), t.step)));
         crate::ui::math::formula_styled(ui, &format!("t={:.3}", t.time), 12.0, text_secondary());
         if let Some(temp) = t.temperature {

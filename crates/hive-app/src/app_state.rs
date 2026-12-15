@@ -197,6 +197,16 @@ impl Default for VisualSettingsState {
 
 /// Per-simulation visual filters (scalar range lock, species visibility, cluster filter, slab).
 /// Reset whenever a new YAML configuration or trajectory is loaded.
+/// Which particles Studio snapshot, trajectory, JSON, and bundle exports include.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportScope {
+    /// Export the entire system regardless of active filters or brushes.
+    #[default]
+    AllParticles,
+    /// Export only particles matching the active filters, slab slices, and plot brush.
+    ActiveSelection,
+}
+
 #[derive(Debug, Clone)]
 pub struct VisualFilterState {
     /// Lock the colormap to `[range_min, range_max]` instead of the live data range.
@@ -221,6 +231,8 @@ pub struct VisualFilterState {
     pub slab_min: [f32; 3],
     /// Per-axis slab slice maximum bounds `[X, Y, Z]`.
     pub slab_max: [f32; 3],
+    /// Whether Studio exports include all particles or only the active selection.
+    pub export_scope: ExportScope,
 }
 
 impl VisualFilterState {
@@ -302,6 +314,7 @@ impl Default for VisualFilterState {
             slab_enabled: [false; 3],
             slab_min: [0.0; 3],
             slab_max: [100.0; 3],
+            export_scope: ExportScope::AllParticles,
         }
     }
 }
@@ -537,6 +550,25 @@ pub struct StudioState {
 }
 
 impl StudioState {
+    /// Whether any species filter, cluster filter, scalar filter, slab slice, or linked plot brush
+    /// is currently active.
+    pub fn has_any_selection_filter(&self) -> bool {
+        let is_3d = self.sim.effective_config.simulation.three_dimensions;
+        let n_species = self.sim.effective_config.particles.len();
+        self.filters.any_species_hidden(n_species)
+            || self.filters.hide_cluster_noise
+            || self.filters.isolate_cluster_id.is_some()
+            || self.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            || self.filters.slab_axis_mask(is_3d) != 0
+            || self.analytics_sim.active_brush.is_some()
+    }
+
+    /// Whether Studio exports should filter snapshots to the active selection.
+    /// When no filter, slab slice, or plot brush is active, exports default to full snapshots.
+    pub fn export_uses_active_selection(&self) -> bool {
+        self.filters.export_scope == ExportScope::ActiveSelection && self.has_any_selection_filter()
+    }
+
     pub fn from_yaml(
         yaml: &str,
         preset_id: Option<String>,

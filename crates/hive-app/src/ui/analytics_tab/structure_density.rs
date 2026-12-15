@@ -3,6 +3,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use hive_analytics::DensityProfile;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
@@ -106,6 +107,7 @@ pub(super) fn density_section(
     ui: &mut Ui,
     state: &mut StudioState,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
@@ -133,7 +135,7 @@ pub(super) fn density_section(
         return;
     };
     density_segregation_row(ui, lang, d);
-    density_plot(ui, state, d);
+    density_plot(ui, state, d, selection);
 }
 
 fn density_controls(
@@ -218,7 +220,12 @@ fn density_segregation_row(ui: &mut Ui, lang: UiLang, d: &DensityProfile) {
     });
 }
 
-fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
+fn density_plot(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    d: &DensityProfile,
+    selection: SelectionCounts,
+) {
     let lang = state.chrome.lang;
     let total: Vec<[f64; 2]> = d
         .centers
@@ -255,6 +262,7 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             id_salt: "density_brush",
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+            matched_count: active_dens_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut state.analytics_sim.density_brush_draft,
         &mut state.analytics_sim.active_brush,

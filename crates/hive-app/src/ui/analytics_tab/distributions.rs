@@ -4,6 +4,7 @@ use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoint, PlotPoints, VLine}
 use hive_analytics::VelocityHistogram;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, compact_button, labeled_slider, plot_series, strong, text_muted, text_secondary,
@@ -22,6 +23,7 @@ pub(super) fn velocity_section(
     ui: &mut Ui,
     state: &mut StudioState,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
@@ -50,7 +52,7 @@ pub(super) fn velocity_section(
     });
 
     if let Some(vh) = &cache.velocity_hist {
-        velocity_plot(ui, state, vh);
+        velocity_plot(ui, state, vh, selection);
     } else {
         ui.label(
             RichText::new(lang.tr(Msg::CollectingVelocitySamples))
@@ -60,7 +62,12 @@ pub(super) fn velocity_section(
     }
 }
 
-fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
+fn velocity_plot(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    vh: &VelocityHistogram,
+    selection: SelectionCounts,
+) {
     let lang = state.chrome.lang;
     ui.horizontal_wrapped(|ui| {
         formula_styled(
@@ -106,6 +113,7 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
             kind: BrushKind::Velocity,
             active_label: active_vel_brush
                 .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
+            matched_count: active_vel_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut state.analytics_sim.velocity_brush_draft,
         &mut state.analytics_sim.active_brush,

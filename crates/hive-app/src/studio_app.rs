@@ -395,6 +395,7 @@ impl StudioApp {
             counters,
             dt,
             legend: self.session.analytics.legend_range(&self.session.state),
+            selection: self.session.analytics.selection_counts(&self.session.state),
         };
         let panel_events = self.session.panels.show_panels(
             ctx,

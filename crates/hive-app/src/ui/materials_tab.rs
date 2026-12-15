@@ -16,6 +16,7 @@ use super::theme::{
     plot_series, rose, text_muted,
 };
 use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::Msg;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -25,6 +26,7 @@ pub(super) fn materials_section(
     ui: &mut Ui,
     state: &mut StudioState,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
@@ -62,7 +64,7 @@ pub(super) fn materials_section(
             mixing_card(ui, state, result, mixing);
         }
     }
-    composition_profile(ui, lang, state, result);
+    composition_profile(ui, lang, state, result, selection);
 }
 
 fn materials_controls(
@@ -367,6 +369,7 @@ fn composition_profile(
     lang: UiLang,
     state: &mut StudioState,
     result: &MaterialMorphology,
+    selection: SelectionCounts,
 ) {
     let cur_axis = result.options.axis;
     let axis = AXES[cur_axis];
@@ -388,6 +391,7 @@ fn composition_profile(
             id_salt: "materials_brush",
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+            matched_count: active_mat_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut state.analytics_sim.materials_brush_draft,
         &mut state.analytics_sim.active_brush,
@@ -498,7 +502,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                let _ = show_analytics_tab(ui, &mut state, &mut cache);
+                let _ = show_analytics_tab(ui, &mut state, &mut cache, SelectionCounts::default());
             });
         });
         out.textures_delta.clear();
@@ -541,7 +545,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                let _ = show_analytics_tab(ui, &mut state, &mut cache);
+                let _ = show_analytics_tab(ui, &mut state, &mut cache, SelectionCounts::default());
             });
         });
         out.textures_delta.clear();
@@ -568,7 +572,13 @@ mod tests {
 
         let mut action = AnalyticsAction::None;
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            materials_section(ui, &mut state, &cache, &mut action);
+            materials_section(
+                ui,
+                &mut state,
+                &cache,
+                SelectionCounts::default(),
+                &mut action,
+            );
         });
         out.textures_delta.clear();
         let update = out
@@ -652,7 +662,7 @@ particles:
         };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                materials_section(ui, state, cache, &mut action);
+                materials_section(ui, state, cache, SelectionCounts::default(), &mut action);
             });
         });
         out.textures_delta.clear();

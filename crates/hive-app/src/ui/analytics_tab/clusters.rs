@@ -3,6 +3,7 @@ use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
@@ -21,6 +22,7 @@ pub(super) fn clusters_section(
     ui: &mut Ui,
     state: &mut StudioState,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
@@ -103,7 +105,7 @@ pub(super) fn clusters_section(
     });
 
     if let Some(cl) = &cache.clusters {
-        cluster_summary_and_plot(ui, state, cl);
+        cluster_summary_and_plot(ui, state, cl, selection);
     } else {
         ui.label(
             RichText::new(lang.tr(Msg::ClickCalculateClustersHint))
@@ -113,7 +115,12 @@ pub(super) fn clusters_section(
     }
 }
 
-fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterResult) {
+fn cluster_summary_and_plot(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cl: &ClusterResult,
+    selection: SelectionCounts,
+) {
     let lang = state.chrome.lang;
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -182,6 +189,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
                     hi.floor().max(1.0)
                 )
             }),
+            matched_count: active_cl_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut state.analytics_sim.cluster_brush_draft,
         &mut state.analytics_sim.active_brush,

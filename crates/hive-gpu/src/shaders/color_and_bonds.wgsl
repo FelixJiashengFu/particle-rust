@@ -39,6 +39,29 @@ fn scalar_metric(id: u32, mode: u32) -> f32 {
     return 0.0;
 }
 
+fn is_particle_visible_for_bounds(id: u32) -> bool {
+    let p = particles[id];
+    let show_hidden = visual.modes.w != 0u;
+    if (!species_visible(visual, p.p_meta.x)
+        || !in_slab(visual, p.pos_radius.xyz)
+        || !cluster_visible(visual, p.p_meta.z))
+    {
+        return false;
+    }
+    if (p.pos_radius.w <= 0.0 && !show_hidden) {
+        return false;
+    }
+    let scalar_mode = visual.filter_meta.z & 3u;
+    if (scalar_mode == 1u) {
+        let filter_metric = (visual.filter_meta.z >> 12u) & 15u;
+        let filter_val = scalar_metric(id, filter_metric);
+        if (filter_val < visual.filter_bounds.x || filter_val > visual.filter_bounds.y) {
+            return false;
+        }
+    }
+    return true;
+}
+
 @compute @workgroup_size(256, 1, 1)
 fn reduce_metric_minmax(
     @builtin(global_invocation_id) gid: vec3<u32>,
@@ -51,7 +74,7 @@ fn reduce_metric_minmax(
 
     var lo = 1e30;
     var hi = -1e30;
-    if (id < uniforms.counts.x) {
+    if (id < uniforms.counts.x && is_particle_visible_for_bounds(id)) {
         let v = scalar_metric(id, mode);
         lo = v;
         hi = v;
@@ -103,7 +126,13 @@ fn finalize_metric_minmax(@builtin(local_invocation_id) lid_vec: vec3<u32>) {
     }
 
     if (lid == 0u) {
-        thermo_state.bounds = vec4<f32>(smin[0], smax[0], 0.0, 0.0);
+        var final_lo = smin[0];
+        var final_hi = smax[0];
+        if (final_lo > final_hi) {
+            final_lo = 0.0;
+            final_hi = 1.0;
+        }
+        thermo_state.bounds = vec4<f32>(final_lo, final_hi, 0.0, 0.0);
     }
 }
 

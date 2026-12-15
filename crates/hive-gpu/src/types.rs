@@ -455,11 +455,7 @@ impl VisualOptions {
             return false;
         }
         if self.hide_cluster_noise || self.isolate_cluster_id.is_some() {
-            let cid = clusters_by_orig_id
-                .and_then(|ids| ids.get(*snapshot.orig_ids.get(idx)? as usize))
-                .map(|&id| if id < 0 { u32::MAX } else { id as u32 })
-                .or_else(|| snapshot.cluster_ids.as_ref()?.get(idx).copied())
-                .unwrap_or(u32::MAX);
+            let cid = Self::resolved_cluster_id(snapshot, idx, clusters_by_orig_id);
             if (self.hide_cluster_noise && cid == u32::MAX)
                 || self.isolate_cluster_id.is_some_and(|iso| cid != iso)
             {
@@ -467,27 +463,118 @@ impl VisualOptions {
             }
         }
         if self.scalar_filter_mode == ScalarFilterMode::Hide {
-            let val = match self.scalar_filter_metric {
-                ColorMode::Speed => {
-                    let v = snapshot.velocities.get(idx).copied().unwrap_or([0.0; 3]);
-                    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-                }
-                ColorMode::Force => {
-                    let f = snapshot.forces.get(idx).copied().unwrap_or([0.0; 3]);
-                    (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt()
-                }
-                ColorMode::PotentialEnergy => {
-                    snapshot.potential_energies.get(idx).copied().unwrap_or(0.0)
-                }
-                ColorMode::Neighbors => snapshot.local_counts.get(idx).copied().unwrap_or(0.0),
-                ColorMode::OrderParam => order_param.unwrap_or(0.0),
-                ColorMode::Type | ColorMode::Cluster => 0.0,
-            };
+            let val =
+                Self::scalar_metric_value(snapshot, idx, self.scalar_filter_metric, order_param);
             if val < self.scalar_filter_min || val > self.scalar_filter_max {
                 return false;
             }
         }
         true
+    }
+
+    fn resolved_cluster_id(
+        snapshot: &hive_core::ParticleSnapshot,
+        idx: usize,
+        clusters_by_orig_id: Option<&[i32]>,
+    ) -> u32 {
+        clusters_by_orig_id
+            .and_then(|ids| ids.get(*snapshot.orig_ids.get(idx)? as usize))
+            .map(|&id| if id < 0 { u32::MAX } else { id as u32 })
+            .or_else(|| snapshot.cluster_ids.as_ref()?.get(idx).copied())
+            .unwrap_or(u32::MAX)
+    }
+
+    fn scalar_metric_value(
+        snapshot: &hive_core::ParticleSnapshot,
+        idx: usize,
+        metric: ColorMode,
+        order_param: Option<f32>,
+    ) -> f32 {
+        match metric {
+            ColorMode::Speed => {
+                let v = snapshot.velocities.get(idx).copied().unwrap_or([0.0; 3]);
+                (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+            }
+            ColorMode::Force => {
+                let f = snapshot.forces.get(idx).copied().unwrap_or([0.0; 3]);
+                (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt()
+            }
+            ColorMode::PotentialEnergy => {
+                snapshot.potential_energies.get(idx).copied().unwrap_or(0.0)
+            }
+            ColorMode::Neighbors => snapshot.local_counts.get(idx).copied().unwrap_or(0.0),
+            ColorMode::OrderParam => order_param.unwrap_or(0.0),
+            ColorMode::Type | ColorMode::Cluster => 0.0,
+        }
+    }
+
+    /// CPU plot-brush predicate mirroring `matches_plot_brush` in `common/visibility.wgsl`.
+    pub fn matches_plot_brush(
+        &self,
+        snapshot: &hive_core::ParticleSnapshot,
+        idx: usize,
+        clusters_by_orig_id: Option<&[i32]>,
+    ) -> bool {
+        if idx >= snapshot.positions.len() {
+            return false;
+        }
+        let bmin = self.plot_brush_min;
+        let bmax = self.plot_brush_max;
+        match self.plot_brush_mode {
+            PlotBrushMode::None => false,
+            PlotBrushMode::Speed => {
+                let v = snapshot.velocities.get(idx).copied().unwrap_or([0.0; 3]);
+                let spd = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                spd >= bmin && spd <= bmax
+            }
+            PlotBrushMode::ClusterIdRange => {
+                let cid = Self::resolved_cluster_id(snapshot, idx, clusters_by_orig_id);
+                if cid == u32::MAX || bmin > bmax {
+                    return false;
+                }
+                let cid_f = cid as f32;
+                cid_f >= bmin && cid_f <= bmax
+            }
+            PlotBrushMode::PosX => {
+                let x = snapshot.positions[idx][0];
+                x >= bmin && x <= bmax
+            }
+            PlotBrushMode::PosY => {
+                let y = snapshot.positions[idx][1];
+                y >= bmin && y <= bmax
+            }
+            PlotBrushMode::PosZ => {
+                let z = snapshot.positions[idx][2];
+                z >= bmin && z <= bmax
+            }
+        }
+    }
+
+    /// Unified active-selection predicate for subset exports and quantitative selection counts.
+    ///
+    /// Requires the particle to be visible (`is_particle_visible_with_clusters`), excludes
+    /// out-of-range particles when `ScalarFilterMode::Dim` is active, and requires matching the
+    /// active linked plot brush when `plot_brush_mode != PlotBrushMode::None`.
+    pub fn matches_active_selection(
+        &self,
+        snapshot: &hive_core::ParticleSnapshot,
+        idx: usize,
+        order_param: Option<f32>,
+        clusters_by_orig_id: Option<&[i32]>,
+    ) -> bool {
+        if !self.is_particle_visible_with_clusters(snapshot, idx, order_param, clusters_by_orig_id)
+        {
+            return false;
+        }
+        if self.scalar_filter_mode == ScalarFilterMode::Dim {
+            let val =
+                Self::scalar_metric_value(snapshot, idx, self.scalar_filter_metric, order_param);
+            if val < self.scalar_filter_min || val > self.scalar_filter_max {
+                return false;
+            }
+        }
+        self.plot_brush_mode == PlotBrushMode::None
+            || self.matches_plot_brush(snapshot, idx, clusters_by_orig_id)
     }
 }
 
@@ -873,5 +960,82 @@ mod tests {
                 "metric={metric:?} range=[{lo}, {hi}] order={order_val:?}"
             );
         }
+    }
+
+    #[test]
+    fn matches_plot_brush_and_active_selection_mirror_wgsl_rules() {
+        let snap = hive_core::ParticleSnapshot {
+            step: 0,
+            sim_time: 0.0,
+            box_size: [100.0, 100.0, 100.0],
+            is_3d: true,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[10.0, 20.0, 30.0], [80.0, 60.0, 70.0]],
+            unwrapped_positions: vec![[10.0, 20.0, 30.0], [80.0, 60.0, 70.0]],
+            velocities: vec![[3.0, 4.0, 0.0], [0.0, 0.0, 0.5]],
+            forces: vec![[0.0, 6.0, 8.0], [1.0, 0.0, 0.0]],
+            potential_energies: vec![-2.5, 1.5],
+            local_counts: vec![12.0, 2.0],
+            types: vec![0, 1],
+            orig_ids: vec![10, 20],
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_radii: vec![1.0, 1.0].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            cluster_ids: Some(vec![2, u32::MAX]),
+        };
+
+        let mut vis = VisualOptions::default();
+        assert!(!vis.matches_plot_brush(&snap, 0, None));
+        assert!(vis.matches_active_selection(&snap, 0, None, None));
+        assert!(vis.matches_active_selection(&snap, 1, None, None));
+
+        // Speed brush.
+        vis.plot_brush_mode = PlotBrushMode::Speed;
+        vis.plot_brush_min = 4.5;
+        vis.plot_brush_max = 5.5;
+        assert!(vis.matches_plot_brush(&snap, 0, None));
+        assert!(!vis.matches_plot_brush(&snap, 1, None));
+        assert!(vis.matches_active_selection(&snap, 0, None, None));
+        assert!(!vis.matches_active_selection(&snap, 1, None, None));
+
+        // Position brushes (PosX / PosY / PosZ).
+        for (mode, lo, hi, expect0, expect1) in [
+            (PlotBrushMode::PosX, 0.0, 20.0, true, false),
+            (PlotBrushMode::PosY, 50.0, 70.0, false, true),
+            (PlotBrushMode::PosZ, 25.0, 35.0, true, false),
+        ] {
+            vis.plot_brush_mode = mode;
+            vis.plot_brush_min = lo;
+            vis.plot_brush_max = hi;
+            assert_eq!(vis.matches_plot_brush(&snap, 0, None), expect0);
+            assert_eq!(vis.matches_plot_brush(&snap, 1, None), expect1);
+        }
+
+        // ClusterIdRange brush with snapshot clusters, empty range (bmin > bmax), and override.
+        vis.plot_brush_mode = PlotBrushMode::ClusterIdRange;
+        vis.plot_brush_min = 1.0;
+        vis.plot_brush_max = 3.0;
+        assert!(vis.matches_plot_brush(&snap, 0, None));
+        assert!(!vis.matches_plot_brush(&snap, 1, None));
+        vis.plot_brush_min = 3.0;
+        vis.plot_brush_max = 1.0;
+        assert!(!vis.matches_plot_brush(&snap, 0, None));
+
+        let mut assignments = vec![-1; 21];
+        assignments[20] = 5;
+        vis.plot_brush_min = 4.0;
+        vis.plot_brush_max = 6.0;
+        assert!(!vis.matches_plot_brush(&snap, 0, Some(&assignments)));
+        assert!(vis.matches_plot_brush(&snap, 1, Some(&assignments)));
+
+        // ScalarFilterMode::Dim keeps particles visible, but excludes out-of-range from selection.
+        vis.plot_brush_mode = PlotBrushMode::None;
+        vis.scalar_filter_mode = ScalarFilterMode::Dim;
+        vis.scalar_filter_metric = ColorMode::PotentialEnergy;
+        vis.scalar_filter_min = -3.0;
+        vis.scalar_filter_max = 0.0;
+        assert!(vis.is_particle_visible(&snap, 1, None));
+        assert!(vis.matches_active_selection(&snap, 0, None, None));
+        assert!(!vis.matches_active_selection(&snap, 1, None, None));
     }
 }
