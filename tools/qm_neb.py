@@ -18,6 +18,8 @@ def calculator(engine):
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
+            if self.atoms is None:
+                raise ValueError("atoms must be provided to calculate energy and forces")
             energy, force = engine.point(self.atoms.get_chemical_symbols(), self.atoms.positions)
             self.results = dict(energy=energy * Hartree, forces=force * (Hartree / Bohr))
 
