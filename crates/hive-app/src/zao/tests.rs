@@ -222,3 +222,64 @@ fn example_renders_offline_in_every_locale() {
         assert!(!out.shapes.is_empty());
     }
 }
+
+#[test]
+fn export_poll_handles_success_cancel_failure_and_disconnect() {
+    use crate::ui::i18n::{Msg, UiLang};
+    use std::sync::mpsc;
+
+    let ctx = egui::Context::default();
+
+    // Pending channel keeps panel busy without setting error or message.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    assert!(panel.busy());
+    panel.poll(&ctx, UiLang::En);
+    assert!(panel.busy());
+    assert!(panel.error.is_none());
+    assert!(panel.message.is_empty());
+
+    // Export success clears error, sets localized saved message, and clears job.
+    panel.error = Some("stale error".into());
+    let exported = PathBuf::from("/tmp/Particle-Dance-ZAO-12345");
+    tx.send(Ok(view::Output::Exported(Some(exported.clone()))))
+        .unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert!(panel.error.is_none());
+    assert_eq!(
+        panel.message,
+        format!("{} · {}", UiLang::En.tr(Msg::LabSaved), exported.display())
+    );
+
+    // Dialog cancellation clears job without setting an error.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    tx.send(Ok(view::Output::Exported(None))).unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert!(panel.error.is_none());
+    assert!(panel.message.is_empty());
+
+    // Export failure records error and clears job.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    tx.send(Err(anyhow::anyhow!("disk full"))).unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert_eq!(panel.error.as_deref(), Some("disk full"));
+    assert!(panel.message.is_empty());
+
+    // Worker disconnection records worker stopped error and clears job.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    drop(tx);
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert_eq!(panel.error.as_deref(), Some("ZAO worker stopped"));
+    assert!(panel.message.is_empty());
+}

@@ -41,7 +41,7 @@ pub(crate) struct Query {
     port: u16,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct Ensemble {
     canonical: String,
     method: String,
@@ -51,7 +51,7 @@ struct Ensemble {
     conformers: Vec<Conformer>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct Conformer {
     molblock: String,
     energy: f64,
@@ -59,6 +59,7 @@ struct Conformer {
     converged: bool,
 }
 
+#[derive(Clone)]
 struct Study {
     query: Query,
     ensemble: Ensemble,

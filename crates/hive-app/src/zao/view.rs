@@ -10,12 +10,14 @@ use crate::ui::{
 };
 use anyhow::Result;
 use egui::{Align, Button, Layout, RichText, Ui};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-enum Output {
+pub(super) enum Output {
     Geometry(Study),
     Vector(Vec<f32>),
+    Exported(Option<PathBuf>),
 }
 
 pub(crate) struct Panel {
@@ -24,9 +26,9 @@ pub(crate) struct Panel {
     example: bool,
     active: usize,
     scene: scene::Scene,
-    job: Option<Receiver<Result<Output>>>,
-    error: Option<String>,
-    message: String,
+    pub(super) job: Option<Receiver<Result<Output>>>,
+    pub(super) error: Option<String>,
+    pub(super) message: String,
 }
 
 impl Panel {
@@ -94,7 +96,40 @@ impl Panel {
         }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn start_export(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        self.error = None;
+        self.message.clear();
+        let study = self.result.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("zao-export".into())
+            .spawn(move || {
+                let result = (|| {
+                    let Some(dir) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder())
+                    else {
+                        return Ok(Output::Exported(None));
+                    };
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis();
+                    let out = dir.path().join(format!("Particle-Dance-ZAO-{now}"));
+                    study.export(&out)?;
+                    Ok(Output::Exported(Some(out)))
+                })();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(_) => self.job = Some(rx),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context, lang: UiLang) {
         let Some(job) = &self.job else {
             return;
         };
@@ -112,12 +147,17 @@ impl Panel {
                 self.scene.reset();
             }
             Ok(Ok(Output::Vector(values))) => self.result.embedding = Some(values),
+            Ok(Ok(Output::Exported(Some(out)))) => {
+                self.error = None;
+                self.message = format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
+            }
+            Ok(Ok(Output::Exported(None))) => {}
         }
         self.job = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, lang: &mut UiLang) -> bool {
-        self.poll(ui.ctx());
+        self.poll(ui.ctx(), *lang);
         let mut back = false;
         egui::CentralPanel::no_frame()
             .frame(
@@ -347,21 +387,7 @@ impl Panel {
                 .add_enabled(!self.busy(), Button::new(l.tr(Msg::ZaoExport)))
                 .clicked()
             {
-                if let Some(dir) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder()) {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis();
-                    let out = dir.path().join(format!("Particle-Dance-ZAO-{now}"));
-                    self.message.clear();
-                    match self.result.export(&out) {
-                        Ok(()) => {
-                            self.error = None;
-                            self.message = format!("{} · {}", l.tr(Msg::LabSaved), out.display());
-                        }
-                        Err(e) => self.error = Some(format!("{e:#}")),
-                    }
-                }
+                self.start_export(ui.ctx());
             }
             ui.weak(if self.result.embedding.is_some() {
                 "XYZ  /  SDF  /  CSV  /  JSON  /  ZAO 2048"

@@ -1,6 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
 
+#[derive(Clone)]
 pub(super) struct Molecule {
     pub elements: Vec<String>,
     pub positions: Vec<Vec3>,
