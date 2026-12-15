@@ -52,49 +52,16 @@ pub struct ClusterResult {
 /// Runs MIC-aware, spatial-grid accelerated DBSCAN over `snapshot`.
 pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) -> ClusterResult {
     let n = snapshot.len();
-    let out_len = bounded_orig_id_len(snapshot);
-    let mut assignments_by_orig_id = vec![-1i32; out_len];
+    let assignments_by_orig_id = vec![-1i32; bounded_orig_id_len(snapshot)];
 
     if n == 0 || options.radius <= 0.0 || !options.radius.is_finite() {
-        return ClusterResult {
-            assignments_by_orig_id,
-            sizes: Vec::new(),
-            num_clusters: 0,
-            noise_count: 0,
-            size_histogram: Vec::new(),
-            mean_size: 0.0,
-            largest_cluster: 0,
-        };
+        return empty_cluster_result(assignments_by_orig_id);
     }
 
-    let filter_set: Option<HashSet<u32>> = options
-        .species_filter
-        .as_ref()
-        .map(|v| v.iter().copied().collect());
-
-    let mut selected: Vec<usize> = (0..n)
-        .filter(|&i| {
-            is_finite_pos(snapshot.positions[i], snapshot.is_3d)
-                && filter_set
-                    .as_ref()
-                    .is_none_or(|set| snapshot.types.get(i).is_some_and(|t| set.contains(t)))
-        })
-        .collect();
-
-    // Sort deterministically by orig_id so cluster formation order is invariant to GPU spatial sorting.
-    selected.par_sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
-
+    let selected = select_sorted_indices(snapshot, options.species_filter.as_deref());
     let m = selected.len();
     if m == 0 {
-        return ClusterResult {
-            assignments_by_orig_id,
-            sizes: Vec::new(),
-            num_clusters: 0,
-            noise_count: 0,
-            size_histogram: Vec::new(),
-            mean_size: 0.0,
-            largest_cluster: 0,
-        };
+        return empty_cluster_result(assignments_by_orig_id);
     }
 
     let mut snap_to_sel = vec![usize::MAX; n];
@@ -110,31 +77,15 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         options.radius / 2.0
     };
     let grid = SpatialGrid::build(snapshot, Some(&selected), cell_size);
-
-    // Bound cached edges independently of density and the caller's particle guard.
-    // Dense neighborhoods use one temporary query during sequential expansion.
-    let per_point_limit = cached_neighbor_limit(m);
-    let core_neighbors: Vec<Option<Vec<u32>>> = (0..m)
-        .into_par_iter()
-        .map(|sel_idx| {
-            collect_neighbors(
-                snapshot,
-                &grid,
-                &snap_to_sel,
-                selected[sel_idx],
-                options.radius,
-                radius_sq,
-                per_point_limit,
-            )
-            .map(|neighbors| {
-                if neighbors.len() < min_pts {
-                    Vec::new()
-                } else {
-                    neighbors
-                }
-            })
-        })
-        .collect();
+    let core_neighbors = build_neighbor_cache(
+        snapshot,
+        &grid,
+        &snap_to_sel,
+        &selected,
+        options.radius,
+        radius_sq,
+        min_pts,
+    );
     let neighbors_for = |sel_idx: usize| -> Cow<'_, [u32]> {
         match &core_neighbors[sel_idx] {
             Some(neighbors) => Cow::Borrowed(neighbors),
@@ -153,8 +104,90 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         }
     };
 
+    let (labels, raw_sizes) = expand_clusters(snapshot, &selected, min_pts, &neighbors_for);
+    finalize_cluster_result(
+        snapshot,
+        &selected,
+        &labels,
+        &raw_sizes,
+        assignments_by_orig_id,
+    )
+}
+
+fn empty_cluster_result(assignments_by_orig_id: Vec<i32>) -> ClusterResult {
+    ClusterResult {
+        assignments_by_orig_id,
+        sizes: Vec::new(),
+        num_clusters: 0,
+        noise_count: 0,
+        size_histogram: Vec::new(),
+        mean_size: 0.0,
+        largest_cluster: 0,
+    }
+}
+
+fn select_sorted_indices(
+    snapshot: &ParticleSnapshot,
+    species_filter: Option<&[u32]>,
+) -> Vec<usize> {
+    let filter_set: Option<HashSet<u32>> = species_filter.map(|v| v.iter().copied().collect());
+    let mut selected: Vec<usize> = (0..snapshot.len())
+        .filter(|&i| {
+            is_finite_pos(snapshot.positions[i], snapshot.is_3d)
+                && filter_set
+                    .as_ref()
+                    .is_none_or(|set| snapshot.types.get(i).is_some_and(|t| set.contains(t)))
+        })
+        .collect();
+    // Sort deterministically by orig_id so cluster formation order is invariant to GPU spatial sorting.
+    selected.par_sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
+    selected
+}
+
+fn build_neighbor_cache(
+    snapshot: &ParticleSnapshot,
+    grid: &SpatialGrid,
+    snap_to_sel: &[usize],
+    selected: &[usize],
+    radius: f32,
+    radius_sq: f64,
+    min_pts: usize,
+) -> Vec<Option<Vec<u32>>> {
+    // Bound cached edges independently of density and the caller's particle guard.
+    // Dense neighborhoods use one temporary query during sequential expansion.
+    let per_point_limit = cached_neighbor_limit(selected.len());
+    (0..selected.len())
+        .into_par_iter()
+        .map(|sel_idx| {
+            collect_neighbors(
+                snapshot,
+                grid,
+                snap_to_sel,
+                selected[sel_idx],
+                radius,
+                radius_sq,
+                per_point_limit,
+            )
+            .map(|neighbors| {
+                if neighbors.len() < min_pts {
+                    Vec::new()
+                } else {
+                    neighbors
+                }
+            })
+        })
+        .collect()
+}
+
+fn expand_clusters<'a>(
+    snapshot: &ParticleSnapshot,
+    selected: &[usize],
+    min_pts: usize,
+    neighbors_for: &impl Fn(usize) -> Cow<'a, [u32]>,
+) -> (Vec<i32>, Vec<(usize, u32)>) {
     const UNVISITED: i32 = -2;
     const NOISE: i32 = -1;
+    let m = selected.len();
     let mut labels = vec![UNVISITED; m];
     let mut queued = vec![false; m];
     let mut queue = VecDeque::new();
@@ -228,6 +261,16 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         raw_sizes.push((count, min_oid));
     }
 
+    (labels, raw_sizes)
+}
+
+fn finalize_cluster_result(
+    snapshot: &ParticleSnapshot,
+    selected: &[usize],
+    labels: &[i32],
+    raw_sizes: &[(usize, u32)],
+    mut assignments_by_orig_id: Vec<i32>,
+) -> ClusterResult {
     // Reorder cluster IDs descending by size (tie-break ascending by lowest orig_id).
     let mut order: Vec<usize> = (0..raw_sizes.len()).collect();
     order.sort_by(|&a, &b| {

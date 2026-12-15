@@ -4,7 +4,7 @@ use crate::orchestration::rdf_first_shell_cutoff;
 use anyhow::Result;
 use hive_analytics::{
     compute_order_metrics, compute_thermo, compute_thermo_from_stats, dbscan_clusters,
-    ClusterOptions, MsdTracker, ThermoHistory,
+    ClusterOptions, MsdTracker, OrderCutoffCache, ThermoHistory,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use std::path::Path;
@@ -42,7 +42,6 @@ pub(crate) struct HeadlessDriverOutput {
 }
 
 const ORDER_HISTORY_TARGET_SAMPLES: u64 = 64;
-const ORDER_CUTOFF_REFRESH_EVERY: usize = 8;
 
 pub(super) fn resolve_thermo_stride(
     steps: u64,
@@ -99,52 +98,6 @@ fn next_scheduled_step(
         target = target.min(done_steps.saturating_add(k - (done_steps % k)));
     }
     target
-}
-
-/// Caches the estimated first-shell cutoff across order samples and refreshes it periodically.
-pub(super) struct OrderCutoffCache {
-    cutoff: Option<f32>,
-    samples_taken: usize,
-    cutoff_refreshes: usize,
-}
-
-impl OrderCutoffCache {
-    pub(super) fn new() -> Self {
-        Self {
-            cutoff: None,
-            samples_taken: 0,
-            cutoff_refreshes: 0,
-        }
-    }
-
-    /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
-    pub(super) fn record_sample(
-        &mut self,
-        history: &mut Vec<[f64; 2]>,
-        snap: &ParticleSnapshot,
-        max_heavy: usize,
-    ) {
-        if snap.len() > max_heavy {
-            return;
-        }
-        if self
-            .samples_taken
-            .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
-        {
-            self.cutoff = None;
-        }
-        if self.cutoff.is_none() {
-            self.cutoff_refreshes += 1;
-        }
-        let (primary, cutoff) =
-            hive_analytics::order::compute_primary_global_order_with_cutoff(snap, self.cutoff);
-        self.cutoff = cutoff;
-        self.samples_taken += 1;
-        let primary = primary as f64;
-        if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
-            history.push([snap.sim_time, primary]);
-        }
-    }
 }
 
 fn save_xyz_frame(
@@ -318,7 +271,7 @@ pub(crate) fn drive_headless_simulation(
         wall_secs,
         last_xyz_step,
         #[cfg(test)]
-        order_cutoff_refreshes: order_cache.cutoff_refreshes,
+        order_cutoff_refreshes: order_cache.cutoff_refreshes(),
         #[cfg(test)]
         full_readbacks,
         #[cfg(test)]

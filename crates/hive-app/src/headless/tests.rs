@@ -10,7 +10,7 @@ use hive_core::{
     builtin_presets, parse_yaml_config, serialize_yaml_config, CpuSimulation, RuntimeOverrides,
 };
 
-use super::driver::{expected_thermo_samples, resolve_thermo_stride, OrderCutoffCache};
+use super::driver::{expected_thermo_samples, resolve_thermo_stride};
 use super::export::ComputedObservables;
 use super::{
     cmd_analyze, cmd_bench, cmd_render, cmd_run, drive_headless_simulation, HeadlessDriverOptions,
@@ -21,6 +21,7 @@ use crate::cli::{
     AnalyzeArgs, BackendChoice, BenchArgs, ConfigSourceArgs, FrameSelector, RenderArgs, RunArgs,
 };
 use crate::export_helpers::{APP_VERSION, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
+use hive_analytics::OrderCutoffCache;
 
 fn temp_test_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);

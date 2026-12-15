@@ -1,16 +1,18 @@
-//! UI-agnostic trajectory hydration shared between Studio GUI replay and CLI `trajectory bundle`.
+//! UI-agnostic trajectory hydration shared between Studio GUI replay, headless `analyze`,
+//! and CLI `trajectory bundle`.
 
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
 use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
+    ensure_valid_config, BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig,
+    SpeciesSpec, ThermostatMode,
 };
 
 use crate::export::ExtendedXyzFrame;
 use crate::msd::MsdTracker;
-use crate::order::OrderMetrics;
+use crate::order::{OrderCutoffCache, OrderMetrics};
+use crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES;
 use crate::thermo::{compute_thermo, ThermoHistory};
 
 const TRAJECTORY_SPECIES_PALETTE: &[&str] = &[
@@ -90,6 +92,58 @@ pub fn config_from_trajectory_frame(frame: &ParticleSnapshot, name: String) -> S
     }
 }
 
+/// Adapts a user-supplied `SimulationConfig` to match a trajectory frame's box dimensions,
+/// particle count, dimensionality, and boundary mode, adjusting `min_grid_size` on validation
+/// failure before running `ensure_valid_config`.
+pub fn adapt_config_to_trajectory_frame(
+    config: &SimulationConfig,
+    frame: &ParticleSnapshot,
+) -> Result<SimulationConfig> {
+    let mut cfg = config.clone();
+    let is_3d = frame.is_3d;
+    let width = frame.box_size[0].max(1.0);
+    let height = frame.box_size[1].max(1.0);
+    let depth = if is_3d {
+        frame.box_size[2].max(1.0)
+    } else {
+        1.0
+    };
+    cfg.simulation.count = frame.len() as u32;
+    cfg.simulation.three_dimensions = is_3d;
+    cfg.simulation.boundary = frame.boundary;
+    cfg.simulation.size.width = width;
+    cfg.simulation.size.height = height;
+    cfg.simulation.size.depth = depth;
+    let max_dim = if is_3d {
+        width.max(height).max(depth)
+    } else {
+        width.max(height)
+    };
+    if ensure_valid_config(&cfg).is_err() {
+        cfg.simulation.min_grid_size = cfg.simulation.min_grid_size.max((max_dim / 32.0).max(2.0));
+    }
+    ensure_valid_config(&cfg)?;
+    Ok(cfg)
+}
+
+/// Controls how `order_history` is populated when hydrating an Extended XYZ trajectory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderHydrationPolicy {
+    /// Populate `order_history` only from embedded per-frame order columns.
+    EmbeddedOnly,
+    /// Use embedded per-frame order columns when present; otherwise recompute primary
+    /// global order using `OrderCutoffCache` for frames with `len() <= max_heavy_particles`.
+    EmbeddedOrRecompute { max_heavy_particles: usize },
+}
+
+impl Default for OrderHydrationPolicy {
+    fn default() -> Self {
+        Self::EmbeddedOrRecompute {
+            max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
+        }
+    }
+}
+
 /// Options controlling how parsed Extended XYZ frames are filtered and hydrated.
 #[derive(Debug, Clone, Default)]
 pub struct TrajectoryHydrationOptions<'a> {
@@ -107,6 +161,8 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub msd_capacity: Option<usize>,
     /// Optional capacity cap for `order_history` (unbounded when `None`).
     pub order_history_capacity: Option<usize>,
+    /// Policy governing embedded-only vs fallback-recomputed order hydration.
+    pub order_policy: OrderHydrationPolicy,
 }
 
 /// Hydrated analytics series and retained snapshots produced from an Extended XYZ trajectory.
@@ -123,6 +179,10 @@ pub struct HydratedTrajectory {
     pub order_history: Vec<[f64; 2]>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
+    /// Embedded per-frame order metrics aligned with `frames`.
+    pub frame_orders: Vec<Option<OrderMetrics>>,
+    /// Whether each retained frame carried complete per-particle embedded order columns.
+    pub frame_order_complete: Vec<bool>,
 }
 
 /// Preserve shared metadata when a user-supplied configuration changes species order.
@@ -175,13 +235,12 @@ pub fn align_frames_to_config(
     Ok(())
 }
 
-/// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
-/// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
-pub fn hydrate_trajectory(
+fn filter_step_window(
     parsed_frames: Vec<ExtendedXyzFrame>,
-    options: &TrajectoryHydrationOptions<'_>,
-) -> Result<HydratedTrajectory> {
-    if let (Some(start), Some(stop)) = (options.start_step, options.stop_step) {
+    start_step: Option<u64>,
+    stop_step: Option<u64>,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    if let (Some(start), Some(stop)) = (start_step, stop_step) {
         ensure!(
             stop >= start,
             "Invalid step window: stop step ({stop}) must be >= start step ({start})"
@@ -195,96 +254,146 @@ pub fn hydrate_trajectory(
         max_step = max_step.max(frame.snapshot.step);
     }
 
-    let mut retained: Vec<ExtendedXyzFrame> = parsed_frames
+    let retained: Vec<ExtendedXyzFrame> = parsed_frames
         .into_iter()
         .filter(|frame| {
-            options
-                .start_step
-                .is_none_or(|start| frame.snapshot.step >= start)
-                && options
-                    .stop_step
-                    .is_none_or(|stop| frame.snapshot.step <= stop)
+            start_step.is_none_or(|start| frame.snapshot.step >= start)
+                && stop_step.is_none_or(|stop| frame.snapshot.step <= stop)
         })
         .collect();
 
     if retained.is_empty() {
-        let start_label = options
-            .start_step
-            .map_or_else(|| "*".to_string(), |s| s.to_string());
-        let stop_label = options
-            .stop_step
-            .map_or_else(|| "*".to_string(), |s| s.to_string());
+        let start_label = start_step.map_or_else(|| "*".to_string(), |s| s.to_string());
+        let stop_label = stop_step.map_or_else(|| "*".to_string(), |s| s.to_string());
         bail!(
             "No trajectory frames fall within step window [{start_label}..={stop_label}] (available steps: {min_step}..={max_step})"
         );
     }
+    Ok(retained)
+}
 
-    let config = match options.config {
+fn resolve_hydration_config(
+    retained: &mut [ExtendedXyzFrame],
+    options: &TrajectoryHydrationOptions<'_>,
+) -> Result<SimulationConfig> {
+    match options.config {
         Some(cfg) => {
-            align_frames_to_config(&mut retained, cfg)?;
-            cfg.clone()
+            let adapted = adapt_config_to_trajectory_frame(cfg, &retained[0].snapshot)?;
+            align_frames_to_config(retained, &adapted)?;
+            Ok(adapted)
         }
         None => {
             let name = options.name.unwrap_or("trajectory.xyz").to_string();
-            config_from_trajectory_frame(&retained[0].snapshot, name)
+            let cfg = config_from_trajectory_frame(&retained[0].snapshot, name);
+            ensure_valid_config(&cfg)?;
+            Ok(cfg)
         }
-    };
-
-    let frame_count = retained.len();
-    let first_order_complete = retained[0].order_complete;
-    let mut frames = Vec::with_capacity(frame_count);
-    let mut frame_orders = Vec::with_capacity(frame_count);
-    for parsed in retained {
-        frames.push(Arc::new(parsed.snapshot));
-        frame_orders.push(parsed.order);
     }
+}
 
-    // Hydrate thermodynamic time series with zero virial across all retained frames.
-    let thermo_cap = options.thermo_capacity.unwrap_or(frame_count).max(1);
+fn hydrate_thermo_history(
+    frames: &[Arc<ParticleSnapshot>],
+    config: &SimulationConfig,
+    capacity: Option<usize>,
+) -> (ThermoHistory, f32, Option<u64>) {
+    let thermo_cap = capacity.unwrap_or(frames.len()).max(1);
     let mut thermo_history = ThermoHistory::new(thermo_cap);
     let mut first_temperature = 0.0f32;
     for (index, frame) in frames.iter().enumerate() {
-        let point = compute_thermo(frame, &config, 0.0);
+        let point = compute_thermo(frame, config, 0.0);
         if index == 0 {
             first_temperature = point.temperature;
         }
         thermo_history.push(point);
     }
     let kinetic_only_pressure_through_step = thermo_history.latest().map(|p| p.step);
+    (
+        thermo_history,
+        first_temperature,
+        kinetic_only_pressure_through_step,
+    )
+}
 
-    // Hydrate MSD series from the first retained frame as the reference origin.
-    let msd_cap = options.msd_capacity.unwrap_or(frame_count).max(1);
+fn hydrate_msd_tracker(frames: &[Arc<ParticleSnapshot>], capacity: Option<usize>) -> MsdTracker {
+    let msd_cap = capacity.unwrap_or(frames.len()).max(1);
     let mut msd_tracker = MsdTracker::with_capacity(msd_cap);
     msd_tracker.reset(&frames[0]);
     msd_tracker.sample(&frames[0]);
     for frame in &frames[1..] {
         msd_tracker.sample(frame);
     }
+    msd_tracker
+}
 
-    // Seed order_history from embedded per-frame order metrics when present.
+fn hydrate_order_history(
+    frames: &[Arc<ParticleSnapshot>],
+    frame_orders: &[Option<OrderMetrics>],
+    policy: OrderHydrationPolicy,
+    capacity: Option<usize>,
+) -> Vec<[f64; 2]> {
     let mut order_history: Vec<[f64; 2]> = Vec::new();
-    if frame_orders.iter().any(Option::is_some) {
-        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
-            if let Some(ord) = maybe_ord {
-                let value = if frame.is_3d {
-                    ord.q6_global
-                } else {
-                    ord.psi6_global
-                } as f64;
-                if value.is_finite() && order_history.last().is_none_or(|p| frame.sim_time > p[0]) {
-                    order_history.push([frame.sim_time, value]);
-                    if let Some(cap) = options.order_history_capacity {
-                        if order_history.len() > cap {
-                            let excess = order_history.len() - cap;
-                            order_history.drain(0..excess);
-                        }
-                    }
-                }
+    let mut order_cache = OrderCutoffCache::new();
+    for (frame, maybe_ord) in frames.iter().zip(frame_orders) {
+        if let Some(ord) = maybe_ord {
+            let value = if frame.is_3d {
+                ord.q6_global
+            } else {
+                ord.psi6_global
+            } as f64;
+            if value.is_finite()
+                && order_history
+                    .last()
+                    .is_none_or(|p| frame.sim_time > p[0] + 1e-12)
+            {
+                order_history.push([frame.sim_time, value]);
+            }
+        } else if let OrderHydrationPolicy::EmbeddedOrRecompute {
+            max_heavy_particles,
+        } = policy
+        {
+            order_cache.record_sample(&mut order_history, frame, max_heavy_particles);
+        }
+        if let Some(cap) = capacity {
+            if order_history.len() > cap {
+                let excess = order_history.len() - cap;
+                order_history.drain(0..excess);
             }
         }
     }
+    order_history
+}
 
-    let first_order = frame_orders.into_iter().next().flatten();
+/// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
+/// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
+pub fn hydrate_trajectory(
+    parsed_frames: Vec<ExtendedXyzFrame>,
+    options: &TrajectoryHydrationOptions<'_>,
+) -> Result<HydratedTrajectory> {
+    let mut retained = filter_step_window(parsed_frames, options.start_step, options.stop_step)?;
+    let config = resolve_hydration_config(&mut retained, options)?;
+
+    let frame_count = retained.len();
+    let mut frames = Vec::with_capacity(frame_count);
+    let mut frame_orders = Vec::with_capacity(frame_count);
+    let mut frame_order_complete = Vec::with_capacity(frame_count);
+    for parsed in retained {
+        frames.push(Arc::new(parsed.snapshot));
+        frame_orders.push(parsed.order);
+        frame_order_complete.push(parsed.order_complete);
+    }
+
+    let (thermo_history, first_temperature, kinetic_only_pressure_through_step) =
+        hydrate_thermo_history(&frames, &config, options.thermo_capacity);
+    let msd_tracker = hydrate_msd_tracker(&frames, options.msd_capacity);
+    let order_history = hydrate_order_history(
+        &frames,
+        &frame_orders,
+        options.order_policy,
+        options.order_history_capacity,
+    );
+
+    let first_order = frame_orders.first().cloned().flatten();
+    let first_order_complete = frame_order_complete.first().copied().unwrap_or(false);
 
     Ok(HydratedTrajectory {
         config,
@@ -296,6 +405,8 @@ pub fn hydrate_trajectory(
         order_history,
         first_order,
         first_order_complete,
+        frame_orders,
+        frame_order_complete,
     })
 }
 
@@ -534,5 +645,101 @@ mod tests {
         assert!(msg.contains("Config species mismatch"), "got: {msg}");
         assert!(msg.contains("Guest"), "got: {msg}");
         assert!(msg.contains("Si"), "got: {msg}");
+    }
+
+    #[test]
+    fn adapt_config_clamps_box_and_relaxes_invalid_grid_size() {
+        let mut frame = make_frame(0, 0.0, BoundaryMode::Periodic, &["A"], false);
+        frame.snapshot.box_size = [0.2, 5000.0, 0.0];
+
+        let mut cfg = config_from_trajectory_frame(&frame.snapshot, "tiny-grid.yml".into());
+        cfg.simulation.count = 999;
+        cfg.simulation.three_dimensions = true;
+        cfg.simulation.boundary = BoundaryMode::SoftWall;
+        cfg.simulation.min_grid_size = 0.0;
+
+        let adapted = adapt_config_to_trajectory_frame(&cfg, &frame.snapshot)
+            .expect("config adaptation should clamp box and relax min_grid_size");
+        assert_eq!(adapted.simulation.count, frame.snapshot.len() as u32);
+        assert!(!adapted.simulation.three_dimensions);
+        assert_eq!(adapted.simulation.boundary, BoundaryMode::Periodic);
+        assert_eq!(adapted.simulation.size.width, 1.0);
+        assert_eq!(adapted.simulation.size.height, 5000.0);
+        assert_eq!(adapted.simulation.size.depth, 1.0);
+        assert!(adapted.simulation.min_grid_size >= 5000.0 / 32.0);
+        ensure_valid_config(&adapted).expect("adapted config must be valid");
+    }
+
+    #[test]
+    fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
+        let mut frames: Vec<_> = (0..3)
+            .map(|i| {
+                make_frame(
+                    i * 10,
+                    i as f64 * 0.5,
+                    BoundaryMode::Periodic,
+                    &["A"],
+                    false,
+                )
+            })
+            .collect();
+
+        let embedded_only = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                order_policy: OrderHydrationPolicy::EmbeddedOnly,
+                ..Default::default()
+            },
+        )
+        .expect("embedded-only hydration");
+        assert!(embedded_only.order_history.is_empty());
+        assert_eq!(embedded_only.frame_orders.len(), 3);
+        assert!(embedded_only.frame_orders.iter().all(Option::is_none));
+        assert!(embedded_only.frame_order_complete.iter().all(|&c| !c));
+
+        let recomputed = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
+                    max_heavy_particles: 64,
+                },
+                ..Default::default()
+            },
+        )
+        .expect("recomputed hydration");
+        assert_eq!(recomputed.order_history.len(), 3);
+
+        let guarded = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
+                    max_heavy_particles: 4,
+                },
+                ..Default::default()
+            },
+        )
+        .expect("guarded hydration");
+        assert!(guarded.order_history.is_empty());
+
+        // Timestamps within 1e-12 of the previous sample are deduplicated for embedded order too.
+        for f in &mut frames {
+            f.order = Some(OrderMetrics {
+                psi6_global: 0.75,
+                ..Default::default()
+            });
+            f.order_complete = true;
+        }
+        frames[1].snapshot.sim_time = frames[0].snapshot.sim_time + 5e-13;
+        let deduped = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                order_policy: OrderHydrationPolicy::EmbeddedOnly,
+                ..Default::default()
+            },
+        )
+        .expect("embedded dedup hydration");
+        assert_eq!(deduped.order_history.len(), 2);
+        assert_eq!(deduped.frame_orders.len(), 3);
+        assert!(deduped.frame_order_complete.iter().all(|&c| c));
     }
 }

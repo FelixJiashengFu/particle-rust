@@ -154,6 +154,56 @@ pub fn compute_order_metrics(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -
     )
 }
 
+/// Number of order samples between automatic first-shell cutoff refreshes.
+pub const ORDER_CUTOFF_REFRESH_EVERY: usize = 8;
+
+/// Caches the estimated first-shell cutoff across order samples and refreshes it periodically.
+#[derive(Debug, Clone, Default)]
+pub struct OrderCutoffCache {
+    cutoff: Option<f32>,
+    samples_taken: usize,
+    cutoff_refreshes: usize,
+}
+
+impl OrderCutoffCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of times the neighbor cutoff was freshly estimated.
+    pub fn cutoff_refreshes(&self) -> usize {
+        self.cutoff_refreshes
+    }
+
+    /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
+    pub fn record_sample(
+        &mut self,
+        history: &mut Vec<[f64; 2]>,
+        snap: &ParticleSnapshot,
+        max_heavy: usize,
+    ) {
+        if snap.len() > max_heavy {
+            return;
+        }
+        if self
+            .samples_taken
+            .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
+        {
+            self.cutoff = None;
+        }
+        if self.cutoff.is_none() {
+            self.cutoff_refreshes += 1;
+        }
+        let (primary, cutoff) = compute_primary_global_order_with_cutoff(snap, self.cutoff);
+        self.cutoff = cutoff;
+        self.samples_taken += 1;
+        let primary = primary as f64;
+        if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
+            history.push([snap.sim_time, primary]);
+        }
+    }
+}
+
 /// Computes only the primary global order scalar (`q6_global` in 3D, `psi6_global` in 2D)
 /// without allocating per-particle buffers or evaluating `l = 4` harmonics.
 pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -> f32 {

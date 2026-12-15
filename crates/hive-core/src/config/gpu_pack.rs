@@ -9,7 +9,7 @@ use crate::gpu_types::{
 use crate::potentials::{EXP_CLAMP_MAX, EXP_CLAMP_MIN, R_SAFE_MIN};
 
 use super::reflection::{get_param_any, get_param_opt, normalize_ident};
-use super::schema::{ForceKind, SimulationConfig};
+use super::schema::{ForceKind, PairwiseForceRule, SimulationConfig};
 use super::MAX_SPECIES_COUNT;
 
 impl SimulationConfig {
@@ -191,6 +191,15 @@ impl SimulationConfig {
         })?;
         table.resize(total, PairInteractionGpu::default());
 
+        self.pack_pairwise_rules(&mut table, n);
+        self.pack_stillinger_weber_rules(&mut table, n);
+        self.pack_bond_rules(&mut table, n);
+        precompute_pair_invariants(&mut table);
+
+        Ok(table)
+    }
+
+    fn pack_pairwise_rules(&self, table: &mut [PairInteractionGpu], n: usize) {
         for rule in &self.pairwise {
             let (Some(a), Some(b)) = (
                 self.species_index(&rule.pair[0]),
@@ -200,103 +209,20 @@ impl SimulationConfig {
             };
             let qa = self.particles[a].def.charge;
             let qb = self.particles[b].def.charge;
-            let p = &rule.params;
-
             for idx in symmetric_pair_indices(n, a, b) {
-                let entry = &mut table[idx];
-                match rule.kind {
-                    ForceKind::LennardJones => {
-                        entry.meta[0] |= PAIR_LENNARD_JONES;
-                        entry.lj_wca[0] = get_param_any(p, &["sigma"], 1.0);
-                        entry.lj_wca[1] = get_param_any(p, &["epsilon"], 1.0);
-                        // Reuse a reserved lane without changing the 240-byte shader ABI.
-                        entry.harm_gauss[2] = get_param_any(p, &["shiftedForceCutoff"], 0.0);
-                    }
-                    ForceKind::Wca => {
-                        entry.meta[0] |= PAIR_WCA;
-                        entry.lj_wca[2] = get_param_any(p, &["sigma"], 1.0);
-                        entry.lj_wca[3] = get_param_any(p, &["epsilon"], 1.0);
-                    }
-                    ForceKind::Morse => {
-                        entry.meta[0] |= PAIR_MORSE;
-                        entry.morse = [
-                            get_param_any(p, &["De", "de"], 1.0),
-                            get_param_any(p, &["a", "alpha"], 1.0),
-                            get_param_any(p, &["re", "r0"], 1.0),
-                            0.0,
-                        ];
-                    }
-                    ForceKind::TersoffSimple => {
-                        entry.meta[0] |= PAIR_TERSOFF_SIMPLE;
-                        entry.tersoff_a = [
-                            get_param_any(p, &["A", "a"], 3264.7),
-                            get_param_any(p, &["B", "b"], 95.373),
-                            get_param_any(p, &["lambda1", "lambda_1"], 3.2394),
-                            get_param_any(p, &["lambda2", "lambda_2"], 1.3258),
-                        ];
-                        entry.tersoff_b = [
-                            get_param_any(p, &["beta"], 0.33675),
-                            get_param_any(p, &["n"], 22.956),
-                            get_param_any(
-                                p,
-                                &["cutoffR", "cutoffStart", "cutoff_r"],
-                                self.simulation.cutoff_r,
-                            ),
-                            get_param_any(
-                                p,
-                                &["cutoffD", "cutoffEnd", "cutoff_d"],
-                                self.simulation.cutoff_d,
-                            ),
-                        ];
-                    }
-                    ForceKind::Yukawa => {
-                        entry.meta[0] |= PAIR_YUKAWA;
-                        let strength = get_param_opt(p, &["strength", "A", "amplitude"])
-                            .unwrap_or_else(|| {
-                                get_param_any(p, &["k", "coulombK", "ke"], 1.0) * qa * qb
-                            });
-                        entry.yukawa_harm[0] = strength;
-                        entry.yukawa_harm[1] = get_param_any(p, &["kappa", "screening"], 0.0);
-                        entry.yukawa_harm[2] = get_param_any(p, &["cutoff", "rcut"], 0.0);
-                    }
-                    ForceKind::Harmonic => {
-                        entry.meta[0] |= PAIR_HARMONIC;
-                        entry.yukawa_harm[3] = get_param_any(p, &["k", "stiffness"], 10.0);
-                        entry.harm_gauss[0] = get_param_any(p, &["r0", "re"], 2.0);
-                        entry.harm_gauss[1] = get_param_any(p, &["cutoff", "rcut"], 0.0);
-                    }
-                    ForceKind::Gaussian => {
-                        entry.meta[0] |= PAIR_GAUSSIAN;
-                        entry.gaussian = [
-                            get_param_any(p, &["A", "a", "amplitude", "epsilon"], 1.0),
-                            get_param_any(p, &["sigma", "width"], 1.0),
-                            get_param_any(p, &["r0", "center"], 0.0),
-                            0.0,
-                        ];
-                    }
-                    ForceKind::Mie => {
-                        entry.meta[0] |= PAIR_MIE;
-                        entry.mie_gauss = [
-                            get_param_any(p, &["sigma"], 1.0),
-                            get_param_any(p, &["epsilon"], 1.0),
-                            get_param_any(p, &["n", "repulsiveExp"], 12.0),
-                            get_param_any(p, &["m", "attractiveExp"], 6.0),
-                        ];
-                    }
-                    ForceKind::Buckingham => {
-                        entry.meta[0] |= PAIR_BUCKINGHAM;
-                        entry.buckingham = [
-                            get_param_any(p, &["A", "a"], 100.0),
-                            get_param_any(p, &["B", "b", "rho_inv"], 2.0),
-                            get_param_any(p, &["C", "c"], 10.0),
-                            get_param_any(p, &["r_min", "rMin"], 0.5),
-                        ];
-                    }
-                    _ => {}
-                }
+                pack_pairwise_rule(
+                    &mut table[idx],
+                    rule,
+                    qa,
+                    qb,
+                    self.simulation.cutoff_r,
+                    self.simulation.cutoff_d,
+                );
             }
         }
+    }
 
+    fn pack_stillinger_weber_rules(&self, table: &mut [PairInteractionGpu], n: usize) {
         // Stillinger-Weber parameters apply to matching triplets or globally across species
         for rule in &self.three_body {
             if rule.kind != ForceKind::StillingerWeber {
@@ -318,14 +244,18 @@ impl SimulationConfig {
             let sw_cos_theta0 =
                 get_param_any(&rule.params, &["cosTheta0", "cos_theta0"], -1.0 / 3.0);
 
+            let apply_sw = |entry: &mut PairInteractionGpu| {
+                entry.meta[0] |= PAIR_STILLINGER_WEBER;
+                entry.sw_two = sw_two;
+                entry.sw_three = sw_three;
+                entry.sw_angle[0] = sw_gamma;
+                entry.sw_angle[1] = sw_cos_theta0;
+            };
+
             match &rule.triplet {
                 None => {
-                    for entry in &mut table {
-                        entry.meta[0] |= PAIR_STILLINGER_WEBER;
-                        entry.sw_two = sw_two;
-                        entry.sw_three = sw_three;
-                        entry.sw_angle[0] = sw_gamma;
-                        entry.sw_angle[1] = sw_cos_theta0;
+                    for entry in table.iter_mut() {
+                        apply_sw(entry);
                     }
                 }
                 Some([t0, t1, t2]) => {
@@ -336,19 +266,16 @@ impl SimulationConfig {
                     ) {
                         for arm in [i1, i2] {
                             for idx in symmetric_pair_indices(n, i0, arm) {
-                                let entry = &mut table[idx];
-                                entry.meta[0] |= PAIR_STILLINGER_WEBER;
-                                entry.sw_two = sw_two;
-                                entry.sw_three = sw_three;
-                                entry.sw_angle[0] = sw_gamma;
-                                entry.sw_angle[1] = sw_cos_theta0;
+                                apply_sw(&mut table[idx]);
                             }
                         }
                     }
                 }
             }
         }
+    }
 
+    fn pack_bond_rules(&self, table: &mut [PairInteractionGpu], n: usize) {
         // Bond visualization rules
         for bond in self.resolve_bond_rules() {
             for idx in symmetric_pair_indices(n, bond.species_a, bond.species_b) {
@@ -359,34 +286,6 @@ impl SimulationConfig {
                 entry.bond_color = bond.color;
             }
         }
-
-        // Precompute Yukawa energy shift, Mie normalization constant, and pair-level max_cutoff_sq
-        // in unused padding lanes without altering the 240-byte PairInteractionGpu ABI.
-        for entry in &mut table {
-            let flags = entry.meta[0];
-            if flags == 0 {
-                continue;
-            }
-            if flags & PAIR_YUKAWA != 0 {
-                let strength = entry.yukawa_harm[0];
-                let kappa = entry.yukawa_harm[1].max(0.0);
-                let cutoff = entry.yukawa_harm[2];
-                entry.harm_gauss[3] = if cutoff > 0.0 {
-                    strength * (-kappa * cutoff).clamp(-60.0, 0.0).exp() / cutoff
-                } else {
-                    0.0
-                };
-            }
-            if flags & PAIR_MIE != 0 {
-                let (n, m) = sanitize_mie_exponents(entry.mie_gauss[2], entry.mie_gauss[3]);
-                entry.mie_gauss[2] = n;
-                entry.mie_gauss[3] = m;
-                entry.gaussian[3] = compute_mie_normalization(n, m);
-            }
-            entry.morse[3] = compute_pair_max_cutoff_sq(entry);
-        }
-
-        Ok(table)
     }
 
     pub fn to_gpu_sw_triplets(&self) -> Vec<SwTripletGpu> {
@@ -635,4 +534,123 @@ fn extract_center(params: &BTreeMap<String, f32>, box_arr: [f32; 3]) -> [f32; 3]
         get_param_any(params, &["cy", "y"], box_arr[1] * 0.5),
         get_param_any(params, &["cz", "z"], box_arr[2] * 0.5),
     ]
+}
+
+fn pack_pairwise_rule(
+    entry: &mut PairInteractionGpu,
+    rule: &PairwiseForceRule,
+    qa: f32,
+    qb: f32,
+    default_cutoff_r: f32,
+    default_cutoff_d: f32,
+) {
+    let p = &rule.params;
+    match rule.kind {
+        ForceKind::LennardJones => {
+            entry.meta[0] |= PAIR_LENNARD_JONES;
+            entry.lj_wca[0] = get_param_any(p, &["sigma"], 1.0);
+            entry.lj_wca[1] = get_param_any(p, &["epsilon"], 1.0);
+            // Reuse a reserved lane without changing the 240-byte shader ABI.
+            entry.harm_gauss[2] = get_param_any(p, &["shiftedForceCutoff"], 0.0);
+        }
+        ForceKind::Wca => {
+            entry.meta[0] |= PAIR_WCA;
+            entry.lj_wca[2] = get_param_any(p, &["sigma"], 1.0);
+            entry.lj_wca[3] = get_param_any(p, &["epsilon"], 1.0);
+        }
+        ForceKind::Morse => {
+            entry.meta[0] |= PAIR_MORSE;
+            entry.morse = [
+                get_param_any(p, &["De", "de"], 1.0),
+                get_param_any(p, &["a", "alpha"], 1.0),
+                get_param_any(p, &["re", "r0"], 1.0),
+                0.0,
+            ];
+        }
+        ForceKind::TersoffSimple => {
+            entry.meta[0] |= PAIR_TERSOFF_SIMPLE;
+            entry.tersoff_a = [
+                get_param_any(p, &["A", "a"], 3264.7),
+                get_param_any(p, &["B", "b"], 95.373),
+                get_param_any(p, &["lambda1", "lambda_1"], 3.2394),
+                get_param_any(p, &["lambda2", "lambda_2"], 1.3258),
+            ];
+            entry.tersoff_b = [
+                get_param_any(p, &["beta"], 0.33675),
+                get_param_any(p, &["n"], 22.956),
+                get_param_any(p, &["cutoffR", "cutoffStart", "cutoff_r"], default_cutoff_r),
+                get_param_any(p, &["cutoffD", "cutoffEnd", "cutoff_d"], default_cutoff_d),
+            ];
+        }
+        ForceKind::Yukawa => {
+            entry.meta[0] |= PAIR_YUKAWA;
+            let strength = get_param_opt(p, &["strength", "A", "amplitude"])
+                .unwrap_or_else(|| get_param_any(p, &["k", "coulombK", "ke"], 1.0) * qa * qb);
+            entry.yukawa_harm[0] = strength;
+            entry.yukawa_harm[1] = get_param_any(p, &["kappa", "screening"], 0.0);
+            entry.yukawa_harm[2] = get_param_any(p, &["cutoff", "rcut"], 0.0);
+        }
+        ForceKind::Harmonic => {
+            entry.meta[0] |= PAIR_HARMONIC;
+            entry.yukawa_harm[3] = get_param_any(p, &["k", "stiffness"], 10.0);
+            entry.harm_gauss[0] = get_param_any(p, &["r0", "re"], 2.0);
+            entry.harm_gauss[1] = get_param_any(p, &["cutoff", "rcut"], 0.0);
+        }
+        ForceKind::Gaussian => {
+            entry.meta[0] |= PAIR_GAUSSIAN;
+            entry.gaussian = [
+                get_param_any(p, &["A", "a", "amplitude", "epsilon"], 1.0),
+                get_param_any(p, &["sigma", "width"], 1.0),
+                get_param_any(p, &["r0", "center"], 0.0),
+                0.0,
+            ];
+        }
+        ForceKind::Mie => {
+            entry.meta[0] |= PAIR_MIE;
+            entry.mie_gauss = [
+                get_param_any(p, &["sigma"], 1.0),
+                get_param_any(p, &["epsilon"], 1.0),
+                get_param_any(p, &["n", "repulsiveExp"], 12.0),
+                get_param_any(p, &["m", "attractiveExp"], 6.0),
+            ];
+        }
+        ForceKind::Buckingham => {
+            entry.meta[0] |= PAIR_BUCKINGHAM;
+            entry.buckingham = [
+                get_param_any(p, &["A", "a"], 100.0),
+                get_param_any(p, &["B", "b", "rho_inv"], 2.0),
+                get_param_any(p, &["C", "c"], 10.0),
+                get_param_any(p, &["r_min", "rMin"], 0.5),
+            ];
+        }
+        _ => {}
+    }
+}
+
+fn precompute_pair_invariants(table: &mut [PairInteractionGpu]) {
+    // Precompute Yukawa energy shift, Mie normalization constant, and pair-level max_cutoff_sq
+    // in unused padding lanes without altering the 240-byte PairInteractionGpu ABI.
+    for entry in table {
+        let flags = entry.meta[0];
+        if flags == 0 {
+            continue;
+        }
+        if flags & PAIR_YUKAWA != 0 {
+            let strength = entry.yukawa_harm[0];
+            let kappa = entry.yukawa_harm[1].max(0.0);
+            let cutoff = entry.yukawa_harm[2];
+            entry.harm_gauss[3] = if cutoff > 0.0 {
+                strength * (-kappa * cutoff).clamp(-60.0, 0.0).exp() / cutoff
+            } else {
+                0.0
+            };
+        }
+        if flags & PAIR_MIE != 0 {
+            let (n, m) = sanitize_mie_exponents(entry.mie_gauss[2], entry.mie_gauss[3]);
+            entry.mie_gauss[2] = n;
+            entry.mie_gauss[3] = m;
+            entry.gaussian[3] = compute_mie_normalization(n, m);
+        }
+        entry.morse[3] = compute_pair_max_cutoff_sq(entry);
+    }
 }
