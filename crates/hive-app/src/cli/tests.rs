@@ -1261,6 +1261,72 @@ fn parse_trajectory_bundle_flags() {
 }
 
 #[test]
+fn cli_parses_analyze_with_step_window_and_analytics_overrides() {
+    let cli = Cli::try_parse_from([
+        "particle-hive-rs",
+        "analyze",
+        "run.xyz.gz",
+        "--preset",
+        "01_morse_liquids",
+        "--frame",
+        "2",
+        "--start-step",
+        "10",
+        "--stop-step",
+        "100",
+        "--rdf-r-max",
+        "9.5",
+        "--rdf-bins",
+        "64",
+        "--sq-q-points",
+        "80",
+        "--density-axis",
+        "y",
+        "--density-bins",
+        "24",
+        "--velocity-bins",
+        "32",
+        "--dbscan-radius",
+        "3.5",
+        "--dbscan-min-points",
+        "4",
+        "--dbscan-species",
+        "0,1",
+        "--max-heavy-particles",
+        "2500",
+        "--out-dir",
+        "./out",
+    ])
+    .expect("parse analyze with analytics overrides");
+
+    match cli.command {
+        Some(Command::Analyze(a)) => {
+            assert_eq!(a.trajectory, PathBuf::from("run.xyz.gz"));
+            assert_eq!(a.preset.as_deref(), Some("01_morse_liquids"));
+            assert_eq!(a.config, None);
+            assert_eq!(a.frame, FrameSelector::Index(2));
+            assert_eq!(a.start_step, Some(10));
+            assert_eq!(a.stop_step, Some(100));
+            assert_eq!(a.analytics.rdf_r_max, Some(9.5));
+            assert_eq!(a.analytics.rdf_bins, Some(64));
+            assert_eq!(a.analytics.sq_q_points, Some(80));
+            assert_eq!(a.analytics.density_axis.as_deref(), Some("y"));
+            assert_eq!(a.analytics.density_bins, Some(24));
+            assert_eq!(a.analytics.velocity_bins, Some(32));
+            assert_eq!(a.analytics.dbscan_radius, Some(3.5));
+            assert_eq!(a.analytics.dbscan_min_points, Some(4));
+            assert_eq!(
+                a.analytics.dbscan_species,
+                Some(vec!["0".to_string(), "1".to_string()])
+            );
+            assert_eq!(a.analytics.max_heavy_particles, Some(2500));
+            assert_eq!(a.out_dir, Some(PathBuf::from("./out")));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
 fn config_source_args_conflicts_with_preset_across_subcommands() {
     for args in [
         vec!["particle-hive-rs", "run", "a.yml", "--preset", "01"],

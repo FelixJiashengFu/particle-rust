@@ -1,11 +1,11 @@
-//! UI-agnostic trajectory hydration shared between Studio GUI replay and CLI `trajectory bundle`.
+//! UI-agnostic trajectory hydration shared between Studio GUI replay and CLI `analyze`.
 
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
 use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
+    ensure_valid_config, BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig,
+    SpeciesSpec, ThermostatMode,
 };
 
 use crate::export::ExtendedXyzFrame;
@@ -101,6 +101,8 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub start_step: Option<u64>,
     /// Inclusive upper step bound.
     pub stop_step: Option<u64>,
+    /// Optional 0-based frame index within the step-filtered trajectory at which to truncate.
+    pub max_frame_index: Option<usize>,
     /// Optional capacity cap for `ThermoHistory` (defaults to retained frame count).
     pub thermo_capacity: Option<usize>,
     /// Optional capacity cap for `MsdTracker` (defaults to retained frame count).
@@ -123,6 +125,44 @@ pub struct HydratedTrajectory {
     pub order_history: Vec<[f64; 2]>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
+    pub last_order: Option<OrderMetrics>,
+    pub last_order_complete: bool,
+}
+
+/// Reconciles a user-supplied `SimulationConfig`'s particle count, dimensionality, boundary mode,
+/// box geometry, and grid sizing against a trajectory snapshot, validating the resulting config.
+pub fn reconcile_config_to_snapshot(
+    cfg: &SimulationConfig,
+    snapshot: &ParticleSnapshot,
+) -> Result<SimulationConfig> {
+    let mut reconciled = cfg.clone();
+    let is_3d = snapshot.is_3d;
+    let width = snapshot.box_size[0].max(1.0);
+    let height = snapshot.box_size[1].max(1.0);
+    let depth = if is_3d {
+        snapshot.box_size[2].max(1.0)
+    } else {
+        1.0
+    };
+    reconciled.simulation.count = snapshot.len() as u32;
+    reconciled.simulation.three_dimensions = is_3d;
+    reconciled.simulation.boundary = snapshot.boundary;
+    reconciled.simulation.size.width = width;
+    reconciled.simulation.size.height = height;
+    reconciled.simulation.size.depth = depth;
+    let max_dim = if is_3d {
+        width.max(height).max(depth)
+    } else {
+        width.max(height)
+    };
+    if ensure_valid_config(&reconciled).is_err() {
+        reconciled.simulation.min_grid_size = reconciled
+            .simulation
+            .min_grid_size
+            .max((max_dim / 32.0).max(2.0));
+    }
+    ensure_valid_config(&reconciled)?;
+    Ok(reconciled)
 }
 
 /// Preserve shared metadata when a user-supplied configuration changes species order.
@@ -219,10 +259,24 @@ pub fn hydrate_trajectory(
         );
     }
 
+    if let Some(frame_idx) = options.max_frame_index {
+        let available = retained.len();
+        ensure!(
+            frame_idx < available,
+            "Frame index {frame_idx} is out of range: trajectory has {available} frame(s) (valid indices: 0..={})",
+            available - 1
+        );
+        retained.truncate(frame_idx + 1);
+    }
+
     let config = match options.config {
         Some(cfg) => {
             align_frames_to_config(&mut retained, cfg)?;
-            cfg.clone()
+            let target_snapshot = &retained
+                .last()
+                .expect("retained trajectory is non-empty")
+                .snapshot;
+            reconcile_config_to_snapshot(cfg, target_snapshot)?
         }
         None => {
             let name = options.name.unwrap_or("trajectory.xyz").to_string();
@@ -232,6 +286,7 @@ pub fn hydrate_trajectory(
 
     let frame_count = retained.len();
     let first_order_complete = retained[0].order_complete;
+    let last_order_complete = retained.last().is_some_and(|frame| frame.order_complete);
     let mut frames = Vec::with_capacity(frame_count);
     let mut frame_orders = Vec::with_capacity(frame_count);
     for parsed in retained {
@@ -284,6 +339,11 @@ pub fn hydrate_trajectory(
         }
     }
 
+    let last_order = if frame_orders.len() == 1 {
+        frame_orders[0].clone()
+    } else {
+        frame_orders.pop().flatten()
+    };
     let first_order = frame_orders.into_iter().next().flatten();
 
     Ok(HydratedTrajectory {
@@ -296,6 +356,8 @@ pub fn hydrate_trajectory(
         order_history,
         first_order,
         first_order_complete,
+        last_order,
+        last_order_complete,
     })
 }
 
@@ -534,5 +596,83 @@ mod tests {
         assert!(msg.contains("Config species mismatch"), "got: {msg}");
         assert!(msg.contains("Guest"), "got: {msg}");
         assert!(msg.contains("Si"), "got: {msg}");
+    }
+
+    #[test]
+    fn truncates_to_max_frame_index_and_reconciles_config_geometry() {
+        let frames: Vec<_> = (0..5)
+            .map(|i| {
+                make_frame(
+                    i * 5,
+                    i as f64 * 0.25,
+                    BoundaryMode::Periodic,
+                    &["A", "B"],
+                    true,
+                )
+            })
+            .collect();
+
+        // Truncate to frame 0 -> single-frame series and step-0 pressure metadata.
+        let frame0 = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                max_frame_index: Some(0),
+                ..Default::default()
+            },
+        )
+        .expect("hydrate frame 0");
+        assert_eq!(frame0.frames.len(), 1);
+        assert_eq!(frame0.frames[0].step, 0);
+        assert_eq!(frame0.thermo_history.len(), 1);
+        assert_eq!(frame0.msd_tracker.history().len(), 1);
+        assert_eq!(frame0.order_history.len(), 1);
+        assert_eq!(frame0.kinetic_only_pressure_through_step, Some(0));
+        assert!(frame0.last_order_complete);
+        assert!(frame0.last_order.is_some());
+
+        // Truncate to frame 1 with mismatched config geometry -> box size & count reconciled.
+        let mut mismatched = config_from_trajectory_frame(&frames[0].snapshot, "big.yml".into());
+        mismatched.simulation.count = 500;
+        mismatched.simulation.size.width = 120.0;
+        mismatched.simulation.size.height = 120.0;
+        mismatched.simulation.size.depth = 120.0;
+        mismatched.simulation.three_dimensions = true;
+        mismatched.simulation.boundary = BoundaryMode::SoftWall;
+
+        let frame1 = hydrate_trajectory(
+            frames.clone(),
+            &TrajectoryHydrationOptions {
+                config: Some(&mismatched),
+                max_frame_index: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("hydrate frame 1 with reconciled config");
+        assert_eq!(frame1.frames.len(), 2);
+        assert_eq!(frame1.frames.last().unwrap().step, 5);
+        assert_eq!(frame1.thermo_history.len(), 2);
+        assert_eq!(frame1.msd_tracker.history().len(), 2);
+        assert_eq!(frame1.order_history.len(), 2);
+        assert_eq!(frame1.kinetic_only_pressure_through_step, Some(5));
+        assert_eq!(frame1.config.simulation.count, 8);
+        assert!(!frame1.config.simulation.three_dimensions);
+        assert_eq!(frame1.config.simulation.boundary, BoundaryMode::Periodic);
+        assert!((frame1.config.simulation.size.width - 20.0).abs() < 1e-6);
+        assert!((frame1.config.simulation.size.height - 20.0).abs() < 1e-6);
+
+        // Out-of-range max_frame_index fails with frame count in message.
+        let err = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                max_frame_index: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("5"),
+            "expected out-of-range error to report frame count 5, got: {err}"
+        );
     }
 }
