@@ -111,16 +111,16 @@ pub fn resolve_materials_options(
     Ok(Some(opts))
 }
 
-/// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
-pub fn resolve_analytics_params(
+fn resolve_analytics_params_with_window(
     cfg: &SimulationConfig,
-    analysis: &crate::cli::AnalysisWindowArgs,
+    equilibration_discard: f64,
+    msd_fit_skip: f64,
     cli: &crate::cli::AnalyticsCliArgs,
     materials: Option<MaterialsOptions>,
 ) -> Result<AnalyticsParams> {
     let mut params = AnalyticsParams::for_config(cfg);
-    params.stats_discard = analysis.equilibration_discard;
-    params.msd_fit_skip = analysis.msd_fit_skip;
+    params.stats_discard = equilibration_discard;
+    params.msd_fit_skip = msd_fit_skip;
     params.materials = materials;
     params.materials_pairs = materials
         .map(|opts| AnalyticsParams::default_materials_pairs(cfg, opts))
@@ -195,6 +195,39 @@ pub fn resolve_analytics_params(
     }
 
     Ok(params.sanitized())
+}
+
+/// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
+pub fn resolve_analytics_params(
+    cfg: &SimulationConfig,
+    analysis: &crate::cli::AnalysisWindowArgs,
+    cli: &crate::cli::AnalyticsCliArgs,
+    materials: Option<MaterialsOptions>,
+) -> Result<AnalyticsParams> {
+    resolve_analytics_params_with_window(
+        cfg,
+        analysis.equilibration_discard,
+        analysis.msd_fit_skip,
+        cli,
+        materials,
+    )
+}
+
+/// Resolves offline trajectory CLI analytics and window-fraction overrides against `cfg`,
+/// validating all ranges.
+pub fn resolve_offline_analytics_params(
+    cfg: &SimulationConfig,
+    analysis: &crate::cli::WindowFractionArgs,
+    cli: &crate::cli::AnalyticsCliArgs,
+    materials: Option<MaterialsOptions>,
+) -> Result<AnalyticsParams> {
+    resolve_analytics_params_with_window(
+        cfg,
+        analysis.equilibration_discard,
+        analysis.msd_fit_skip,
+        cli,
+        materials,
+    )
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
 pub fn export_config_from_ui(state: &StudioState, include_curves: bool) -> AnalyticsExportConfig {
@@ -985,7 +1018,34 @@ mod tests {
                 resolve_analytics_params(&nacl_cfg, &analysis, bad, None).is_err(),
                 "expected invalid case {i} ({bad:?}) to be rejected"
             );
+            let offline_window = crate::cli::WindowFractionArgs {
+                equilibration_discard: analysis.equilibration_discard,
+                msd_fit_skip: analysis.msd_fit_skip,
+            };
+            assert!(
+                resolve_offline_analytics_params(&nacl_cfg, &offline_window, bad, None).is_err(),
+                "expected offline invalid case {i} ({bad:?}) to be rejected"
+            );
         }
+
+        let offline_window = crate::cli::WindowFractionArgs {
+            equilibration_discard: 0.15,
+            msd_fit_skip: 0.35,
+        };
+        let offline = resolve_offline_analytics_params(&nacl_cfg, &offline_window, &custom, None)
+            .expect("offline custom params");
+        assert_eq!(offline.stats_discard, 0.15);
+        assert_eq!(offline.msd_fit_skip, 0.35);
+        assert_eq!(offline.rdf_r_max, 11.5);
+        assert_eq!(offline.rdf_bins, 48);
+        assert_eq!(offline.sq_q_points, 64);
+        assert_eq!(offline.density_axis, 2);
+        assert_eq!(offline.density_bins, 20);
+        assert_eq!(offline.velocity_bins, 16);
+        assert_eq!(offline.dbscan_radius, 4.2);
+        assert_eq!(offline.dbscan_min_points, 5);
+        assert_eq!(offline.dbscan_species_filter, Some(vec![0, 1]));
+        assert_eq!(offline.max_heavy_particles, 1234);
     }
 
     #[test]

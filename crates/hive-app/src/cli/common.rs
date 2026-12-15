@@ -52,7 +52,7 @@ impl FrameSelector {
     }
 }
 
-pub(super) fn parse_frame_selector(s: &str) -> Result<FrameSelector, String> {
+pub(crate) fn parse_frame_selector(s: &str) -> Result<FrameSelector, String> {
     let trimmed = s.trim();
     if trimmed.eq_ignore_ascii_case("last") {
         return Ok(FrameSelector::Last);
@@ -131,7 +131,7 @@ pub struct MaterialsCliArgs {
     pub materials_slabs: Option<usize>,
 }
 
-/// Optional analytics parameters for `run` and `sweep`.
+/// Optional analytics parameters for `run`, `sweep`, `analyze`, and `trajectory bundle`.
 #[derive(Debug, Clone, Args, Default, PartialEq)]
 pub struct AnalyticsCliArgs {
     /// Maximum radial distance r_max for g(r) RDF calculation (> 0)

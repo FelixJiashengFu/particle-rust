@@ -25,7 +25,8 @@ use hive_analytics::transport::{
 use hive_analytics::{
     compute_rdf, dbscan_clusters, hydrate_trajectory, number_density, read_extended_xyz_frames,
     structure_factor, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, DensityProfile, RunProvenance, StructureFactor, TrajectoryHydrationOptions,
+    CachedObservables, ClusterOptions, DensityProfile, RunProvenance, StructureFactor,
+    TrajectoryHydrationOptions,
 };
 use hive_core::RuntimeOverrides;
 
@@ -38,14 +39,15 @@ pub enum OutputFormat {
     Json,
 }
 
-use crate::cli::{MaterialsCliArgs, WindowFractionArgs};
+use crate::cli::{
+    parse_frame_selector, AnalyticsCliArgs, FrameSelector, MaterialsCliArgs, WindowFractionArgs,
+};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
-    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
-    save_thermo_csv, save_velocity_csv, APP_VERSION,
+    resolve_and_save_materials_csv, resolve_materials_options, resolve_offline_analytics_params,
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, APP_VERSION,
 };
-use crate::orchestration::default_cluster_options;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
@@ -110,10 +112,23 @@ pub struct BundleArgs {
     #[arg(long)]
     pub stop_step: Option<u64>,
     /// Optional YAML simulation configuration file to recover ensemble and species metadata
-    #[arg(long, value_name = "CONFIG_YML")]
+    #[arg(long, value_name = "CONFIG_YML", conflicts_with = "preset")]
     pub config: Option<PathBuf>,
+    /// Optional built-in preset ID to recover ensemble and species metadata
+    #[arg(long, conflicts_with = "config")]
+    pub preset: Option<String>,
+    /// Target frame index (0-based) or `last` within the selected step window
+    #[arg(
+        long,
+        value_name = "INDEX|last",
+        default_value_t = FrameSelector::Last,
+        value_parser = parse_frame_selector
+    )]
+    pub frame: FrameSelector,
     #[command(flatten)]
     pub analysis: WindowFractionArgs,
+    #[command(flatten)]
+    pub analytics: AnalyticsCliArgs,
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
     /// Embed raw curve arrays directly inside summary.json under "curves"
@@ -1390,16 +1405,25 @@ mod tests {
 }
 
 fn run_bundle(args: BundleArgs) -> Result<()> {
-    let loaded_cfg = match &args.config {
-        Some(path) => Some(load_config_source(
-            Some(path.as_path()),
-            None,
+    let loaded_cfg = if args.config.is_some() || args.preset.is_some() {
+        Some(load_config_source(
+            args.config.as_deref(),
+            args.preset.as_deref(),
             "01_morse_liquids",
-        )?),
-        None => None,
+        )?)
+    } else {
+        None
     };
 
     let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let mut retained = hive_analytics::hydrate::filter_frames_by_step_window(
+        parsed_frames,
+        args.start_step,
+        args.stop_step,
+    )?;
+    let frame_idx = args.frame.resolve(retained.len())?;
+    retained.truncate(frame_idx + 1);
+
     let fallback_name = args
         .trajectory
         .file_name()
@@ -1407,12 +1431,12 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
         .unwrap_or("trajectory.xyz");
 
     let hydrated = hydrate_trajectory(
-        parsed_frames,
+        retained,
         &TrajectoryHydrationOptions {
             name: Some(fallback_name),
             config: loaded_cfg.as_ref().map(|c| &c.config),
-            start_step: args.start_step,
-            stop_step: args.stop_step,
+            start_step: None,
+            stop_step: None,
             thermo_capacity: None,
             msd_capacity: None,
             order_history_capacity: None,
@@ -1422,25 +1446,21 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
     let cfg = &hydrated.config;
     let materials_opts = resolve_materials_options(cfg, &args.materials)?;
 
+    let params =
+        resolve_offline_analytics_params(cfg, &args.analysis, &args.analytics, materials_opts)?;
     let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
-    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    export_cfg.params.materials = materials_opts;
-    export_cfg.params.materials_pairs = materials_opts
-        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.params = params;
     export_cfg.include_curves = args.include_curves;
 
     let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
         app_version: APP_VERSION.to_string(),
         seed: 0,
-        preset_id: None,
-        config_path: args
-            .config
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .or_else(|| Some(args.trajectory.display().to_string())),
+        preset_id: loaded_cfg.as_ref().and_then(|c| c.preset_id.clone()),
+        config_path: if let Some(loaded) = &loaded_cfg {
+            loaded.file_path.as_ref().map(|p| p.display().to_string())
+        } else {
+            Some(args.trajectory.display().to_string())
+        },
         dt: cfg.simulation.dt,
         backend: "trajectory".to_string(),
         annealing: !cfg.annealing.is_empty(),
@@ -1509,7 +1529,12 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
 
     if let Some(clusters_path) = &args.out_clusters {
         let computed = if bundle.clusters.is_none() {
-            Some(dbscan_clusters(final_snap, &default_cluster_options(cfg)))
+            let cluster_opts = ClusterOptions {
+                species_filter: export_cfg.params.dbscan_species_filter.clone(),
+                radius: export_cfg.params.dbscan_radius,
+                min_points: export_cfg.params.dbscan_min_points,
+            };
+            Some(dbscan_clusters(final_snap, &cluster_opts))
         } else {
             None
         };
@@ -1668,7 +1693,10 @@ mod bundle_tests {
             start_step: None,
             stop_step: None,
             config: None,
+            preset: None,
+            frame: FrameSelector::Last,
             analysis: WindowFractionArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
             materials: MaterialsCliArgs::default(),
             include_curves: false,
             out_dir: None,
@@ -1977,6 +2005,110 @@ mod bundle_tests {
         mismatch_args.config = Some(bad_cfg_path);
         let err = run(Analysis::Bundle(Box::new(mismatch_args))).unwrap_err();
         assert!(err.to_string().contains("Config species mismatch"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_supports_preset_frame_reconciliation_analytics_flags_and_clusters() {
+        let dir = temp_test_dir("preset_frame_reconcile_flags");
+        let preset = find_preset("01_morse_liquids").expect("morse preset");
+        let mut traj_cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        traj_cfg.simulation.count = 16;
+        traj_cfg.simulation.size.width = 40.0;
+        traj_cfg.simulation.size.height = 40.0;
+
+        let traj_path = dir.join("small_40x40.xyz");
+        write_fixture_trajectory(&traj_path, &traj_cfg, 5);
+
+        // 1. Supply a 160x160 config -> must reconcile to 40x40 yielding rdf_r_max == 18.0
+        let mut big_cfg = traj_cfg.clone();
+        big_cfg.simulation.count = 200;
+        big_cfg.simulation.size.width = 160.0;
+        big_cfg.simulation.size.height = 160.0;
+        let big_cfg_path = dir.join("big_160x160.yml");
+        fs::write(
+            &big_cfg_path,
+            serialize_yaml_config(&big_cfg).expect("yaml"),
+        )
+        .expect("write big cfg");
+
+        let json_reconcile = dir.join("reconciled.json");
+        let mut rec_args = default_bundle_args(traj_path.clone());
+        rec_args.config = Some(big_cfg_path);
+        rec_args.out_json = Some(json_reconcile.clone());
+        run(Analysis::Bundle(Box::new(rec_args))).expect("run reconciled bundle");
+        let rec_sum: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&json_reconcile).expect("read reconciled json"),
+        )
+        .expect("parse reconciled json");
+        assert_eq!(
+            rec_sum["provenance"]["analytics_params"]["rdf_r_max"], 18.0,
+            "160x160 config must reconcile to 40x40 trajectory (rdf_r_max = 18.0)"
+        );
+
+        // 2. --preset + --frame 1 + all 10 AnalyticsCliArgs flags + standalone --out-clusters
+        //    Use max_heavy_particles = 1 so standalone --out-clusters exercises the fallback path.
+        let json_preset = dir.join("preset_frame1.json");
+        let clusters_path = dir.join("preset_clusters.csv");
+        let mut preset_args = default_bundle_args(traj_path.clone());
+        preset_args.preset = Some("01_morse_liquids".to_string());
+        preset_args.frame = FrameSelector::Index(1);
+        preset_args.analytics = AnalyticsCliArgs {
+            rdf_r_max: Some(6.0),
+            rdf_bins: Some(80),
+            sq_q_points: Some(64),
+            density_axis: Some("y".to_string()),
+            density_bins: Some(20),
+            velocity_bins: Some(28),
+            dbscan_radius: Some(0.05),
+            dbscan_min_points: Some(4),
+            dbscan_species: Some(vec![traj_cfg.particles[0].name.clone()]),
+            max_heavy_particles: Some(1),
+        };
+        preset_args.out_json = Some(json_preset.clone());
+        preset_args.out_clusters = Some(clusters_path.clone());
+        run(Analysis::Bundle(Box::new(preset_args))).expect("run preset frame 1 bundle");
+
+        let preset_sum: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json_preset).expect("read preset json"))
+                .expect("parse preset json");
+        assert_eq!(preset_sum["step"], 5);
+        assert_eq!(preset_sum["thermodynamics"]["samples_recorded"], 2);
+        assert_eq!(preset_sum["msd"]["samples_recorded"], 2);
+        assert_eq!(preset_sum["order_history"]["samples_recorded"], 2);
+        assert_eq!(
+            preset_sum["provenance"]["kinetic_only_pressure_through_step"],
+            5
+        );
+        assert_eq!(preset_sum["provenance"]["preset_id"], "01_morse_liquids");
+        let ap = &preset_sum["provenance"]["analytics_params"];
+        assert_eq!(ap["rdf_r_max"], 6.0);
+        assert_eq!(ap["rdf_bins"], 80);
+        assert_eq!(ap["sq_q_points"], 64);
+        assert_eq!(ap["density_axis"], 1);
+        assert_eq!(ap["density_bins"], 20);
+        assert_eq!(ap["velocity_bins"], 28);
+        assert!((ap["dbscan_radius"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+        assert_eq!(ap["dbscan_min_points"], 4);
+        assert_eq!(ap["dbscan_species_filter"], serde_json::json!([0]));
+        assert_eq!(ap["max_heavy_particles"], 1);
+
+        let clusters_csv = fs::read_to_string(&clusters_path).expect("read clusters csv");
+        let rows: Vec<&str> = clusters_csv.lines().skip(1).collect();
+        assert_eq!(rows.len(), 16);
+        assert!(
+            rows.iter().all(|line| line.split(',').nth(1) == Some("-1")),
+            "expected all particles to be noise with radius=0.05, got:\n{clusters_csv}"
+        );
+
+        // 3. Invalid analytics flag must fail clearly
+        let mut bad_args = default_bundle_args(traj_path);
+        bad_args.analytics.dbscan_min_points = Some(0);
+        let err = run(Analysis::Bundle(Box::new(bad_args)))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--dbscan-min-points"), "got: {err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

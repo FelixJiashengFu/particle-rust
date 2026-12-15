@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
 use hive_core::{
-    BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig, SpeciesSpec,
-    ThermostatMode,
+    ensure_valid_config, BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig,
+    SpeciesSpec, ThermostatMode,
 };
 
 use crate::export::ExtendedXyzFrame;
@@ -175,13 +175,44 @@ pub fn align_frames_to_config(
     Ok(())
 }
 
-/// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
-/// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
-pub fn hydrate_trajectory(
+/// Reconciles geometry, particle count, boundary mode, and grid size of `cfg` to match `snapshot`.
+pub fn reconcile_config_to_snapshot(
+    cfg: &mut SimulationConfig,
+    snapshot: &ParticleSnapshot,
+) -> Result<()> {
+    let is_3d = snapshot.is_3d;
+    let width = snapshot.box_size[0].max(1.0);
+    let height = snapshot.box_size[1].max(1.0);
+    let depth = if is_3d {
+        snapshot.box_size[2].max(1.0)
+    } else {
+        1.0
+    };
+    cfg.simulation.count = snapshot.len() as u32;
+    cfg.simulation.three_dimensions = is_3d;
+    cfg.simulation.boundary = snapshot.boundary;
+    cfg.simulation.size.width = width;
+    cfg.simulation.size.height = height;
+    cfg.simulation.size.depth = depth;
+    let max_dim = if is_3d {
+        width.max(height).max(depth)
+    } else {
+        width.max(height)
+    };
+    if ensure_valid_config(cfg).is_err() {
+        cfg.simulation.min_grid_size = cfg.simulation.min_grid_size.max((max_dim / 32.0).max(2.0));
+    }
+    ensure_valid_config(cfg)?;
+    Ok(())
+}
+
+/// Validates and filters parsed Extended XYZ frames to the inclusive `[start_step..=stop_step]` window.
+pub fn filter_frames_by_step_window(
     parsed_frames: Vec<ExtendedXyzFrame>,
-    options: &TrajectoryHydrationOptions<'_>,
-) -> Result<HydratedTrajectory> {
-    if let (Some(start), Some(stop)) = (options.start_step, options.stop_step) {
+    start_step: Option<u64>,
+    stop_step: Option<u64>,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    if let (Some(start), Some(stop)) = (start_step, stop_step) {
         ensure!(
             stop >= start,
             "Invalid step window: stop step ({stop}) must be >= start step ({start})"
@@ -195,34 +226,44 @@ pub fn hydrate_trajectory(
         max_step = max_step.max(frame.snapshot.step);
     }
 
-    let mut retained: Vec<ExtendedXyzFrame> = parsed_frames
+    let retained: Vec<ExtendedXyzFrame> = parsed_frames
         .into_iter()
         .filter(|frame| {
-            options
-                .start_step
-                .is_none_or(|start| frame.snapshot.step >= start)
-                && options
-                    .stop_step
-                    .is_none_or(|stop| frame.snapshot.step <= stop)
+            start_step.is_none_or(|start| frame.snapshot.step >= start)
+                && stop_step.is_none_or(|stop| frame.snapshot.step <= stop)
         })
         .collect();
 
     if retained.is_empty() {
-        let start_label = options
-            .start_step
-            .map_or_else(|| "*".to_string(), |s| s.to_string());
-        let stop_label = options
-            .stop_step
-            .map_or_else(|| "*".to_string(), |s| s.to_string());
+        let start_label = start_step.map_or_else(|| "*".to_string(), |s| s.to_string());
+        let stop_label = stop_step.map_or_else(|| "*".to_string(), |s| s.to_string());
         bail!(
             "No trajectory frames fall within step window [{start_label}..={stop_label}] (available steps: {min_step}..={max_step})"
         );
     }
 
+    Ok(retained)
+}
+
+/// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
+/// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
+pub fn hydrate_trajectory(
+    parsed_frames: Vec<ExtendedXyzFrame>,
+    options: &TrajectoryHydrationOptions<'_>,
+) -> Result<HydratedTrajectory> {
+    let mut retained =
+        filter_frames_by_step_window(parsed_frames, options.start_step, options.stop_step)?;
+
     let config = match options.config {
         Some(cfg) => {
             align_frames_to_config(&mut retained, cfg)?;
-            cfg.clone()
+            let mut reconciled = cfg.clone();
+            let target_snapshot = &retained
+                .last()
+                .expect("retained frames is non-empty")
+                .snapshot;
+            reconcile_config_to_snapshot(&mut reconciled, target_snapshot)?;
+            reconciled
         }
         None => {
             let name = options.name.unwrap_or("trajectory.xyz").to_string();
@@ -534,5 +575,52 @@ mod tests {
         assert!(msg.contains("Config species mismatch"), "got: {msg}");
         assert!(msg.contains("Guest"), "got: {msg}");
         assert!(msg.contains("Si"), "got: {msg}");
+    }
+
+    #[test]
+    fn config_override_reconciles_box_count_dimensions_boundary_and_rdf_r_max() {
+        let mut frames: Vec<_> = (0..3)
+            .map(|i| {
+                make_frame(
+                    i * 10,
+                    i as f64 * 0.5,
+                    BoundaryMode::Periodic,
+                    &["A", "B"],
+                    false,
+                )
+            })
+            .collect();
+        for frame in &mut frames {
+            frame.snapshot.box_size = [40.0, 40.0, 0.0];
+        }
+
+        // Supply a mismatched 160x160 3D soft-wall config with a stale particle count.
+        let mut stale_cfg = config_from_trajectory_frame(&frames[0].snapshot, "stale.yml".into());
+        stale_cfg.simulation.count = 500;
+        stale_cfg.simulation.three_dimensions = true;
+        stale_cfg.simulation.boundary = BoundaryMode::SoftWall;
+        stale_cfg.simulation.size = BoxSize {
+            width: 160.0,
+            height: 160.0,
+            depth: 160.0,
+        };
+
+        let hydrated = hydrate_trajectory(
+            frames,
+            &TrajectoryHydrationOptions {
+                config: Some(&stale_cfg),
+                ..Default::default()
+            },
+        )
+        .expect("reconciled hydration");
+
+        assert_eq!(hydrated.config.simulation.count, 8);
+        assert!(!hydrated.config.simulation.three_dimensions);
+        assert_eq!(hydrated.config.simulation.boundary, BoundaryMode::Periodic);
+        assert_eq!(hydrated.config.simulation.size.width, 40.0);
+        assert_eq!(hydrated.config.simulation.size.height, 40.0);
+        assert_eq!(hydrated.config.simulation.size.depth, 1.0);
+        let params = crate::AnalyticsParams::for_config(&hydrated.config);
+        assert!((params.rdf_r_max - 18.0).abs() < 1e-6);
     }
 }

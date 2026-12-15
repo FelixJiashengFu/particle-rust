@@ -1358,3 +1358,122 @@ fn bench_bounds_counts_and_steps_and_analyze_rejects_sampling_strides() {
     ])
     .is_err());
 }
+
+#[test]
+fn parse_analyze_and_bundle_analytics_window_preset_and_frame_flags() {
+    let analyze_cli = Cli::try_parse_from([
+        "particle-hive-rs",
+        "analyze",
+        "traj.xyz",
+        "--start-step",
+        "10",
+        "--stop-step",
+        "50",
+        "--frame",
+        "0",
+        "--rdf-r-max",
+        "5.0",
+        "--rdf-bins",
+        "120",
+        "--sq-q-points",
+        "96",
+        "--density-axis",
+        "y",
+        "--density-bins",
+        "32",
+        "--velocity-bins",
+        "40",
+        "--dbscan-radius",
+        "2.5",
+        "--dbscan-min-points",
+        "4",
+        "--dbscan-species",
+        "A,B",
+        "--max-heavy-particles",
+        "500",
+    ])
+    .expect("parse analyze with analytics and step window flags");
+    match analyze_cli.command {
+        Some(Command::Analyze(a)) => {
+            assert_eq!(a.start_step, Some(10));
+            assert_eq!(a.stop_step, Some(50));
+            assert_eq!(a.frame, FrameSelector::Index(0));
+            assert_eq!(a.analytics.rdf_r_max, Some(5.0));
+            assert_eq!(a.analytics.rdf_bins, Some(120));
+            assert_eq!(a.analytics.sq_q_points, Some(96));
+            assert_eq!(a.analytics.density_axis.as_deref(), Some("y"));
+            assert_eq!(a.analytics.density_bins, Some(32));
+            assert_eq!(a.analytics.velocity_bins, Some(40));
+            assert_eq!(a.analytics.dbscan_radius, Some(2.5));
+            assert_eq!(a.analytics.dbscan_min_points, Some(4));
+            assert_eq!(
+                a.analytics.dbscan_species,
+                Some(vec!["A".to_string(), "B".to_string()])
+            );
+            assert_eq!(a.analytics.max_heavy_particles, Some(500));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let bundle_cli = Cli::try_parse_from([
+        "particle-hive-rs",
+        "trajectory",
+        "bundle",
+        "traj.xyz",
+        "--preset",
+        "01_morse_liquids",
+        "--frame",
+        "2",
+        "--rdf-r-max",
+        "6.5",
+        "--rdf-bins",
+        "90",
+        "--sq-q-points",
+        "80",
+        "--density-axis",
+        "x",
+        "--density-bins",
+        "24",
+        "--velocity-bins",
+        "32",
+        "--dbscan-radius",
+        "3.0",
+        "--dbscan-min-points",
+        "5",
+        "--dbscan-species",
+        "A",
+        "--max-heavy-particles",
+        "1000",
+    ])
+    .expect("parse trajectory bundle with preset, frame, and analytics flags");
+    match bundle_cli.command {
+        Some(Command::Trajectory(crate::trajectory::Analysis::Bundle(b))) => {
+            assert_eq!(b.preset.as_deref(), Some("01_morse_liquids"));
+            assert_eq!(b.frame, FrameSelector::Index(2));
+            assert_eq!(b.analytics.rdf_r_max, Some(6.5));
+            assert_eq!(b.analytics.rdf_bins, Some(90));
+            assert_eq!(b.analytics.sq_q_points, Some(80));
+            assert_eq!(b.analytics.density_axis.as_deref(), Some("x"));
+            assert_eq!(b.analytics.density_bins, Some(24));
+            assert_eq!(b.analytics.velocity_bins, Some(32));
+            assert_eq!(b.analytics.dbscan_radius, Some(3.0));
+            assert_eq!(b.analytics.dbscan_min_points, Some(5));
+            assert_eq!(b.analytics.dbscan_species, Some(vec!["A".to_string()]));
+            assert_eq!(b.analytics.max_heavy_particles, Some(1000));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    // --config and --preset must be mutually exclusive on trajectory bundle
+    assert!(Cli::try_parse_from([
+        "particle-hive-rs",
+        "trajectory",
+        "bundle",
+        "traj.xyz",
+        "--config",
+        "run.yml",
+        "--preset",
+        "01_morse_liquids",
+    ])
+    .is_err());
+}

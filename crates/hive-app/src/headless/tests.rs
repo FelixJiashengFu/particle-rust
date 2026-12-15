@@ -1513,6 +1513,8 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         config: None,
         preset: None,
         frame: FrameSelector::Last,
+        start_step: None,
+        stop_step: None,
         out_csv: None,
         out_json: None,
         out_speeds: None,
@@ -1528,6 +1530,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
             equilibration_discard: 0.25,
             msd_fit_skip: 0.3,
         },
+        analytics: Default::default(),
         materials: Default::default(),
     })
     .expect("analyze plain .xyz");
@@ -1579,6 +1582,8 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         config: Some(cfg_path),
         preset: None,
         frame: FrameSelector::Index(1),
+        start_step: None,
+        stop_step: None,
         out_csv: Some(csv_gz.clone()),
         out_json: Some(json_gz.clone()),
         out_speeds: Some(speeds_gz.clone()),
@@ -1591,6 +1596,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
+        analytics: Default::default(),
         materials: Default::default(),
     })
     .expect("analyze .xyz.gz at frame 1");
@@ -1605,11 +1611,11 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
     );
     assert_eq!(
         summary_gz["provenance"]["kinetic_only_pressure_through_step"],
-        20
+        5
     );
-    assert_eq!(summary_gz["thermodynamics"]["samples_recorded"], 5);
-    assert_eq!(summary_gz["msd"]["samples_recorded"], 5);
-    assert_eq!(summary_gz["order_history"]["samples_recorded"], 5);
+    assert_eq!(summary_gz["thermodynamics"]["samples_recorded"], 2);
+    assert_eq!(summary_gz["msd"]["samples_recorded"], 2);
+    assert_eq!(summary_gz["order_history"]["samples_recorded"], 2);
     for p in [
         &csv_gz,
         &speeds_gz,
@@ -1630,6 +1636,8 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         config: None,
         preset: None,
         frame: FrameSelector::Index(99),
+        start_step: None,
+        stop_step: None,
         out_csv: None,
         out_json: None,
         out_speeds: None,
@@ -1642,6 +1650,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
+        analytics: Default::default(),
         materials: Default::default(),
     })
     .unwrap_err()
@@ -1650,6 +1659,170 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         err.contains("5"),
         "expected out-of-range frame error to print frame count 5, got: {err}"
     );
+}
+
+#[test]
+fn cmd_analyze_frame_zero_step_window_analytics_flags_and_clusters() {
+    let dir = TempTestDir::new("cmd_analyze_flags_slicing");
+    let cfg_path = dir.path("small.yml");
+    fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
+
+    let xyz_path = dir.path("traj.xyz");
+    let mut run_args = cpu_run_args(cfg_path.clone(), 20, dir.path("unused.json"));
+    run_args.out_json = None;
+    run_args.out_xyz = Some(xyz_path.clone());
+    run_args.xyz_every = Some(5);
+    run_args.xyz_include_analytics = true;
+    cmd_run(run_args).expect("generate multi-frame trajectory");
+
+    let frames = hive_analytics::read_extended_xyz_frames(&xyz_path).expect("read xyz");
+    let cfg = hive_core::parse_yaml_config(SMALL_TEST_CONFIG_YAML).expect("parse cfg");
+    let frame0_thermo = hive_analytics::compute_thermo(&frames[0].snapshot, &cfg, 0.0);
+
+    // 1. --frame 0 must record 1 sample and match frame 0 temperature
+    let json_f0 = dir.path("frame0_summary.json");
+    let clusters_f0 = dir.path("frame0_clusters.csv");
+    cmd_analyze(AnalyzeArgs {
+        trajectory: xyz_path.clone(),
+        config: Some(cfg_path.clone()),
+        preset: None,
+        frame: FrameSelector::Index(0),
+        start_step: None,
+        stop_step: None,
+        out_csv: None,
+        out_json: Some(json_f0.clone()),
+        out_speeds: None,
+        out_rdf: None,
+        out_msd: None,
+        out_clusters: Some(clusters_f0.clone()),
+        out_sq: None,
+        out_density: None,
+        out_materials: None,
+        out_dir: None,
+        include_curves: false,
+        analysis: crate::cli::WindowFractionArgs::default(),
+        analytics: crate::cli::AnalyticsCliArgs {
+            rdf_r_max: Some(5.0),
+            rdf_bins: Some(64),
+            sq_q_points: Some(48),
+            density_axis: Some("y".to_string()),
+            density_bins: Some(16),
+            velocity_bins: Some(24),
+            dbscan_radius: Some(0.05),
+            dbscan_min_points: Some(4),
+            dbscan_species: Some(vec!["ligand".to_string()]),
+            max_heavy_particles: Some(500),
+        },
+        materials: Default::default(),
+    })
+    .expect("analyze frame 0 with analytics flags");
+
+    let summary_f0: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_f0).expect("read frame0 summary"))
+            .expect("parse frame0 summary");
+    assert_eq!(summary_f0["step"], 0);
+    assert_eq!(summary_f0["thermodynamics"]["samples_recorded"], 1);
+    assert_eq!(summary_f0["msd"]["samples_recorded"], 1);
+    assert_eq!(summary_f0["order_history"]["samples_recorded"], 1);
+    assert_eq!(
+        summary_f0["provenance"]["kinetic_only_pressure_through_step"],
+        0
+    );
+    let json_temp = summary_f0["thermodynamics"]["temperature"]
+        .as_f64()
+        .expect("temperature");
+    assert!(
+        (json_temp - frame0_thermo.temperature as f64).abs() < 1e-4,
+        "expected step-0 temperature {}, got {json_temp}",
+        frame0_thermo.temperature
+    );
+    let ap = &summary_f0["provenance"]["analytics_params"];
+    assert_eq!(ap["rdf_r_max"], 5.0);
+    assert_eq!(ap["rdf_bins"], 64);
+    assert_eq!(ap["sq_q_points"], 48);
+    assert_eq!(ap["density_axis"], 1);
+    assert_eq!(ap["density_bins"], 16);
+    assert_eq!(ap["velocity_bins"], 24);
+    assert!((ap["dbscan_radius"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+    assert_eq!(ap["dbscan_min_points"], 4);
+    assert_eq!(ap["dbscan_species_filter"], serde_json::json!([0]));
+    assert_eq!(ap["max_heavy_particles"], 500);
+
+    // With dbscan_radius=0.05 and min_points=4, standalone clusters CSV must assign all particles to noise (-1).
+    let clusters_csv = fs::read_to_string(&clusters_f0).expect("read clusters csv");
+    let cluster_rows: Vec<&str> = clusters_csv.lines().skip(1).collect();
+    assert!(!cluster_rows.is_empty());
+    assert!(
+        cluster_rows
+            .iter()
+            .all(|line| line.split(',').nth(1) == Some("-1")),
+        "expected all particles to be noise with radius=0.05, got:\n{clusters_csv}"
+    );
+
+    // 2. --start-step / --stop-step filters frames to [5..=15] (3 frames: steps 5, 10, 15)
+    let json_win = dir.path("window_summary.json");
+    cmd_analyze(AnalyzeArgs {
+        trajectory: xyz_path.clone(),
+        config: Some(cfg_path.clone()),
+        preset: None,
+        frame: FrameSelector::Last,
+        start_step: Some(5),
+        stop_step: Some(15),
+        out_csv: None,
+        out_json: Some(json_win.clone()),
+        out_speeds: None,
+        out_rdf: None,
+        out_msd: None,
+        out_clusters: None,
+        out_sq: None,
+        out_density: None,
+        out_materials: None,
+        out_dir: None,
+        include_curves: false,
+        analysis: crate::cli::WindowFractionArgs::default(),
+        analytics: Default::default(),
+        materials: Default::default(),
+    })
+    .expect("analyze step window 5..=15");
+    let summary_win: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_win).expect("read window summary"))
+            .expect("parse window summary");
+    assert_eq!(summary_win["step"], 15);
+    assert_eq!(summary_win["thermodynamics"]["samples_recorded"], 3);
+    assert_eq!(
+        summary_win["provenance"]["kinetic_only_pressure_through_step"],
+        15
+    );
+
+    // 3. Invalid analytics flag value must fail with a clear error
+    let err = cmd_analyze(AnalyzeArgs {
+        trajectory: xyz_path,
+        config: Some(cfg_path),
+        preset: None,
+        frame: FrameSelector::Last,
+        start_step: None,
+        stop_step: None,
+        out_csv: None,
+        out_json: None,
+        out_speeds: None,
+        out_rdf: None,
+        out_msd: None,
+        out_clusters: None,
+        out_sq: None,
+        out_density: None,
+        out_materials: None,
+        out_dir: None,
+        include_curves: false,
+        analysis: crate::cli::WindowFractionArgs::default(),
+        analytics: crate::cli::AnalyticsCliArgs {
+            rdf_r_max: Some(-1.0),
+            ..Default::default()
+        },
+        materials: Default::default(),
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("--rdf-r-max"), "got: {err}");
 }
 
 #[test]

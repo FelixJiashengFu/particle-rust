@@ -2,18 +2,17 @@ use super::driver::OrderCutoffCache;
 use crate::cli::AnalyzeArgs;
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
-    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
-    save_thermo_csv, save_velocity_csv, APP_VERSION,
+    resolve_and_save_materials_csv, resolve_materials_options, resolve_offline_analytics_params,
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, APP_VERSION,
 };
-use crate::orchestration::default_cluster_options;
 use anyhow::Result;
 use hive_analytics::{
     compute_rdf, compute_thermo, compute_velocity_histogram, config_from_trajectory_frame,
     dbscan_clusters, density_profile, number_density, read_extended_xyz_frames, structure_factor,
     AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-    ClusterResult, DensityProfile, ExtendedXyzFrame, MsdTracker, RdfResult, RunProvenance,
-    StructureFactor, ThermoHistory,
+    ClusterOptions, ClusterResult, DensityProfile, ExtendedXyzFrame, MsdTracker, RdfResult,
+    RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{ensure_valid_config, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use std::path::Path;
@@ -33,30 +32,7 @@ pub(super) fn resolve_trajectory_config(
     if config.is_some() || preset.is_some() {
         let loaded = load_config_source(config, preset, "01_morse_liquids")?;
         let mut cfg = loaded.config;
-        let is_3d = snapshot.is_3d;
-        let width = snapshot.box_size[0].max(1.0);
-        let height = snapshot.box_size[1].max(1.0);
-        let depth = if is_3d {
-            snapshot.box_size[2].max(1.0)
-        } else {
-            1.0
-        };
-        cfg.simulation.count = snapshot.len() as u32;
-        cfg.simulation.three_dimensions = is_3d;
-        cfg.simulation.boundary = snapshot.boundary;
-        cfg.simulation.size.width = width;
-        cfg.simulation.size.height = height;
-        cfg.simulation.size.depth = depth;
-        let max_dim = if is_3d {
-            width.max(height).max(depth)
-        } else {
-            width.max(height)
-        };
-        if ensure_valid_config(&cfg).is_err() {
-            cfg.simulation.min_grid_size =
-                cfg.simulation.min_grid_size.max((max_dim / 32.0).max(2.0));
-        }
-        ensure_valid_config(&cfg)?;
+        hive_analytics::hydrate::reconcile_config_to_snapshot(&mut cfg, snapshot)?;
         return Ok(ResolvedTrajectoryConfig {
             config: cfg,
             preset_id: loaded.preset_id,
@@ -152,10 +128,15 @@ fn write_series(
             export_cfg.params.rdf_bins,
         )
     });
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let computed_clusters = args
         .out_clusters
         .is_some()
-        .then(|| dbscan_clusters(target_snap, &default_cluster_options(cfg)));
+        .then(|| dbscan_clusters(target_snap, &cluster_opts));
 
     if let Some(csv_path) = &args.out_csv {
         save_thermo_csv(csv_path, history, &cfg.species_names())?;
@@ -235,7 +216,12 @@ fn write_series(
 fn load_analysis_frames(
     args: &AnalyzeArgs,
 ) -> Result<(Vec<ExtendedXyzFrame>, usize, ResolvedTrajectoryConfig)> {
-    let mut parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
+    let mut parsed_frames = hive_analytics::hydrate::filter_frames_by_step_window(
+        parsed_frames,
+        args.start_step,
+        args.stop_step,
+    )?;
     let frame_idx = args.frame.resolve(parsed_frames.len())?;
     let resolved = resolve_trajectory_config(
         args.config.as_deref(),
@@ -253,17 +239,13 @@ fn build_analyze_export_config(
     cfg: &SimulationConfig,
     args: &AnalyzeArgs,
     materials_opts: Option<hive_analytics::MaterialsOptions>,
-) -> AnalyticsExportConfig {
+) -> Result<AnalyticsExportConfig> {
+    let params =
+        resolve_offline_analytics_params(cfg, &args.analysis, &args.analytics, materials_opts)?;
     let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
-    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    export_cfg.params.materials = materials_opts;
-    export_cfg.params.materials_pairs = materials_opts
-        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.params = params;
     export_cfg.include_curves = args.include_curves;
-    export_cfg
+    Ok(export_cfg)
 }
 
 /// Executes the `analyze` subcommand over a saved Extended XYZ trajectory (`.xyz` or `.xyz.gz`).
@@ -273,9 +255,13 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     let target_frame = &parsed_frames[frame_idx];
     let target_snap = &target_frame.snapshot;
     let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
-    let export_cfg = build_analyze_export_config(&cfg, &args, materials_opts);
+    let export_cfg = build_analyze_export_config(&cfg, &args, materials_opts)?;
 
-    let series = collect_series(&parsed_frames, &cfg, export_cfg.params.max_heavy_particles);
+    let series = collect_series(
+        &parsed_frames[..=frame_idx],
+        &cfg,
+        export_cfg.params.max_heavy_particles,
+    );
     let SnapshotExports {
         computed_rdf,
         computed_clusters,

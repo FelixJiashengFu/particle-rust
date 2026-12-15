@@ -5,6 +5,7 @@ mod run;
 mod sweep;
 #[cfg(test)]
 mod tests;
+pub(crate) use self::common::parse_frame_selector;
 pub use self::common::{
     AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs, FrameSelector,
     MaterialsCliArgs, WindowFractionArgs,
