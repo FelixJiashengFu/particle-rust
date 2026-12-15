@@ -322,11 +322,11 @@ pub struct GlassShapeGpu {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
-struct GlassGlobalsGpu {
-    screen: [f32; 4],
-    scene: [f32; 4],
-    params: [f32; 4],
-    surface: [f32; 4],
+pub struct GlassGlobalsGpu {
+    pub screen: [f32; 4],
+    pub scene: [f32; 4],
+    pub params: [f32; 4],
+    pub surface: [f32; 4],
 }
 
 /// Where the scene lies on the render target, and how the frame is drawn.
@@ -391,73 +391,17 @@ impl GlassCompositor {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        };
-        let uniform_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-
-        let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_glass"),
-            entries: &[
-                uniform_entry(0),
-                uniform_entry(1),
-                texture_entry(2),
-                sampler_entry(3),
-            ],
-        });
-        let bgl_down = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_glass_downsample"),
-            entries: &[texture_entry(0), sampler_entry(1)],
-        });
-
-        let glass_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("glass_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLASS.into()),
-        });
-        let down_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("glass_downsample_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLASS_DOWNSAMPLE.into()),
-        });
-
-        let pl_glass = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_glass"),
-            bind_group_layouts: &[Some(&bgl_glass)],
-            immediate_size: 0,
-        });
-        let pl_down = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_glass_downsample"),
-            bind_group_layouts: &[Some(&bgl_down)],
-            immediate_size: 0,
-        });
+        let (glass_mod, bgl_glass, pl_glass) = crate::compute::GLASS_RENDER_STAGE
+            .create_shader_and_layout(device, crate::shaders::GLASS);
+        let (down_mod, bgl_down, pl_down) = crate::compute::GLASS_DOWNSAMPLE_RENDER_STAGE
+            .create_shader_and_layout(device, crate::shaders::GLASS_DOWNSAMPLE);
 
         let glass_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("glass_pipeline"),
             layout: Some(&pl_glass),
             vertex: wgpu::VertexState {
                 module: &glass_mod,
-                entry_point: Some("vs_main"),
+                entry_point: Some(crate::compute::GLASS_RENDER_STAGE.vertex_entry),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -470,7 +414,7 @@ impl GlassCompositor {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &glass_mod,
-                entry_point: Some("fs_main"),
+                entry_point: Some(crate::compute::GLASS_RENDER_STAGE.fragment_entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
@@ -486,7 +430,7 @@ impl GlassCompositor {
             layout: Some(&pl_down),
             vertex: wgpu::VertexState {
                 module: &down_mod,
-                entry_point: Some("vs_main"),
+                entry_point: Some(crate::compute::GLASS_DOWNSAMPLE_RENDER_STAGE.vertex_entry),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -499,7 +443,7 @@ impl GlassCompositor {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &down_mod,
-                entry_point: Some("fs_main"),
+                entry_point: Some(crate::compute::GLASS_DOWNSAMPLE_RENDER_STAGE.fragment_entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: BACKDROP_FORMAT,
@@ -576,48 +520,30 @@ impl GlassCompositor {
         // Level i is drawn from level i - 1.
         let down_bind_groups = (1..mip_count as usize)
             .map(|level| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bg_glass_downsample"),
-                    layout: &self.bgl_down,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&mip_views[level - 1]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
+                crate::compute::GLASS_DOWNSAMPLE_RENDER_STAGE.create_bind_group(
+                    device,
+                    &self.bgl_down,
+                    &[
+                        wgpu::BindingResource::TextureView(&mip_views[level - 1]),
+                        wgpu::BindingResource::Sampler(&self.sampler),
                     ],
-                })
+                )
             })
             .collect();
         let full_view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("glass_backdrop_full"),
             ..Default::default()
         });
-        let glass_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_glass"),
-            layout: &self.bgl_glass,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.globals_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.shapes_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&full_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
+        let glass_bind_group = crate::compute::GLASS_RENDER_STAGE.create_bind_group(
+            device,
+            &self.bgl_glass,
+            &[
+                self.globals_buf.as_entire_binding(),
+                self.shapes_buf.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&full_view),
+                wgpu::BindingResource::Sampler(&self.sampler),
             ],
-        });
+        );
         self.backdrop = Some(Backdrop {
             texture,
             size,
