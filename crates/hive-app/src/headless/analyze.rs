@@ -42,6 +42,8 @@ pub(super) fn resolve_trajectory_config(
             1.0
         };
         cfg.simulation.count = snapshot.len() as u32;
+        cfg.simulation.initial_cell = None;
+        cfg.simulation.initial_lattice = false;
         cfg.simulation.three_dimensions = is_3d;
         cfg.simulation.boundary = snapshot.boundary;
         cfg.simulation.size.width = width;
@@ -367,4 +369,130 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         target_thermo.total_energy
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::BoundaryMode;
+
+    fn make_snapshot(count: usize, is_3d: bool, box_size: [f32; 3]) -> ParticleSnapshot {
+        ParticleSnapshot {
+            positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+            velocities: vec![[0.0; 3]; count],
+            forces: vec![[0.0; 3]; count],
+            potential_energies: vec![0.0; count],
+            unwrapped_positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+            types: vec![0; count],
+            orig_ids: (0..count as u32).collect(),
+            local_counts: vec![0.0; count],
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size,
+            is_3d,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["C".into()].into(),
+            species_masses: vec![1.0].into(),
+            species_radii: vec![0.5].into(),
+        }
+    }
+
+    #[test]
+    fn resolve_trajectory_config_clears_initial_cell_for_cropped_crystal_snapshots() {
+        let traj_path = Path::new("cropped_graphene.xyz");
+        let snap = make_snapshot(100, false, [20.0, 20.0, 1.0]);
+        let resolved = resolve_trajectory_config(None, Some("21_graphene"), traj_path, &snap)
+            .expect("cropped graphene snapshot should resolve cleanly");
+
+        assert_eq!(resolved.config.simulation.count, 100);
+        assert!(resolved.config.simulation.initial_cell.is_none());
+        assert!(!resolved.config.simulation.initial_lattice);
+        ensure_valid_config(&resolved.config).expect("resolved graphene config should be valid");
+
+        // Also verify a 3D multi-species crystal preset with mismatched count.
+        let snap_3d = make_snapshot(100, true, [12.0, 12.0, 12.0]);
+        let resolved_nial = resolve_trajectory_config(
+            None,
+            Some("30_nial_b2"),
+            Path::new("cropped_nial.xyz"),
+            &snap_3d,
+        )
+        .expect("cropped NiAl snapshot should resolve cleanly");
+        assert_eq!(resolved_nial.config.simulation.count, 100);
+        assert!(resolved_nial.config.simulation.initial_cell.is_none());
+        assert!(!resolved_nial.config.simulation.initial_lattice);
+        ensure_valid_config(&resolved_nial.config).expect("resolved NiAl config should be valid");
+    }
+
+    #[test]
+    fn resolve_trajectory_config_clears_initial_lattice_for_non_square_and_non_cube_snapshots() {
+        let dir = std::env::temp_dir().join(format!(
+            "hive_app_analyze_lattice_test_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_2d_path = dir.join("lattice_2d.yml");
+        std::fs::write(
+            &cfg_2d_path,
+            r#"
+name: "2D Lattice Config"
+simulation:
+  count: 64
+  threeDimensions: false
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#,
+        )
+        .expect("write 2D lattice yaml");
+
+        let snap_2d = make_snapshot(99, false, [40.0, 40.0, 1.0]);
+        let resolved_2d = resolve_trajectory_config(
+            Some(&cfg_2d_path),
+            None,
+            Path::new("non_square_2d.xyz"),
+            &snap_2d,
+        )
+        .expect("non-square 2D lattice snapshot should resolve cleanly");
+        assert_eq!(resolved_2d.config.simulation.count, 99);
+        assert!(resolved_2d.config.simulation.initial_cell.is_none());
+        assert!(!resolved_2d.config.simulation.initial_lattice);
+        ensure_valid_config(&resolved_2d.config).expect("resolved 2D config should be valid");
+
+        let cfg_3d_path = dir.join("lattice_3d.yml");
+        std::fs::write(
+            &cfg_3d_path,
+            r#"
+name: "3D Lattice Config"
+simulation:
+  count: 64
+  threeDimensions: true
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0, depth: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#,
+        )
+        .expect("write 3D lattice yaml");
+
+        let snap_3d = make_snapshot(100, true, [40.0, 40.0, 40.0]);
+        let resolved_3d = resolve_trajectory_config(
+            Some(&cfg_3d_path),
+            None,
+            Path::new("non_cube_3d.xyz"),
+            &snap_3d,
+        )
+        .expect("non-cube 3D lattice snapshot should resolve cleanly");
+        assert_eq!(resolved_3d.config.simulation.count, 100);
+        assert!(resolved_3d.config.simulation.initial_cell.is_none());
+        assert!(!resolved_3d.config.simulation.initial_lattice);
+        ensure_valid_config(&resolved_3d.config).expect("resolved 3D config should be valid");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

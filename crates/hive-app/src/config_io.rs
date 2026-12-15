@@ -211,9 +211,14 @@ pub fn parse_and_validate_set_overrides(
 /// Scales box dimensions proportionally with particle count to keep density constant during benchmarks.
 pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> SimulationConfig {
     let mut cfg = base.clone();
+    if count == base.simulation.count {
+        return cfg;
+    }
     let base_count = base.simulation.count.max(1) as f64;
     let target_count = count.max(1) as f64;
-    let min_dim = base.simulation.min_grid_size.max(1.0) * 2.0;
+    // Keep scaled boxes strictly above 2 * min_grid_size so periodic shifted-force LJ cutoffs
+    // (validated against `rc < 0.5 * shortest` with `rc <= min_grid_size`) remain valid.
+    let min_dim = base.simulation.min_grid_size.max(1.0) * 2.001;
 
     if base.simulation.three_dimensions {
         let scale = (target_count / base_count).cbrt() as f32;
@@ -226,6 +231,8 @@ pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> Simulation
         cfg.simulation.size.height = (base.simulation.size.height * scale).max(min_dim);
     }
     cfg.simulation.count = count;
+    cfg.simulation.initial_cell = None;
+    cfg.simulation.initial_lattice = false;
     cfg
 }
 
@@ -572,5 +579,120 @@ mod tests {
         assert!(err
             .to_string()
             .contains("Unknown or unsupported parameter path"));
+    }
+
+    #[test]
+    fn scale_benchmark_config_clears_initial_cell_for_all_crystal_presets_on_count_change() {
+        const CRYSTAL_PRESETS: [&str; 10] = [
+            "21_graphene",
+            "22_mos2",
+            "23_cspbbr3",
+            "24_cantor_alloy",
+            "25_cof_pores",
+            "26_kagome",
+            "27_hbn_sheet",
+            "28_diamond",
+            "29_fluorite",
+            "30_nial_b2",
+        ];
+
+        for preset_id in CRYSTAL_PRESETS {
+            let base = load_config_source(None, Some(preset_id), "01_morse_liquids")
+                .unwrap_or_else(|e| panic!("failed to load preset `{preset_id}`: {e:#}"))
+                .config;
+            assert!(
+                base.simulation.initial_cell.is_some(),
+                "expected `{preset_id}` to define initialCell"
+            );
+
+            // Native count preserves initial_cell intact.
+            let native = scale_benchmark_config(&base, base.simulation.count);
+            assert!(
+                native.simulation.initial_cell.is_some(),
+                "native count should preserve initialCell for `{preset_id}`"
+            );
+            hive_core::ensure_valid_config(&native)
+                .unwrap_or_else(|e| panic!("native `{preset_id}` should be valid: {e:#}"));
+
+            // Mismatched counts clear initial_cell and initial_lattice and pass validation.
+            for count in [100u32, 1000, 10_000] {
+                let scaled = scale_benchmark_config(&base, count);
+                assert_eq!(scaled.simulation.count, count);
+                if count != base.simulation.count {
+                    assert!(
+                        scaled.simulation.initial_cell.is_none(),
+                        "`{preset_id}` at count={count} should clear initial_cell"
+                    );
+                    assert!(
+                        !scaled.simulation.initial_lattice,
+                        "`{preset_id}` at count={count} should clear initial_lattice"
+                    );
+                }
+                hive_core::ensure_valid_config(&scaled).unwrap_or_else(|e| {
+                    panic!("scaled `{preset_id}` at count={count} failed validation: {e:#}")
+                });
+            }
+
+            // Verify fallback initialization via shuffled_types succeeds cleanly (including multi-species presets like 30_nial_b2).
+            let scaled_100 = scale_benchmark_config(&base, 100);
+            let init = hive_core::try_init_particles(&scaled_100, 42).unwrap_or_else(|e| {
+                panic!("scaled `{preset_id}` at count=100 failed try_init_particles: {e:#}")
+            });
+            assert_eq!(init.particles.len(), 100);
+        }
+    }
+
+    #[test]
+    fn scale_benchmark_config_clears_or_preserves_initial_lattice_based_on_count() {
+        let lattice_2d_yaml = r#"
+name: "2D Lattice Test"
+simulation:
+  count: 64
+  threeDimensions: false
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#;
+        let lattice_3d_yaml = r#"
+name: "3D Lattice Test"
+simulation:
+  count: 64
+  threeDimensions: true
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0, depth: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#;
+
+        for (label, yaml) in [("2D", lattice_2d_yaml), ("3D", lattice_3d_yaml)] {
+            let base = parse_yaml_config(yaml).expect("parse lattice yaml");
+            hive_core::ensure_valid_config(&base).expect("base lattice config should be valid");
+            assert!(base.simulation.initial_lattice);
+
+            // Native count preserves initial_lattice.
+            let native = scale_benchmark_config(&base, base.simulation.count);
+            assert!(
+                native.simulation.initial_lattice,
+                "{label} native count should preserve initial_lattice"
+            );
+            hive_core::ensure_valid_config(&native).expect("native lattice config should be valid");
+
+            // Mismatched counts clear initial_lattice and pass validation.
+            for count in [100u32, 1000, 10_000] {
+                let scaled = scale_benchmark_config(&base, count);
+                assert_eq!(scaled.simulation.count, count);
+                assert!(
+                    !scaled.simulation.initial_lattice,
+                    "{label} scaled count={count} should clear initial_lattice"
+                );
+                assert!(scaled.simulation.initial_cell.is_none());
+                hive_core::ensure_valid_config(&scaled).unwrap_or_else(|e| {
+                    panic!("{label} scaled count={count} failed validation: {e:#}")
+                });
+            }
+        }
     }
 }
