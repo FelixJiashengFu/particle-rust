@@ -18,6 +18,8 @@ pub mod silicon;
 mod spatial;
 pub mod stats;
 pub mod sweep;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod thermo;
 pub mod trajectory;
 pub mod transport;

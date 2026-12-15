@@ -667,11 +667,11 @@ mod tests {
 
     #[test]
     fn write_finite_json_pretty_does_not_create_file_on_error() {
-        let path = std::env::temp_dir().join(format!(
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_1.path().join(format!(
             "hive_finite_json_no_file_{}.json",
             std::process::id()
         ));
-        let _ = std::fs::remove_file(&path);
         let bad = OuterPayload {
             wall_seconds: Some(f64::NAN),
             nested: NestedPayload {

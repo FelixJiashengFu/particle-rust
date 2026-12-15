@@ -1625,20 +1625,6 @@ mod bundle_tests {
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
 
-    fn temp_test_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hive_traj_bundle_{tag}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
     fn write_fixture_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, n_frames: usize) {
         let mut sim = CpuSimulation::new(cfg, 7);
         for i in 0..n_frames {
@@ -1686,7 +1672,8 @@ mod bundle_tests {
 
     #[test]
     fn bundle_writes_full_bundle_for_periodic_and_non_periodic_gzipped_trajectories() {
-        let dir = temp_test_dir("periodic_and_nonperiodic");
+        let _tmp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir.path().to_path_buf();
         let preset = &builtin_presets()[0];
         let base_cfg = parse_yaml_config(preset.yaml).expect("parse preset");
 
@@ -1736,13 +1723,12 @@ mod bundle_tests {
                 25
             );
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bundle_respects_window_materials_config_and_loads_in_compare() {
-        let dir = temp_test_dir("config_materials_compare");
+        let _tmp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir.path().to_path_buf();
         let preset = find_preset("18_oled_host_guest").expect("oled preset");
         let mut cfg = parse_yaml_config(preset.yaml).expect("parse oled preset");
         cfg.simulation.count = 32;
@@ -1869,13 +1855,12 @@ mod bundle_tests {
         })
         .expect("compare trajectory bundles");
         assert!(compare_json.is_file());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn gui_replay_and_cli_bundle_hydration_produce_identical_series() {
-        let dir = temp_test_dir("gui_cli_parity");
+        let _tmp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir.path().to_path_buf();
         let preset = &builtin_presets()[0];
         let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
         cfg.simulation.count = 16;
@@ -1933,13 +1918,12 @@ mod bundle_tests {
             hydrated.msd_tracker.origin_time()
         );
         assert_eq!(analytics.cache.order_history, hydrated.order_history);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bundle_rejects_empty_step_window_and_config_species_mismatch() {
-        let dir = temp_test_dir("errors");
+        let _tmp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir.path().to_path_buf();
         let preset = &builtin_presets()[0];
         let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
         cfg.simulation.count = 12;
@@ -1977,8 +1961,6 @@ mod bundle_tests {
         mismatch_args.config = Some(bad_cfg_path);
         let err = run(Analysis::Bundle(Box::new(mismatch_args))).unwrap_err();
         assert!(err.to_string().contains("Config species mismatch"));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 

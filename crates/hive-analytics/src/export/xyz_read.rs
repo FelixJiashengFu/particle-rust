@@ -1264,8 +1264,10 @@ mod tests {
             sample_snapshot(0, 0.0, false, BoundaryMode::Periodic),
             sample_snapshot(50, 0.125, false, BoundaryMode::Periodic),
         ];
-        let path =
-            std::env::temp_dir().join(format!("hive_multiframe_{}.xyz.gz", std::process::id()));
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_1
+            .path()
+            .join(format!("hive_multiframe_{}.xyz.gz", std::process::id()));
         write_extended_xyz_trajectory(&path, &frames, &cfg).unwrap();
         assert!(fs::read(&path).unwrap().starts_with(&[0x1f, 0x8b]));
         let data = read_extended_xyz(&path).unwrap();
@@ -1279,12 +1281,12 @@ mod tests {
         let cfg = SimulationConfig::default();
         let f0 = sample_snapshot(0, 0.0, true, BoundaryMode::Periodic);
         let f1 = sample_snapshot(50, 0.125, true, BoundaryMode::Periodic);
-        let tmp = std::env::temp_dir().join("hive_analytics_extxyz_rt_3d.xyz");
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_2.path().join("hive_analytics_extxyz_rt_3d.xyz");
         write_extended_xyz_trajectory(&tmp, &[f0.clone(), f1.clone()], &cfg)
             .expect("write trajectory");
 
         let parsed = read_extended_xyz(&tmp).expect("read trajectory");
-        let _ = fs::remove_file(&tmp);
 
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].step, 0);
@@ -1310,11 +1312,11 @@ mod tests {
     fn round_trip_2d_softwall_trajectory() {
         let cfg = SimulationConfig::default();
         let f0 = sample_snapshot(10, 0.02, false, BoundaryMode::SoftWall);
-        let tmp = std::env::temp_dir().join("hive_analytics_extxyz_rt_2d.xyz");
+        let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_3.path().join("hive_analytics_extxyz_rt_2d.xyz");
         write_extended_xyz(&tmp, &f0, &cfg, None, None, false).expect("write 2d frame");
 
         let parsed = read_extended_xyz(&tmp).expect("read 2d frame");
-        let _ = fs::remove_file(&tmp);
 
         assert_eq!(parsed.len(), 1);
         assert!(!parsed[0].is_3d);
@@ -1418,14 +1420,14 @@ A 1.0 NaN 3.0
         };
 
         let frames = vec![make_frame(0, 0.0, 0.0), make_frame(50, 0.2, 1.5)];
-        let tmp = std::env::temp_dir().join(format!(
+        let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_4.path().join(format!(
             "hive_analytics_oled_rt_{}_{}.xyz",
             std::process::id(),
             line!()
         ));
         write_extended_xyz_trajectory(&tmp, &frames, &cfg).expect("write oled trajectory");
         let parsed = read_extended_xyz(&tmp).expect("read oled trajectory");
-        let _ = fs::remove_file(&tmp);
 
         assert_eq!(parsed.len(), 2);
         let fallback_cfg = SimulationConfig::default();
@@ -1488,8 +1490,10 @@ A 1.0 NaN 3.0
             per_particle_q6: vec![0.9, 1.0],
             ..Default::default()
         };
-        let path =
-            std::env::temp_dir().join(format!("hive_global_order_{}.xyz", std::process::id()));
+        let _tmp_dir_5 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_5
+            .path()
+            .join(format!("hive_global_order_{}.xyz", std::process::id()));
         write_extended_xyz(&path, &snap, &cfg, Some(&ord), None, false).unwrap();
         let parsed = read_extended_xyz_frames(&path).unwrap();
         std::fs::remove_file(path).unwrap();
@@ -1552,7 +1556,8 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         }
 
         // Write a gzipped payload whose decompressed size exceeds MAX_TRAJECTORY_BYTES.
-        let bomb_path = std::env::temp_dir().join(format!(
+        let _tmp_dir_6 = tempfile::tempdir().expect("create temp dir");
+        let bomb_path = _tmp_dir_6.path().join(format!(
             "hive_analytics_gz_bomb_{}_{}.xyz.gz",
             std::process::id(),
             line!()
@@ -1568,7 +1573,6 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
             enc.finish().expect("finish gz bomb");
         }
         let err = read_extended_xyz(&bomb_path).expect_err("oversized gzip must be rejected");
-        let _ = fs::remove_file(&bomb_path);
         assert!(
             format!("{err:#}").contains("exceeds maximum allowed size"),
             "unexpected error: {err:#}"

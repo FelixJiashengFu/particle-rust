@@ -170,8 +170,8 @@ mod tests {
 
     #[test]
     fn worker_encodes_multiple_pngs_and_drains_cleanly() {
-        let dir = std::env::temp_dir().join(format!("hive_png_worker_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir_1.path().to_path_buf();
         std::fs::create_dir_all(&dir).expect("create temp dir");
 
         let worker = PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND).expect("spawn worker");
@@ -198,15 +198,12 @@ mod tests {
             let img = image::open(&path).expect("open written png").to_rgba8();
             assert_eq!(img.dimensions(), (2, 2));
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn worker_reports_error_for_zero_dimensions() {
-        let dir =
-            std::env::temp_dir().join(format!("hive_png_worker_err_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir_2.path().to_path_buf();
 
         let worker = PngEncodeWorker::spawn(2).expect("spawn worker");
         let outcome = worker

@@ -18,6 +18,7 @@ log.workspace = true
 
 [dev-dependencies]
 naga.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "sw_three_body"

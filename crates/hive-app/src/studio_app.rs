@@ -680,12 +680,14 @@ mod tests {
         };
         let ctx = egui::Context::default();
 
-        let path_a = std::env::temp_dir().join(format!(
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let path_a = _tmp_dir_1.path().join(format!(
             "hive_stale_traj_a_{}_{}.xyz",
             std::process::id(),
             line!()
         ));
-        let path_b = std::env::temp_dir().join(format!(
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let path_b = _tmp_dir_2.path().join(format!(
             "hive_stale_traj_b_{}_{}.xyz",
             std::process::id(),
             line!()
@@ -754,7 +756,8 @@ mod tests {
         )
         .unwrap();
         let gen_c = session.io.invalidate_trajectory_loads();
-        let yaml_path = std::env::temp_dir().join(format!(
+        let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
+        let yaml_path = _tmp_dir_3.path().join(format!(
             "hive_stale_yaml_{}_{}.yml",
             std::process::id(),
             line!()
@@ -798,10 +801,6 @@ mod tests {
             1,
             "no extra snapshot reload"
         );
-
-        let _ = std::fs::remove_file(&path_a);
-        let _ = std::fs::remove_file(&path_b);
-        let _ = std::fs::remove_file(&yaml_path);
     }
 
     #[test]
@@ -830,7 +829,8 @@ mod tests {
         };
         let ctx = egui::Context::default();
 
-        let path = std::env::temp_dir().join(format!(
+        let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_4.path().join(format!(
             "hive_async_drop_{}_{}.xyz",
             std::process::id(),
             line!()
@@ -873,8 +873,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-
-        let _ = std::fs::remove_file(&path);
 
         assert_eq!(session.state.sim.playback_mode, PlaybackMode::Replay);
         assert!(session.state.sim.paused);
