@@ -49,6 +49,7 @@ FILENAME_RE = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 STUDY_NAME_RE = re.compile(r"[\w-][\w .-]{0,127}")
 METRIC_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
 
 def _require(condition):
@@ -503,14 +504,18 @@ def _thermo_curve(root, study, seed, offset, limit):
             records = csv.reader((line for line in src if not line.startswith("#")), strict=True)
             keys = tuple(next(records, ()))
             _require(len(keys) >= 2 and len(set(keys)) == len(keys) and {"step", "time"}.issubset(keys))
-            _require(all(k in THERMO or re.fullmatch("[A-Za-z0-9_]{1,64}_msqv", k) for k in keys))
+            _require(all(k in THERMO or THERMO_SPECIES_COL_RE.fullmatch(k) for k in keys))
             rows = []
             for record in islice(records, offset, offset + limit + 1):
                 row = {}
                 for key, value in zip(keys, record, strict=True):
                     _require(len(value) <= 64)
-                    x = int(value) if value.isdigit() else float(value)
-                    _require(_numeric(x))
+                    if key.endswith("_count"):
+                        _require(value.isascii() and value.isdigit())
+                        x = int(value)
+                    else:
+                        x = int(value) if value.isascii() and value.isdigit() else float(value)
+                        _require(_numeric(x))
                     row[key] = x
                 rows.append(row)
             return dict(

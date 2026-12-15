@@ -385,6 +385,98 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 paired_comparison_data(root_fd, "b-sweep", 0, 0, "statistics.thermo.potential.mean")
 
+    def test_thermo_curve_species_headers_and_validation(self):
+        from research_mcp import _directory, _thermo_curve
+
+        thermo = self.v1 / "seed-7.csv"
+        with _directory(self.root) as root_fd:
+            # Single-species export with both *_msqv and *_count
+            thermo.write_text(
+                "# provenance comment\n"
+                "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,A_msqv,A_count\n"
+                "0,0.0,1.2,-2.4,-1.2,0.8,2.4,0.5,2.4,216\n",
+                encoding="utf-8",
+            )
+            res = _thermo_curve(root_fd, "a-research", 7, 0, 10)
+            self.assertEqual(res["rows"][0]["A_msqv"], 2.4)
+            self.assertEqual(res["rows"][0]["A_count"], 216)
+            self.assertIs(type(res["rows"][0]["A_count"]), int)
+
+            # Multi-species and non-alphanumeric / formula-neutralized headers matching sanitize_csv_header
+            thermo.write_text(
+                "step,time,Host-Guest_msqv,Na+_msqv,col_-1+1_msqv,col_@SUM(A1)_msqv,"
+                "Host-Guest_count,Na+_count,col_-1+1_count,col_@SUM(A1)_count\n"
+                "0,0.0,1.1,2.2,3.3,4.4,10,20,0,5\n",
+                encoding="utf-8",
+            )
+            res = _thermo_curve(root_fd, "a-research", 7, 0, 10)
+            row = res["rows"][0]
+            self.assertEqual(row["Host-Guest_msqv"], 1.1)
+            self.assertEqual(row["Na+_msqv"], 2.2)
+            self.assertEqual(row["col_-1+1_msqv"], 3.3)
+            self.assertEqual(row["col_@SUM(A1)_msqv"], 4.4)
+            self.assertEqual(row["Host-Guest_count"], 10)
+            self.assertEqual(row["Na+_count"], 20)
+            self.assertEqual(row["col_-1+1_count"], 0)
+            self.assertEqual(row["col_@SUM(A1)_count"], 5)
+
+            # Legacy CSVs with only THERMO columns or only *_msqv columns remain valid
+            thermo.write_text("step,time,temperature\n0,0.0,1.0\n", encoding="utf-8")
+            self.assertEqual(_thermo_curve(root_fd, "a-research", 7, 0, 10)["rows"][0]["temperature"], 1.0)
+            thermo.write_text("step,time,A_msqv\n0,0.0,2.5\n", encoding="utf-8")
+            self.assertEqual(_thermo_curve(root_fd, "a-research", 7, 0, 10)["rows"][0]["A_msqv"], 2.5)
+
+            # Exact 64-character prefix is accepted
+            max_prefix = "s" * 64
+            thermo.write_text(
+                f"step,time,{max_prefix}_msqv,{max_prefix}_count\n0,0.0,1.5,3\n",
+                encoding="utf-8",
+            )
+            row = _thermo_curve(root_fd, "a-research", 7, 0, 10)["rows"][0]
+            self.assertEqual(row[f"{max_prefix}_msqv"], 1.5)
+            self.assertEqual(row[f"{max_prefix}_count"], 3)
+
+            # Invalid headers must raise masked ValueError
+            bad_headers = [
+                "unknown_col",
+                "A_other",
+                "_msqv",
+                "_count",
+                '"A""B_msqv"',
+                "A'B_count",
+                '"A,B_msqv"',
+                "A B_msqv",
+                "A\tB_msqv",
+                '"A\nB_msqv"',
+                "A\x1fB_count",
+                "A\x7fB_msqv",
+                "A\x00B_msqv",
+                "=A_msqv",
+                "+A_msqv",
+                "-A_msqv",
+                "@A_msqv",
+                "=1+1_count",
+                f"{'x' * 65}_msqv",
+                f"{'x' * 65}_count",
+            ]
+            for header in bad_headers:
+                thermo.write_text(f"step,time,{header}\n0,0.0,1\n", encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError, "unavailable study, invalid bundle or unknown seed", msg=header
+                ):
+                    _thermo_curve(root_fd, "a-research", 7, 0, 10)
+
+            # Invalid *_count values (must be non-negative ASCII integers)
+            for bad_count in ("-1", "1.5", "1.0", "+1", " 1", "NaN", "Infinity", "abc", ""):
+                thermo.write_text(f"step,time,A_count\n0,0.0,{bad_count}\n", encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError, "unavailable study, invalid bundle or unknown seed", msg=bad_count
+                ):
+                    _thermo_curve(root_fd, "a-research", 7, 0, 10)
+
+            # Restore minimal fixture
+            thermo.write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
+
 
 @unittest.skipUnless(os.name == "posix" and find_spec("mcp"), "requires mcp and POSIX")
 class ResearchMCPTests(unittest.TestCase):
@@ -789,9 +881,9 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         for seed in (17, 42):
             (folder / f"seed-{seed}.csv").write_text(
                 "# provenance comment\n"
-                "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,A_msqv\n"
-                "0,0.0,1.2,-2.4,-1.2,0.8,2.4,0.5,2.4\n"
-                "4,0.008,1.25,-2.5,-1.25,0.83,2.5,0.52,2.5\n"
+                "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,A_msqv,A_count\n"
+                "0,0.0,1.2,-2.4,-1.2,0.8,2.4,0.5,2.4,216\n"
+                "4,0.008,1.25,-2.5,-1.25,0.83,2.5,0.52,2.5,216\n"
             )
             (folder / f"seed-{seed}-order.csv").write_text(
                 "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
@@ -916,6 +1008,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     thermo1 = await call("thermo_curve", study="rich-01", seed=17, limit=1)
                     self.assertEqual(thermo1["rows"][0]["step"], 0)
                     self.assertEqual(thermo1["rows"][0]["A_msqv"], 2.4)
+                    self.assertEqual(thermo1["rows"][0]["A_count"], 216)
                     self.assertEqual(thermo1["next_offset"], 1)
                     thermo2 = await call("thermo_curve", study="rich-01", seed=17, offset=1)
                     self.assertEqual(thermo2["rows"][0]["step"], 4)
