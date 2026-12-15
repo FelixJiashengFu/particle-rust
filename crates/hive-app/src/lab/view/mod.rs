@@ -14,8 +14,10 @@ use super::{
     worker::{self, Job, Output},
 };
 use crate::ui::{
+    file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec},
     i18n::{preset_text, Msg, UiLang},
     theme::*,
+    workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
 };
 mod cache;
 mod controls;
@@ -45,6 +47,12 @@ enum Work {
     Save,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LabDialog {
+    ExportStudy,
+    SaveYaml,
+}
+
 pub struct Laboratory {
     cfg: SimulationConfig,
     id: Option<String>,
@@ -66,6 +74,9 @@ pub struct Laboratory {
     case: usize,
     show_example: bool,
     job: Option<(Work, Job)>,
+    dialogs: AsyncDialogRunner<LabDialog>,
+    pending_study_export: Option<Arc<Study>>,
+    pending_yaml_save: Option<String>,
     model_changed: bool,
     analysis_changed: bool,
     error: Option<String>,
@@ -110,6 +121,9 @@ impl Laboratory {
             case: 0,
             show_example: false,
             job: None,
+            dialogs: AsyncDialogRunner::new(),
+            pending_study_export: None,
+            pending_yaml_save: None,
             model_changed: false,
             analysis_changed: false,
             error: None,
@@ -283,7 +297,68 @@ pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
 }
 
 impl Laboratory {
+    fn poll_dialogs(&mut self, ctx: &egui::Context) {
+        for result in self.dialogs.poll() {
+            match result {
+                DialogResult::Cancelled(LabDialog::ExportStudy) => {
+                    self.pending_study_export = None;
+                }
+                DialogResult::Cancelled(LabDialog::SaveYaml) => {
+                    self.pending_yaml_save = None;
+                }
+                DialogResult::Selected {
+                    key: LabDialog::ExportStudy,
+                    path,
+                } => {
+                    let Some(study) = self.pending_study_export.take() else {
+                        continue;
+                    };
+                    self.spawn_save_job(ctx, move |_| {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_millis();
+                        let dir = path.join(format!("Particle-Dance-lab-{now}"));
+                        super::export::write_study(&study, &dir)?;
+                        Ok(Output::Saved(Some(dir)))
+                    });
+                }
+                DialogResult::Selected {
+                    key: LabDialog::SaveYaml,
+                    path,
+                } => {
+                    let Some(yaml) = self.pending_yaml_save.take() else {
+                        continue;
+                    };
+                    self.spawn_save_job(ctx, move |_| {
+                        std::fs::write(&path, yaml)?;
+                        Ok(Output::Saved(Some(path)))
+                    });
+                }
+            }
+        }
+    }
+
+    fn spawn_save_job(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            self.error = Some("A job is already active".to_owned());
+            return;
+        }
+        match Job::spawn(ctx, work) {
+            Ok(job) => {
+                self.error = None;
+                self.status.clear();
+                self.job = Some((Work::Save, job));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
+        self.poll_dialogs(ui.ctx());
         self.poll(*l);
         let busy = self.job.is_some();
         let mut action = Action::Stay;
@@ -314,37 +389,26 @@ impl Laboratory {
     }
 
     fn show_header(&mut self, ui: &mut Ui, l: &mut UiLang, busy: bool) -> Action {
-        let mut action = Action::Stay;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Particle/Dance")
-                    .size(20.)
-                    .strong()
-                    .color(accent())
-                    .extra_letter_spacing(2.0),
-            );
-            ui.heading(l.tr(Msg::LabName));
-            ui.add_space(18.);
-            ui.selectable_value(&mut self.scan, false, l.tr(Msg::LabMap));
-            ui.selectable_value(&mut self.scan, true, l.tr(Msg::LabScan));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new(l.tr(Msg::LabBack)))
-                    .clicked()
-                {
-                    action = Action::Return;
-                }
-                if ui
-                    .button(l.toggle_label())
-                    .on_hover_text(UiLang::SWITCH_HINT)
-                    .clicked()
-                {
-                    *l = l.toggle();
-                }
-                ui.weak(l.tr(Msg::LabUnits));
-            });
-        });
-        action
+        let lang = *l;
+        let back = show_workspace_header(
+            ui,
+            l,
+            WorkspaceHeaderConfig {
+                title: lang.tr(Msg::LabName),
+                back_enabled: !busy,
+                right_note: Some(lang.tr(Msg::LabUnits)),
+            },
+            |ui| {
+                ui.add_space(18.);
+                ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
+                ui.selectable_value(&mut self.scan, true, lang.tr(Msg::LabScan));
+            },
+        );
+        if back {
+            Action::Return
+        } else {
+            Action::Stay
+        }
     }
 
     fn show_banners(&self, ui: &mut Ui, l: UiLang) {

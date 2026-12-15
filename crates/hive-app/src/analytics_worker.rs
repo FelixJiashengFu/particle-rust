@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 //! Dedicated background analytics worker thread with single-slot latest-wins coalescing
 //! and a debouncer for interactive analytics slider drags.
 
@@ -452,25 +453,19 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
         return incoming;
     }
 
-    match (existing, incoming) {
-        // Newer full snapshot replaces older full snapshot, preserving any coalesced targeted flags.
-        (
-            AnalyticsJob::FullSnapshot {
-                extra_targets: old_extra,
-                ..
-            },
-            AnalyticsJob::FullSnapshot {
-                sim_epoch,
-                step,
-                sim_time,
-                stats,
-                particles,
-                aux,
-                config,
-                options,
-                extra_targets,
-            },
-        ) => AnalyticsJob::FullSnapshot {
+    match incoming {
+        AnalyticsJob::FullSnapshot { .. } => coalesce_incoming_full_snapshot(existing, incoming),
+        AnalyticsJob::Targeted { .. } => coalesce_incoming_targeted(existing, incoming),
+    }
+}
+
+fn coalesce_incoming_full_snapshot(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
+    let old_targets = match existing {
+        AnalyticsJob::FullSnapshot { extra_targets, .. } => extra_targets,
+        AnalyticsJob::Targeted { targets, .. } => targets,
+    };
+    match incoming {
+        AnalyticsJob::FullSnapshot {
             sim_epoch,
             step,
             sim_time,
@@ -479,26 +474,8 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
             aux,
             config,
             options,
-            extra_targets: old_extra.merge(extra_targets),
-        },
-        // Newer full snapshot supersedes older targeted job, preserving its target flags.
-        (
-            AnalyticsJob::Targeted {
-                targets: old_targets,
-                ..
-            },
-            AnalyticsJob::FullSnapshot {
-                sim_epoch,
-                step,
-                sim_time,
-                stats,
-                particles,
-                aux,
-                config,
-                options,
-                extra_targets,
-            },
-        ) => AnalyticsJob::FullSnapshot {
+            extra_targets,
+        } => AnalyticsJob::FullSnapshot {
             sim_epoch,
             step,
             sim_time,
@@ -509,26 +486,34 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
             options,
             extra_targets: old_targets.merge(extra_targets),
         },
+        other => other,
+    }
+}
+
+fn coalesce_incoming_targeted(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
+    let AnalyticsJob::Targeted {
+        sim_epoch,
+        snapshot,
+        config,
+        options,
+        targets,
+    } = incoming
+    else {
+        return incoming;
+    };
+    match existing {
         // Targeted job arriving while a full snapshot is queued: keep the full snapshot and
         // fold the targeted request + updated slider options into it.
-        (
-            AnalyticsJob::FullSnapshot {
-                sim_epoch,
-                step,
-                sim_time,
-                stats,
-                particles,
-                aux,
-                extra_targets,
-                ..
-            },
-            AnalyticsJob::Targeted {
-                config,
-                options,
-                targets,
-                ..
-            },
-        ) => AnalyticsJob::FullSnapshot {
+        AnalyticsJob::FullSnapshot {
+            sim_epoch,
+            step,
+            sim_time,
+            stats,
+            particles,
+            aux,
+            extra_targets,
+            ..
+        } => AnalyticsJob::FullSnapshot {
             sim_epoch,
             step,
             sim_time,
@@ -540,19 +525,10 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
             extra_targets: extra_targets.merge(targets),
         },
         // Two targeted jobs for the same epoch: merge their target flags and keep latest options/snapshot.
-        (
-            AnalyticsJob::Targeted {
-                targets: old_targets,
-                ..
-            },
-            AnalyticsJob::Targeted {
-                sim_epoch,
-                snapshot,
-                config,
-                options,
-                targets,
-            },
-        ) => AnalyticsJob::Targeted {
+        AnalyticsJob::Targeted {
+            targets: old_targets,
+            ..
+        } => AnalyticsJob::Targeted {
             sim_epoch,
             snapshot,
             config,
@@ -698,137 +674,101 @@ pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
             config,
             options,
             extra_targets,
-        } => {
-            let snap = Arc::new(build_particle_snapshot(
-                particles, aux, &config, step, sim_time,
-            ));
-            let point = compute_thermo(&snap, &config, stats.sum_virial);
-
-            let mut velocity_hist = None;
-            let mut rdf = None;
-            let mut density = None;
-            let mut order = None;
-            let mut clusters = None;
-
-            if options.analytics_visible || extra_targets.velocity {
-                velocity_hist = Some(compute_velocity_histogram(
-                    &snap,
-                    options.velocity_bins.max(8),
-                ));
-            }
-            if (options.analytics_visible && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
-                || extra_targets.rdf
-            {
-                rdf = Some(compute_rdf_bundle(
-                    &snap,
-                    &config,
-                    options.rdf_r_max,
-                    options.rdf_bins,
-                ));
-            }
-            if options.analytics_visible || extra_targets.density {
-                density = Some(density_profile(
-                    &snap,
-                    options.density_axis,
-                    options.density_bins,
-                ));
-            }
-            if (options.need_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
-                || extra_targets.order
-            {
-                let cutoff = rdf
-                    .as_ref()
-                    .and_then(RdfBundle::order_cutoff)
-                    .or(options.order_cutoff);
-                order = Some(compute_order_bundle(&snap, cutoff));
-            }
-            if (options.dbscan_auto
-                && options.analytics_visible
-                && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
-                || extra_targets.clusters
-            {
-                clusters = Some(compute_clusters_bundle(&snap, &options));
-            }
-
-            AnalyticsWorkerResult {
-                sim_epoch,
-                materials: extra_targets
-                    .materials
-                    .map(|options| analyze_materials(&snap, options)),
-                snapshot: Some(Arc::clone(&snap)),
-                thermo: Some((point, snap.step, snap.len())),
-                msd_point: None,
-                velocity_hist,
-                rdf,
-                density,
-                order,
-                clusters,
-            }
-        }
+        } => execute_full_snapshot_job(
+            sim_epoch,
+            step,
+            sim_time,
+            stats,
+            particles,
+            aux,
+            &config,
+            &options,
+            extra_targets,
+        ),
         AnalyticsJob::Targeted {
             sim_epoch,
             snapshot,
             config,
             options,
             targets,
-        } => {
-            let velocity_hist = if targets.velocity {
-                Some(compute_velocity_histogram(
-                    &snapshot,
-                    options.velocity_bins.max(8),
-                ))
-            } else {
-                None
-            };
-            let rdf = if targets.rdf {
-                Some(compute_rdf_bundle(
-                    &snapshot,
-                    &config,
-                    options.rdf_r_max,
-                    options.rdf_bins,
-                ))
-            } else {
-                None
-            };
-            let density = if targets.density {
-                Some(density_profile(
-                    &snapshot,
-                    options.density_axis,
-                    options.density_bins,
-                ))
-            } else {
-                None
-            };
-            let order = if targets.order {
-                let cutoff = rdf
-                    .as_ref()
-                    .and_then(RdfBundle::order_cutoff)
-                    .or(options.order_cutoff);
-                Some(compute_order_bundle(&snapshot, cutoff))
-            } else {
-                None
-            };
-            let clusters = if targets.clusters {
-                Some(compute_clusters_bundle(&snapshot, &options))
-            } else {
-                None
-            };
+        } => execute_targeted_job(sim_epoch, &snapshot, &config, &options, targets),
+    }
+}
 
-            AnalyticsWorkerResult {
-                sim_epoch,
-                materials: targets
-                    .materials
-                    .map(|options| analyze_materials(&snapshot, options)),
-                snapshot: None,
-                thermo: None,
-                msd_point: None,
-                velocity_hist,
-                rdf,
-                density,
-                order,
-                clusters,
-            }
-        }
+#[allow(clippy::too_many_arguments)]
+fn execute_full_snapshot_job(
+    sim_epoch: u64,
+    step: u64,
+    sim_time: f64,
+    stats: GpuStatsOut,
+    particles: Vec<ParticleGpu>,
+    aux: Vec<AuxParticleGpu>,
+    config: &SimulationConfig,
+    options: &AnalyticsJobOptions,
+    extra_targets: TargetedFlags,
+) -> AnalyticsWorkerResult {
+    let snap = Arc::new(build_particle_snapshot(
+        particles, aux, config, step, sim_time,
+    ));
+    let point = compute_thermo(&snap, config, stats.sum_virial);
+    let within_guard = snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD;
+
+    let effective_targets = TargetedFlags {
+        velocity: options.analytics_visible || extra_targets.velocity,
+        rdf: (options.analytics_visible && within_guard) || extra_targets.rdf,
+        density: options.analytics_visible || extra_targets.density,
+        order: (options.need_order && within_guard) || extra_targets.order,
+        clusters: (options.dbscan_auto && options.analytics_visible && within_guard)
+            || extra_targets.clusters,
+        materials: extra_targets.materials,
+    };
+
+    let mut result = execute_targeted_job(sim_epoch, &snap, config, options, effective_targets);
+    result.snapshot = Some(snap);
+    result.thermo = Some((point, step, result.snapshot.as_ref().map_or(0, |s| s.len())));
+    result
+}
+
+fn execute_targeted_job(
+    sim_epoch: u64,
+    snapshot: &ParticleSnapshot,
+    config: &SimulationConfig,
+    options: &AnalyticsJobOptions,
+    targets: TargetedFlags,
+) -> AnalyticsWorkerResult {
+    let velocity_hist = targets
+        .velocity
+        .then(|| compute_velocity_histogram(snapshot, options.velocity_bins.max(8)));
+    let rdf = targets
+        .rdf
+        .then(|| compute_rdf_bundle(snapshot, config, options.rdf_r_max, options.rdf_bins));
+    let density = targets
+        .density
+        .then(|| density_profile(snapshot, options.density_axis, options.density_bins));
+    let order = targets.order.then(|| {
+        let cutoff = rdf
+            .as_ref()
+            .and_then(RdfBundle::order_cutoff)
+            .or(options.order_cutoff);
+        compute_order_bundle(snapshot, cutoff)
+    });
+    let clusters = targets
+        .clusters
+        .then(|| compute_clusters_bundle(snapshot, options));
+
+    AnalyticsWorkerResult {
+        sim_epoch,
+        materials: targets
+            .materials
+            .map(|mat_opts| analyze_materials(snapshot, mat_opts)),
+        snapshot: None,
+        thermo: None,
+        msd_point: None,
+        velocity_hist,
+        rdf,
+        density,
+        order,
+        clusters,
     }
 }
 

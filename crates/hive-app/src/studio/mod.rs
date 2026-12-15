@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 pub mod analytics_controller;
 pub mod automation;
 pub mod camera_controller;

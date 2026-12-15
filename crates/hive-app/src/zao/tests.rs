@@ -222,3 +222,97 @@ fn example_renders_offline_in_every_locale() {
         assert!(!out.shapes.is_empty());
     }
 }
+
+#[test]
+fn background_export_writes_bundle_without_blocking_ui() {
+    use crate::ui::file_dialog::DialogResult;
+    use crate::ui::i18n::UiLang;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut panel = view::Panel::new(None, None);
+    let ctx = egui::Context::default();
+    let mut lang = UiLang::En;
+
+    panel.dialogs.mark_active(view::ZaoDialog::ExportBundle);
+    panel.dialogs.inject_result(DialogResult::Selected {
+        key: view::ZaoDialog::ExportBundle,
+        path: tmp.path().to_path_buf(),
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 620.),
+            )),
+            ..Default::default()
+        };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            assert!(!panel.show(ui, &mut lang));
+        });
+        frame.textures_delta.clear();
+        if !panel.busy() && !panel.message.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background ZAO export did not complete in time"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let exported_dir = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("Particle-Dance-ZAO-"))
+        })
+        .expect("expected Particle-Dance-ZAO-* export directory");
+    assert!(exported_dir.join("molecule.json").is_file());
+    assert!(exported_dir.join("SHA256SUMS.txt").is_file());
+    assert!(panel.message.contains("Particle-Dance-ZAO-"));
+}
+
+#[test]
+fn renders_in_light_and_dark_themes() {
+    use crate::ui::i18n::UiLang;
+    use crate::ui::themes::{pal, set_pal, Palette};
+
+    let prev = pal();
+    let mut panel = view::Panel::new(None, None);
+    let ctx = egui::Context::default();
+    let mut lang = UiLang::En;
+
+    let palettes = [
+        Palette::new(
+            true,
+            egui::Color32::from_rgb(0x4A, 0x90, 0xE2),
+            [0.06, 0.08, 0.12],
+        ),
+        Palette::new(
+            false,
+            egui::Color32::from_rgb(0x2B, 0x6C, 0xB0),
+            [0.95, 0.96, 0.97],
+        ),
+    ];
+    for palette in palettes {
+        set_pal(palette);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 620.),
+            )),
+            ..Default::default()
+        };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            assert!(!panel.show(ui, &mut lang));
+        });
+        frame.textures_delta.clear();
+        assert!(!frame.shapes.is_empty());
+    }
+    set_pal(prev);
+}

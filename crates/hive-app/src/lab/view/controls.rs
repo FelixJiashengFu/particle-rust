@@ -313,41 +313,26 @@ impl Laboratory {
     }
 
     pub(super) fn save(&mut self, ui: &Ui, study: Option<Arc<Study>>) -> Result<()> {
-        let yaml = if study.is_none() {
-            Some(self.model_for_output()?.0)
-        } else {
-            None
-        };
-        let job = Job::spawn(ui.ctx(), move |_| {
-            if let Some(study) = study {
-                let Some(handle) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder())
-                else {
-                    return Ok(Output::Saved(None));
-                };
-                let parent = handle.path().to_path_buf();
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_millis();
-                let dir = parent.join(format!("Particle-Dance-lab-{now}"));
-                super::super::export::write_study(&study, &dir)?;
-                Ok(Output::Saved(Some(dir)))
-            } else {
-                let Some(handle) = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_file_name("crystal.yml")
-                        .add_filter("YAML", &["yml", "yaml"])
-                        .save_file(),
-                ) else {
-                    return Ok(Output::Saved(None));
-                };
-                let path = handle.path().to_path_buf();
-                std::fs::write(&path, yaml.context("Missing YAML")?)?;
-                Ok(Output::Saved(Some(path)))
+        if let Some(study) = study {
+            if self.dialogs.open(
+                LabDialog::ExportStudy,
+                FileDialogSpec::pick_folder(),
+                ui.ctx(),
+            ) {
+                self.pending_study_export = Some(study);
+                self.error = None;
+                self.status.clear();
             }
-        })?;
-        self.error = None;
-        self.status.clear();
-        self.job = Some((Work::Save, job));
+        } else {
+            let yaml = self.model_for_output()?.0;
+            let spec =
+                FileDialogSpec::save_file("crystal.yml").with_filter("YAML", &["yml", "yaml"]);
+            if self.dialogs.open(LabDialog::SaveYaml, spec, ui.ctx()) {
+                self.pending_yaml_save = Some(yaml);
+                self.error = None;
+                self.status.clear();
+            }
+        }
         Ok(())
     }
 
