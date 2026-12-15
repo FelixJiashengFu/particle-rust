@@ -1,0 +1,294 @@
+mod bundle;
+mod contacts;
+mod dynamics;
+pub(crate) mod mixing;
+mod silicon;
+mod structure_factor;
+mod transport;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+
+use anyhow::{ensure, Context, Result};
+use hive_analytics::replicates::{aggregate_scalars, PlateauWindow, ValidatedReplicates};
+use hive_analytics::trajectory::{Fields, Trajectory};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+pub use self::bundle::BundleArgs;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Csv,
+    Json,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct Window {
+    /// One or more periodic HIVE Extended XYZ files, optionally gzip compressed
+    #[arg(required = true)]
+    pub(super) trajectories: Vec<PathBuf>,
+    #[arg(long, default_value_t = 0)]
+    pub(super) start_step: u64,
+    #[arg(long)]
+    pub(super) stop_step: Option<u64>,
+    /// Write output to a file instead of stdout
+    #[arg(long)]
+    pub(super) out: Option<PathBuf>,
+    /// Output format: csv (default) or json
+    #[arg(long, value_enum, default_value_t = OutputFormat::Csv)]
+    pub(super) format: OutputFormat,
+    /// Prepend `# ` provenance comment lines before the CSV header
+    #[arg(long)]
+    pub(super) with_provenance: bool,
+    /// Omit per-replicate curve arrays from JSON output
+    #[arg(long)]
+    pub(super) omit_curves: bool,
+}
+
+impl Window {
+    pub(super) fn read_single(&self, fields: Fields) -> Result<Trajectory> {
+        ensure!(
+            self.trajectories.len() == 1,
+            "CSV output requires a single trajectory file; pass --format json for multiple replicates"
+        );
+        Trajectory::read(
+            &self.trajectories[0],
+            fields,
+            self.start_step,
+            self.stop_step,
+        )
+    }
+
+    pub(super) fn read_all(&self, fields: Fields) -> Result<Vec<(PathBuf, Trajectory)>> {
+        ensure!(
+            !self.trajectories.is_empty(),
+            "provide at least one trajectory path"
+        );
+        let mut loaded = Vec::with_capacity(self.trajectories.len());
+        for path in &self.trajectories {
+            let traj = Trajectory::read(path, fields, self.start_step, self.stop_step)
+                .with_context(|| format!("failed to read trajectory {}", path.display()))?;
+            loaded.push((path.clone(), traj));
+        }
+        Ok(loaded)
+    }
+}
+
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum Analysis {
+    /// Measure contact mixing, pair enrichment and same-species domains over time
+    Mixing(mixing::Args),
+    /// Hydrate a saved Extended XYZ trajectory into standard summary.json and curve CSV bundles
+    Bundle(Box<BundleArgs>),
+    /// Continuous pair survival and endpoint contact probabilities
+    ContactSurvival {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long)]
+        tracer: String,
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        cutoff: f64,
+        /// Maximum lag in frames (default half the window)
+        #[arg(long)]
+        max_lag: Option<usize>,
+    },
+    /// Collective and independent-ion displacements in a neutral cell
+    ChargeTransport {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long, required = true, value_name = "SPECIES=Q")]
+        charge: Vec<String>,
+        /// Thermal energy in model units
+        #[arg(long)]
+        kbt: f64,
+        #[arg(long)]
+        max_lag: Option<usize>,
+    },
+    /// Velocity autocorrelation and moments of unwrapped displacement
+    TracerDynamics {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long)]
+        species: String,
+        #[arg(long)]
+        max_lag: Option<usize>,
+    },
+    /// Direct static S(k) from the periodic cell's nonzero reciprocal vectors
+    StructureFactor {
+        #[command(flatten)]
+        window: Window,
+        /// Use only these particles, including for normalization (default all)
+        #[arg(long)]
+        species: Option<String>,
+        /// Maximum angular wavenumber, inclusive (default 6 × 2π / longest side)
+        #[arg(long)]
+        k_max: Option<f64>,
+        /// Radial bins, empty bins omitted
+        #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u32).range(1..=65536))]
+        bins: u32,
+        /// Write one row per ±k pair, retaining directional information
+        #[arg(long, conflicts_with = "bins")]
+        per_mode: bool,
+    },
+    /// Tetrahedral order, coordination and neighbor exchange in 3D
+    SiliconOrder {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long, default_value = "Si")]
+        species: String,
+        #[arg(long, default_value_t = 2.8)]
+        cutoff: f64,
+        #[arg(long)]
+        per_site: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct ReplicateOutput {
+    pub(super) path: String,
+    pub(super) frames: usize,
+    pub(super) scalars: BTreeMap<String, Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) curve: Option<Vec<Value>>,
+}
+
+pub(super) struct JsonSummaryMeta<'a> {
+    pub(super) analysis: &'a str,
+    pub(super) window: &'a Window,
+    pub(super) validated: ValidatedReplicates,
+    pub(super) params: Value,
+    pub(super) plateau_window: Option<PlateauWindow>,
+    pub(super) scalar_keys: &'a [&'a str],
+}
+
+pub(super) fn open_writer(out: Option<&PathBuf>) -> Result<Box<dyn Write>> {
+    if let Some(path) = out {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        Ok(Box::new(BufWriter::new(File::create(path)?)))
+    } else {
+        Ok(Box::new(BufWriter::new(io::stdout().lock())))
+    }
+}
+
+pub(super) fn write_csv_provenance(
+    out: &mut impl Write,
+    subcommand: &str,
+    window: &Window,
+    params: &str,
+) -> Result<()> {
+    if !window.with_provenance {
+        return Ok(());
+    }
+    let inputs: Vec<String> = window
+        .trajectories
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let stop = window
+        .stop_step
+        .map_or_else(|| "none".to_string(), |s| s.to_string());
+    writeln!(out, "# command: particle-hive-rs trajectory {subcommand}")?;
+    writeln!(out, "# version: {}", env!("CARGO_PKG_VERSION"))?;
+    writeln!(out, "# inputs: {}", inputs.join(", "))?;
+    writeln!(
+        out,
+        "# step_window: start_step={} stop_step={stop}",
+        window.start_step
+    )?;
+    writeln!(out, "# params: {params}")?;
+    Ok(())
+}
+
+pub(super) fn write_json_summary(
+    out: &mut impl Write,
+    meta: JsonSummaryMeta<'_>,
+    replicates: Vec<ReplicateOutput>,
+) -> Result<()> {
+    let summary = aggregate_scalars(meta.scalar_keys, replicates.iter().map(|r| &r.scalars));
+    let inputs: Vec<String> = meta
+        .window
+        .trajectories
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let mut provenance = json!({
+        "tool": "particle-hive-rs",
+        "version": env!("CARGO_PKG_VERSION"),
+        "subcommand": format!("trajectory {}", meta.analysis),
+        "inputs": inputs,
+        "replicate_count": replicates.len(),
+        "start_step": meta.window.start_step,
+        "stop_step": meta.window.stop_step,
+        "dimensions": meta.validated.dimensions,
+        "species": meta.validated.species,
+        "params": meta.params,
+    });
+    if let Some(pw) = meta.plateau_window {
+        provenance
+            .as_object_mut()
+            .expect("provenance is object")
+            .insert("plateau_window".into(), serde_json::to_value(pw)?);
+    }
+    let payload = json!({
+        "analysis": meta.analysis,
+        "provenance": provenance,
+        "summary": summary,
+        "replicates": replicates,
+    });
+    writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
+    Ok(())
+}
+
+pub(super) fn fmt_opt_f64(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |v| v.to_string())
+}
+
+pub fn run(analysis: Analysis) -> Result<()> {
+    match analysis {
+        Analysis::Mixing(args) => mixing::run(args),
+        Analysis::Bundle(args) => bundle::run(*args),
+        Analysis::ContactSurvival {
+            window,
+            tracer,
+            site,
+            cutoff,
+            max_lag,
+        } => contacts::run(window, tracer, site, cutoff, max_lag),
+        Analysis::ChargeTransport {
+            window,
+            charge,
+            kbt,
+            max_lag,
+        } => transport::run(window, charge, kbt, max_lag),
+        Analysis::TracerDynamics {
+            window,
+            species,
+            max_lag,
+        } => dynamics::run(window, species, max_lag),
+        Analysis::StructureFactor {
+            window,
+            species,
+            k_max,
+            bins,
+            per_mode,
+        } => structure_factor::run(window, species, k_max, bins, per_mode),
+        Analysis::SiliconOrder {
+            window,
+            species,
+            cutoff,
+            per_site,
+        } => silicon::run(window, species, cutoff, per_site),
+    }
+}

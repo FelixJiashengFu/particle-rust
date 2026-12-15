@@ -1,5 +1,5 @@
 //! Continuous pair survival and endpoint contact probabilities for periodic trajectories.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{ensure, Result};
 use glam::DVec3;
@@ -110,6 +110,31 @@ pub fn contact_survival(
         .map(|frame| frame_contacts(frame, &left, &right, data.cell, data.dimensions, cutoff))
         .collect();
     survival_from_history(&history, max, dt)
+}
+
+/// Summarizes continuous contact survival into scalar observables:
+/// `continuous_residence_time` (trapezoidal integral of survival over the lag grid)
+/// and `endpoint_retention` (final-lag endpoint contact probability).
+pub fn contact_scalars(rows: &[ContactSurvivalRow], dt: f64) -> BTreeMap<String, Option<f64>> {
+    let mut residence = if rows.len() >= 2 { Some(0.0) } else { None };
+    if let Some(ref mut integral) = residence {
+        for pair in rows.windows(2) {
+            match (pair[0].survival, pair[1].survival) {
+                (Some(a), Some(b)) if a.is_finite() && b.is_finite() => {
+                    *integral += 0.5 * (a + b) * dt;
+                }
+                _ => {
+                    residence = None;
+                    break;
+                }
+            }
+        }
+    }
+    let endpoint_retention = rows.last().and_then(|r| r.endpoint_probability);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("continuous_residence_time".into(), residence);
+    scalars.insert("endpoint_retention".into(), endpoint_retention);
+    scalars
 }
 
 #[cfg(test)]
@@ -270,5 +295,31 @@ Site 95 9.5 0 0
         assert!(contact_survival(&data, "Li", "Li", 1.0, None).is_err());
         assert!(contact_survival(&data, "Li", "Site", 0.0, None).is_err());
         assert!(contact_survival(&data, "Li", "Site", 5.1, None).is_err());
+    }
+
+    #[test]
+    fn contact_scalars_integrates_survival_and_handles_missing_values() {
+        let history = vec![
+            HashSet::from([(0, 1), (0, 2)]),
+            HashSet::from([(0, 2), (0, 3)]),
+            HashSet::from([(0, 1), (0, 2)]),
+        ];
+        let rows = survival_from_history(&history, 2, 0.5).unwrap();
+        // survival = [1.0, 0.5, 0.5], dt = 0.5 => 0.5*(1+0.5)*0.5 + 0.5*(0.5+0.5)*0.5 = 0.625
+        let scalars = contact_scalars(&rows, 0.5);
+        assert!((scalars["continuous_residence_time"].unwrap() - 0.625).abs() < 1e-12);
+        assert_eq!(scalars["endpoint_retention"], Some(1.0));
+
+        // Fewer than 2 rows => residence is None
+        let single = contact_scalars(&rows[..1], 0.5);
+        assert_eq!(single["continuous_residence_time"], None);
+        assert_eq!(single["endpoint_retention"], Some(1.0));
+
+        // Undefined survival invalidates trapezoidal integral
+        let no_origins = vec![HashSet::new(), HashSet::from([(0, 3)])];
+        let undef_rows = survival_from_history(&no_origins, 1, 1.0).unwrap();
+        let undef_scalars = contact_scalars(&undef_rows, 1.0);
+        assert_eq!(undef_scalars["continuous_residence_time"], None);
+        assert_eq!(undef_scalars["endpoint_retention"], None);
     }
 }

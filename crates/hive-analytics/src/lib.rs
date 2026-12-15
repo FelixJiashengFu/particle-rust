@@ -13,6 +13,7 @@ pub mod msd;
 pub mod order;
 pub mod pipeline;
 pub mod rdf;
+pub mod replicates;
 pub mod scattering;
 pub mod silicon;
 mod spatial;
@@ -66,6 +67,10 @@ pub use pipeline::{
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
+pub use replicates::{
+    aggregate_scalars, mean_finite, plateau_range, plateau_window_info, validate_replicates,
+    PlateauWindow, ScalarAggregate, ValidatedReplicates,
+};
 pub use stats::{
     benjamini_hochberg_fdr, blocked_sem, density_profile, diffusion_fit, diffusion_fit_with_origin,
     ensemble_stats, holm_bonferroni, linear_fit, number_density, paired_t_ci95,
