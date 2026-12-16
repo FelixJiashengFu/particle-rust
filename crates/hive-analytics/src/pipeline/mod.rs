@@ -11,7 +11,8 @@ pub use compute::AnalyticsExportPipeline;
 pub use config::{
     ensemble_of, is_drift_significant, non_canonical_reason, AnalyticsExportConfig,
     AnalyticsExportInput, AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance,
-    ExportCaveats, ManifestFileEntry, RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
+    ExportCaveats, ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use markdown::format_thermo_markdown_table;

@@ -366,7 +366,10 @@ fn dock_controls_and_timeline_scrubber_emit_accesskit_names() {
                 &mut state.sim,
                 &mut state.chrome,
                 &state.runtime,
+                &mut state.filters,
+                &state.analytics_sim,
                 &layout,
+                crate::studio::SelectionCounts::default(),
             );
             let _ = show_tool_rail(
                 ui.ctx(),
@@ -570,7 +573,10 @@ fn dock_sliders_and_ortho_toggle_emit_accesskit_metadata_in_all_locales() {
                             &mut state.sim,
                             &mut state.chrome,
                             &state.runtime,
+                            &mut state.filters,
+                            &state.analytics_sim,
                             &layout,
+                            crate::studio::SelectionCounts::default(),
                         );
                         let _ = show_tool_rail(
                             ui.ctx(),

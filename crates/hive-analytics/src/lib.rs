@@ -69,7 +69,8 @@ pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
     AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
-    ManifestFileEntry, RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
+    ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};

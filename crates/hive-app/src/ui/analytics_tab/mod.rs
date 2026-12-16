@@ -17,6 +17,7 @@ use egui::{RichText, ScrollArea, Ui, Vec2};
 use crate::app_state::{
     ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState, UiChromeState,
 };
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -363,6 +364,7 @@ pub fn show_analytics_tab(
     sim: &SimConfigState,
     chrome: &mut UiChromeState,
     cache: &mut AnalyticsCache,
+    selection: SelectionCounts,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
     let lang = chrome.lang;
@@ -405,13 +407,21 @@ pub fn show_analytics_tab(
             jump_anchor(ui, analytics_sim, 1);
             statistics::statistics_card(ui, analytics, analytics_sim, sim, chrome, cache);
             jump_anchor(ui, analytics_sim, 2);
-            distributions::velocity_section(ui, analytics, analytics_sim, lang, cache, &mut action);
+            distributions::velocity_section(
+                ui,
+                analytics,
+                analytics_sim,
+                lang,
+                cache,
+                selection,
+                &mut action,
+            );
             jump_anchor(ui, analytics_sim, 3);
             distributions::rdf_section(ui, analytics, analytics_sim, sim, lang, cache, &mut action);
             jump_anchor(ui, analytics_sim, 4);
             order_msd::order_msd_section(ui, analytics, sim, lang, cache, &mut action);
             jump_anchor(ui, analytics_sim, 5);
-            clusters::clusters_section(ui, analytics_sim, sim, lang, cache, &mut action);
+            clusters::clusters_section(ui, analytics_sim, sim, lang, cache, selection, &mut action);
             jump_anchor(ui, analytics_sim, 6);
             structure_density::structure_section(ui, lang, cache, &mut action);
             jump_anchor(ui, analytics_sim, 7);
@@ -422,6 +432,7 @@ pub fn show_analytics_tab(
                 sim,
                 lang,
                 cache,
+                selection,
                 &mut action,
             );
             jump_anchor(ui, analytics_sim, MATERIALS_SECTION as u8);
@@ -431,6 +442,7 @@ pub fn show_analytics_tab(
                 sim,
                 chrome,
                 cache,
+                selection,
                 &mut action,
             );
             #[cfg(test)]

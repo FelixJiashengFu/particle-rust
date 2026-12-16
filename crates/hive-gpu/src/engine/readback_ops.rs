@@ -5,11 +5,49 @@ use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectedParticle,
     RawSnapshotReadback, SnapshotReadbackRequest,
 };
-use crate::types::{ColorMode, DrawIndirectArgsGpu, VisualOptions, VisualUniformsGpu};
+use crate::types::{
+    ColorMode, DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions, VisualUniformsGpu,
+};
 
 use super::GpuSimulation;
 
 impl GpuSimulation {
+    /// Runs visual preparation and reads back `[min, max]` from `thermo_state.bounds`.
+    /// Intended for GPU integration tests only; never call in the render loop.
+    #[doc(hidden)]
+    pub fn readback_metric_bounds_for_test(
+        &mut self,
+        visual: &VisualOptions,
+    ) -> anyhow::Result<[f32; 2]> {
+        let sz = std::mem::size_of::<ThermoStateGpu>() as u64;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("thermo_state_test_readback"),
+            size: sz,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_color_and_bonds(&mut encoder, visual, 50.0);
+        encoder.copy_buffer_to_buffer(&self.buffers.thermo_state, 0, &staging, 0, sz);
+        self.queue.submit(Some(encoder.finish()));
+
+        map_buffer_read_sync(
+            &self.device,
+            &staging,
+            "thermo_state_test_readback",
+            |data| {
+                let bytes = data.get(..sz as usize).with_context(|| {
+                    format!(
+                        "GPU thermo_state readback truncated: got {} bytes, expected {sz}",
+                        data.len()
+                    )
+                })?;
+                let state = *bytemuck::from_bytes::<ThermoStateGpu>(bytes);
+                Ok([state.bounds[0], state.bounds[1]])
+            },
+        )
+    }
+
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
     /// Errors (logged) when the readback cannot be mapped, e.g. after the device was lost.
     pub fn readback_stats(&self) -> anyhow::Result<GpuStatsOut> {

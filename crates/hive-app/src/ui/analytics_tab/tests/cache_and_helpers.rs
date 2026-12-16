@@ -99,6 +99,7 @@ fn plot_buffers_rebuild_only_when_their_data_changes() {
                 &state.sim,
                 &mut state.chrome,
                 cache,
+                crate::studio::SelectionCounts::default(),
             );
         });
         out.textures_delta.clear();

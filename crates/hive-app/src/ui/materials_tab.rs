@@ -16,6 +16,7 @@ use super::theme::{
     plot_series, rose, text_muted,
 };
 use crate::app_state::{ActivePlotBrush, AnalyticsSimState, SimConfigState, UiChromeState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::Msg;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -27,6 +28,7 @@ pub(super) fn materials_section(
     sim: &SimConfigState,
     chrome: &mut UiChromeState,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let lang = chrome.lang;
@@ -59,7 +61,7 @@ pub(super) fn materials_section(
             mixing_card(ui, chrome, result, mixing);
         }
     }
-    composition_profile(ui, lang, analytics_sim, result);
+    composition_profile(ui, lang, analytics_sim, result, selection);
 }
 
 fn materials_controls(
@@ -360,6 +362,7 @@ fn composition_profile(
     lang: UiLang,
     analytics_sim: &mut AnalyticsSimState,
     result: &MaterialMorphology,
+    selection: SelectionCounts,
 ) {
     let cur_axis = result.options.axis;
     let axis = AXES[cur_axis];
@@ -381,6 +384,7 @@ fn composition_profile(
             id_salt: "materials_brush",
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+            matched_count: active_mat_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut analytics_sim.materials_brush_draft,
         &mut analytics_sim.active_brush,

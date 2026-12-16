@@ -9,13 +9,18 @@ use hive_analytics::{
     write_structure_factor_csv, write_thermo_csv, write_velocity_csv, AnalyticsExportBundle,
     AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, AnalyticsParams,
     CachedObservables, ClusterOptions, ClusterResult, DensityProfile, MaterialMorphology,
-    MaterialsOptions, MsdPoint, OrderMetrics, RdfResult, RunProvenance, StructureFactor,
+    MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult, RunProvenance,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, StructureFactor,
     ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
-use crate::app_state::{AnalyticsSimState, AnalyticsUiState, SimConfigState, StudioState};
+use crate::app_state::{
+    ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState, StudioState,
+};
+use crate::choices::ColorModeChoice;
 use crate::cli::{AnalyzeArgs, RunArgs};
+use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::AnalyticsCache;
 
 /// Application version string recorded in `RunProvenance`.
@@ -509,6 +514,137 @@ pub fn provenance_from_studio(
     provenance
 }
 
+/// Collects snapshot indices matching the active visual filters, slab slices, and plot brush.
+pub fn selection_indices_for_snapshot(
+    state: &StudioState,
+    snapshot: &ParticleSnapshot,
+    order: Option<&OrderMetrics>,
+    clusters: Option<&ClusterResult>,
+) -> Vec<usize> {
+    let vis = ViewportController::build_visual_options_for_state(state, 1.0, None, clusters);
+    let clusters_by_orig_id = clusters.map(|c| c.assignments_by_orig_id.as_slice());
+    let order_slice = order.map(|o| {
+        if snapshot.is_3d {
+            o.per_particle_q6.as_slice()
+        } else {
+            o.per_particle_psi6.as_slice()
+        }
+    });
+    (0..snapshot.len())
+        .filter(|&idx| {
+            let order_val = order_slice.and_then(|s| s.get(idx).copied());
+            vis.matches_active_selection(snapshot, idx, order_val, clusters_by_orig_id)
+        })
+        .collect()
+}
+
+/// Filters per-particle order arrays in `order` to stay aligned with a filtered snapshot.
+pub fn filter_order_metrics_by_indices(order: &OrderMetrics, indices: &[usize]) -> OrderMetrics {
+    let gather = |src: &[f32]| -> Vec<f32> {
+        indices
+            .iter()
+            .filter_map(|&i| src.get(i).copied())
+            .collect()
+    };
+    let mut filtered = order.clone();
+    filtered.per_particle_psi4 = gather(&order.per_particle_psi4);
+    filtered.per_particle_psi6 = gather(&order.per_particle_psi6);
+    filtered.per_particle_q4 = gather(&order.per_particle_q4);
+    filtered.per_particle_q6 = gather(&order.per_particle_q6);
+    filtered
+}
+
+/// Captures active filter, slab slice, and linked plot-brush criteria for subset export provenance.
+pub fn selection_provenance_from_studio(
+    state: &StudioState,
+    matched_particles: usize,
+    total_particles: usize,
+) -> SelectionProvenance {
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
+    let species = &state.sim.effective_config().particles;
+    let visible_species = state.filters.any_species_hidden(species.len()).then(|| {
+        species
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| state.filters.is_species_visible(idx))
+            .map(|(_, sp)| sp.name.clone())
+            .collect()
+    });
+    let scalar_filter =
+        (state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off).then(|| {
+            ScalarFilterProvenance {
+                mode: match state.filters.scalar_filter_mode {
+                    hive_gpu::ScalarFilterMode::Off => "off",
+                    hive_gpu::ScalarFilterMode::Hide => "hide",
+                    hive_gpu::ScalarFilterMode::Dim => "dim",
+                }
+                .to_string(),
+                metric: match state.filters.scalar_filter_metric {
+                    ColorModeChoice::Type => "species",
+                    ColorModeChoice::Speed => "speed",
+                    ColorModeChoice::Force => "force",
+                    ColorModeChoice::Energy => "potential_energy",
+                    ColorModeChoice::Neighbors => "neighbors",
+                    ColorModeChoice::Cluster => "cluster",
+                    ColorModeChoice::Order => "order_param",
+                }
+                .to_string(),
+                min: state.filters.scalar_filter_min,
+                max: state.filters.scalar_filter_max,
+            }
+        });
+    let slab_mask = state.filters.slab_axis_mask(is_3d);
+    let slab_slices = (slab_mask != 0).then(|| {
+        let axis_names = ["X", "Y", "Z"];
+        (0..if is_3d { 3 } else { 2 })
+            .filter(|&axis| (slab_mask & (1u32 << axis)) != 0)
+            .map(|axis| SlabSliceProvenance {
+                axis: axis_names[axis].to_string(),
+                min: state.filters.slab_min[axis],
+                max: state.filters.slab_max[axis],
+            })
+            .collect()
+    });
+    let plot_brush = state.analytics_sim.active_brush.map(|b| match b {
+        ActivePlotBrush::Velocity { min, max } => PlotBrushProvenance {
+            kind: "velocity".to_string(),
+            axis: None,
+            min: min.min(max),
+            max: min.max(max),
+        },
+        ActivePlotBrush::ClusterSize { min_size, max_size } => PlotBrushProvenance {
+            kind: "cluster_size".to_string(),
+            axis: None,
+            min: min_size.min(max_size),
+            max: min_size.max(max_size),
+        },
+        ActivePlotBrush::Density { axis, min, max } => PlotBrushProvenance {
+            kind: "density".to_string(),
+            axis: Some(
+                match axis {
+                    0 => "X",
+                    1 => "Y",
+                    _ => "Z",
+                }
+                .to_string(),
+            ),
+            min: min.min(max),
+            max: min.max(max),
+        },
+    });
+    SelectionProvenance {
+        scope: "active_selection".to_string(),
+        matched_particles,
+        total_particles,
+        visible_species,
+        scalar_filter,
+        hide_cluster_noise: state.filters.hide_cluster_noise.then_some(true),
+        isolate_cluster_id: state.filters.isolate_cluster_id,
+        slab_slices,
+        plot_brush,
+    }
+}
+
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
 /// missing or stale observables on demand (even when the Analytics tab is closed).
 pub fn build_studio_export_bundle(
@@ -526,12 +662,59 @@ pub fn build_studio_export_bundle(
         state.analytics_sim.materials,
     );
     export_config.params = export_config.params.sanitized();
-    let provenance = provenance_from_studio(
+    let mut provenance = provenance_from_studio(
         &state.sim,
         &export_config,
         backend,
         cache.kinetic_only_pressure_through_step,
     );
+    if state.export_uses_active_selection() {
+        let within_guard = snapshot.len() <= DEFAULT_MAX_HEAVY_PARTICLES;
+        let need_order = state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            && state.filters.scalar_filter_metric == ColorModeChoice::Order;
+        let fresh_order = (need_order && within_guard)
+            .then(|| hive_analytics::compute_order_metrics(snapshot, None));
+        let order_ref = fresh_order.as_ref().or(cache.order.as_ref());
+        let need_clusters = state.filters.hide_cluster_noise
+            || state.filters.isolate_cluster_id.is_some()
+            || matches!(
+                state.analytics_sim.active_brush,
+                Some(ActivePlotBrush::ClusterSize { .. })
+            );
+        let fresh_clusters =
+            (need_clusters && cache.clusters.is_none() && within_guard).then(|| {
+                hive_analytics::dbscan_clusters(
+                    snapshot,
+                    &hive_analytics::ClusterOptions {
+                        species_filter: state.analytics_sim.dbscan_species.map(|s| vec![s as u32]),
+                        radius: state.analytics_sim.dbscan_radius,
+                        min_points: state.analytics_sim.dbscan_min_points,
+                    },
+                )
+            });
+        let clusters_ref = fresh_clusters.as_ref().or(cache.clusters.as_ref());
+        let indices = selection_indices_for_snapshot(state, snapshot, order_ref, clusters_ref);
+        let filtered_snap = snapshot.filter_by_indices(&indices);
+        provenance.selection = Some(selection_provenance_from_studio(
+            state,
+            filtered_snap.len(),
+            snapshot.len(),
+        ));
+        return AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: state.sim.effective_config(),
+            snapshot: &filtered_snap,
+            thermo_history: &cache.thermo_history,
+            virial,
+            msd_history: Some(cache.msd_tracker.history()),
+            msd_origin_time: Some(cache.msd_tracker.origin_time()),
+            order_history: Some(&cache.order_history),
+            wall_secs: None,
+            export_config,
+            provenance,
+            cached: CachedObservables::default(),
+            force_recompute: true,
+        });
+    }
     let cached = CachedObservables {
         step: cache.last_heavy_step,
         velocity_hist: cache.velocity_hist.as_ref(),

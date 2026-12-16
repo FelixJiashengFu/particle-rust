@@ -4,6 +4,7 @@ use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoint, PlotPoints, VLine}
 use hive_analytics::VelocityHistogram;
 
 use crate::app_state::{ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::UiLang;
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
@@ -25,6 +26,7 @@ pub(super) fn velocity_section(
     analytics_sim: &mut AnalyticsSimState,
     lang: UiLang,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     if section_header_with_csv(
@@ -52,7 +54,7 @@ pub(super) fn velocity_section(
     });
 
     if let Some(vh) = &cache.velocity_hist {
-        velocity_plot(ui, analytics_sim, lang, vh);
+        velocity_plot(ui, analytics_sim, lang, vh, selection);
     } else {
         ui.label(
             RichText::new(lang.tr(Msg::CollectingVelocitySamples))
@@ -67,6 +69,7 @@ fn velocity_plot(
     analytics_sim: &mut AnalyticsSimState,
     lang: UiLang,
     vh: &VelocityHistogram,
+    selection: SelectionCounts,
 ) {
     ui.horizontal_wrapped(|ui| {
         formula_styled(
@@ -112,6 +115,7 @@ fn velocity_plot(
             kind: BrushKind::Velocity,
             active_label: active_vel_brush
                 .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
+            matched_count: active_vel_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut analytics_sim.velocity_brush_draft,
         &mut analytics_sim.active_brush,

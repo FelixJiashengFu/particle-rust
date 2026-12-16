@@ -3,6 +3,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use hive_analytics::DensityProfile;
 
 use crate::app_state::{ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
@@ -101,6 +102,7 @@ pub(super) fn structure_section(
 }
 
 /// Slab densities along an axis, per species, and how segregated the species are.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn density_section(
     ui: &mut Ui,
     analytics: &mut AnalyticsUiState,
@@ -108,6 +110,7 @@ pub(super) fn density_section(
     sim: &SimConfigState,
     lang: UiLang,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     let is_3d = sim.effective_config().simulation.three_dimensions;
@@ -134,7 +137,7 @@ pub(super) fn density_section(
         return;
     };
     density_segregation_row(ui, lang, d);
-    density_plot(ui, analytics_sim, lang, d);
+    density_plot(ui, analytics_sim, lang, d, selection);
 }
 
 fn density_controls(
@@ -219,6 +222,7 @@ fn density_plot(
     analytics_sim: &mut AnalyticsSimState,
     lang: UiLang,
     d: &DensityProfile,
+    selection: SelectionCounts,
 ) {
     let total: Vec<[f64; 2]> = d
         .centers
@@ -255,6 +259,7 @@ fn density_plot(
             id_salt: "density_brush",
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+            matched_count: active_dens_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut analytics_sim.density_brush_draft,
         &mut analytics_sim.active_brush,

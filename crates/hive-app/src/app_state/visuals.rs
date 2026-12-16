@@ -49,6 +49,16 @@ impl Default for VisualSettingsState {
     }
 }
 
+/// Which particles Studio snapshot, trajectory, JSON, and bundle exports include.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportScope {
+    /// Export the entire system regardless of active filters or brushes.
+    #[default]
+    AllParticles,
+    /// Export only particles matching the active filters, slab slices, and plot brush.
+    ActiveSelection,
+}
+
 /// Per-simulation visual filters (scalar range lock, species visibility, cluster filter, slab).
 /// Reset whenever a new YAML configuration or trajectory is loaded.
 #[derive(Debug, Clone)]
@@ -75,6 +85,8 @@ pub struct VisualFilterState {
     pub slab_min: [f32; 3],
     /// Per-axis slab slice maximum bounds `[X, Y, Z]`.
     pub slab_max: [f32; 3],
+    /// Whether Studio exports include all particles or only the active selection.
+    pub export_scope: ExportScope,
 }
 
 impl VisualFilterState {
@@ -160,6 +172,29 @@ impl VisualFilterState {
         self.slab_min = [0.0; 3];
         self.slab_max = box_size;
     }
+
+    /// Whether any species filter, cluster filter, scalar filter, slab slice, or linked plot brush
+    /// is currently active.
+    pub fn has_any_selection_filter(&self, is_3d: bool, n_species: usize, has_brush: bool) -> bool {
+        self.any_species_hidden(n_species)
+            || self.hide_cluster_noise
+            || self.isolate_cluster_id.is_some()
+            || self.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            || self.slab_axis_mask(is_3d) != 0
+            || has_brush
+    }
+
+    /// Whether Studio exports should filter snapshots to the active selection.
+    /// When no filter, slab slice, or plot brush is active, exports default to full snapshots.
+    pub fn export_uses_active_selection(
+        &self,
+        is_3d: bool,
+        n_species: usize,
+        has_brush: bool,
+    ) -> bool {
+        self.export_scope == ExportScope::ActiveSelection
+            && self.has_any_selection_filter(is_3d, n_species, has_brush)
+    }
 }
 
 impl Default for VisualFilterState {
@@ -178,6 +213,7 @@ impl Default for VisualFilterState {
             slab_enabled: [false; 3],
             slab_min: [0.0; 3],
             slab_max: [100.0; 3],
+            export_scope: ExportScope::AllParticles,
         }
     }
 }

@@ -26,6 +26,7 @@ fn headless_analytics_plotting_sections_render_all_plots_and_buffers() {
                 &state.sim,
                 &mut state.chrome,
                 &mut cache,
+                crate::studio::SelectionCounts::default(),
             );
         },
     );
@@ -67,6 +68,7 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
                 &state.sim,
                 &mut state.chrome,
                 &mut cache,
+                crate::studio::SelectionCounts::default(),
             );
         },
     );
@@ -93,6 +95,7 @@ fn dbscan_species_combo_links_accesskit_label() {
             &state.sim,
             state.chrome.lang,
             &cache,
+            crate::studio::SelectionCounts::default(),
             &mut action,
         );
     });
@@ -144,6 +147,7 @@ fn analytics_sliders_link_accesskit_labels_in_all_locales() {
                 &state.sim,
                 &mut state.chrome,
                 &mut cache,
+                crate::studio::SelectionCounts::default(),
             );
         });
         out.textures_delta.clear();
@@ -231,6 +235,7 @@ fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
                             &state.sim,
                             &mut state.chrome,
                             &mut cache,
+                            crate::studio::SelectionCounts::default(),
                         );
                     },
                 );
@@ -301,6 +306,7 @@ fn thermo_plot_click_emits_seek_time_and_drag_is_ignored() {
                     &state.sim,
                     &mut state.chrome,
                     cache,
+                    crate::studio::SelectionCounts::default(),
                 );
                 // The thermo plot sits near the top of the Analytics tab.
                 plot_rect = egui::Rect::from_min_max(
@@ -421,6 +427,7 @@ fn csv_export_buttons_meet_24px_target_size_and_unique_accesskit_labels_in_all_l
                         &state.sim,
                         &mut state.chrome,
                         &mut cache,
+                        crate::studio::SelectionCounts::default(),
                     );
                 },
             );
@@ -554,6 +561,7 @@ fn density_and_materials_axis_selectables_emit_unique_labels_and_toggled_state()
                         &state.sim,
                         &mut state.chrome,
                         cache,
+                        crate::studio::SelectionCounts::default(),
                     );
                 },
             );

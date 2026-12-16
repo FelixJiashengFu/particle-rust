@@ -3,6 +3,7 @@ use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
 use crate::app_state::{ActivePlotBrush, AnalyticsSimState, SimConfigState};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
@@ -23,6 +24,7 @@ pub(super) fn clusters_section(
     sim: &SimConfigState,
     lang: UiLang,
     cache: &AnalyticsCache,
+    selection: SelectionCounts,
     action: &mut AnalyticsAction,
 ) {
     section_header(ui, lang.tr(Msg::N5UniversalDbscanClustering));
@@ -97,7 +99,7 @@ pub(super) fn clusters_section(
     });
 
     if let Some(cl) = &cache.clusters {
-        cluster_summary_and_plot(ui, analytics_sim, lang, cl);
+        cluster_summary_and_plot(ui, analytics_sim, lang, cl, selection);
     } else {
         ui.label(
             RichText::new(lang.tr(Msg::ClickCalculateClustersHint))
@@ -112,6 +114,7 @@ fn cluster_summary_and_plot(
     analytics_sim: &mut AnalyticsSimState,
     lang: UiLang,
     cl: &ClusterResult,
+    selection: SelectionCounts,
 ) {
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -180,6 +183,7 @@ fn cluster_summary_and_plot(
                     hi.floor().max(1.0)
                 )
             }),
+            matched_count: active_cl_brush.map(|_| (selection.brushed, selection.total)),
         },
         &mut analytics_sim.cluster_brush_draft,
         &mut analytics_sim.active_brush,

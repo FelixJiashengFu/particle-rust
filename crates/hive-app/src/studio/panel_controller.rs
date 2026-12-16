@@ -6,6 +6,7 @@ use crate::actions::StudioAction;
 use crate::app_state::{LeftTab, RightTab, StudioState, UiChromeState};
 use crate::choices::ColorModeChoice;
 use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::SelectionCounts;
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
@@ -41,6 +42,7 @@ pub struct PanelFrame<'a> {
     pub counters: (u64, f64, usize),
     pub dt: f32,
     pub legend: LegendRange,
+    pub selection: SelectionCounts,
 }
 
 /// Parameters for drawing a single panel card during a frame.
@@ -231,14 +233,18 @@ impl PanelController {
             &mut state.sim,
             &mut state.chrome,
             &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
             layout,
+            frame.selection,
         ));
         let (rail_action, rail_rect) =
             dock::show_tool_rail(ctx, &mut state.tool, &state.chrome, &state.sim, layout);
         action = action.or(rail_action);
         let has_selection = state.tool.selected_orig_id.is_some();
         action = action.or(dock::show_camera_pill(ctx, state, layout, has_selection));
-        let telemetry = analytics.telemetry(state, counters.0, counters.1, counters.2);
+        let telemetry =
+            analytics.telemetry(state, counters.0, counters.1, counters.2, frame.selection);
         let (status_action, status_rect) = dock::show_status_bar(ctx, state, layout, telemetry);
         action = action.or(status_action);
 
@@ -419,7 +425,14 @@ impl PanelController {
                 match id {
                     PanelId::Workbench => Self::workbench_contents(ui, state, cur_step, out),
                     PanelId::Inspector => {
-                        Self::inspector_contents(ui, state, analytics, legend, out);
+                        Self::inspector_contents(
+                            ui,
+                            state,
+                            analytics,
+                            legend,
+                            frame.selection,
+                            out,
+                        );
                     }
                 }
                 panels::chrome_resize_handles(ui, id, rect, panel_frame.side, lang, &mut ev);
@@ -693,6 +706,7 @@ impl PanelController {
         state: &mut StudioState,
         analytics: &mut AnalyticsController,
         legend: LegendRange,
+        selection: SelectionCounts,
         out: &mut PanelEvents,
     ) {
         let StudioState {
@@ -743,6 +757,7 @@ impl PanelController {
                         sim,
                         legend,
                         clusters: analytics.cache.clusters.as_ref(),
+                        selection,
                     },
                 );
                 out.color_mode_changed |= visuals.color_mode != prev_mode;
@@ -762,6 +777,7 @@ impl PanelController {
                     sim,
                     chrome,
                     &mut analytics.cache,
+                    selection,
                 );
             }
             RightTab::Appearance => show_appearance_tab(ui, appearance, chrome),
@@ -1333,6 +1349,7 @@ mod tests {
                     counters: (0, 0.0, 0),
                     dt: 1.0 / 60.0,
                     legend: LegendRange::Unknown,
+                    selection: SelectionCounts::default(),
                 };
                 let _ = panels.show_panels(ctx, state, analytics, frame);
             });
@@ -1438,6 +1455,7 @@ mod tests {
                     counters: (0, 0.0, 0),
                     dt: 1.0 / 60.0,
                     legend: LegendRange::Unknown,
+                    selection: SelectionCounts::default(),
                 };
                 let _ = PanelController::show_dock_and_overlays(
                     ctx,
@@ -1521,6 +1539,7 @@ mod tests {
                             counters: (0, 0.0, 0),
                             dt: 0.01,
                             legend: LegendRange::Unknown,
+                            selection: SelectionCounts::default(),
                         },
                     );
                 },

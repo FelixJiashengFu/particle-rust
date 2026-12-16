@@ -4,12 +4,14 @@ use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::StudioAction;
 use crate::app_state::{
-    RightTab, RuntimeStatusState, SimConfigState, SingleKeyShortcutMode, UiChromeState,
+    AnalyticsSimState, ExportScope, RightTab, RuntimeStatusState, SimConfigState,
+    SingleKeyShortcutMode, UiChromeState, VisualFilterState,
 };
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::glass;
 use crate::ui::i18n::preset_text;
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{accent, rose, text_secondary};
+use crate::ui::theme::{accent, amber, rose, text_muted, text_secondary};
 
 use super::layout_menu::layout_menu;
 use super::{
@@ -18,12 +20,16 @@ use super::{
 
 /// The top bar: playback on the left, the preset and files in the middle, search and
 /// language on the right.
+#[allow(clippy::too_many_arguments)]
 pub fn show_top_bar(
     ctx: &egui::Context,
     sim: &mut SimConfigState,
     chrome: &mut UiChromeState,
     runtime: &RuntimeStatusState,
+    filters: &mut VisualFilterState,
+    analytics_sim: &AnalyticsSimState,
     layout: &StudioLayout,
+    selection: SelectionCounts,
 ) -> StudioAction {
     let mut action = StudioAction::None;
     let s = layout.screen;
@@ -55,7 +61,15 @@ pub fn show_top_bar(
         Pos2::new((left.right() + right.left()) * 0.5, y)
     };
     bar_pill(ctx, "dock_center", Align2::CENTER_TOP, center, |ui| {
-        top_bar_center(ui, sim, chrome.lang, &mut action);
+        top_bar_center(
+            ui,
+            sim,
+            filters,
+            analytics_sim.active_brush.is_some(),
+            chrome.lang,
+            selection,
+            &mut action,
+        );
     });
 
     action
@@ -158,7 +172,15 @@ fn top_bar_left(
     }
 }
 
-fn top_bar_center(ui: &mut Ui, sim: &SimConfigState, lang: UiLang, action: &mut StudioAction) {
+fn top_bar_center(
+    ui: &mut Ui,
+    sim: &SimConfigState,
+    filters: &mut VisualFilterState,
+    has_brush: bool,
+    lang: UiLang,
+    selection: SelectionCounts,
+    action: &mut StudioAction,
+) {
     let current = sim
         .active_preset_id
         .as_deref()
@@ -203,6 +225,8 @@ fn top_bar_center(ui: &mut Ui, sim: &SimConfigState, lang: UiLang, action: &mut 
         *action = StudioAction::SaveYaml;
     }
     ui.menu_button(RichText::new(lang.tr(Msg::Export)).size(12.5), |ui| {
+        export_scope_controls(ui, lang, sim, filters, has_brush, selection);
+        ui.separator();
         for (act, label) in [
             (StudioAction::SavePng, lang.tr(Msg::ScenePng19201080)),
             (
@@ -212,6 +236,10 @@ fn top_bar_center(ui: &mut Ui, sim: &SimConfigState, lang: UiLang, action: &mut 
             (
                 StudioAction::ExportXyz,
                 lang.tr(Msg::ExportExtendedXyzCurrentFrame),
+            ),
+            (
+                StudioAction::ExportTrajectoryXyz,
+                lang.tr(Msg::ExportTrajectoryExtendedXyz),
             ),
             (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
             (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
@@ -226,6 +254,54 @@ fn top_bar_center(ui: &mut Ui, sim: &SimConfigState, lang: UiLang, action: &mut 
             }
         }
     });
+}
+
+fn export_scope_controls(
+    ui: &mut Ui,
+    lang: UiLang,
+    sim: &SimConfigState,
+    filters: &mut VisualFilterState,
+    has_brush: bool,
+    selection: SelectionCounts,
+) {
+    let is_3d = sim.effective_config().simulation.three_dimensions;
+    let n_species = sim.effective_config().particles.len();
+    let filter_active = filters.has_any_selection_filter(is_3d, n_species, has_brush);
+    ui.label(
+        RichText::new(lang.tr(Msg::ExportScope))
+            .size(11.0)
+            .color(text_muted()),
+    );
+    ui.radio_value(
+        &mut filters.export_scope,
+        ExportScope::AllParticles,
+        lang.tr(Msg::ExportAllParticles),
+    );
+    let sel_label = if filter_active && selection.total > 0 {
+        format!(
+            "{} ({} / {})",
+            lang.tr(Msg::ExportActiveSelection),
+            selection.selected,
+            selection.total
+        )
+    } else {
+        lang.tr(Msg::ExportActiveSelection).to_string()
+    };
+    ui.radio_value(
+        &mut filters.export_scope,
+        ExportScope::ActiveSelection,
+        sel_label,
+    );
+    if filters.export_uses_active_selection(is_3d, n_species, has_brush)
+        && selection.total > 0
+        && selection.selected == 0
+    {
+        ui.label(
+            RichText::new(lang.tr(Msg::ExportEmptySelectionWarning))
+                .size(10.5)
+                .color(amber()),
+        );
+    }
 }
 
 fn top_bar_right(

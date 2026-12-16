@@ -10,6 +10,7 @@ use crate::app_state::{
     VisualSettingsState,
 };
 use crate::choices::{ColorModeChoice, ColormapChoice};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::glass;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
@@ -48,6 +49,7 @@ pub struct VisualsTabCtx<'a> {
     pub sim: &'a SimConfigState,
     pub legend: LegendRange,
     pub clusters: Option<&'a ClusterResult>,
+    pub selection: SelectionCounts,
 }
 
 /// Renders the Visuals tab: colouring and its legend, independent filters, lighting, bonds and
@@ -71,7 +73,7 @@ pub fn show_visuals_tab(
             lighting_section(ui, lang, visuals);
             bonds_and_trails_section(ui, lang, visuals, ctx.sim);
             viewport_section(ui, visuals, chrome);
-            slab_slice_section(ui, lang, filters, ctx.sim);
+            slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
             fps_calibration_section(ui, lang, timing, ctx.sim);
             ui.add_space(8.0);
         });
@@ -125,10 +127,13 @@ fn active_filter_count(sim: &SimConfigState, filters: &VisualFilterState) -> usi
         (1u64 << n_species) - 1
     };
     let species_hidden = (filters.species_visibility_mask & all_species_mask) != all_species_mask;
+    let is_3d = sim.effective_config().simulation.three_dimensions;
+    let slab_axes = filters.slab_axis_mask(is_3d).count_ones() as usize;
     usize::from(species_hidden)
         + usize::from(filters.hide_cluster_noise)
         + usize::from(filters.isolate_cluster_id.is_some())
         + usize::from(filters.scalar_filter_mode != ScalarFilterMode::Off)
+        + slab_axes
 }
 
 fn filters_section(
@@ -138,6 +143,7 @@ fn filters_section(
     filters: &mut VisualFilterState,
     ctx: VisualsTabCtx<'_>,
 ) {
+    let selection = ctx.selection;
     let active_count = active_filter_count(ctx.sim, filters);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -157,12 +163,28 @@ fn filters_section(
                 UiLang::De => format!("{active_count} aktiv"),
             };
             pill_badge(ui, &badge, amber(), amber_dim());
+            if selection.total > 0 {
+                ui.label(
+                    RichText::new(format!("{} / {}", selection.visible, selection.total))
+                        .size(11.0)
+                        .monospace()
+                        .color(text_secondary()),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if compact_button(ui, lang.tr(Msg::ResetAll)).clicked() {
+                    let is_3d = ctx.sim.effective_config().simulation.three_dimensions;
+                    let box_arr = ctx.sim.effective_config().simulation.size.as_array(is_3d);
+                    let extents = [
+                        box_arr[0].max(1.0),
+                        box_arr[1].max(1.0),
+                        box_arr[2].max(1.0),
+                    ];
                     filters.species_visibility_mask = u64::MAX;
                     filters.hide_cluster_noise = false;
                     filters.isolate_cluster_id = None;
                     filters.scalar_filter_mode = ScalarFilterMode::Off;
+                    filters.reset_slab(extents);
                 }
             });
         }
@@ -503,6 +525,7 @@ fn slab_slice_section(
     lang: UiLang,
     filters: &mut VisualFilterState,
     sim: &SimConfigState,
+    selection: SelectionCounts,
 ) {
     let is_3d = sim.effective_config().simulation.three_dimensions;
     let box_arr = sim.effective_config().simulation.size.as_array(is_3d);
@@ -520,10 +543,18 @@ fn slab_slice_section(
                 .strong()
                 .color(text_secondary()),
         );
-        if filters.slab_axis_mask(is_3d) != 0
-            && compact_button(ui, lang.tr(Msg::ResetSlab)).clicked()
-        {
-            filters.reset_slab(extents);
+        if filters.slab_axis_mask(is_3d) != 0 {
+            if selection.total > 0 {
+                ui.label(
+                    RichText::new(format!("{} / {}", selection.visible, selection.total))
+                        .size(11.0)
+                        .monospace()
+                        .color(text_secondary()),
+                );
+            }
+            if compact_button(ui, lang.tr(Msg::ResetSlab)).clicked() {
+                filters.reset_slab(extents);
+            }
         }
     });
 
@@ -640,6 +671,7 @@ particles:
                         sim,
                         legend,
                         clusters: None,
+                        selection: SelectionCounts::default(),
                     },
                 );
             });
@@ -774,6 +806,7 @@ particles:
                     sim: &state.sim,
                     legend: LegendRange::Auto(0.0, 1.0),
                     clusters: None,
+                    selection: SelectionCounts::default(),
                 },
             );
         });
@@ -853,6 +886,7 @@ particles:
                         sim: &state.sim,
                         legend: LegendRange::Discrete,
                         clusters: None,
+                        selection: SelectionCounts::default(),
                     },
                 );
             });
@@ -889,6 +923,7 @@ particles:
                         sim: &state.sim,
                         legend: LegendRange::Locked(1.0, 5.0),
                         clusters: None,
+                        selection: SelectionCounts::default(),
                     },
                 );
             });
@@ -977,5 +1012,63 @@ particles:
                 );
             }
         }
+    }
+
+    #[test]
+    fn active_filter_count_includes_slab_and_reset_all_clears_slab() {
+        let mut state = test_state();
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 0);
+
+        state.filters.slab_enabled[0] = true;
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 1);
+        state.filters.slab_enabled[1] = true;
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 2);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let counts = SelectionCounts {
+            visible: 42,
+            brushed: 42,
+            selected: 42,
+            total: 100,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_visuals_tab(
+                    ui,
+                    &mut state.visuals,
+                    &mut state.filters,
+                    &mut state.chrome,
+                    &mut state.timing,
+                    VisualsTabCtx {
+                        sim: &state.sim,
+                        legend: LegendRange::Auto(0.0, 5.0),
+                        clusters: None,
+                        selection: counts,
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let has_count = update.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("42 / 100"))
+        });
+        assert!(
+            has_count,
+            "expected matched count `42 / 100` in visuals tab"
+        );
     }
 }

@@ -39,6 +39,7 @@ fn materials_section_keeps_stale_plot_visible_and_inline_with_other_sections() {
                 &state.sim,
                 &mut state.chrome,
                 &mut cache,
+                SelectionCounts::default(),
             );
         });
     });
@@ -89,6 +90,7 @@ fn materials_brush_is_preserved_across_analytics_tab_render() {
                 &state.sim,
                 &mut state.chrome,
                 &mut cache,
+                SelectionCounts::default(),
             );
         });
     });
@@ -121,6 +123,7 @@ fn species_pickers_and_materials_error_emit_accesskit_metadata() {
             &state.sim,
             &mut state.chrome,
             &cache,
+            SelectionCounts::default(),
             &mut action,
         );
     });
@@ -210,6 +213,7 @@ particles:
                     &state.sim,
                     &mut state.chrome,
                     cache,
+                    SelectionCounts::default(),
                     &mut action,
                 );
             });

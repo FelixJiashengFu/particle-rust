@@ -19,6 +19,8 @@ pub(in crate::ui) struct BrushBarSpec {
     pub id_salt: &'static str,
     pub kind: BrushKind,
     pub active_label: Option<String>,
+    /// Optional `(matched, total)` particle count shown while this plot's brush is active.
+    pub matched_count: Option<(usize, usize)>,
 }
 
 /// Normalizes continuous `[min, max]` bounds, swapping if `min > max` and sanitizing non-finite values.
@@ -134,12 +136,13 @@ pub(in crate::ui) fn brush_status_row(
     ui.push_id(spec.id_salt, |ui| {
         ui.horizontal_wrapped(|ui| {
             if let Some(label) = spec.active_label {
-                pill_badge(
-                    ui,
-                    &format!("{} {label}", lang.tr(Msg::Brush)),
-                    brush_fg(),
-                    brush_fill(),
-                );
+                let badge = match spec.matched_count {
+                    Some((matched, total)) if total > 0 => {
+                        format!("{} {label} ({matched} / {total})", lang.tr(Msg::Brush))
+                    }
+                    _ => format!("{} {label}", lang.tr(Msg::Brush)),
+                };
+                pill_badge(ui, &badge, brush_fg(), brush_fill());
                 if compact_button(ui, lang.tr(Msg::ClearBrush)).clicked() {
                     *active_brush = None;
                 }

@@ -20,9 +20,75 @@ use crate::history::PlaybackMode;
 use crate::history::SnapshotHistory;
 use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
+use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::{Telemetry, TimelineInfo};
 use crate::ui::visuals_tab::LegendRange;
+
+/// Cached CPU particle counts derived from `cached_snapshot` without GPU readbacks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SelectionCounts {
+    /// Particles visible in the viewport (species, hidden-sites, slab, cluster, scalar-hide).
+    pub visible: usize,
+    /// Visible particles matching the active linked 2D plot brush (0 when no brush is active).
+    pub brushed: usize,
+    /// Particles matching the active selection (`visible`, non-dimmed, and matching any plot brush).
+    pub selected: usize,
+    /// Total particles in the cached snapshot.
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectionCacheKey {
+    snapshot_gen: u64,
+    order_gen: u64,
+    cluster_gen: u64,
+    show_hidden_sites: bool,
+    sphere_scale_bits: u32,
+    species_visibility_mask: u64,
+    scalar_filter_mode: u32,
+    scalar_filter_metric: u32,
+    scalar_filter_min_bits: u32,
+    scalar_filter_max_bits: u32,
+    hide_cluster_noise: bool,
+    isolate_cluster_id: Option<u32>,
+    slab_axis_mask: u32,
+    slab_min_bits: [u32; 3],
+    slab_max_bits: [u32; 3],
+    plot_brush_mode: u32,
+    plot_brush_min_bits: u32,
+    plot_brush_max_bits: u32,
+}
+
+impl SelectionCacheKey {
+    fn from_options(
+        snapshot_gen: u64,
+        order_gen: u64,
+        cluster_gen: u64,
+        vis: &hive_gpu::VisualOptions,
+    ) -> Self {
+        Self {
+            snapshot_gen,
+            order_gen,
+            cluster_gen,
+            show_hidden_sites: vis.show_hidden_sites,
+            sphere_scale_bits: vis.sphere_scale.to_bits(),
+            species_visibility_mask: vis.species_visibility_mask,
+            scalar_filter_mode: vis.scalar_filter_mode.as_u32(),
+            scalar_filter_metric: vis.scalar_filter_metric.as_u32(),
+            scalar_filter_min_bits: vis.scalar_filter_min.to_bits(),
+            scalar_filter_max_bits: vis.scalar_filter_max.to_bits(),
+            hide_cluster_noise: vis.hide_cluster_noise,
+            isolate_cluster_id: vis.isolate_cluster_id,
+            slab_axis_mask: vis.slab_axis_mask,
+            slab_min_bits: vis.slab_min.map(f32::to_bits),
+            slab_max_bits: vis.slab_max.map(f32::to_bits),
+            plot_brush_mode: vis.plot_brush_mode.as_u32(),
+            plot_brush_min_bits: vis.plot_brush_min.to_bits(),
+            plot_brush_max_bits: vis.plot_brush_max.to_bits(),
+        }
+    }
+}
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
 const ENERGY_REFERENCE_STEP: u64 = 200;
@@ -76,7 +142,8 @@ pub struct AnalyticsController {
     snapshot_gen: u64,
     /// `snapshot_gen` at which visible Analytics distributions were last refreshed.
     last_refreshed_snapshot_gen: u64,
-    cached_legend_range: Option<((u64, u64, ColorModeChoice), LegendRange)>,
+    cached_legend_range: Option<((SelectionCacheKey, ColorModeChoice), LegendRange)>,
+    cached_selection_counts: Option<(SelectionCacheKey, SelectionCounts)>,
     /// Latest targeted single-particle GPU readback for the selected particle.
     pub inspected_particle: Option<InspectedParticle>,
     pub last_stats: GpuStatsOut,
@@ -115,6 +182,7 @@ impl AnalyticsController {
             snapshot_gen: 1,
             last_refreshed_snapshot_gen: 1,
             cached_legend_range: None,
+            cached_selection_counts: None,
             inspected_particle: None,
             last_stats: stats,
             last_analytics_poll: Instant::now(),
@@ -247,6 +315,7 @@ impl AnalyticsController {
         self.cached_snapshot = Some(snap);
         self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
         self.cached_legend_range = None;
+        self.cached_selection_counts = None;
     }
 
     /// Whether the Analytics inspector tab is currently open and active.
@@ -288,8 +357,67 @@ impl AnalyticsController {
         self.dispatch_step_refresh(state, sim, targets)
     }
 
-    /// The live data range of the current colour mode, cached per snapshot, order
-    /// generation and colour mode.
+    /// Cached CPU particle counts (`visible`, `brushed`, `selected`, `total`) computed from
+    /// `cached_snapshot` keyed by snapshot, order, cluster, filter, slab, and brush state.
+    pub fn selection_counts(&mut self, state: &StudioState) -> SelectionCounts {
+        let vis = ViewportController::build_visual_options_for_state(
+            state,
+            1.0,
+            None,
+            self.cache.clusters.as_ref(),
+        );
+        let key = SelectionCacheKey::from_options(
+            self.snapshot_gen,
+            self.cache.order_gen,
+            self.cache.cluster_gen,
+            &vis,
+        );
+        if let Some((cached_key, counts)) = self.cached_selection_counts {
+            if cached_key == key {
+                return counts;
+            }
+        }
+        let Some(snap) = &self.cached_snapshot else {
+            return SelectionCounts::default();
+        };
+        let clusters_by_orig_id = self
+            .cache
+            .clusters
+            .as_ref()
+            .map(|c| c.assignments_by_orig_id.as_slice());
+        let order_by_orig_id = &self.cache.order_by_orig_id;
+        let has_brush = vis.plot_brush_mode != hive_gpu::PlotBrushMode::None;
+
+        let mut visible = 0usize;
+        let mut brushed = 0usize;
+        let mut selected = 0usize;
+        for idx in 0..snap.len() {
+            let order_val = snap
+                .orig_ids
+                .get(idx)
+                .and_then(|&oid| order_by_orig_id.get(oid as usize).copied());
+            if vis.is_particle_visible_with_clusters(snap, idx, order_val, clusters_by_orig_id) {
+                visible += 1;
+                if has_brush && vis.matches_plot_brush(snap, idx, clusters_by_orig_id) {
+                    brushed += 1;
+                }
+                if vis.matches_active_selection(snap, idx, order_val, clusters_by_orig_id) {
+                    selected += 1;
+                }
+            }
+        }
+        let counts = SelectionCounts {
+            visible,
+            brushed,
+            selected,
+            total: snap.len(),
+        };
+        self.cached_selection_counts = Some((key, counts));
+        counts
+    }
+
+    /// The live data range of the current colour mode over visible particles only, cached per
+    /// snapshot, order, cluster, filter, slab, brush, and colour mode.
     pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
         let v = &state.filters;
         let mode = state.visuals.color_mode;
@@ -301,7 +429,19 @@ impl AnalyticsController {
         if v.range_lock {
             return LegendRange::Locked(v.range_min, v.range_max);
         }
-        let key = (self.snapshot_gen, self.cache.order_gen, mode);
+        let vis = ViewportController::build_visual_options_for_state(
+            state,
+            1.0,
+            None,
+            self.cache.clusters.as_ref(),
+        );
+        let sel_key = SelectionCacheKey::from_options(
+            self.snapshot_gen,
+            self.cache.order_gen,
+            self.cache.cluster_gen,
+            &vis,
+        );
+        let key = (sel_key, mode);
         if let Some((cached_key, cached_range)) = self.cached_legend_range {
             if cached_key == key {
                 return cached_range;
@@ -310,26 +450,43 @@ impl AnalyticsController {
         let Some(snap) = &self.cached_snapshot else {
             return LegendRange::Unknown;
         };
-        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        let range = match mode {
-            ColorModeChoice::Type => LegendRange::Species,
-            ColorModeChoice::Cluster => LegendRange::Discrete,
-            ColorModeChoice::Speed => legend_range_from_iter(mode, snap.velocities.iter().map(mag)),
-            ColorModeChoice::Force => legend_range_from_iter(mode, snap.forces.iter().map(mag)),
-            ColorModeChoice::Energy => {
-                legend_range_from_iter(mode, snap.potential_energies.iter().copied())
+        if mode == ColorModeChoice::Order && self.cache.order.is_none() {
+            return LegendRange::Unknown;
+        }
+        let clusters_by_orig_id = self
+            .cache
+            .clusters
+            .as_ref()
+            .map(|c| c.assignments_by_orig_id.as_slice());
+        let order_by_orig_id = &self.cache.order_by_orig_id;
+        let mag = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+
+        let mut visible_count = 0usize;
+        let visible_vals = (0..snap.len()).filter_map(|idx| {
+            let order_val = snap
+                .orig_ids
+                .get(idx)
+                .and_then(|&oid| order_by_orig_id.get(oid as usize).copied());
+            if !vis.is_particle_visible_with_clusters(snap, idx, order_val, clusters_by_orig_id) {
+                return None;
             }
-            ColorModeChoice::Neighbors => {
-                legend_range_from_iter(mode, snap.local_counts.iter().copied())
-            }
-            ColorModeChoice::Order => match &self.cache.order {
-                Some(o) if snap.is_3d => {
-                    legend_range_from_iter(mode, o.per_particle_q6.iter().copied())
+            visible_count += 1;
+            let val = match mode {
+                ColorModeChoice::Type | ColorModeChoice::Cluster => 0.0,
+                ColorModeChoice::Speed => {
+                    mag(snap.velocities.get(idx).copied().unwrap_or([0.0; 3]))
                 }
-                Some(o) => legend_range_from_iter(mode, o.per_particle_psi6.iter().copied()),
-                None => LegendRange::Unknown,
-            },
-        };
+                ColorModeChoice::Force => mag(snap.forces.get(idx).copied().unwrap_or([0.0; 3])),
+                ColorModeChoice::Energy => snap.potential_energies.get(idx).copied().unwrap_or(0.0),
+                ColorModeChoice::Neighbors => snap.local_counts.get(idx).copied().unwrap_or(0.0),
+                ColorModeChoice::Order => order_val.unwrap_or(0.0),
+            };
+            Some(val)
+        });
+        let mut range = legend_range_from_iter(mode, visible_vals);
+        if visible_count == 0 && !snap.is_empty() {
+            range = LegendRange::Auto(0.0, 1.0);
+        }
         self.cached_legend_range = Some((key, range));
         range
     }
@@ -909,7 +1066,14 @@ impl AnalyticsController {
         }
     }
 
-    pub fn telemetry(&self, state: &StudioState, step: u64, time: f64, count: usize) -> Telemetry {
+    pub fn telemetry(
+        &self,
+        state: &StudioState,
+        step: u64,
+        time: f64,
+        count: usize,
+        selection: SelectionCounts,
+    ) -> Telemetry {
         let live = Self::is_live(state);
         let nve = state.sim.effective_config().simulation.integrator
             == IntegratorMode::VelocityVerlet
@@ -919,6 +1083,9 @@ impl AnalyticsController {
             step,
             time,
             count,
+            visible_count: state
+                .has_any_selection_filter()
+                .then_some(selection.visible),
             temperature: if live {
                 self.cache.thermo_history.latest().map(|p| p.temperature)
             } else {
@@ -1163,7 +1330,7 @@ mod tests {
         );
         ctrl.history
             .push(Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 50)));
-        let live = ctrl.telemetry(&state, 50, 0.1, 12);
+        let live = ctrl.telemetry(&state, 50, 0.1, 12, SelectionCounts::default());
         assert_eq!(live.timeline.mode, PlaybackMode::Live);
         assert_eq!(live.timeline.frame_count, 2);
         assert_eq!(live.timeline.frame_index, 1);
@@ -1171,7 +1338,7 @@ mod tests {
 
         state.sim.enter_replay();
         ctrl.replay_temperature = Some(0.75);
-        let replay = ctrl.telemetry(&state, 50, 0.1, 12);
+        let replay = ctrl.telemetry(&state, 50, 0.1, 12, SelectionCounts::default());
         assert_eq!(replay.timeline.mode, PlaybackMode::Replay);
         assert_eq!(replay.temperature, Some(0.75));
         assert!(
@@ -2053,5 +2220,111 @@ mod tests {
             ctrl.cache.materials.is_none(),
             "stale ComputeMaterials result from prior sim_epoch must be discarded"
         );
+    }
+
+    #[test]
+    fn selection_counts_visible_only_legend_range_and_telemetry() {
+        let yaml = r#"
+simulation:
+  count: 3
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 2 }
+  B: { color: "f97316", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+        let mut state = StudioState::from_yaml(yaml, None, None, 1, UiLang::En).expect("state");
+        state.visuals.color_mode = ColorModeChoice::Speed;
+
+        let snap = ParticleSnapshot {
+            step: 10,
+            sim_time: 1.0,
+            box_size: [40.0, 40.0, 40.0],
+            is_3d: false,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[5.0, 20.0, 0.0], [8.0, 20.0, 0.0], [35.0, 20.0, 0.0]],
+            unwrapped_positions: vec![[5.0, 20.0, 0.0], [8.0, 20.0, 0.0], [35.0, 20.0, 0.0]],
+            velocities: vec![[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+            forces: vec![[0.0; 3]; 3],
+            types: vec![0, 0, 1],
+            cluster_ids: None,
+            species_names: vec!["A".into(), "B".into()].into(),
+            species_masses: vec![1.0, 1.0].into(),
+            species_radii: vec![1.0, 1.0].into(),
+            orig_ids: vec![0, 1, 2],
+            potential_energies: vec![-1.0, -2.0, -5.0],
+            local_counts: vec![1.0, 2.0, 3.0],
+        };
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+
+        // 1. Unfiltered: visible=3, selected=3, total=3, legend=[1, 20], telemetry.visible_count=None.
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(
+            counts,
+            SelectionCounts {
+                visible: 3,
+                brushed: 0,
+                selected: 3,
+                total: 3,
+            }
+        );
+        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 20.0));
+        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
+        assert_eq!(tel.visible_count, None);
+
+        // 2. Species filter hiding B -> visible=2, selected=2, legend=[1, 3], telemetry shows 2.
+        state.filters.toggle_species(1);
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(counts.visible, 2);
+        assert_eq!(counts.selected, 2);
+        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 3.0));
+        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
+        assert_eq!(tel.visible_count, Some(2));
+        state.filters.reset_species_visibility();
+
+        // 3. Slab slice x in [0, 20] -> visible=2, selected=2, legend=[1, 3].
+        state.filters.slab_enabled[0] = true;
+        state.filters.slab_min[0] = 0.0;
+        state.filters.slab_max[0] = 20.0;
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(counts.visible, 2);
+        assert_eq!(counts.selected, 2);
+        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 3.0));
+        state.filters.reset_slab([40.0, 40.0, 40.0]);
+
+        // 4. ScalarFilterMode::Dim keeps dimmed outlier visible (visible=3, legend=[1, 20]),
+        //    but excludes it from active selection (selected=2).
+        state.filters.scalar_filter_mode = hive_gpu::ScalarFilterMode::Dim;
+        state.filters.scalar_filter_metric = ColorModeChoice::Speed;
+        state.filters.scalar_filter_min = 0.0;
+        state.filters.scalar_filter_max = 5.0;
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(counts.visible, 3);
+        assert_eq!(counts.selected, 2);
+        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 20.0));
+        state.filters.scalar_filter_mode = hive_gpu::ScalarFilterMode::Off;
+
+        // 5. Plot brush Velocity [0, 5] -> visible=3, brushed=2, selected=2.
+        state.analytics_sim.active_brush =
+            Some(crate::app_state::ActivePlotBrush::Velocity { min: 0.0, max: 5.0 });
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(counts.visible, 3);
+        assert_eq!(counts.brushed, 2);
+        assert_eq!(counts.selected, 2);
+        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
+        assert_eq!(tel.visible_count, Some(3));
+        state.analytics_sim.active_brush = None;
+
+        // 6. Zero visible particles -> safe [0.0, 1.0] legend fallback.
+        state.filters.species_visibility_mask = 0;
+        let counts = ctrl.selection_counts(&state);
+        assert_eq!(counts.visible, 0);
+        assert_eq!(counts.selected, 0);
+        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(0.0, 1.0));
     }
 }

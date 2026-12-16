@@ -25,7 +25,7 @@ pub use runtime::{RecordingState, RuntimeStatusState};
 pub use sim_config::SimConfigState;
 pub use timing::TimingState;
 pub use tool::{InteractiveTool, ToolState};
-pub use visuals::{sample_colormap_rgb, VisualFilterState, VisualSettingsState};
+pub use visuals::{sample_colormap_rgb, ExportScope, VisualFilterState, VisualSettingsState};
 pub use yaml::YamlEditorState;
 
 /// Pure UI/simulation controller state independent of `wgpu` handles.
@@ -54,6 +54,30 @@ pub struct StudioState {
 }
 
 impl StudioState {
+    /// Whether any species filter, cluster filter, scalar filter, slab slice, or linked plot brush
+    /// is currently active.
+    pub fn has_any_selection_filter(&self) -> bool {
+        let is_3d = self.sim.effective_config().simulation.three_dimensions;
+        let n_species = self.sim.effective_config().particles.len();
+        self.filters.has_any_selection_filter(
+            is_3d,
+            n_species,
+            self.analytics_sim.active_brush.is_some(),
+        )
+    }
+
+    /// Whether Studio exports should filter snapshots to the active selection.
+    /// When no filter, slab slice, or plot brush is active, exports default to full snapshots.
+    pub fn export_uses_active_selection(&self) -> bool {
+        let is_3d = self.sim.effective_config().simulation.three_dimensions;
+        let n_species = self.sim.effective_config().particles.len();
+        self.filters.export_uses_active_selection(
+            is_3d,
+            n_species,
+            self.analytics_sim.active_brush.is_some(),
+        )
+    }
+
     pub fn from_yaml(
         yaml: &str,
         preset_id: Option<String>,

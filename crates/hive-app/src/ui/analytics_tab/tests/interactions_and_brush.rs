@@ -99,6 +99,7 @@ fn headless_brush_status_row_applies_and_clears_without_dragging() {
                         id_salt: "test_velocity_brush",
                         kind: BrushKind::Velocity,
                         active_label,
+                        matched_count: None,
                     },
                     draft,
                     active_brush,
@@ -328,6 +329,7 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
                     &state.sim,
                     &mut state.chrome,
                     cache,
+                    crate::studio::SelectionCounts::default(),
                 );
             },
         );
@@ -522,4 +524,51 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
             "Escape must dismiss analytics popover `{popup_substr}`"
         );
     }
+}
+
+#[test]
+fn brush_status_row_displays_matched_count_when_provided() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut draft = (0.5, 2.0);
+    let mut active_brush = Some(ActivePlotBrush::Velocity { min: 0.5, max: 2.0 });
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                brush_status_row(
+                    ui,
+                    UiLang::En,
+                    BrushBarSpec {
+                        id_salt: "matched_count_brush",
+                        kind: BrushKind::Velocity,
+                        active_label: Some("Speed 0.50–2.00".to_string()),
+                        matched_count: Some((12, 50)),
+                    },
+                    &mut draft,
+                    &mut active_brush,
+                );
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let update = out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit update");
+    assert!(
+        update.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("(12 / 50)"))
+        }),
+        "expected `(12 / 50)` matched count in brush status row"
+    );
 }
