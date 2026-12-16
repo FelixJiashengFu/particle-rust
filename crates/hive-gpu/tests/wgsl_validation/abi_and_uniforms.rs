@@ -6,10 +6,12 @@ use hive_core::gpu_types::{
     AuxParticleGpu, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu,
     SwTripletGpu,
 };
-use hive_gpu::glass::GlassShapeGpu;
+use hive_gpu::glass::{GlassGlobalsGpu, GlassShapeGpu};
+use hive_gpu::prefix_sum::ScanParams;
+use hive_gpu::readback::{PickParamsGpu, PickedParticleGpu};
 use hive_gpu::types::{
-    BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, SwBondGpu,
-    ThermoStateGpu, TrailMetaGpu, TrailUniformsGpu, VisualUniformsGpu,
+    BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, LineVertexGpu,
+    SwBondGpu, ThermoStateGpu, TrailMetaGpu, TrailUniformsGpu, VisualUniformsGpu,
 };
 
 struct ExpectedStructLayout {
@@ -237,12 +239,64 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                 ("params", offset_of!(TrailUniformsGpu, params)),
             ],
         },
+        ExpectedStructLayout {
+            wgsl_name: "Globals",
+            rust_size: size_of::<GlassGlobalsGpu>(),
+            fields: &[
+                ("screen", offset_of!(GlassGlobalsGpu, screen)),
+                ("scene", offset_of!(GlassGlobalsGpu, scene)),
+                ("params", offset_of!(GlassGlobalsGpu, params)),
+                ("surface", offset_of!(GlassGlobalsGpu, surface)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "ScanParams",
+            rust_size: size_of::<ScanParams>(),
+            fields: &[
+                ("count", offset_of!(ScanParams, count)),
+                ("_pad0", offset_of!(ScanParams, _pad0)),
+                ("_pad1", offset_of!(ScanParams, _pad1)),
+                ("_pad2", offset_of!(ScanParams, _pad2)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "PickParamsGpu",
+            rust_size: size_of::<PickParamsGpu>(),
+            fields: &[
+                ("target_orig_id", offset_of!(PickParamsGpu, target_orig_id)),
+                ("particle_count", offset_of!(PickParamsGpu, particle_count)),
+                ("_pad0", offset_of!(PickParamsGpu, _pad0)),
+                ("_pad1", offset_of!(PickParamsGpu, _pad1)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "PickedParticleGpu",
+            rust_size: size_of::<PickedParticleGpu>(),
+            fields: &[
+                ("particle", offset_of!(PickedParticleGpu, particle)),
+                ("aux", offset_of!(PickedParticleGpu, aux)),
+                ("status", offset_of!(PickedParticleGpu, meta)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "VsIn",
+            rust_size: size_of::<LineVertexGpu>(),
+            fields: &[
+                ("pos", offset_of!(LineVertexGpu, pos)),
+                ("color", offset_of!(LineVertexGpu, color)),
+            ],
+        },
     ]
 }
 
 #[test]
 fn shared_gpu_structs_match_rust_abi_layout() {
     let expected = expected_gpu_layouts();
+    assert_eq!(
+        expected.len(),
+        22,
+        "expected_gpu_layouts() must cover all 22 shared GPU structs"
+    );
     let mut verified_structs: HashSet<&str> = HashSet::new();
 
     for (shader_name, source) in hive_gpu::shaders::ALL {

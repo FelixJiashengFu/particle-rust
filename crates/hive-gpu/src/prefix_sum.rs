@@ -9,11 +9,11 @@ const BLOCK_ELEMS: u32 = PREFIX_SUM_BLOCK_ELEMS;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
-struct ScanParams {
-    count: u32,
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+pub struct ScanParams {
+    pub count: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub _pad2: u32,
 }
 
 /// Multi-level GPU Blelloch exclusive prefix sum pipeline (`<= 512^3` elements, zero CPU roundtrip).
