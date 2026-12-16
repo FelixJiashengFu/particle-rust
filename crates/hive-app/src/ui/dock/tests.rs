@@ -40,23 +40,7 @@ fn run_frame(
     out
 }
 
-fn click_events(pos: Pos2) -> Vec<egui::Event> {
-    vec![
-        egui::Event::PointerMoved(pos),
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-    ]
-}
+use crate::ui::test_support::click_events;
 
 fn button_center(out: &egui::FullOutput, label_contains: &str) -> Option<Pos2> {
     let update = out.platform_output.accesskit_update.as_ref()?;

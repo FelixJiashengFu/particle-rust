@@ -15,6 +15,8 @@ pub mod panels;
 pub mod param_metadata;
 pub mod params_tab;
 pub mod presets_tab;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod theme;
 pub mod themes;
 pub mod toasts;

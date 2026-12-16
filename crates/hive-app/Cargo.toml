@@ -30,7 +30,7 @@ rayon.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 ureq = { version = "3", default-features = false }
 
 [build-dependencies]

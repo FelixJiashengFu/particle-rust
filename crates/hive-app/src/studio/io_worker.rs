@@ -977,7 +977,8 @@ mod tests {
             .open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
 
         // Sending an outcome clears the active flag and executes the save.
-        let tmp = std::env::temp_dir().join("hive_io_worker_save_test.yml");
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_1.path().join("hive_io_worker_save_test.yml");
         session
             .io
             .tx
@@ -998,11 +999,11 @@ mod tests {
         );
         assert!(tmp.exists());
         assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
-        let _ = std::fs::remove_file(&tmp);
 
         // Recording dir outcome starts recording and unpauses simulation.
         session.state.sim.paused = true;
-        let rec_dir = std::env::temp_dir().join("hive_io_worker_rec_dir");
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let rec_dir = _tmp_dir_2.path().to_path_buf();
         IoWorker::apply_dialog_outcome(
             DialogOutcome::Selected {
                 kind: DialogKind::PickRecordingDir,
@@ -1037,7 +1038,8 @@ mod tests {
         stale_clusters.assignments_by_orig_id.fill(12345);
         analytics.cache.set_clusters(Some(stale_clusters));
         let mut session = make_session(state, sim, analytics);
-        let path = std::env::temp_dir().join(format!(
+        let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_3.path().join(format!(
             "hive_xyz_annotation_test_{}.xyz",
             std::process::id()
         ));
@@ -1069,7 +1071,8 @@ mod tests {
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0),
         ];
         let img = egui::ColorImage::new([2, 2], pixels);
-        let tmp = std::env::temp_dir().join("hive_app_screenshot_unit_test.png");
+        let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_4.path().join("hive_app_screenshot_unit_test.png");
         save_color_image_png(&tmp, &img).expect("save png");
 
         let decoded = image::open(&tmp).expect("read png").to_rgba8();
@@ -1077,6 +1080,5 @@ mod tests {
         for p in decoded.pixels() {
             assert_eq!(p[3], 255);
         }
-        let _ = std::fs::remove_file(&tmp);
     }
 }
