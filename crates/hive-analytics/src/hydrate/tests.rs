@@ -231,3 +231,99 @@ fn config_override_remaps_species_order_and_rejects_mismatches() {
     assert!(msg.contains("Guest"), "got: {msg}");
     assert!(msg.contains("Si"), "got: {msg}");
 }
+
+#[test]
+fn adapt_config_clamps_box_and_relaxes_invalid_grid_size() {
+    let mut frame = make_frame(0, 0.0, BoundaryMode::Periodic, &["A"], false);
+    frame.snapshot.box_size = [0.2, 5000.0, 0.0];
+
+    let mut cfg = config_from_trajectory_frame(&frame.snapshot, "tiny-grid.yml".into());
+    cfg.simulation.count = 999;
+    cfg.simulation.three_dimensions = true;
+    cfg.simulation.boundary = BoundaryMode::SoftWall;
+    cfg.simulation.min_grid_size = 0.0;
+
+    let adapted = adapt_config_to_trajectory_frame(&cfg, &frame.snapshot)
+        .expect("config adaptation should clamp box and relax min_grid_size");
+    assert_eq!(adapted.simulation.count, frame.snapshot.len() as u32);
+    assert!(!adapted.simulation.three_dimensions);
+    assert_eq!(adapted.simulation.boundary, BoundaryMode::Periodic);
+    assert_eq!(adapted.simulation.size.width, 1.0);
+    assert_eq!(adapted.simulation.size.height, 5000.0);
+    assert_eq!(adapted.simulation.size.depth, 1.0);
+    assert!(adapted.simulation.min_grid_size >= 5000.0 / 32.0);
+    ensure_valid_config(&adapted).expect("adapted config must be valid");
+}
+
+#[test]
+fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
+    let mut frames: Vec<_> = (0..3)
+        .map(|i| {
+            make_frame(
+                i * 10,
+                i as f64 * 0.5,
+                BoundaryMode::Periodic,
+                &["A"],
+                false,
+            )
+        })
+        .collect();
+
+    let embedded_only = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::EmbeddedOnly,
+            ..Default::default()
+        },
+    )
+    .expect("embedded-only hydration");
+    assert!(embedded_only.order_history.is_empty());
+    assert_eq!(embedded_only.frame_orders.len(), 3);
+    assert!(embedded_only.frame_orders.iter().all(Option::is_none));
+    assert!(embedded_only.frame_order_complete.iter().all(|&c| !c));
+
+    let recomputed = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
+                max_heavy_particles: 64,
+            },
+            ..Default::default()
+        },
+    )
+    .expect("recomputed hydration");
+    assert_eq!(recomputed.order_history.len(), 3);
+
+    let guarded = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
+                max_heavy_particles: 4,
+            },
+            ..Default::default()
+        },
+    )
+    .expect("guarded hydration");
+    assert!(guarded.order_history.is_empty());
+
+    // Timestamps within 1e-12 of the previous sample are deduplicated for embedded order too.
+    for f in &mut frames {
+        f.order = Some(OrderMetrics {
+            psi6_global: 0.75,
+            ..Default::default()
+        });
+        f.order_complete = true;
+    }
+    frames[1].snapshot.sim_time = frames[0].snapshot.sim_time + 5e-13;
+    let deduped = hydrate_trajectory(
+        frames,
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::EmbeddedOnly,
+            ..Default::default()
+        },
+    )
+    .expect("embedded dedup hydration");
+    assert_eq!(deduped.order_history.len(), 2);
+    assert_eq!(deduped.frame_orders.len(), 3);
+    assert!(deduped.frame_order_complete.iter().all(|&c| c));
+}

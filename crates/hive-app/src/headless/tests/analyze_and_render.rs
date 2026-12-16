@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[allow(unused_imports)]
 use hive_analytics::{
     read_extended_xyz_frames, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    RunProvenance, ThermoHistory,
+    OrderCutoffCache, RunProvenance, ThermoHistory,
 };
 #[allow(unused_imports)]
 use hive_core::{
@@ -14,7 +14,7 @@ use hive_core::{
 };
 
 #[allow(unused_imports)]
-use super::super::driver::{expected_thermo_samples, resolve_thermo_stride, OrderCutoffCache};
+use super::super::driver::{expected_thermo_samples, resolve_thermo_stride};
 #[allow(unused_imports)]
 use super::super::export::ComputedObservables;
 #[allow(unused_imports)]
@@ -797,4 +797,131 @@ fn computed_observables_respects_max_heavy_particles_guard() {
     assert!(bundle.order.is_none());
     assert!(bundle.clusters.is_none());
     assert!(!bundle.caveats.omitted_observables.is_empty());
+}
+
+#[test]
+fn adapt_config_clears_initial_cell_for_cropped_crystal_snapshots() {
+    use crate::config_io::load_config_source;
+    use hive_analytics::adapt_config_to_trajectory_frame;
+    use hive_core::{ensure_valid_config, BoundaryMode, ParticleSnapshot};
+
+    let make_snap = |count: usize, is_3d: bool, box_size: [f32; 3]| ParticleSnapshot {
+        positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+        velocities: vec![[0.0; 3]; count],
+        forces: vec![[0.0; 3]; count],
+        potential_energies: vec![0.0; count],
+        unwrapped_positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+        types: vec![0; count],
+        orig_ids: (0..count as u32).collect(),
+        local_counts: vec![0.0; count],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size,
+        is_3d,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["C".into()].into(),
+        species_masses: vec![1.0].into(),
+        species_radii: vec![0.5].into(),
+    };
+
+    let loaded_2d = load_config_source(None, Some("21_graphene"), "01_morse_liquids").unwrap();
+    let snap_2d = make_snap(100, false, [20.0, 20.0, 1.0]);
+    let adapted_2d = adapt_config_to_trajectory_frame(&loaded_2d.config, &snap_2d)
+        .expect("cropped graphene snapshot should adapt cleanly");
+    assert_eq!(adapted_2d.simulation.count, 100);
+    assert!(adapted_2d.simulation.initial_cell.is_none());
+    assert!(!adapted_2d.simulation.initial_lattice);
+    ensure_valid_config(&adapted_2d).expect("adapted graphene config should be valid");
+
+    let loaded_3d = load_config_source(None, Some("30_nial_b2"), "01_morse_liquids").unwrap();
+    let snap_3d = make_snap(100, true, [12.0, 12.0, 12.0]);
+    let adapted_3d = adapt_config_to_trajectory_frame(&loaded_3d.config, &snap_3d)
+        .expect("cropped NiAl snapshot should adapt cleanly");
+    assert_eq!(adapted_3d.simulation.count, 100);
+    assert!(adapted_3d.simulation.initial_cell.is_none());
+    assert!(!adapted_3d.simulation.initial_lattice);
+    ensure_valid_config(&adapted_3d).expect("adapted NiAl config should be valid");
+}
+
+#[test]
+fn adapt_config_clears_initial_lattice_for_non_square_and_non_cube_snapshots() {
+    use crate::config_io::load_config_source;
+    use hive_analytics::adapt_config_to_trajectory_frame;
+    use hive_core::{ensure_valid_config, BoundaryMode, ParticleSnapshot};
+
+    let make_snap = |count: usize, is_3d: bool, box_size: [f32; 3]| ParticleSnapshot {
+        positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+        velocities: vec![[0.0; 3]; count],
+        forces: vec![[0.0; 3]; count],
+        potential_energies: vec![0.0; count],
+        unwrapped_positions: vec![[1.0, 1.0, if is_3d { 1.0 } else { 0.0 }]; count],
+        types: vec![0; count],
+        orig_ids: (0..count as u32).collect(),
+        local_counts: vec![0.0; count],
+        cluster_ids: None,
+        step: 0,
+        sim_time: 0.0,
+        box_size,
+        is_3d,
+        boundary: BoundaryMode::Periodic,
+        species_names: vec!["A".into()].into(),
+        species_masses: vec![1.0].into(),
+        species_radii: vec![0.5].into(),
+    };
+
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let cfg_2d_path = dir.path().join("lattice_2d.yml");
+    fs::write(
+        &cfg_2d_path,
+        r#"
+name: "2D Lattice Config"
+simulation:
+  count: 64
+  threeDimensions: false
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#,
+    )
+    .expect("write 2D lattice yaml");
+    let loaded_2d = load_config_source(Some(&cfg_2d_path), None, "01_morse_liquids").unwrap();
+    let adapted_2d = adapt_config_to_trajectory_frame(
+        &loaded_2d.config,
+        &make_snap(99, false, [40.0, 40.0, 1.0]),
+    )
+    .expect("non-square 2D lattice snapshot should adapt cleanly");
+    assert_eq!(adapted_2d.simulation.count, 99);
+    assert!(adapted_2d.simulation.initial_cell.is_none());
+    assert!(!adapted_2d.simulation.initial_lattice);
+    ensure_valid_config(&adapted_2d).expect("adapted 2D config should be valid");
+
+    let cfg_3d_path = dir.path().join("lattice_3d.yml");
+    fs::write(
+        &cfg_3d_path,
+        r#"
+name: "3D Lattice Config"
+simulation:
+  count: 64
+  threeDimensions: true
+  initialLattice: true
+  minGridSize: 5.0
+  size: { width: 40.0, height: 40.0, depth: 40.0 }
+particles:
+  A: { mass: 1.0, radius: 0.5 }
+"#,
+    )
+    .expect("write 3D lattice yaml");
+    let loaded_3d = load_config_source(Some(&cfg_3d_path), None, "01_morse_liquids").unwrap();
+    let adapted_3d = adapt_config_to_trajectory_frame(
+        &loaded_3d.config,
+        &make_snap(100, true, [40.0, 40.0, 40.0]),
+    )
+    .expect("non-cube 3D lattice snapshot should adapt cleanly");
+    assert_eq!(adapted_3d.simulation.count, 100);
+    assert!(adapted_3d.simulation.initial_cell.is_none());
+    assert!(!adapted_3d.simulation.initial_lattice);
+    ensure_valid_config(&adapted_3d).expect("adapted 3D config should be valid");
 }

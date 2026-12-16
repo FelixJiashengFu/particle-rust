@@ -30,65 +30,124 @@ pub fn compute_rdf(
 ) -> RdfResult {
     let n = snapshot.len();
     if n < 2 || bins == 0 || r_max <= 0.0 || !r_max.is_finite() {
-        return RdfResult {
-            r_bins: Vec::new(),
-            total_gr: Vec::new(),
-            pair_gr: Vec::new(),
-        };
+        return empty_rdf_result();
     }
 
-    let configured_species = snapshot.species_names.len().max(config.species_count());
-    let mut species_ids: Vec<u32> = (0..configured_species.min(u32::MAX as usize))
-        .map(|i| i as u32)
-        .collect();
-    species_ids.extend(snapshot.types.iter().copied());
-    if snapshot.types.len() < n || species_ids.is_empty() {
-        species_ids.push(0);
+    let species = RdfSpeciesTable::build(snapshot, config);
+    if !can_allocate_rdf_buffers(species.num_pairs(), bins) {
+        return empty_rdf_result();
     }
-    species_ids.sort_unstable();
-    species_ids.dedup();
-    species_ids.truncate(RDF_MAX_PAIR_SPECIES);
-    let num_species = species_ids.len();
 
-    let num_pairs = num_species * (num_species + 1) / 2;
+    let sampling = select_rdf_centers(snapshot, &species.ids);
+    let cell_size = if n < 256 { r_max } else { r_max / 4.0 };
+    let grid = SpatialGrid::build(snapshot, None, cell_size);
+    let (total_hist, pair_hists) =
+        accumulate_rdf_histograms(snapshot, &grid, &species, &sampling, r_max, bins);
+
+    normalize_rdf_result(
+        snapshot,
+        config,
+        &species,
+        &sampling,
+        &total_hist,
+        &pair_hists,
+        r_max,
+        bins,
+    )
+}
+
+fn empty_rdf_result() -> RdfResult {
+    RdfResult {
+        r_bins: Vec::new(),
+        total_gr: Vec::new(),
+        pair_gr: Vec::new(),
+    }
+}
+
+fn can_allocate_rdf_buffers(num_pairs: usize, bins: usize) -> bool {
     if num_pairs.checked_mul(bins).is_none() {
-        return RdfResult {
-            r_bins: Vec::new(),
-            total_gr: Vec::new(),
-            pair_gr: Vec::new(),
-        };
+        return false;
     }
     let mut probe_bins: Vec<u64> = Vec::new();
-    if probe_bins.try_reserve_exact(bins).is_err() {
-        return RdfResult {
-            r_bins: Vec::new(),
-            total_gr: Vec::new(),
-            pair_gr: Vec::new(),
-        };
-    }
-    drop(probe_bins);
+    probe_bins.try_reserve_exact(bins).is_ok()
+}
 
-    let species_names: Vec<String> = species_ids
-        .iter()
-        .map(|&raw_id| {
-            let i = raw_id as usize;
-            snapshot
-                .species_names
-                .get(i)
-                .or_else(|| config.particles.get(i).map(|s| &s.name))
-                .cloned()
-                .unwrap_or_else(|| format!("S{raw_id}"))
-        })
-        .collect();
+struct RdfSpeciesTable {
+    ids: Vec<u32>,
+    names: Vec<String>,
+    total_counts: Vec<usize>,
+}
 
-    let mut total_species_counts = vec![0usize; num_species];
-    for i in 0..n {
-        let t = snapshot.types.get(i).copied().unwrap_or(0);
-        if let Ok(slot) = species_ids.binary_search(&t) {
-            total_species_counts[slot] += 1;
+impl RdfSpeciesTable {
+    fn build(snapshot: &ParticleSnapshot, config: &SimulationConfig) -> Self {
+        let n = snapshot.len();
+        let configured_species = snapshot.species_names.len().max(config.species_count());
+        let mut ids: Vec<u32> = (0..configured_species.min(u32::MAX as usize))
+            .map(|i| i as u32)
+            .collect();
+        ids.extend(snapshot.types.iter().copied());
+        if snapshot.types.len() < n || ids.is_empty() {
+            ids.push(0);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.truncate(RDF_MAX_PAIR_SPECIES);
+
+        let names: Vec<String> = ids
+            .iter()
+            .map(|&raw_id| {
+                let i = raw_id as usize;
+                snapshot
+                    .species_names
+                    .get(i)
+                    .or_else(|| config.particles.get(i).map(|s| &s.name))
+                    .cloned()
+                    .unwrap_or_else(|| format!("S{raw_id}"))
+            })
+            .collect();
+
+        let mut total_counts = vec![0usize; ids.len()];
+        for i in 0..n {
+            let t = snapshot.types.get(i).copied().unwrap_or(0);
+            if let Ok(slot) = ids.binary_search(&t) {
+                total_counts[slot] += 1;
+            }
+        }
+
+        Self {
+            ids,
+            names,
+            total_counts,
         }
     }
 
+    #[inline]
+    fn num_species(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[inline]
+    fn num_pairs(&self) -> usize {
+        let s = self.ids.len();
+        s * (s + 1) / 2
+    }
+
+    #[inline]
+    fn pair_slot(&self, a: usize, b: usize) -> usize {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        lo * self.ids.len() - (lo * (lo.saturating_sub(1))) / 2 + (hi - lo)
+    }
+}
+
+struct RdfCenterSampling {
+    use_all_centers: bool,
+    centers: Vec<usize>,
+    valid_centers: usize,
+    sampled_species_counts: Vec<usize>,
+}
+
+fn select_rdf_centers(snapshot: &ParticleSnapshot, species_ids: &[u32]) -> RdfCenterSampling {
+    let n = snapshot.len();
     let use_all_centers = n <= RDF_MAX_CENTER_SAMPLES;
     let centers: Vec<usize> = if use_all_centers {
         (0..n).collect()
@@ -98,7 +157,7 @@ pub fn compute_rdf(
             .collect()
     };
 
-    let mut sampled_species_counts = vec![0usize; num_species];
+    let mut sampled_species_counts = vec![0usize; species_ids.len()];
     let mut valid_centers = 0usize;
     for &idx in &centers {
         if is_finite_pos(snapshot.positions[idx], snapshot.is_3d) {
@@ -110,18 +169,29 @@ pub fn compute_rdf(
         }
     }
 
-    let pair_slot = |a: usize, b: usize| -> usize {
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        lo * num_species - (lo * (lo.saturating_sub(1))) / 2 + (hi - lo)
-    };
+    RdfCenterSampling {
+        use_all_centers,
+        centers,
+        valid_centers,
+        sampled_species_counts,
+    }
+}
 
-    let cell_size = if n < 256 { r_max } else { r_max / 4.0 };
-    let grid = SpatialGrid::build(snapshot, None, cell_size);
+fn accumulate_rdf_histograms(
+    snapshot: &ParticleSnapshot,
+    grid: &SpatialGrid,
+    species: &RdfSpeciesTable,
+    sampling: &RdfCenterSampling,
+    r_max: f32,
+    bins: usize,
+) -> (Vec<u64>, Vec<Vec<u64>>) {
+    let num_pairs = species.num_pairs();
     let dr = r_max as f64 / bins as f64;
     let r_max_sq = (r_max as f64) * (r_max as f64);
-    let pair_weight: u64 = if use_all_centers { 2 } else { 1 };
+    let pair_weight: u64 = if sampling.use_all_centers { 2 } else { 1 };
 
-    let (total_hist, pair_hists) = centers
+    sampling
+        .centers
         .par_iter()
         .fold(
             || (vec![0u64; bins], vec![vec![0u64; bins]; num_pairs]),
@@ -131,9 +201,9 @@ pub fn compute_rdf(
                     return (tot, pairs);
                 }
                 let type_i = snapshot.types.get(i).copied().unwrap_or(0);
-                let slot_i = species_ids.binary_search(&type_i).ok();
+                let slot_i = species.ids.binary_search(&type_i).ok();
                 grid.for_each_candidate_within(pos_i, r_max, |j| {
-                    if use_all_centers {
+                    if sampling.use_all_centers {
                         if j <= i {
                             return;
                         }
@@ -156,8 +226,8 @@ pub fn compute_rdf(
                     tot[bin] += pair_weight;
                     if let Some(si) = slot_i {
                         let type_j = snapshot.types.get(j).copied().unwrap_or(0);
-                        if let Ok(sj) = species_ids.binary_search(&type_j) {
-                            let slot = pair_slot(si, sj);
+                        if let Ok(sj) = species.ids.binary_search(&type_j) {
+                            let slot = species.pair_slot(si, sj);
                             pairs[slot][bin] += pair_weight;
                         }
                     }
@@ -178,11 +248,24 @@ pub fn compute_rdf(
                 }
                 (tot_a, pairs_a)
             },
-        );
+        )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn normalize_rdf_result(
+    snapshot: &ParticleSnapshot,
+    config: &SimulationConfig,
+    species: &RdfSpeciesTable,
+    sampling: &RdfCenterSampling,
+    total_hist: &[u64],
+    pair_hists: &[Vec<u64>],
+    r_max: f32,
+    bins: usize,
+) -> RdfResult {
+    let dr = r_max as f64 / bins as f64;
     let vol = effective_box_volume(snapshot, config.simulation.size.volume(snapshot.is_3d)) as f64;
-    let rho_total = n as f64 / vol.max(1e-9);
-    let m_total = valid_centers as f64;
+    let rho_total = snapshot.len() as f64 / vol.max(1e-9);
+    let m_total = sampling.valid_centers as f64;
 
     let mut r_bins = Vec::with_capacity(bins);
     let mut shell_vols = Vec::with_capacity(bins);
@@ -210,17 +293,19 @@ pub fn compute_rdf(
         })
         .collect();
 
-    let mut pair_gr = Vec::with_capacity(num_pairs);
+    let num_species = species.num_species();
+    let mut pair_gr = Vec::with_capacity(species.num_pairs());
     for a in 0..num_species {
         for b in a..num_species {
-            let slot = pair_slot(a, b);
+            let slot = species.pair_slot(a, b);
             let hist = &pair_hists[slot];
             let pair_factor = if a == b {
-                (sampled_species_counts[a] as f64) * (total_species_counts[a] as f64)
+                (sampling.sampled_species_counts[a] as f64) * (species.total_counts[a] as f64)
                     / vol.max(1e-9)
             } else {
-                ((sampled_species_counts[a] as f64) * (total_species_counts[b] as f64)
-                    + (sampled_species_counts[b] as f64) * (total_species_counts[a] as f64))
+                ((sampling.sampled_species_counts[a] as f64) * (species.total_counts[b] as f64)
+                    + (sampling.sampled_species_counts[b] as f64)
+                        * (species.total_counts[a] as f64))
                     / vol.max(1e-9)
             };
             let gr: Vec<f32> = (0..bins)
@@ -233,7 +318,7 @@ pub fn compute_rdf(
                     }
                 })
                 .collect();
-            let label = format!("{}-{}", species_names[a], species_names[b]);
+            let label = format!("{}-{}", species.names[a], species.names[b]);
             pair_gr.push((label, gr));
         }
     }

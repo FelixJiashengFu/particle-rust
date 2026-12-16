@@ -14,7 +14,7 @@ use hive_core::{
 };
 
 #[allow(unused_imports)]
-use super::super::driver::{expected_thermo_samples, resolve_thermo_stride, OrderCutoffCache};
+use super::super::driver::{expected_thermo_samples, resolve_thermo_stride};
 #[allow(unused_imports)]
 use super::super::export::ComputedObservables;
 #[allow(unused_imports)]

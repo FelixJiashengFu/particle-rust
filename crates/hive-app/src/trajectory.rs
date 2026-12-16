@@ -1416,6 +1416,7 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
             thermo_capacity: None,
             msd_capacity: None,
             order_history_capacity: None,
+            ..Default::default()
         },
     )?;
 
@@ -1453,6 +1454,20 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
         .frames
         .last()
         .context("hydrated trajectory contains no frames")?;
+    let final_order = hydrated.frame_orders.last().and_then(|o| o.as_ref());
+    let final_order_complete = hydrated
+        .frame_order_complete
+        .last()
+        .copied()
+        .unwrap_or(false);
+    let heavy_allowed = final_snap.len() <= export_cfg.params.max_heavy_particles;
+    let cached = CachedObservables {
+        step: Some(final_snap.step),
+        order: heavy_allowed
+            .then(|| final_order_complete.then_some(final_order).flatten())
+            .flatten(),
+        ..Default::default()
+    };
 
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: cfg,
@@ -1465,7 +1480,7 @@ fn run_bundle(args: BundleArgs) -> Result<()> {
         wall_secs: None,
         export_config: export_cfg.clone(),
         provenance,
-        cached: CachedObservables::default(),
+        cached,
         force_recompute: false,
     });
 
@@ -1918,6 +1933,120 @@ mod bundle_tests {
             hydrated.msd_tracker.origin_time()
         );
         assert_eq!(analytics.cache.order_history, hydrated.order_history);
+    }
+
+    #[test]
+    fn analyze_replay_and_bundle_produce_identical_hydration_with_and_without_embedded_order() {
+        let _tmp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir.path().to_path_buf();
+        let preset = &builtin_presets()[0];
+        let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        cfg.simulation.count = 16;
+
+        for with_order in [true, false] {
+            let label = if with_order { "with_order" } else { "no_order" };
+            let traj_path = dir.join(format!("parity_{label}.xyz"));
+            let mut sim = CpuSimulation::new(&cfg, 7);
+            for i in 0..5 {
+                if i > 0 {
+                    sim.step(5);
+                }
+                let snap = sim.snapshot();
+                let ord = with_order.then(|| OrderMetrics {
+                    psi4_global: 0.35 + 0.01 * i as f32,
+                    psi6_global: 0.45 + 0.02 * i as f32,
+                    q4_global: 0.25 + 0.01 * i as f32,
+                    q6_global: 0.55 + 0.02 * i as f32,
+                    per_particle_psi4: vec![0.35 + 0.01 * i as f32; snap.len()],
+                    per_particle_psi6: vec![0.45 + 0.02 * i as f32; snap.len()],
+                    per_particle_q4: vec![0.25 + 0.01 * i as f32; snap.len()],
+                    per_particle_q6: vec![0.55 + 0.02 * i as f32; snap.len()],
+                    ..Default::default()
+                });
+                write_extended_xyz(&traj_path, &snap, &cfg, ord.as_ref(), None, i > 0)
+                    .expect("write parity frame");
+            }
+
+            // 1. Studio replay preparation
+            let replay = crate::studio::replay::prepare_trajectory_from_path(
+                &traj_path,
+                64 * 1024 * 1024,
+                512,
+            )
+            .expect("studio replay prepare");
+
+            // 2. Headless `analyze` hydration + JSON bundle
+            let analyze_json = dir.join(format!("analyze_{label}.json"));
+            let analyze_args = crate::cli::AnalyzeArgs {
+                trajectory: traj_path.clone(),
+                config: None,
+                preset: None,
+                frame: crate::cli::FrameSelector::Last,
+                out_csv: None,
+                out_speeds: None,
+                out_rdf: None,
+                out_msd: None,
+                out_clusters: None,
+                out_sq: None,
+                out_density: None,
+                out_materials: None,
+                materials: MaterialsCliArgs::default(),
+                analysis: WindowFractionArgs::default(),
+                include_curves: true,
+                out_json: Some(analyze_json.clone()),
+                out_dir: None,
+            };
+            let analyzed = crate::headless::hydrate_analysis_trajectory(&analyze_args)
+                .expect("headless analyze hydrate");
+            crate::headless::cmd_analyze(analyze_args).expect("headless cmd_analyze");
+
+            // 3. CLI `trajectory bundle`
+            let bundle_json = dir.join(format!("bundle_{label}.json"));
+            let mut bundle_args = default_bundle_args(traj_path.clone());
+            bundle_args.include_curves = true;
+            bundle_args.out_json = Some(bundle_json.clone());
+            run_bundle(bundle_args).expect("trajectory run_bundle");
+
+            assert_eq!(replay.hydrated.config, analyzed.hydrated.config);
+            assert_eq!(
+                replay.hydrated.thermo_history.points(),
+                analyzed.hydrated.thermo_history.points()
+            );
+            assert_eq!(
+                replay.hydrated.msd_tracker.history(),
+                analyzed.hydrated.msd_tracker.history()
+            );
+            assert_eq!(
+                replay.hydrated.msd_tracker.origin_time(),
+                analyzed.hydrated.msd_tracker.origin_time()
+            );
+            assert_eq!(
+                replay.hydrated.order_history,
+                analyzed.hydrated.order_history
+            );
+            assert_eq!(
+                replay.hydrated.order_history.len(),
+                5,
+                "order_history should have 5 points for {label}"
+            );
+
+            let analyze_val: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(&analyze_json).expect("read analyze json"),
+            )
+            .expect("parse analyze json");
+            let bundle_val: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&bundle_json).expect("read bundle json"))
+                    .expect("parse bundle json");
+            assert_eq!(
+                analyze_val["curves"]["thermo"],
+                bundle_val["curves"]["thermo"]
+            );
+            assert_eq!(analyze_val["curves"]["msd"], bundle_val["curves"]["msd"]);
+            assert_eq!(
+                analyze_val["curves"]["order_history"],
+                bundle_val["curves"]["order_history"]
+            );
+        }
     }
 
     #[test]

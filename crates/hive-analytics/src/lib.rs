@@ -53,14 +53,15 @@ pub use export::{
     MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use hydrate::{
-    config_from_trajectory_frame, hydrate_trajectory, HydratedTrajectory,
-    TrajectoryHydrationOptions,
+    adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
+    HydratedTrajectory, OrderHydrationPolicy, TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, compute_primary_global_order,
-    OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
+    OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
+    ORDER_CUTOFF_REFRESH_EVERY,
 };
 pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
