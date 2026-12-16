@@ -17,7 +17,7 @@ fn order_lookup_uses_ids_not_indices() {
 fn inspector_follow_status_emits_polite_accesskit_live_region() {
     let preset = &hive_core::builtin_presets()[0];
     let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-    let sim = hive_core::CpuSimulation::new(&state.sim.effective_config, 1);
+    let sim = hive_core::CpuSimulation::new(state.sim.effective_config(), 1);
     let snap = sim.snapshot();
     state.tool.selected_orig_id = Some(snap.orig_ids[0]);
     state.runtime.follow_selected = false;
@@ -82,7 +82,7 @@ fn clicking_cluster_isolate_button_returns_isolate_action() {
     state.tool.selected_orig_id = Some(0);
     state.visuals.color_mode = crate::choices::ColorModeChoice::Speed;
     let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
-        &state.sim.effective_config,
+        state.sim.effective_config(),
         4,
         0,
     );

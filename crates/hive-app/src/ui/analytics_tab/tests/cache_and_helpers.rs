@@ -92,7 +92,14 @@ fn plot_buffers_rebuild_only_when_their_data_changes() {
     let ctx = egui::Context::default();
     let frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = show_analytics_tab(ui, state, cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                cache,
+            );
         });
         out.textures_delta.clear();
     };

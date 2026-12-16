@@ -15,7 +15,9 @@ use crate::ui::i18n::Msg;
 
 use crate::app_state::{RightTab, StudioState};
 use crate::choices::ColorModeChoice;
-use crate::history::{PlaybackMode, SnapshotHistory};
+#[cfg(test)]
+use crate::history::PlaybackMode;
+use crate::history::SnapshotHistory;
 use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
@@ -236,7 +238,7 @@ impl AnalyticsController {
 
     /// Whether the viewport is showing the live run (not a buffered or loaded frame).
     pub fn is_live(state: &StudioState) -> bool {
-        state.sim.playback_mode == PlaybackMode::Live
+        state.sim.is_live()
     }
 
     /// Replaces the cached snapshot and invalidates everything derived from it.
@@ -391,7 +393,7 @@ impl AnalyticsController {
         worker.submit(AnalyticsJob::Targeted {
             sim_epoch,
             snapshot,
-            config: state.sim.effective_config.clone(),
+            config: state.sim.effective_config().clone(),
             options: AnalyticsJobOptions {
                 order_cutoff: self.cache.rdf_order_cutoff(),
                 ..Self::build_analytics_options(state)
@@ -454,7 +456,7 @@ impl AnalyticsController {
                         stats: raw.stats,
                         particles: raw.particles,
                         aux: raw.aux,
-                        config: state.sim.effective_config.clone(),
+                        config: state.sim.effective_config().clone(),
                         options: job_options,
                         extra_targets,
                     });
@@ -841,7 +843,7 @@ impl AnalyticsController {
         let readback_plan = if Self::is_live(state) {
             periodic_readback_plan(
                 state.sim.paused,
-                state.timing.frame_count,
+                state.timing.frame_count(),
                 state.tool.selected_orig_id.is_some(),
                 elapsed_inspect,
                 self.last_analytics_poll.elapsed(),
@@ -877,7 +879,7 @@ impl AnalyticsController {
             .as_ref()
             .is_some_and(AnalyticsWorker::needs_poll)
             || (worker_active && self.distribution_debouncer.has_pending());
-        let async_pending = (!state.runtime.gpu_fault && worker_pending)
+        let async_pending = (!state.runtime.has_gpu_fault() && worker_pending)
             || sim.has_inflight_readbacks().unwrap_or(false);
         if async_pending {
             ctx.request_repaint();
@@ -886,9 +888,9 @@ impl AnalyticsController {
 
     pub fn telemetry(&self, state: &StudioState, step: u64, time: f64, count: usize) -> Telemetry {
         let live = Self::is_live(state);
-        let nve = state.sim.effective_config.simulation.integrator
+        let nve = state.sim.effective_config().simulation.integrator
             == IntegratorMode::VelocityVerlet
-            && state.sim.effective_config.simulation.thermostat == ThermostatMode::None
+            && state.sim.effective_config().simulation.thermostat == ThermostatMode::None
             && !state.sim.annealing_enabled;
         Telemetry {
             step,
@@ -905,7 +907,7 @@ impl AnalyticsController {
                 None
             },
             timeline: TimelineInfo {
-                mode: state.sim.playback_mode,
+                mode: state.sim.playback_mode(),
                 frame_index: self.history.cursor(),
                 frame_count: self.history.len(),
                 bytes_used: self.history.bytes_used(),
@@ -928,7 +930,7 @@ fn populate_initial_analytics(
     cache.active_sim_time = Some(snap.sim_time);
     cache.push_thermo(compute_thermo(
         snap,
-        &state.sim.effective_config,
+        state.sim.effective_config(),
         stats.sum_virial,
     ));
     cache.reset_msd(snap);
@@ -945,7 +947,7 @@ fn populate_initial_analytics(
     if !heavy_analytics_paused(snap.len()) {
         let rdf = compute_rdf(
             snap,
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             state.analytics_sim.rdf_r_max,
             state.analytics.rdf_bins,
         );
@@ -1005,13 +1007,13 @@ mod tests {
         state.analytics.auto_order = true;
         state.visuals.color_mode = ColorModeChoice::Speed;
 
-        let small = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 0);
+        let small = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 25, 0);
         let ctrl = AnalyticsController::new(&state, small, GpuStatsOut::default());
         assert!(ctrl.cache.rdf.is_some());
         assert!(ctrl.cache.order.is_some());
 
         let large = MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             HEAVY_ANALYTICS_LIMIT + 1,
             0,
         );
@@ -1045,7 +1047,7 @@ mod tests {
         assert!(!t.rdf && !t.order && !t.clusters);
 
         state.sim.paused = true;
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 25, 5);
         let ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let t = ctrl.picked_targets(&state);
         assert!(
@@ -1054,7 +1056,7 @@ mod tests {
         );
 
         let large_snap = MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             HEAVY_ANALYTICS_LIMIT + 1,
             5,
         );
@@ -1071,7 +1073,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         let first = MockSimBackend::snapshot_for_config(&cfg, 12, 0);
         let mut ctrl = AnalyticsController::new(&state, first, GpuStatsOut::default());
         let stride = ctrl.history.stride();
@@ -1089,7 +1091,7 @@ mod tests {
         assert_eq!(ctrl.history.last_step(), Some(stride));
         assert!(Arc::ptr_eq(&ctrl.history.current().unwrap(), &captured));
 
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         ctrl.capture_for_history(
             &state,
             &Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5)),
@@ -1101,7 +1103,7 @@ mod tests {
     fn restart_analytics_starts_a_fresh_timeline() {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         let mut ctrl = AnalyticsController::new(
             &state,
             MockSimBackend::snapshot_for_config(&cfg, 12, 0),
@@ -1130,7 +1132,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let cfg = state.sim.effective_config.clone();
+        let cfg = state.sim.effective_config().clone();
         let mut ctrl = AnalyticsController::new(
             &state,
             MockSimBackend::snapshot_for_config(&cfg, 12, 0),
@@ -1144,7 +1146,7 @@ mod tests {
         assert_eq!(live.timeline.frame_index, 1);
         assert!(live.timeline.bytes_used > 0);
 
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         ctrl.replay_temperature = Some(0.75);
         let replay = ctrl.telemetry(&state, 50, 0.1, 12);
         assert_eq!(replay.timeline.mode, PlaybackMode::Replay);
@@ -1204,7 +1206,7 @@ mod tests {
             StudioState::from_yaml(preset.yaml, None, None, 1, crate::ui::i18n::UiLang::En)
                 .expect("preset");
         let snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             8,
             0,
         );
@@ -1351,7 +1353,7 @@ mod tests {
     fn materials_worker_keeps_request_parameters_and_exports_only_matching_results() {
         let preset = &builtin_presets()[0];
         let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
-        let snapshot = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 11);
+        let snapshot = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 11);
         let backend = MockSimBackend::new(snapshot.clone());
         let mut ctrl = AnalyticsController::new(&state, snapshot, GpuStatsOut::default());
         let requested = state.analytics_sim.materials;
@@ -1402,7 +1404,7 @@ mod tests {
         state.chrome.panels.inspector.open = true;
         state.chrome.right_tab = RightTab::Analytics;
 
-        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let init_snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 0);
         let backend = MockSimBackend::new(init_snap.clone());
         let mut ctrl = AnalyticsController::new(&state, init_snap, GpuStatsOut::default());
         ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
@@ -1439,7 +1441,7 @@ mod tests {
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         state.tool.selected_orig_id = Some(3);
 
-        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let init_snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 0);
         let backend = MockSimBackend::new(init_snap.clone());
         let mut ctrl = AnalyticsController::new(&state, init_snap, GpuStatsOut::default());
         ctrl.last_analytics_poll = Instant::now() - Duration::from_secs(1);
@@ -1473,7 +1475,7 @@ mod tests {
 
         // Debounced RefreshDistribution for Materials updates cache.materials automatically.
         state.chrome.right_tab = RightTab::Analytics;
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 24, 5);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 24, 5);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
@@ -1518,7 +1520,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 7);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 7);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
 
@@ -1592,9 +1594,9 @@ mod tests {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         state.sim.paused = true;
-        state.timing.frame_count = 10;
+        state.timing.set_frame_count_for_test(10);
 
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 3);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 3);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
@@ -1633,9 +1635,9 @@ mod tests {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         state.sim.paused = true;
-        state.timing.frame_count = 10;
+        state.timing.set_frame_count_for_test(10);
 
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 3);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 3);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
         ctrl.worker = Some(AnalyticsWorker::disconnected_for_test());
@@ -1701,9 +1703,9 @@ mod tests {
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         state.sim.paused = true;
-        state.timing.frame_count = 10;
+        state.timing.set_frame_count_for_test(10);
 
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 4);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 16, 4);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         ctrl.worker = None;
@@ -1765,8 +1767,8 @@ mod tests {
         state.chrome.panels.inspector.open = false;
         state.chrome.right_tab = RightTab::Visuals;
 
-        let snap0 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 0);
-        let snap1 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 40);
+        let snap0 = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 20, 0);
+        let snap1 = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 20, 40);
         let backend = MockSimBackend::new(snap0.clone());
         let mut ctrl = AnalyticsController::new(&state, snap0, GpuStatsOut::default());
         ctrl.attach_epoch(backend.sim_epoch().expect("epoch"));
@@ -1814,7 +1816,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let mut init = init_particles(&state.sim.effective_config, 7);
+        let mut init = init_particles(state.sim.effective_config(), 7);
         let initial_count = init.particles.len();
         assert!(
             initial_count >= 96,
@@ -1823,7 +1825,7 @@ mod tests {
         let snap0 = build_particle_snapshot(
             init.particles.clone(),
             init.aux.clone(),
-            &state.sim.effective_config,
+            state.sim.effective_config(),
             0,
             0.0,
         );
@@ -1923,7 +1925,7 @@ mod tests {
             );
         }
         assert_eq!(ctrl.cache.msd_tracker.origin_time(), 0.0);
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
         let fit = ctrl
             .cache
             .diffusion_fit(is_3d, 0.0)
@@ -1943,7 +1945,7 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 24, 5);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 24, 5);
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
 
@@ -2006,7 +2008,7 @@ mod tests {
 
         let _ = backend
             .reload_config(
-                &state.sim.effective_config,
+                state.sim.effective_config(),
                 &hive_core::RuntimeOverrides::default(),
                 2,
             )

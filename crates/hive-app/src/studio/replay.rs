@@ -19,6 +19,7 @@ use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
 use crate::choices::ColorModeChoice;
+#[cfg(test)]
 use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
@@ -70,7 +71,7 @@ fn apply_historical_frame(
     // Only the temperature follows the scrubbed frame; the thermo series stays untouched so no
     // out-of-order points are appended (the virial is not needed for it).
     analytics.replay_temperature =
-        Some(compute_thermo(&snap, &state.sim.effective_config, 0.0).temperature);
+        Some(compute_thermo(&snap, state.sim.effective_config(), 0.0).temperature);
     analytics.cache.last_sample_step = snap.step;
     analytics.cache.n_particles = snap.len();
     analytics.inspected_particle = None;
@@ -122,12 +123,12 @@ pub fn step_back(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
     if let Some(snap) = analytics.history.step_back() {
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -138,7 +139,7 @@ pub fn step_forward(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if let Some(snap) = analytics.history.step_forward() {
         apply_historical_frame(state, sim, analytics, snap);
     }
@@ -151,12 +152,12 @@ pub fn seek_to_frame(
     analytics: &mut AnalyticsController,
     idx: usize,
 ) {
-    state.sim.paused = true;
+    state.sim.pause();
     if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
         return;
     }
     if let Some(snap) = analytics.history.set_cursor(idx) {
-        state.sim.playback_mode = PlaybackMode::Replay;
+        state.sim.enter_replay();
         apply_historical_frame(state, sim, analytics, snap);
     }
 }
@@ -186,14 +187,14 @@ pub fn toggle_play(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    if state.sim.playback_mode == PlaybackMode::Replay
+    if state.sim.is_replaying()
         && state.sim.paused
         && !analytics.history.can_step_forward()
         && analytics.history.len() > 1
     {
         seek_to_frame(state, sim, analytics, 0);
     }
-    state.sim.paused = !state.sim.paused;
+    state.sim.toggle_paused();
     analytics.last_replay_tick = Instant::now();
 }
 
@@ -217,7 +218,7 @@ pub fn tick_replay(
                 apply_historical_frame(state, sim, analytics, snap);
             }
         }
-        None => state.sim.paused = true,
+        None => state.sim.pause(),
     }
 }
 
@@ -229,7 +230,7 @@ pub fn return_to_live(
 ) {
     let lang = state.chrome.lang;
     if AnalyticsController::is_live(state) {
-        state.sim.paused = false;
+        state.sim.resume();
         return;
     }
     analytics.history.truncate_after_cursor();
@@ -257,8 +258,8 @@ pub fn return_to_live(
         Err(err) => sim.report_lock_error(state, &err),
     }
     analytics.replay_temperature = None;
-    state.sim.playback_mode = PlaybackMode::Live;
-    state.sim.paused = false;
+    state.sim.enter_live();
+    state.sim.resume();
     sync_overrides_to_gpu(state, sim);
     state.notify(
         lang.tr(Msg::ResumedLiveSimulationFromFrame),
@@ -366,7 +367,7 @@ pub fn commit_prepared_trajectory(
     // GPU first: reload config and upload frame zero atomically so a failure leaves
     // both the running simulation and interface state untouched.
     let stats = match sim.reload_config_with_snapshot(
-        &new_state.sim.effective_config,
+        new_state.sim.effective_config(),
         &RuntimeOverrides::default(),
         &hydrated.frames[0],
     ) {
@@ -390,9 +391,8 @@ pub fn commit_prepared_trajectory(
 
     state.carry_interface_to(&mut new_state);
     *state = new_state;
-    state.tool.selected_orig_id = None;
-    state.runtime.follow_selected = false;
-    state.runtime.recording = None;
+    state.tool.reset_for_sim_reset();
+    state.runtime.clear_for_reset();
 
     let first_frame = Arc::clone(&hydrated.frames[0]);
     let first_temperature = hydrated.first_temperature;

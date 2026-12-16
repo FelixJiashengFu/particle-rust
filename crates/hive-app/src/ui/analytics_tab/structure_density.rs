@@ -2,7 +2,7 @@ use egui::{RichText, Slider, Ui};
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use hive_analytics::DensityProfile;
 
-use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::app_state::{ActivePlotBrush, AnalyticsSimState, AnalyticsUiState, SimConfigState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
@@ -22,11 +22,10 @@ use super::{
 /// `S(q)` from `g(r)`, with its main peak.
 pub(super) fn structure_section(
     ui: &mut Ui,
-    state: &StudioState,
+    lang: UiLang,
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N6StaticStructureFactor),
@@ -104,16 +103,18 @@ pub(super) fn structure_section(
 /// Slab densities along an axis, per species, and how segregated the species are.
 pub(super) fn density_section(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    analytics_sim: &mut AnalyticsSimState,
+    sim: &SimConfigState,
+    lang: UiLang,
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let is_3d = sim.effective_config().simulation.three_dimensions;
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N7DensityProfile),
-        Some(match state.analytics_sim.density_axis {
+        Some(match analytics_sim.density_axis {
             1 => "ρ(y)",
             2 => "ρ(z)",
             _ => "ρ(x)",
@@ -123,7 +124,7 @@ pub(super) fn density_section(
     ) {
         *action = AnalyticsAction::SaveDensityProfileCsv;
     }
-    density_controls(ui, state, is_3d, action);
+    density_controls(ui, analytics, analytics_sim, lang, is_3d, action);
     let Some(d) = &cache.density else {
         ui.label(
             RichText::new(lang.tr(Msg::WaitingForDensityProfile))
@@ -133,16 +134,17 @@ pub(super) fn density_section(
         return;
     };
     density_segregation_row(ui, lang, d);
-    density_plot(ui, state, d);
+    density_plot(ui, analytics_sim, lang, d);
 }
 
 fn density_controls(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    analytics_sim: &mut AnalyticsSimState,
+    lang: UiLang,
     is_3d: bool,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(lang.tr(Msg::Axis))
@@ -152,23 +154,17 @@ fn density_controls(
         let axes: &[&str] = if is_3d { &["x", "y", "z"] } else { &["x", "y"] };
         for (k, name) in axes.iter().enumerate() {
             let axis_label = axis_selectable_label(lang, Msg::N7DensityProfile, Msg::Axis, name);
-            if labeled_selectable(
-                ui,
-                state.analytics_sim.density_axis == k,
-                *name,
-                &axis_label,
-            )
-            .clicked()
-                && state.analytics_sim.density_axis != k
+            if labeled_selectable(ui, analytics_sim.density_axis == k, *name, &axis_label).clicked()
+                && analytics_sim.density_axis != k
             {
-                let old_axis = state.analytics_sim.density_axis;
-                state.analytics_sim.density_axis = k;
+                let old_axis = analytics_sim.density_axis;
+                analytics_sim.density_axis = k;
                 if matches!(
-                    state.analytics_sim.active_brush,
+                    analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics_sim.materials.axis
+                        if axis == old_axis && axis != analytics_sim.materials.axis
                 ) {
-                    state.analytics_sim.active_brush = None;
+                    analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Density,
@@ -178,10 +174,10 @@ fn density_controls(
         }
     });
     ui.vertical(|ui| {
-        let mut bins = state.analytics.density_bins as u32;
+        let mut bins = analytics.density_bins as u32;
         let resp = labeled_slider(ui, lang.tr(Msg::SlabsUnit), Slider::new(&mut bins, 8..=120));
         if resp.changed() {
-            state.analytics.density_bins = bins as usize;
+            analytics.density_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Density, action);
     });
@@ -218,8 +214,12 @@ fn density_segregation_row(ui: &mut Ui, lang: UiLang, d: &DensityProfile) {
     });
 }
 
-fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
-    let lang = state.chrome.lang;
+fn density_plot(
+    ui: &mut Ui,
+    analytics_sim: &mut AnalyticsSimState,
+    lang: UiLang,
+    d: &DensityProfile,
+) {
     let total: Vec<[f64; 2]> = d
         .centers
         .iter()
@@ -236,8 +236,8 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             )
         })
         .collect();
-    let cur_axis = state.analytics_sim.density_axis;
-    let active_dens_brush = match state.analytics_sim.active_brush {
+    let cur_axis = analytics_sim.density_axis;
+    let active_dens_brush = match analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -256,8 +256,8 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
         },
-        &mut state.analytics_sim.density_brush_draft,
-        &mut state.analytics_sim.active_brush,
+        &mut analytics_sim.density_brush_draft,
+        &mut analytics_sim.active_brush,
     );
     let bin_half_w = if d.centers.len() >= 2 {
         (d.centers[1] - d.centers[0]).abs() * 0.5
@@ -284,14 +284,11 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
                 draw_brush_band(plot_ui, lo, hi);
             }
         });
-    if let Some((lo, hi)) = read_horizontal_brush(
-        &resp,
-        2,
-        &mut state.analytics_sim.brush_drag_anchor,
-        bin_half_w,
-    ) {
-        state.analytics_sim.density_brush_draft = (lo, hi);
-        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
+    if let Some((lo, hi)) =
+        read_horizontal_brush(&resp, 2, &mut analytics_sim.brush_drag_anchor, bin_half_w)
+    {
+        analytics_sim.density_brush_draft = (lo, hi);
+        analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,

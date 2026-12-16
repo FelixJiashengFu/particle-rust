@@ -2,7 +2,7 @@ use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use hive_analytics::DiffusionFit;
 
-use crate::app_state::StudioState;
+use crate::app_state::{AnalyticsUiState, SimConfigState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
@@ -112,12 +112,13 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
 
 pub(super) fn order_msd_section(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics: &mut AnalyticsUiState,
+    sim: &SimConfigState,
+    lang: UiLang,
     cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let is_3d = sim.effective_config().simulation.three_dimensions;
     if section_header_with_csv(
         ui,
         lang.tr(Msg::N4OrderParametersAndMsd),
@@ -128,7 +129,7 @@ pub(super) fn order_msd_section(
         *action = AnalyticsAction::SaveMsdCsv;
     }
     ui.vertical(|ui| {
-        ui.checkbox(&mut state.analytics.auto_order, lang.tr(Msg::AutoOrder));
+        ui.checkbox(&mut analytics.auto_order, lang.tr(Msg::AutoOrder));
         if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
             *action = AnalyticsAction::ComputeOrder;
         }
@@ -165,7 +166,7 @@ pub(super) fn order_msd_section(
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
                 .color(text_secondary()),
-            Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
+            Slider::new(&mut analytics.msd_fit_skip, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(parse_percent_fraction),
         )
@@ -174,7 +175,7 @@ pub(super) fn order_msd_section(
             formula(ui, r"\mathrm{MSD} ∝ t^2");
         });
     });
-    let fit = cache.diffusion_fit(is_3d, state.analytics.msd_fit_skip as f64);
+    let fit = cache.diffusion_fit(is_3d, analytics.msd_fit_skip as f64);
     if let Some(f) = fit {
         let regime = match f.alpha {
             Some(a) if a > 1.6 => lang.tr(Msg::Ballistic),

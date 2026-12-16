@@ -6,7 +6,7 @@ use hive_core::{
     BoundaryMode, IntegratorMode, SimSettingsOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
 
-use crate::app_state::StudioState;
+use crate::app_state::{SimConfigState, UiChromeState};
 use crate::ui::glass;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::math::{formula, formula_styled};
@@ -133,27 +133,26 @@ fn override_badge_and_reset(
 }
 
 /// Renders the Live Parameters tab and returns true if any simulation parameter override changed.
-pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let mut changed = params_header_bar(ui, state);
+pub fn show_params_tab(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChromeState) -> bool {
+    let mut changed = params_header_bar(ui, sim, chrome.lang);
 
     ScrollArea::vertical()
         .id_salt("params_scroll")
         .show(ui, |ui| {
-            changed |= live_params_section(ui, state);
-            changed |= simulation_core_section(ui, state);
-            changed |= simulation_modes_section(ui, state);
-            changed |= soft_wall_section(ui, state);
-            changed |= force_field_section(ui, state);
+            changed |= live_params_section(ui, sim, chrome);
+            changed |= simulation_core_section(ui, sim, chrome);
+            changed |= simulation_modes_section(ui, sim, chrome);
+            changed |= soft_wall_section(ui, sim, chrome);
+            changed |= force_field_section(ui, sim, chrome);
         });
 
     changed
 }
 
-fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
+fn params_header_bar(ui: &mut Ui, sim: &mut SimConfigState, lang: UiLang) -> bool {
     let mut changed = false;
-    let lang = state.chrome.lang;
     ui.horizontal(|ui| {
-        let count = state.sim.overrides.params.len() + state.sim.overrides.sim.override_count();
+        let count = sim.overrides().params.len() + sim.overrides().sim.override_count();
         if count > 0 {
             let badge_txt = match lang {
                 UiLang::Zh => format!("已修改 {count} 项"),
@@ -173,12 +172,12 @@ fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(
-                    !state.sim.overrides.is_empty(),
+                    !sim.overrides().is_empty(),
                     egui::Button::new(lang.tr(Msg::ResetAll)),
                 )
                 .clicked()
             {
-                state.reset_all_overrides();
+                sim.reset_all_overrides();
                 changed = true;
             }
         });
@@ -186,17 +185,17 @@ fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed
 }
 
-fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let lang = state.chrome.lang;
-    let live_specs = state.sim.base_config.live_params.clone();
+fn live_params_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChromeState) -> bool {
+    let lang = chrome.lang;
+    let live_specs = sim.base_config().live_params.clone();
     if live_specs.is_empty() {
         return false;
     }
     let mut changed = false;
     section_header(ui, lang.tr(Msg::YamlParamLiveControls));
     for spec in &live_specs {
-        let is_ov = state.has_param_override(&spec.path);
-        let mut val = state.current_param_value(&spec.path, spec.default);
+        let is_ov = sim.has_param_override(&spec.path);
+        let mut val = sim.current_param_value(&spec.path, spec.default);
 
         ui.horizontal(|ui| {
             let color = if is_ov { amber() } else { text_primary() };
@@ -215,7 +214,7 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= override_badge_and_reset(ui, lang, &spec.label, is_ov, || {
-                    state.clear_param_override(&spec.path)
+                    sim.clear_param_override(&spec.path, chrome)
                 });
                 let def_txt = match lang {
                     UiLang::Zh => format!("默认 {:.3}", spec.default),
@@ -242,7 +241,7 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             &slider_resp,
             live_param_a11y_name(lang, &spec.label, &spec.path),
         );
-        if slider_resp.changed() && state.set_param_override(&spec.path, val) {
+        if slider_resp.changed() && sim.set_param_override(&spec.path, val, chrome) {
             changed = true;
         }
     }
@@ -251,15 +250,18 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
 
 fn sim_field_row<T: Copy + PartialEq>(
     ui: &mut Ui,
-    state: &mut StudioState,
-    label: &str,
-    sym: Option<&str>,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
+    (label, sym): (&str, Option<&str>),
     eff: T,
     slot: fn(&mut SimSettingsOverrides) -> &mut Option<T>,
     widget: impl FnOnce(&mut Ui, &mut T, egui::Id) -> bool,
 ) -> bool {
-    let lang = state.chrome.lang;
-    let is_ov = slot(&mut state.sim.overrides.sim).is_some();
+    let lang = chrome.lang;
+    let is_ov = {
+        let mut s = sim.overrides().sim.clone();
+        slot(&mut s).is_some()
+    };
     let mut val = eff;
     let mut next_override: Option<Option<T>> = None;
     let label_id = ui
@@ -283,23 +285,27 @@ fn sim_field_row<T: Copy + PartialEq>(
     }
     ui.spacing_mut().slider_width = prev_slider_w;
     match next_override {
-        Some(replacement) => state.update_sim_overrides(|sim| *slot(sim) = replacement),
+        Some(replacement) => sim.update_sim_overrides(|s| *slot(s) = replacement, chrome),
         None => false,
     }
 }
 
-fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let lang = state.chrome.lang;
+fn simulation_core_section(
+    ui: &mut Ui,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
+) -> bool {
+    let lang = chrome.lang;
     let mut changed = false;
     section_header(ui, lang.tr(Msg::SimulationIntegrator));
-    let base_v2 = state.sim.base_config.simulation.target_velocity;
-    let eff = state.sim.effective_config.simulation.clone();
+    let base_v2 = sim.base_config().simulation.target_velocity;
+    let eff = sim.effective_config().simulation.clone();
 
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::TimeStep),
-        Some("Δt"),
+        sim,
+        chrome,
+        (lang.tr(Msg::TimeStep), Some("Δt")),
         eff.dt,
         |ov| &mut ov.dt,
         |ui, v, label_id| {
@@ -315,9 +321,9 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::PassesFrame),
-        None,
+        sim,
+        chrome,
+        (lang.tr(Msg::PassesFrame), None),
         eff.passes_per_frame,
         |ov| &mut ov.passes_per_frame,
         |ui, v, label_id| {
@@ -329,9 +335,9 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     let max_v2 = (base_v2.abs() * 4.0).max(20.0);
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::TargetMeanSquaredSpeed),
-        Some("⟨v^2⟩"),
+        sim,
+        chrome,
+        (lang.tr(Msg::TargetMeanSquaredSpeed), Some("⟨v^2⟩")),
         eff.target_velocity,
         |ov| &mut ov.target_velocity,
         |ui, v, label_id| {
@@ -342,9 +348,9 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::ThermoCoupling),
-        None,
+        sim,
+        chrome,
+        (lang.tr(Msg::ThermoCoupling), None),
         eff.target_velocity_strength,
         |ov| &mut ov.target_velocity_strength,
         |ui, v, label_id| {
@@ -355,9 +361,9 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::Maxvelocity),
-        None,
+        sim,
+        chrome,
+        (lang.tr(Msg::Maxvelocity), None),
         eff.max_velocity,
         |ov| &mut ov.max_velocity,
         |ui, v, label_id| {
@@ -368,9 +374,9 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::Maxforce),
-        None,
+        sim,
+        chrome,
+        (lang.tr(Msg::Maxforce), None),
         eff.max_force,
         |ov| &mut ov.max_force,
         |ui, v, label_id| {
@@ -382,17 +388,22 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed
 }
 
+type ModeChoices<'a, T> = (&'a [T], fn(UiLang, T) -> &'static str);
+
 fn sim_combo_row<T: Copy + PartialEq>(
     ui: &mut Ui,
-    state: &mut StudioState,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
     (label, id_salt): (&str, &str),
     eff: T,
-    modes: &[T],
-    label_fn: fn(UiLang, T) -> &'static str,
+    (modes, label_fn): ModeChoices<'_, T>,
     slot: fn(&mut SimSettingsOverrides) -> &mut Option<T>,
 ) -> bool {
-    let lang = state.chrome.lang;
-    let is_ov = slot(&mut state.sim.overrides.sim).is_some();
+    let lang = chrome.lang;
+    let is_ov = {
+        let mut s = sim.overrides().sim.clone();
+        slot(&mut s).is_some()
+    };
     let mut val = eff;
     let mut next_override: Option<Option<T>> = None;
     ui.horizontal(|ui| {
@@ -411,61 +422,74 @@ fn sim_combo_row<T: Copy + PartialEq>(
         }
     });
     match next_override {
-        Some(replacement) => state.update_sim_overrides(|sim| *slot(sim) = replacement),
+        Some(replacement) => sim.update_sim_overrides(|s| *slot(s) = replacement, chrome),
         None => false,
     }
 }
 
-fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let lang = state.chrome.lang;
-    let eff = state.sim.effective_config.simulation.clone();
+fn simulation_modes_section(
+    ui: &mut Ui,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
+) -> bool {
+    let lang = chrome.lang;
+    let eff = sim.effective_config().simulation.clone();
     let mut changed = false;
 
     changed |= sim_combo_row(
         ui,
-        state,
+        sim,
+        chrome,
         (lang.tr(Msg::Boundary), "sim_boundary"),
         eff.boundary,
-        &[
-            BoundaryMode::Periodic,
-            BoundaryMode::SoftWall,
-            BoundaryMode::Reflect,
-        ],
-        boundary_label,
+        (
+            &[
+                BoundaryMode::Periodic,
+                BoundaryMode::SoftWall,
+                BoundaryMode::Reflect,
+            ],
+            boundary_label,
+        ),
         |ov| &mut ov.boundary,
     );
     changed |= sim_combo_row(
         ui,
-        state,
+        sim,
+        chrome,
         (lang.tr(Msg::Integrator), "sim_integrator"),
         eff.integrator,
-        &[
-            IntegratorMode::VelocityVerlet,
-            IntegratorMode::Langevin,
-            IntegratorMode::Minimize,
-        ],
-        integrator_label,
+        (
+            &[
+                IntegratorMode::VelocityVerlet,
+                IntegratorMode::Langevin,
+                IntegratorMode::Minimize,
+            ],
+            integrator_label,
+        ),
         |ov| &mut ov.integrator,
     );
     changed |= sim_combo_row(
         ui,
-        state,
+        sim,
+        chrome,
         (lang.tr(Msg::Thermostat), "sim_thermostat"),
         eff.thermostat,
-        &[
-            ThermostatMode::None,
-            ThermostatMode::Berendsen,
-            ThermostatMode::Langevin,
-            ThermostatMode::NoseHoover,
-        ],
-        thermostat_label,
+        (
+            &[
+                ThermostatMode::None,
+                ThermostatMode::Berendsen,
+                ThermostatMode::Langevin,
+                ThermostatMode::NoseHoover,
+            ],
+            thermostat_label,
+        ),
         |ov| &mut ov.thermostat,
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::LangevinFriction),
-        Some("γ"),
+        sim,
+        chrome,
+        (lang.tr(Msg::LangevinFriction), Some("γ")),
         eff.langevin_gamma,
         |ov| &mut ov.langevin_gamma,
         |ui, v, label_id| {
@@ -477,18 +501,18 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed
 }
 
-fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let eff = state.sim.effective_config.simulation.clone();
+fn soft_wall_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChromeState) -> bool {
+    let eff = sim.effective_config().simulation.clone();
     if eff.boundary != BoundaryMode::SoftWall {
         return false;
     }
-    let lang = state.chrome.lang;
+    let lang = chrome.lang;
     let mut changed = false;
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::WallLengthScale),
-        Some("σ"),
+        sim,
+        chrome,
+        (lang.tr(Msg::WallLengthScale), Some("σ")),
         eff.wall_sigma,
         |ov| &mut ov.wall_sigma,
         |ui, v, label_id| {
@@ -499,9 +523,9 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     );
     changed |= sim_field_row(
         ui,
-        state,
-        lang.tr(Msg::WallEnergyScale),
-        Some("ε"),
+        sim,
+        chrome,
+        (lang.tr(Msg::WallEnergyScale), Some("ε")),
         eff.wall_epsilon,
         |ov| &mut ov.wall_epsilon,
         |ui, v, label_id| {
@@ -518,9 +542,9 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed
 }
 
-fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
-    let lang = state.chrome.lang;
-    let editable = super::param_metadata::list_editable_force_params(&state.sim.base_config);
+fn force_field_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChromeState) -> bool {
+    let lang = chrome.lang;
+    let editable = super::param_metadata::list_editable_force_params(sim.base_config());
     if editable.is_empty() {
         return false;
     }
@@ -538,7 +562,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
             UiLang::Uk => group.replace("(global)", "(глобально)"),
             UiLang::En | UiLang::Fr | UiLang::De => group.clone(),
         };
-        let any_overridden = items.iter().any(|it| state.has_param_override(&it.path));
+        let any_overridden = items.iter().any(|it| sim.has_param_override(&it.path));
         let header_title = if any_overridden {
             format!("{display_group} (*)")
         } else {
@@ -553,8 +577,8 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
         .default_open(any_overridden)
         .show(ui, |ui| {
             for item in items {
-                let is_ov = state.has_param_override(&item.path);
-                let mut val = state.current_param_value(&item.path, item.value);
+                let is_ov = sim.has_param_override(&item.path);
+                let mut val = sim.current_param_value(&item.path, item.value);
                 ui.horizontal(|ui| {
                     let color = if is_ov { amber() } else { text_secondary() };
                     if let Some(symbol) = force_symbol(&item.label) {
@@ -566,7 +590,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let reset_target = format!("{group}: {}", item.label);
                         changed |= override_badge_and_reset(ui, lang, &reset_target, is_ov, || {
-                            state.clear_param_override(&item.path)
+                            sim.clear_param_override(&item.path, chrome)
                         });
                     });
                 });
@@ -578,7 +602,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
                     &slider_resp,
                     force_field_param_a11y_name(lang, &group, &item.label),
                 );
-                if slider_resp.changed() && state.set_param_override(&item.path, val) {
+                if slider_resp.changed() && sim.set_param_override(&item.path, val, chrome) {
                     changed = true;
                 }
             }
@@ -590,6 +614,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::StudioState;
 
     fn test_state() -> StudioState {
         let yaml = r#"
@@ -606,7 +631,7 @@ particles:
         let mut state = StudioState::from_yaml(yaml, None, None, 42, UiLang::En).unwrap();
         state
             .sim
-            .base_config
+            .base_config_mut_for_test()
             .live_params
             .push(hive_core::LiveParamSpec {
                 path: "pairwise[0].lj.epsilon".into(),
@@ -620,7 +645,8 @@ particles:
 
     fn run_params_frame(
         ctx: &egui::Context,
-        state: &mut StudioState,
+        sim: &mut SimConfigState,
+        chrome: &mut UiChromeState,
         events: Vec<egui::Event>,
     ) -> (bool, egui::FullOutput) {
         let mut changed = false;
@@ -634,7 +660,7 @@ particles:
         };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                changed = show_params_tab(ui, state);
+                changed = show_params_tab(ui, sim, chrome);
             });
         });
         out.textures_delta.clear();
@@ -665,19 +691,23 @@ particles:
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut state = test_state();
-        let param_path = state.sim.base_config.live_params[0].path.clone();
+        let param_path = state.sim.base_config().live_params[0].path.clone();
         state.set_param_override(&param_path, 2.5);
-        state.sim.overrides.sim.dt = Some(0.005);
-        state.recompute_effective();
-        assert!(!state.sim.overrides.is_empty());
+        state.update_sim_overrides(|s| s.dt = Some(0.005));
+        assert!(!state.sim.overrides().is_empty());
 
-        let _ = run_params_frame(&ctx, &mut state, vec![]);
-        let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+        let _ = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
+        let (_, out) = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
         let reset_all_pos = find_topmost_node_center(&out, "Reset All").expect("Reset All button");
 
-        let (changed, _) = run_params_frame(&ctx, &mut state, click_events(reset_all_pos));
+        let (changed, _) = run_params_frame(
+            &ctx,
+            &mut state.sim,
+            &mut state.chrome,
+            click_events(reset_all_pos),
+        );
         assert!(changed);
-        assert!(state.sim.overrides.is_empty());
+        assert!(state.sim.overrides().is_empty());
         assert!((state.current_param_value(&param_path, 1.0) - 1.0).abs() < 1e-6);
     }
 
@@ -686,22 +716,26 @@ particles:
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut state = test_state();
-        let param_path = state.sim.base_config.live_params[0].path.clone();
-        state.sim.overrides.params.insert(param_path.clone(), 3.0);
-        state.sim.overrides.sim.max_velocity = Some(42.0);
-        state.recompute_effective();
+        let param_path = state.sim.base_config().live_params[0].path.clone();
+        state.sim.insert_param_override_for_test(&param_path, 3.0);
+        state.update_sim_overrides(|s| s.max_velocity = Some(42.0));
         assert!(state.has_param_override(&param_path));
 
-        let _ = run_params_frame(&ctx, &mut state, vec![]);
-        let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+        let _ = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
+        let (_, out) = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
         let reset_pos =
             find_topmost_node_center(&out, "Reset lj.epsilon").expect("per-param Reset button");
 
-        let (changed, _) = run_params_frame(&ctx, &mut state, click_events(reset_pos));
+        let (changed, _) = run_params_frame(
+            &ctx,
+            &mut state.sim,
+            &mut state.chrome,
+            click_events(reset_pos),
+        );
         assert!(changed);
         assert!(!state.has_param_override(&param_path));
         // Unrelated sim override must remain intact.
-        assert_eq!(state.sim.overrides.sim.max_velocity, Some(42.0));
+        assert_eq!(state.sim.overrides().sim.max_velocity, Some(42.0));
     }
 
     #[test]
@@ -713,7 +747,7 @@ particles:
         ctx.enable_accesskit();
 
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_params_tab(ui, &mut state);
+            let _ = show_params_tab(ui, &mut state.sim, &mut state.chrome);
         });
         out.textures_delta.clear();
         let update = out
@@ -752,11 +786,11 @@ particles:
             let mut state =
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
             // Ensure SoftWall section renders (all 9 sim_field_row controls).
-            state.sim.overrides.sim.boundary = Some(BoundaryMode::SoftWall);
+            state.update_sim_overrides(|s| s.boundary = Some(BoundaryMode::SoftWall));
             // Add a live_params slider with canonical symbol so live_params_section renders.
             state
                 .sim
-                .base_config
+                .base_config_mut_for_test()
                 .live_params
                 .push(hive_core::LiveParamSpec {
                     path: "pairwise[0].lj.epsilon".into(),
@@ -767,15 +801,10 @@ particles:
                 });
             // Override first editable force-field param so its CollapsingHeader defaults open.
             let editable =
-                super::super::param_metadata::list_editable_force_params(&state.sim.base_config);
+                super::super::param_metadata::list_editable_force_params(state.sim.base_config());
             if let Some(first) = editable.first() {
-                state
-                    .sim
-                    .overrides
-                    .params
-                    .insert(first.path.clone(), first.value + 0.1);
+                state.set_param_override(&first.path, first.value + 0.1);
             }
-            state.recompute_effective();
 
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -787,7 +816,7 @@ particles:
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let _ = show_params_tab(ui, &mut state);
+                let _ = show_params_tab(ui, &mut state.sim, &mut state.chrome);
             });
             out.textures_delta.clear();
             let update = out
@@ -860,7 +889,7 @@ particles:
                 StudioState::from_yaml(preset.yaml, None, None, 1, lang).expect("preset");
             state
                 .sim
-                .base_config
+                .base_config_mut_for_test()
                 .live_params
                 .push(hive_core::LiveParamSpec {
                     path: "pairwise[0].lj.epsilon".into(),
@@ -871,30 +900,25 @@ particles:
                 });
             state
                 .sim
-                .overrides
-                .params
-                .insert("pairwise[0].lj.epsilon".into(), 2.5);
-            state.sim.overrides.sim.dt = Some(0.005);
-            state.sim.overrides.sim.boundary = Some(BoundaryMode::Reflect);
+                .insert_param_override_for_test("pairwise[0].lj.epsilon", 2.5);
+            state.update_sim_overrides(|s| {
+                s.dt = Some(0.005);
+                s.boundary = Some(BoundaryMode::Reflect);
+            });
             let editable =
-                crate::ui::param_metadata::list_editable_force_params(&state.sim.base_config);
+                crate::ui::param_metadata::list_editable_force_params(state.sim.base_config());
             let force_item = editable
                 .iter()
                 .find(|it| it.path != "pairwise[0].lj.epsilon")
                 .expect("at least one editable force param");
             let force_target = format!("{}: {}", force_item.group, force_item.label);
-            state
-                .sim
-                .overrides
-                .params
-                .insert(force_item.path.clone(), force_item.value + 0.25);
-            state.recompute_effective();
+            state.set_param_override(&force_item.path, force_item.value + 0.25);
 
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
-            let _ = run_params_frame(&ctx, &mut state, vec![]);
-            let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+            let _ = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
+            let (_, out) = run_params_frame(&ctx, &mut state.sim, &mut state.chrome, vec![]);
             let update = out
                 .platform_output
                 .accesskit_update

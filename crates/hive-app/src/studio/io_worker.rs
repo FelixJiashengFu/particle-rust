@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use anyhow::{Context, Result};
 use hive_core::serialize_yaml_config;
 
-use crate::app_state::{RecordingState, StudioState};
+use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChromeState};
 use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
@@ -262,28 +262,28 @@ impl IoWorker {
     /// toast; returns `true` if a recording was active.
     pub fn stop_recording(&mut self, state: &mut StudioState) -> bool {
         let was_active =
-            state.runtime.recording.take().is_some() || self.recording_worker.is_some();
-        self.finalize_recording(state);
+            state.runtime.stop_recording().is_some() || self.recording_worker.is_some();
+        self.finalize_recording(&state.runtime, &mut state.chrome);
         was_active
     }
 
     /// Drains the PNG worker once the recording state is gone (stopped, reloaded or reset)
     /// and reports the outcome. A no-op while a recording is active or no worker exists.
-    pub fn finalize_recording(&mut self, state: &mut StudioState) {
-        if state.runtime.recording.is_some() {
+    pub fn finalize_recording(&mut self, runtime: &RuntimeStatusState, chrome: &mut UiChromeState) {
+        if runtime.is_recording() {
             return;
         }
         let Some(worker) = self.recording_worker.take() else {
             return;
         };
         let dir = self.recording_dir.take();
-        let lang = state.chrome.lang;
+        let lang = chrome.lang;
         let summary = worker.finish();
         if let Some(err) = summary.error.as_deref() {
-            state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
+            chrome.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
             return;
         }
-        state.notify(
+        chrome.notify(
             format!(
                 "{} {} {} → {}",
                 lang.tr(Msg::Recorded),
@@ -296,14 +296,19 @@ impl IoWorker {
     }
 
     /// Aborts the recording after a failure: drops state and drains the worker, keeping the error.
-    fn abort_recording(&mut self, state: &mut StudioState, err: String) {
-        state.runtime.recording = None;
+    fn abort_recording(
+        &mut self,
+        runtime: &mut RuntimeStatusState,
+        chrome: &mut UiChromeState,
+        err: String,
+    ) {
+        runtime.stop_recording();
         self.recording_dir = None;
         if let Some(worker) = self.recording_worker.take() {
             let _ = worker.finish();
         }
-        let lang = state.chrome.lang;
-        state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
+        let lang = chrome.lang;
+        chrome.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
     }
 
     /// Schedules an egui window screenshot capture to `path`.
@@ -322,11 +327,11 @@ impl IoWorker {
     }
 
     /// Polls a completed studio screenshot save and shows its status toast.
-    pub fn poll_studio_shot(&mut self, state: &mut StudioState) {
+    pub fn poll_studio_shot(&mut self, chrome: &mut UiChromeState) {
         if let Some(res) = self.studio_shot.lock().ok().and_then(|mut s| s.take()) {
-            let lang = state.chrome.lang;
+            let lang = chrome.lang;
             match res {
-                Ok(path) => state.notify(
+                Ok(path) => chrome.notify(
                     format!(
                         "{}: {}",
                         lang.tr(Msg::SavedStudioScreenshot),
@@ -335,7 +340,7 @@ impl IoWorker {
                     ToastKind::Success,
                 ),
                 Err(e) => {
-                    state.set_status(format!("{}: {e}", lang.tr(Msg::ScreenshotFailed)), true)
+                    chrome.set_status(format!("{}: {e}", lang.tr(Msg::ScreenshotFailed)), true)
                 }
             }
         }
@@ -393,15 +398,16 @@ impl IoWorker {
                     .set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
             },
             DialogKind::SaveYaml => {
-                let text = if session.state.yaml.dirty {
+                let text = if session.state.yaml.is_dirty() {
                     session.state.yaml.text.clone()
                 } else {
-                    serialize_yaml_config(&session.state.sim.effective_config)
+                    serialize_yaml_config(session.state.sim.effective_config())
                         .unwrap_or_else(|_| session.state.yaml.text.clone())
                 };
                 match std::fs::write(&path, text) {
                     Ok(()) => {
-                        session.state.sim.active_file_path = Some(path.clone());
+                        let sim = &mut session.state.sim;
+                        sim.active_file_path = Some(path.clone());
                         session.state.notify(
                             format!("{}: {}", lang.tr(Msg::Saved), path.display()),
                             ToastKind::Success,
@@ -459,7 +465,7 @@ impl IoWorker {
                     match save_xyz(
                         &path,
                         &snap,
-                        &state.sim.effective_config,
+                        state.sim.effective_config(),
                         order.as_ref(),
                         clusters.as_ref(),
                         false,
@@ -481,7 +487,7 @@ impl IoWorker {
                 else {
                     return;
                 };
-                match save_trajectory_xyz(&path, &frames, &state.sim.effective_config) {
+                match save_trajectory_xyz(&path, &frames, state.sim.effective_config()) {
                     Ok(()) => state.notify(
                         format!(
                             "{}: {} ({} {})",
@@ -499,7 +505,7 @@ impl IoWorker {
                 }
             }
             DialogKind::ExportCsv => {
-                let species_names = session.state.sim.effective_config.species_names();
+                let species_names = session.state.sim.effective_config().species_names();
                 match save_thermo_csv(
                     &path,
                     &session.analytics.cache.thermo_history,
@@ -594,7 +600,7 @@ impl IoWorker {
                 let is_3d = session
                     .state
                     .sim
-                    .effective_config
+                    .effective_config()
                     .simulation
                     .three_dimensions;
                 let cache = &session.analytics.cache;
@@ -614,7 +620,7 @@ impl IoWorker {
                         Some(save_msd_csv(
                             &path,
                             cache.msd_tracker.history(),
-                            &session.state.sim.effective_config.species_names(),
+                            &session.state.sim.effective_config().species_names(),
                         )),
                         lang.tr(Msg::MsdCsvFailed),
                     ),
@@ -661,14 +667,14 @@ impl IoWorker {
                 Ok(worker) => {
                     session.io.recording_worker = Some(worker);
                     session.io.recording_dir = Some(path.clone());
-                    session.state.runtime.recording = Some(RecordingState {
+                    session.state.runtime.start_recording(RecordingState {
                         dir: path.clone(),
                         every: 2,
                         frames_written: 0,
                         frame_counter: 0,
                         max_frames: DEFAULT_MAX_RECORDING_FRAMES,
                     });
-                    session.state.sim.paused = false;
+                    session.state.sim.resume();
                     session.state.notify(
                         format!("{}: {}", lang.tr(Msg::RecordingTo), path.display()),
                         ToastKind::Info,
@@ -690,7 +696,7 @@ impl IoWorker {
         size: [u32; 2],
         render_rgba: impl FnOnce(&StudioState, [u32; 2]) -> Result<Vec<u8>>,
     ) {
-        if state.runtime.recording.is_none() {
+        if !state.runtime.is_recording() {
             return;
         }
         if let Some(err) = self
@@ -698,7 +704,7 @@ impl IoWorker {
             .as_ref()
             .and_then(PngEncodeWorker::take_error)
         {
-            self.abort_recording(state, err);
+            self.abort_recording(&mut state.runtime, &mut state.chrome, err);
             return;
         }
         if size[0] == 0 || size[1] == 0 || state.sim.paused {
@@ -712,7 +718,7 @@ impl IoWorker {
             return;
         }
         let path = {
-            let Some(rec) = state.runtime.recording.as_mut() else {
+            let Some(rec) = state.runtime.recording_mut() else {
                 return;
             };
             rec.frame_counter += 1;
@@ -725,7 +731,7 @@ impl IoWorker {
         let pixels = match render_rgba(state, size) {
             Ok(pixels) => pixels,
             Err(e) => {
-                self.abort_recording(state, e.to_string());
+                self.abort_recording(&mut state.runtime, &mut state.chrome, e.to_string());
                 return;
             }
         };
@@ -740,7 +746,7 @@ impl IoWorker {
         };
         match enqueued {
             Ok(EnqueueOutcome::Enqueued) => {
-                let reached_cap = state.runtime.recording.as_mut().is_some_and(|rec| {
+                let reached_cap = state.runtime.recording_mut().is_some_and(|rec| {
                     rec.frames_written += 1;
                     rec.max_frames > 0 && rec.frames_written >= rec.max_frames
                 });
@@ -750,7 +756,7 @@ impl IoWorker {
             }
             // Bounded queue saturated: skip this frame to keep the UI responsive.
             Ok(EnqueueOutcome::QueueFull) => {}
-            Err(e) => self.abort_recording(state, format!("{e:#}")),
+            Err(e) => self.abort_recording(&mut state.runtime, &mut state.chrome, format!("{e:#}")),
         }
     }
 }
@@ -945,8 +951,8 @@ mod tests {
         sim: MockSimBackend,
         analytics: AnalyticsController,
     ) -> StudioSession<MockSimBackend> {
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         StudioSession {
             sim,
             state,
@@ -963,7 +969,7 @@ mod tests {
     fn dialog_deduplication_and_outcome_handling() {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
         let sim = MockSimBackend::new(snap.clone());
         let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let mut session = make_session(state, sim, analytics);
@@ -1015,19 +1021,19 @@ mod tests {
         );
         assert!(!session.state.sim.paused);
         assert_eq!(
-            session.state.runtime.recording.as_ref().map(|r| &r.dir),
+            session.state.runtime.recording().map(|r| &r.dir),
             Some(&rec_dir)
         );
         assert!(session.io.stop_recording(&mut session.state));
-        assert!(session.state.runtime.recording.is_none());
+        assert!(!session.state.runtime.is_recording());
     }
 
     #[test]
     fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
-        let initial = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
-        let current = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 10);
+        let initial = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
+        let current = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 10);
         let sim = MockSimBackend::new(current);
         let mut analytics =
             AnalyticsController::new(&state, initial.clone(), GpuStatsOut::default());

@@ -46,15 +46,15 @@ fn failed_preset_reload_preserves_studio_state_and_backend_overrides() {
     let mut state =
         StudioState::from_yaml(preset_a.yaml, Some(preset_a.id.into()), None, 7, UiLang::En)
             .expect("state");
-    state.sim.overrides.sim.dt = Some(0.0015);
+    state.update_sim_overrides(|s| s.dt = Some(0.0015));
 
-    let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 5);
+    let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 5);
     let sim = MockSimBackend::new(snap.clone()).with_failing_reloads(true);
     let analytics = AnalyticsController::new(&state, snap, Default::default());
     let camera = CameraController::new([20.0, 20.0, 1.0], false);
 
     let before_preset_id = state.sim.active_preset_id.clone();
-    let before_overrides = state.sim.overrides.clone();
+    let before_overrides = state.sim.overrides().clone();
     let before_step = sim.step_count().unwrap();
 
     let mut session = crate::studio::session::StudioSession {
@@ -79,7 +79,7 @@ fn failed_preset_reload_preserves_studio_state_and_backend_overrides() {
     let sim = &session.sim;
     assert!(!ok, "failed GPU reload must return false");
     assert_eq!(state.sim.active_preset_id, before_preset_id);
-    assert_eq!(state.sim.overrides, before_overrides);
+    assert_eq!(state.sim.overrides(), &before_overrides);
     assert_eq!(sim.step_count().unwrap(), before_step);
     assert_eq!(
         sim.log_snapshot().1,

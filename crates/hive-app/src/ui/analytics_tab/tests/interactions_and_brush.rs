@@ -321,7 +321,14 @@ fn all_seven_analytics_scientific_popovers_support_focus_ring_hover_popup_persis
                 ..Default::default()
             },
             |ui| {
-                let _ = show_analytics_tab(ui, state, cache);
+                let _ = show_analytics_tab(
+                    ui,
+                    &mut state.analytics,
+                    &mut state.analytics_sim,
+                    &state.sim,
+                    &mut state.chrome,
+                    cache,
+                );
             },
         );
         out.textures_delta.clear();

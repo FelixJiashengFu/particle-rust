@@ -111,7 +111,7 @@ fn gui_and_headless_export_builders_produce_identical_stats_and_curves() {
     state.analytics.stats_discard = 0.25;
     state.analytics.msd_fit_skip = 0.35;
 
-    let cfg = state.sim.effective_config.clone();
+    let cfg = state.sim.effective_config().clone();
     let mut sim = CpuSimulation::new(&cfg, 42);
     let mut cache = AnalyticsCache::new();
     let mut history = ThermoHistory::new(2048);
@@ -221,7 +221,7 @@ fn changing_gui_sliders_updates_exported_statistics() {
         UiLang::En,
     )
     .expect("init state");
-    let cfg = state.sim.effective_config.clone();
+    let cfg = state.sim.effective_config().clone();
     let mut sim = CpuSimulation::new(&cfg, 7);
     let mut cache = AnalyticsCache::new();
     for i in 0..16 {
@@ -407,7 +407,7 @@ fn studio_export_bundle_includes_materials_csv_and_summary() {
         crate::ui::i18n::UiLang::En,
     )
     .expect("studio state");
-    let mut cfg = state.sim.effective_config.clone();
+    let mut cfg = state.sim.effective_config().clone();
     cfg.simulation.count = 48;
     let sim = hive_core::CpuSimulation::new(&cfg, 42);
     let snap = sim.snapshot();

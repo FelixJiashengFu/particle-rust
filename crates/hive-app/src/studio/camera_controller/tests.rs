@@ -81,8 +81,8 @@ fn animate_camera_glides_rotates_and_follows_particle() {
     let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
     let mut state =
         StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
-    let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
+    let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
     let mut ctrl = CameraController::new(box_arr, is_3d);
 
     // Trigger a glide to TopXY with motion enabled.
@@ -94,28 +94,60 @@ fn animate_camera_glides_rotates_and_follows_particle() {
     if let Some(ref mut g) = ctrl.camera_glide {
         g.start = Instant::now() - CAMERA_GLIDE - Duration::from_millis(10);
     }
-    ctrl.animate_camera(&mut state, None, None, 0.016);
+    ctrl.animate_camera(
+        &state.sim,
+        &state.chrome,
+        &state.tool,
+        &mut state.runtime,
+        None,
+        None,
+        0.016,
+    );
     assert!(!ctrl.is_gliding());
 
     // Auto-rotate orbits the camera yaw in 3D.
     let yaw_before = ctrl.camera.yaw;
     state.chrome.auto_rotate = true;
     state.chrome.auto_rotate_speed = 30.0;
-    ctrl.animate_camera(&mut state, None, None, 0.5);
+    ctrl.animate_camera(
+        &state.sim,
+        &state.chrome,
+        &state.tool,
+        &mut state.runtime,
+        None,
+        None,
+        0.5,
+    );
     assert!((ctrl.camera.yaw - yaw_before).abs() > 1e-3);
 
     // Follow selected particle smoothly tracks position and snaps on periodic wrap.
-    let mut snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 4, 1);
+    let mut snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 4, 1);
     snap.positions[1] = [10.0, 12.0, 5.0];
     state.tool.selected_orig_id = Some(snap.orig_ids[1]);
     state.runtime.follow_selected = true;
     ctrl.camera.target = glam::Vec3::new(9.0, 12.0, 5.0);
-    ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
+    ctrl.animate_camera(
+        &state.sim,
+        &state.chrome,
+        &state.tool,
+        &mut state.runtime,
+        Some(&snap),
+        None,
+        0.1,
+    );
     assert!(ctrl.camera.target.x > 9.0 && ctrl.camera.target.x < 10.0);
 
     // Periodic wrap jump snaps directly.
     snap.positions[1] = [100.0, 100.0, 5.0];
-    ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
+    ctrl.animate_camera(
+        &state.sim,
+        &state.chrome,
+        &state.tool,
+        &mut state.runtime,
+        Some(&snap),
+        None,
+        0.1,
+    );
     assert_eq!(ctrl.camera.target, glam::Vec3::new(100.0, 100.0, 5.0));
 }
 
@@ -188,7 +220,7 @@ fn roll_step_and_reset_roll_respect_3d_follow_and_cancel_glide() {
     let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
     let mut state =
         StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-    let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+    let box_arr = state.sim.effective_config().simulation.size.as_array(true);
     let mut ctrl = CameraController::new(box_arr, true);
     state.chrome.glass.motion = true;
     state.runtime.follow_selected = true;

@@ -72,7 +72,7 @@ fn resolve_inspector_data<'a>(
 ) -> Option<InspectorData<'a>> {
     let lang = state.chrome.lang;
     let sel_oid = state.tool.selected_orig_id?;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
     let (type_id, pos, vel, frc, pe, local_n) =
         if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
             let (p, a) = (&lp.particle, &lp.aux);
@@ -98,7 +98,7 @@ fn resolve_inspector_data<'a>(
         };
     let sp_name = state
         .sim
-        .effective_config
+        .effective_config()
         .particles
         .get(type_id)
         .map(|s| s.name.as_str())
@@ -125,7 +125,7 @@ fn resolve_inspector_data<'a>(
     };
     let sp_color = state
         .sim
-        .effective_config
+        .effective_config()
         .species_def(type_id)
         .map(|d| d.color_rgba())
         .unwrap_or([1.0, 1.0, 1.0, 1.0]);

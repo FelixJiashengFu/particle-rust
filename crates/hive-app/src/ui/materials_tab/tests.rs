@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_state::StudioState;
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsCache};
 use crate::ui::i18n::UiLang;
 use hive_analytics::materials_morphology;
@@ -15,7 +16,7 @@ fn materials_section_keeps_stale_plot_visible_and_inline_with_other_sections() {
         UiLang::En,
     )
     .expect("studio state");
-    let mut cfg = state.sim.effective_config.clone();
+    let mut cfg = state.sim.effective_config().clone();
     cfg.simulation.count = 32;
     let sim = CpuSimulation::new(&cfg, 42);
     let snap = sim.snapshot();
@@ -31,7 +32,14 @@ fn materials_section_keeps_stale_plot_visible_and_inline_with_other_sections() {
     let ctx = egui::Context::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                &mut cache,
+            );
         });
     });
     out.textures_delta.clear();
@@ -52,7 +60,7 @@ fn materials_brush_is_preserved_across_analytics_tab_render() {
         UiLang::En,
     )
     .expect("studio state");
-    let mut cfg = state.sim.effective_config.clone();
+    let mut cfg = state.sim.effective_config().clone();
     cfg.simulation.count = 32;
     let sim = CpuSimulation::new(&cfg, 42);
     let snap = sim.snapshot();
@@ -74,7 +82,14 @@ fn materials_brush_is_preserved_across_analytics_tab_render() {
     let ctx = egui::Context::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            let _ = show_analytics_tab(
+                ui,
+                &mut state.analytics,
+                &mut state.analytics_sim,
+                &state.sim,
+                &mut state.chrome,
+                &mut cache,
+            );
         });
     });
     out.textures_delta.clear();
@@ -100,7 +115,14 @@ fn species_pickers_and_materials_error_emit_accesskit_metadata() {
 
     let mut action = AnalyticsAction::None;
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        materials_section(ui, &mut state, &cache, &mut action);
+        materials_section(
+            ui,
+            &mut state.analytics_sim,
+            &state.sim,
+            &mut state.chrome,
+            &cache,
+            &mut action,
+        );
     });
     out.textures_delta.clear();
     let update = out
@@ -182,7 +204,14 @@ particles:
         };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                materials_section(ui, state, cache, &mut action);
+                materials_section(
+                    ui,
+                    &mut state.analytics_sim,
+                    &state.sim,
+                    &mut state.chrome,
+                    cache,
+                    &mut action,
+                );
             });
         });
         out.textures_delta.clear();
@@ -214,7 +243,7 @@ particles:
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut state = test_state();
-        let snap = hive_core::CpuSimulation::new(&state.sim.effective_config, 42).snapshot();
+        let snap = hive_core::CpuSimulation::new(state.sim.effective_config(), 42).snapshot();
         let mut cache = AnalyticsCache::new();
         let readout =
             crate::analytics_worker::analyze_materials(&snap, state.analytics_sim.materials)

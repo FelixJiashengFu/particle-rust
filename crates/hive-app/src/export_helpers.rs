@@ -14,7 +14,7 @@ use hive_analytics::{
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
-use crate::app_state::StudioState;
+use crate::app_state::{AnalyticsSimState, AnalyticsUiState, SimConfigState, StudioState};
 use crate::cli::{AnalyzeArgs, RunArgs};
 use crate::ui::analytics_tab::AnalyticsCache;
 
@@ -455,9 +455,11 @@ impl<'a> ExportTargets<'a> {
     }
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
-pub fn export_config_from_ui(state: &StudioState, include_curves: bool) -> AnalyticsExportConfig {
-    let ui = &state.analytics;
-    let sim = &state.analytics_sim;
+pub fn export_config_from_ui(
+    ui: &AnalyticsUiState,
+    sim: &AnalyticsSimState,
+    include_curves: bool,
+) -> AnalyticsExportConfig {
     let round4 = |v: f32| ((v as f64) * 10_000.0).round() / 10_000.0;
     AnalyticsExportConfig {
         params: AnalyticsParams {
@@ -482,26 +484,25 @@ pub fn export_config_from_ui(state: &StudioState, include_curves: bool) -> Analy
     }
 }
 
-/// Builds [`RunProvenance`] from the current interactive [`StudioState`].
+/// Builds [`RunProvenance`] from the current interactive [`SimConfigState`].
 pub fn provenance_from_studio(
-    state: &StudioState,
+    sim: &SimConfigState,
     export_config: &AnalyticsExportConfig,
     backend: &str,
     kinetic_only_pressure_through_step: Option<u64>,
 ) -> RunProvenance {
     let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
         app_version: APP_VERSION.to_string(),
-        seed: state.sim.seed,
-        preset_id: state.sim.active_preset_id.clone(),
-        config_path: state
-            .sim
+        seed: sim.seed,
+        preset_id: sim.active_preset_id.clone(),
+        config_path: sim
             .active_file_path
             .as_ref()
             .map(|p| p.display().to_string()),
-        dt: state.sim.effective_config.simulation.dt,
+        dt: sim.effective_config().simulation.dt,
         backend: backend.to_string(),
-        annealing: state.sim.annealing_enabled,
-        overrides: state.sim.overrides.clone(),
+        annealing: sim.annealing_enabled,
+        overrides: sim.overrides().clone(),
         analytics_params: export_config.params.clone(),
     });
     provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
@@ -518,14 +519,15 @@ pub fn build_studio_export_bundle(
     backend: &str,
     include_curves: bool,
 ) -> AnalyticsExportBundle {
-    let mut export_config = export_config_from_ui(state, include_curves);
+    let mut export_config =
+        export_config_from_ui(&state.analytics, &state.analytics_sim, include_curves);
     export_config.params.materials_pairs = AnalyticsParams::default_materials_pairs(
-        &state.sim.effective_config,
+        state.sim.effective_config(),
         state.analytics_sim.materials,
     );
     export_config.params = export_config.params.sanitized();
     let provenance = provenance_from_studio(
-        state,
+        &state.sim,
         &export_config,
         backend,
         cache.kinetic_only_pressure_through_step,
@@ -542,7 +544,7 @@ pub fn build_studio_export_bundle(
         bonds: None,
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
-        config: &state.sim.effective_config,
+        config: state.sim.effective_config(),
         snapshot,
         thermo_history: &cache.thermo_history,
         virial,

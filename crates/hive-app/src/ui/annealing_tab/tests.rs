@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_state::StudioState;
 use hive_core::builtin_presets;
 
 #[test]
@@ -8,28 +9,30 @@ fn annealing_stage_checkbox_emits_localized_accesskit_label() {
     let preset = &builtin_presets()[0];
     let mut state =
         StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
-    state.sim.base_config.annealing = vec![
-        AnnealStage {
-            name: "Cool down".into(),
-            duration_steps: 500,
-            start_target_v2: 4.0,
-            end_target_v2: 1.0,
-            strength: 2.0,
-            enabled: true,
-        },
-        AnnealStage {
-            name: String::new(),
-            duration_steps: 200,
-            start_target_v2: 1.0,
-            end_target_v2: 0.5,
-            strength: 1.0,
-            enabled: false,
-        },
-    ];
-    state.recompute_effective();
+    state.sim.edit_annealing_stages(|stages| {
+        *stages = vec![
+            AnnealStage {
+                name: "Cool down".into(),
+                duration_steps: 500,
+                start_target_v2: 4.0,
+                end_target_v2: 1.0,
+                strength: 2.0,
+                enabled: true,
+            },
+            AnnealStage {
+                name: String::new(),
+                duration_steps: 200,
+                start_target_v2: 1.0,
+                end_target_v2: 0.5,
+                strength: 1.0,
+                enabled: false,
+            },
+        ];
+        true
+    });
 
     let mut out = ctx.run_ui(Default::default(), |ui| {
-        let _ = show_annealing_tab(ui, &mut state, 0);
+        let _ = show_annealing_tab(ui, &mut state.sim, state.chrome.lang, 0);
     });
     out.textures_delta.clear();
     let update = out
@@ -59,7 +62,7 @@ fn annealing_stage_checkbox_emits_localized_accesskit_label() {
     // Verify Chinese localization as well.
     state.chrome.lang = UiLang::Zh;
     let mut zh_out = ctx.run_ui(Default::default(), |ui| {
-        let _ = show_annealing_tab(ui, &mut state, 0);
+        let _ = show_annealing_tab(ui, &mut state.sim, state.chrome.lang, 0);
     });
     zh_out.textures_delta.clear();
     let zh_update = zh_out
@@ -81,18 +84,20 @@ fn annealing_stage_fields_expose_localized_accesskit_names_in_all_locales() {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
-        state.sim.base_config.annealing = vec![AnnealStage {
-            name: "Equilibrate".into(),
-            duration_steps: 500,
-            start_target_v2: 4.0,
-            end_target_v2: 1.0,
-            strength: 2.0,
-            enabled: true,
-        }];
-        state.recompute_effective();
+        state.sim.edit_annealing_stages(|stages| {
+            *stages = vec![AnnealStage {
+                name: "Equilibrate".into(),
+                duration_steps: 500,
+                start_target_v2: 4.0,
+                end_target_v2: 1.0,
+                strength: 2.0,
+                enabled: true,
+            }];
+            true
+        });
 
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_annealing_tab(ui, &mut state, 0);
+            let _ = show_annealing_tab(ui, &mut state.sim, state.chrome.lang, 0);
         });
         out.textures_delta.clear();
         let update = out
@@ -185,28 +190,30 @@ fn annealing_stage_delete_buttons_emit_localized_accesskit_labels() {
         crate::ui::theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
         let mut state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
-        state.sim.base_config.annealing = vec![
-            AnnealStage {
-                name: "Cool down".into(),
-                duration_steps: 500,
-                start_target_v2: 4.0,
-                end_target_v2: 1.0,
-                strength: 2.0,
-                enabled: true,
-            },
-            AnnealStage {
-                name: String::new(),
-                duration_steps: 200,
-                start_target_v2: 1.0,
-                end_target_v2: 0.5,
-                strength: 1.0,
-                enabled: false,
-            },
-        ];
-        state.recompute_effective();
+        state.sim.edit_annealing_stages(|stages| {
+            *stages = vec![
+                AnnealStage {
+                    name: "Cool down".into(),
+                    duration_steps: 500,
+                    start_target_v2: 4.0,
+                    end_target_v2: 1.0,
+                    strength: 2.0,
+                    enabled: true,
+                },
+                AnnealStage {
+                    name: String::new(),
+                    duration_steps: 200,
+                    start_target_v2: 1.0,
+                    end_target_v2: 0.5,
+                    strength: 1.0,
+                    enabled: false,
+                },
+            ];
+            true
+        });
 
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let _ = show_annealing_tab(ui, &mut state, 0);
+            let _ = show_annealing_tab(ui, &mut state.sim, state.chrome.lang, 0);
         });
         out.textures_delta.clear();
         let update = out

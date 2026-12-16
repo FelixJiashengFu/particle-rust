@@ -8,7 +8,7 @@ use hive_gpu::{
     OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
-use crate::app_state::{InteractiveTool, StudioState};
+use crate::app_state::{InteractiveTool, RuntimeStatusState, StudioState, ToolState};
 use crate::orchestration::{
     backdrop_from_appearance, build_visual_options as build_shared_visual_options,
 };
@@ -140,10 +140,16 @@ impl ViewportMotion {
         }
     }
 
-    fn apply(self, camera: &mut CameraController, state: &mut StudioState, size: Vec2) {
+    fn apply(
+        self,
+        camera: &mut CameraController,
+        runtime: &mut RuntimeStatusState,
+        tool: &mut ToolState,
+        size: Vec2,
+    ) {
         match self {
             Self::Pan(points) => {
-                state.runtime.follow_selected = false;
+                runtime.follow_selected = false;
                 camera
                     .camera
                     .pan_screen(points.x / size.x, points.y / size.y, size.x / size.y);
@@ -159,7 +165,7 @@ impl ViewportMotion {
             Self::Roll(radians) => camera.camera.roll += radians,
             Self::Zoom(factor) => camera.camera.zoom(factor),
             Self::ResizeBrush(factor) => {
-                state.tool.brush_radius = (state.tool.brush_radius * factor).clamp(1.0, 200.0);
+                tool.scale_brush_radius(factor);
                 return;
             }
         }
@@ -172,16 +178,17 @@ impl ViewportMotion {
 fn handle_viewport_gestures(
     response: &egui::Response,
     camera: &mut CameraController,
-    state: &mut StudioState,
+    runtime: &mut RuntimeStatusState,
+    tool: &mut ToolState,
     size: Vec2,
 ) {
     if response.hovered() {
         response.ctx.input(|input| {
             for event in &input.events {
                 if let Some(motion) =
-                    ViewportMotion::from_gesture(event, size.y, state.tool.active_tool.is_brush())
+                    ViewportMotion::from_gesture(event, size.y, tool.active_tool.is_brush())
                 {
-                    motion.apply(camera, state, size);
+                    motion.apply(camera, runtime, tool, size);
                 }
             }
         });
@@ -279,7 +286,7 @@ impl ViewportController {
         clusters: Option<&hive_analytics::ClusterResult>,
     ) -> VisualOptions {
         let (bg_color, bg) = backdrop_from_appearance(&state.appearance, pixels_per_point);
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
         let base = build_shared_visual_options(
             &state.visuals,
             is_3d,
@@ -434,12 +441,12 @@ impl ViewportController {
             self.primary_override = CameraDrag::from_modifiers(modifiers);
         }
 
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
 
         let mut brush_preview: Option<BrushPreview> = None;
         let mut active_brush = BrushState::default();
 
-        handle_viewport_gestures(resp, camera, state, size);
+        handle_viewport_gestures(resp, camera, &mut state.runtime, &mut state.tool, size);
 
         let (primary_down, pointer_delta) = resp
             .ctx
@@ -456,7 +463,8 @@ impl ViewportController {
             let moved = pointer_delta != Vec2::ZERO || self.last_pointer_pos != Some(pointer_pos);
             self.last_pointer_pos = Some(pointer_pos);
             if moved || pointer_brush_active {
-                state.tool.brush_cursor_uv = [
+                let tool = &mut state.tool;
+                tool.brush_cursor_uv = [
                     ((pointer_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pointer_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
@@ -491,7 +499,7 @@ impl ViewportController {
                 let latched_active =
                     state.tool.brush_latched && state.tool.active_tool != InteractiveTool::Spawn;
 
-                if state.sim.playback_mode == crate::history::PlaybackMode::Replay {
+                if state.sim.is_replaying() {
                     if pulse_active || resp.clicked() {
                         let msg = state
                             .chrome
@@ -502,7 +510,7 @@ impl ViewportController {
                     state.tool.clear_brush_actuation();
                 } else if state.tool.active_tool == InteractiveTool::Spawn {
                     if pulse_active {
-                        state.tool.brush_pulse_frames = 0;
+                        state.tool.clear_brush_actuation();
                         if let Err(err) =
                             sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
                         {
@@ -532,8 +540,7 @@ impl ViewportController {
                         };
                     }
                     if pulse_active {
-                        state.tool.brush_pulse_frames =
-                            state.tool.brush_pulse_frames.saturating_sub(1);
+                        state.tool.consume_brush_pulse_frame();
                     }
                     if state.tool.brush_pulse_frames > 0 || latched_active {
                         resp.ctx.request_repaint();
@@ -558,7 +565,8 @@ impl ViewportController {
                     is_3d,
                     self.primary_override,
                 ) {
-                    mode.motion(drag).apply(camera, state, size);
+                    mode.motion(drag)
+                        .apply(camera, &mut state.runtime, &mut state.tool, size);
                 }
             }
         }
@@ -590,11 +598,14 @@ impl ViewportController {
                             .as_ref()
                             .map(|c| c.assignments_by_orig_id.as_slice()),
                     );
-                    if picked != state.tool.selected_orig_id {
-                        state.runtime.follow_selected = false;
-                        analytics.inspected_particle = None;
+                    {
+                        let StudioState { tool, runtime, .. } = state;
+                        if picked != tool.selected_orig_id {
+                            runtime.follow_selected = false;
+                            analytics.inspected_particle = None;
+                        }
+                        tool.selected_orig_id = picked;
                     }
-                    state.tool.selected_orig_id = picked;
                     if let Some(oid) = picked {
                         analytics.request_particle_readback(state, sim, oid);
                         let targets = analytics.picked_targets(state);
@@ -708,7 +719,13 @@ mod tests {
                     egui::CentralPanel::no_frame().show(ui, |ui| {
                         if let Some(response) = viewport.input_response(ui, modal) {
                             accepts_input = true;
-                            handle_viewport_gestures(&response, camera, state, size);
+                            handle_viewport_gestures(
+                                &response,
+                                camera,
+                                &mut state.runtime,
+                                &mut state.tool,
+                                size,
+                            );
                         }
                     });
                 });
@@ -974,9 +991,9 @@ mod tests {
         let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
         let mut state =
             StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
         let sim = MockSimBackend::new(snap.clone());
-        let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+        let box_arr = state.sim.effective_config().simulation.size.as_array(true);
         let mut camera = CameraController::new(box_arr, true);
         let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let mut viewport = ViewportController::new(None, 1.0);

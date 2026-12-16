@@ -15,7 +15,7 @@ use super::theme::{
     accent, amber, amber_dim, card_frame, labeled_combo_box, labeled_selectable, pill_badge,
     plot_series, rose, text_muted,
 };
-use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::app_state::{ActivePlotBrush, AnalyticsSimState, SimConfigState, UiChromeState};
 use crate::ui::i18n::Msg;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -23,12 +23,14 @@ const MATERIALS_BRUSH_PLOT_ID: u8 = 3;
 
 pub(super) fn materials_section(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics_sim: &mut AnalyticsSimState,
+    sim: &SimConfigState,
+    chrome: &mut UiChromeState,
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
-    let current_options = state.analytics_sim.materials;
+    let lang = chrome.lang;
+    let current_options = analytics_sim.materials;
     let matching = cache
         .materials
         .as_ref()
@@ -42,7 +44,7 @@ pub(super) fn materials_section(
     ) {
         *action = AnalyticsAction::SaveMaterialsCsv;
     }
-    materials_controls(ui, state, cache, action);
+    materials_controls(ui, analytics_sim, sim, lang, cache, action);
     if let Some(err) = &cache.materials_error {
         let err_resp = ui.colored_label(rose(), err);
         glass::a11y_live_region(&err_resp, true, err);
@@ -51,39 +53,35 @@ pub(super) fn materials_section(
         ui.weak(lang.tr(Msg::ChooseTwoSpeciesForContactsAndInterfaces));
         return;
     };
-    materials_summary_card(
-        ui,
-        lang,
-        result,
-        result.options != state.analytics_sim.materials,
-    );
+    materials_summary_card(ui, lang, result, result.options != analytics_sim.materials);
     if matching.is_some() {
         if let Some(mixing) = &cache.mixing {
-            mixing_card(ui, state, result, mixing);
+            mixing_card(ui, chrome, result, mixing);
         }
     }
-    composition_profile(ui, lang, state, result);
+    composition_profile(ui, lang, analytics_sim, result);
 }
 
 fn materials_controls(
     ui: &mut Ui,
-    state: &mut StudioState,
+    analytics_sim: &mut AnalyticsSimState,
+    sim: &SimConfigState,
+    lang: UiLang,
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.chrome.lang;
-    let config = &state.sim.effective_config;
+    let config = sim.effective_config();
     ui.horizontal_wrapped(|ui| {
         let changed_a = species_picker(
             ui,
             "A",
-            &mut state.analytics_sim.materials.species_a,
+            &mut analytics_sim.materials.species_a,
             &config.particles,
         );
         let changed_b = species_picker(
             ui,
             "B",
-            &mut state.analytics_sim.materials.species_b,
+            &mut analytics_sim.materials.species_b,
             &config.particles,
         );
         if changed_a || changed_b {
@@ -97,7 +95,7 @@ fn materials_controls(
         let label = ui.label(lang.tr(Msg::ContactCutoff));
         let resp = ui
             .add(
-                DragValue::new(&mut state.analytics_sim.materials.cutoff)
+                DragValue::new(&mut analytics_sim.materials.cutoff)
                     .speed(0.05)
                     .range(0.05..=200.0),
             )
@@ -106,7 +104,7 @@ fn materials_controls(
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(lang.tr(Msg::ProfileAxis));
-        let old_axis = state.analytics_sim.materials.axis;
+        let old_axis = analytics_sim.materials.axis;
         for (i, axis) in AXES
             .iter()
             .enumerate()
@@ -118,22 +116,17 @@ fn materials_controls(
         {
             let axis_label =
                 axis_selectable_label(lang, Msg::N8MaterialMorphology, Msg::ProfileAxis, axis);
-            if labeled_selectable(
-                ui,
-                state.analytics_sim.materials.axis == i,
-                *axis,
-                &axis_label,
-            )
-            .clicked()
-                && state.analytics_sim.materials.axis != i
+            if labeled_selectable(ui, analytics_sim.materials.axis == i, *axis, &axis_label)
+                .clicked()
+                && analytics_sim.materials.axis != i
             {
-                state.analytics_sim.materials.axis = i;
+                analytics_sim.materials.axis = i;
                 if matches!(
-                    state.analytics_sim.active_brush,
+                    analytics_sim.active_brush,
                     Some(ActivePlotBrush::Density { axis, .. })
-                        if axis == old_axis && axis != state.analytics_sim.density_axis
+                        if axis == old_axis && axis != analytics_sim.density_axis
                 ) {
-                    state.analytics_sim.active_brush = None;
+                    analytics_sim.active_brush = None;
                 }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Materials,
@@ -143,7 +136,7 @@ fn materials_controls(
         }
         let label = ui.label(lang.tr(Msg::Slabs));
         let resp = ui
-            .add(DragValue::new(&mut state.analytics_sim.materials.bins).range(2..=400))
+            .add(DragValue::new(&mut analytics_sim.materials.bins).range(2..=400))
             .labelled_by(label.id);
         apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
@@ -247,11 +240,11 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
 
 fn mixing_card(
     ui: &mut Ui,
-    state: &mut StudioState,
+    chrome: &mut UiChromeState,
     material: &MaterialMorphology,
     measurement: &crate::analytics_worker::MixingResult,
 ) {
-    let lang = state.chrome.lang;
+    let lang = chrome.lang;
     let readout = match measurement {
         Ok(r) if r.frame.step == material.step => r,
         Ok(_) => return,
@@ -330,7 +323,7 @@ fn mixing_card(
             {
                 ui.ctx()
                     .copy_text(String::from_utf8_lossy(&csv).into_owned());
-                state.notify(
+                chrome.notify(
                     lang.tr(Msg::MixingCopied),
                     crate::ui::toasts::ToastKind::Success,
                 );
@@ -365,7 +358,7 @@ fn species_picker(
 fn composition_profile(
     ui: &mut Ui,
     lang: UiLang,
-    state: &mut StudioState,
+    analytics_sim: &mut AnalyticsSimState,
     result: &MaterialMorphology,
 ) {
     let cur_axis = result.options.axis;
@@ -375,7 +368,7 @@ fn composition_profile(
         1 => "Y",
         _ => "Z",
     };
-    let active_mat_brush = match state.analytics_sim.active_brush {
+    let active_mat_brush = match analytics_sim.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
         }
@@ -389,8 +382,8 @@ fn composition_profile(
             kind: BrushKind::Density { axis: cur_axis },
             active_label: active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
         },
-        &mut state.analytics_sim.materials_brush_draft,
-        &mut state.analytics_sim.active_brush,
+        &mut analytics_sim.materials_brush_draft,
+        &mut analytics_sim.active_brush,
     );
     let bin_half_w = if !result.bins_a.is_empty() {
         (result.axis_length / result.bins_a.len() as f64) * 0.5
@@ -451,11 +444,11 @@ fn composition_profile(
     if let Some((lo, hi)) = read_horizontal_brush(
         &resp,
         MATERIALS_BRUSH_PLOT_ID,
-        &mut state.analytics_sim.brush_drag_anchor,
+        &mut analytics_sim.brush_drag_anchor,
         bin_half_w,
     ) {
-        state.analytics_sim.materials_brush_draft = (lo, hi);
-        state.analytics_sim.active_brush = Some(ActivePlotBrush::Density {
+        analytics_sim.materials_brush_draft = (lo, hi);
+        analytics_sim.active_brush = Some(ActivePlotBrush::Density {
             axis: cur_axis,
             min: lo as f32,
             max: hi as f32,
