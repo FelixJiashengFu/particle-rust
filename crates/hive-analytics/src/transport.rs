@@ -1,9 +1,10 @@
 //! Collective and independent-ion charge displacement correlations in a neutral periodic cell.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
 
+use crate::replicates::{mean_finite, plateau_range};
 use crate::trajectory::Trajectory;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -128,6 +129,34 @@ pub fn charge_transport(
         });
     }
     Ok(rows)
+}
+
+/// Summarizes lag-dependent charge transport into plateau scalar observables:
+/// `plateau_sigma_collective`, `plateau_sigma_self`, and `haven_ratio`
+/// (`plateau_sigma_self / plateau_sigma_collective`).
+pub fn transport_scalars(rows: &[ChargeTransportRow]) -> BTreeMap<String, Option<f64>> {
+    let slice = &rows[plateau_range(rows.len())];
+    let sigma_coll = mean_finite(
+        &slice
+            .iter()
+            .map(|r| Some(r.sigma_collective_lag))
+            .collect::<Vec<_>>(),
+    );
+    let sigma_self = mean_finite(
+        &slice
+            .iter()
+            .map(|r| Some(r.sigma_self_lag))
+            .collect::<Vec<_>>(),
+    );
+    let haven_ratio = match (sigma_self, sigma_coll) {
+        (Some(s), Some(c)) if c > 0.0 && (s / c).is_finite() => Some(s / c),
+        _ => None,
+    };
+    let mut scalars = BTreeMap::new();
+    scalars.insert("plateau_sigma_collective".into(), sigma_coll);
+    scalars.insert("plateau_sigma_self".into(), sigma_self);
+    scalars.insert("haven_ratio".into(), haven_ratio);
+    scalars
 }
 
 #[cfg(test)]
@@ -281,5 +310,50 @@ mod tests {
         let valid = vec!["A=1".to_owned(), "B=-1".to_owned()];
         assert!(charge_transport(&data, &valid, 0.0, None).is_err());
         assert!(charge_transport(&data, &valid, f64::NAN, None).is_err());
+    }
+
+    #[test]
+    fn transport_scalars_computes_plateau_means_and_haven_ratio() {
+        let frames = (0..5)
+            .map(|t| {
+                let tf = t as f64;
+                (
+                    t,
+                    tf / 2.0,
+                    vec![
+                        DVec3::new(9.5 + tf, 0.0, 0.0),
+                        DVec3::new(0.0, 0.0, -tf),
+                        DVec3::new(100.0 * tf, 0.0, 0.0),
+                    ],
+                )
+            })
+            .collect();
+        let data = make_traj(3, DVec3::splat(10.0), &["A", "B", "S"], frames);
+        let charges = vec!["A=2".to_owned(), "B=-2".to_owned(), "S=0".to_owned()];
+        let rows = charge_transport(&data, &charges, 0.5, Some(4)).unwrap();
+        let scalars = transport_scalars(&rows);
+        assert!(scalars["plateau_sigma_collective"].unwrap() > 0.0);
+        assert!(scalars["plateau_sigma_self"].unwrap() > 0.0);
+        assert!((scalars["haven_ratio"].unwrap() - 1.0).abs() < 1e-12);
+
+        // Rigid neutral translation has zero collective conductivity => haven_ratio is None
+        let rigid = make_traj(
+            2,
+            DVec3::new(10.0, 10.0, 1.0),
+            &["A", "B"],
+            vec![
+                (0, 0.0, vec![DVec3::ZERO, DVec3::new(1.0, 0.0, 0.0)]),
+                (
+                    1,
+                    2.0,
+                    vec![DVec3::new(2.0, 0.0, 0.0), DVec3::new(3.0, 0.0, 0.0)],
+                ),
+            ],
+        );
+        let rigid_rows =
+            charge_transport(&rigid, &["A=1".to_owned(), "B=-1".to_owned()], 0.5, Some(1)).unwrap();
+        let rigid_scalars = transport_scalars(&rigid_rows);
+        assert_eq!(rigid_scalars["plateau_sigma_collective"], Some(0.0));
+        assert_eq!(rigid_scalars["haven_ratio"], None);
     }
 }

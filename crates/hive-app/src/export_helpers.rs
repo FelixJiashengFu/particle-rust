@@ -2,17 +2,20 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    materials_morphology, write_clusters_csv, write_density_profile_csv, write_extended_xyz,
-    write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
-    write_rdf_csv, write_structure_factor_csv, write_thermo_csv, write_velocity_csv,
-    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    AnalyticsParams, CachedObservables, ClusterResult, DensityProfile, MaterialMorphology,
+    compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile,
+    materials_morphology, number_density, structure_factor, write_clusters_csv,
+    write_density_profile_csv, write_extended_xyz, write_extended_xyz_trajectory,
+    write_materials_csv, write_msd_csv, write_order_history_csv, write_rdf_csv,
+    write_structure_factor_csv, write_thermo_csv, write_velocity_csv, AnalyticsExportBundle,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, AnalyticsParams,
+    CachedObservables, ClusterOptions, ClusterResult, DensityProfile, MaterialMorphology,
     MaterialsOptions, MsdPoint, OrderMetrics, RdfResult, RunProvenance, StructureFactor,
     ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
 use crate::app_state::StudioState;
+use crate::cli::{AnalyzeArgs, RunArgs};
 use crate::ui::analytics_tab::AnalyticsCache;
 
 /// Application version string recorded in `RunProvenance`.
@@ -196,6 +199,260 @@ pub fn resolve_analytics_params(
     }
 
     Ok(params.sanitized())
+}
+
+/// Optional precomputed observables supplied to [`ExportTargets::write_all`].
+///
+/// Any requested standalone observable not already present is computed on demand using
+/// `export_config.params`. When building the analytics bundle (`--out-json` / `--out-dir`),
+/// heavy observables (`rdf`, `structure_factor`, `order`, `clusters`) are only forwarded to
+/// [`AnalyticsExportPipeline::build`] when `snapshot.len() <= export_config.params.max_heavy_particles`.
+#[derive(Default)]
+pub struct PrecomputedExportObservables<'a> {
+    pub velocity_hist: Option<&'a VelocityHistogram>,
+    pub rdf: Option<&'a RdfResult>,
+    pub structure_factor: Option<&'a StructureFactor>,
+    pub density_profile: Option<&'a DensityProfile>,
+    pub order: Option<&'a OrderMetrics>,
+    pub clusters: Option<&'a ClusterResult>,
+}
+
+/// Inputs required to execute the shared CLI export fan-out across `run`, `analyze`,
+/// and `trajectory bundle`.
+pub struct ExportFanoutInput<'a> {
+    pub config: &'a SimulationConfig,
+    pub snapshot: &'a ParticleSnapshot,
+    pub thermo_history: &'a ThermoHistory,
+    pub virial: f32,
+    pub msd_history: &'a [MsdPoint],
+    pub msd_origin_time: Option<f64>,
+    pub order_history: &'a [[f64; 2]],
+    pub wall_secs: Option<f64>,
+    pub export_config: &'a AnalyticsExportConfig,
+    pub provenance: RunProvenance,
+    pub precomputed: PrecomputedExportObservables<'a>,
+}
+
+/// Shared standalone CSV, summary JSON, materials CSV, and bundle directory targets
+/// across `run`, `analyze`, and `trajectory bundle`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExportTargets<'a> {
+    pub out_csv: Option<&'a Path>,
+    pub out_speeds: Option<&'a Path>,
+    pub out_rdf: Option<&'a Path>,
+    pub out_msd: Option<&'a Path>,
+    pub out_clusters: Option<&'a Path>,
+    pub out_sq: Option<&'a Path>,
+    pub out_density: Option<&'a Path>,
+    pub out_materials: Option<&'a Path>,
+    pub out_json: Option<&'a Path>,
+    pub out_dir: Option<&'a Path>,
+}
+
+impl<'a> ExportTargets<'a> {
+    pub fn from_run_args(args: &'a RunArgs) -> Self {
+        Self {
+            out_csv: args.out_csv.as_deref(),
+            out_speeds: args.out_speeds.as_deref(),
+            out_rdf: args.out_rdf.as_deref(),
+            out_msd: args.out_msd.as_deref(),
+            out_clusters: args.out_clusters.as_deref(),
+            out_sq: args.out_sq.as_deref(),
+            out_density: args.out_density.as_deref(),
+            out_materials: args.out_materials.as_deref(),
+            out_json: args.out_json.as_deref(),
+            out_dir: args.out_dir.as_deref(),
+        }
+    }
+
+    pub fn from_analyze_args(args: &'a AnalyzeArgs) -> Self {
+        Self {
+            out_csv: args.out_csv.as_deref(),
+            out_speeds: args.out_speeds.as_deref(),
+            out_rdf: args.out_rdf.as_deref(),
+            out_msd: args.out_msd.as_deref(),
+            out_clusters: args.out_clusters.as_deref(),
+            out_sq: args.out_sq.as_deref(),
+            out_density: args.out_density.as_deref(),
+            out_materials: args.out_materials.as_deref(),
+            out_json: args.out_json.as_deref(),
+            out_dir: args.out_dir.as_deref(),
+        }
+    }
+
+    pub fn needs_bundle(&self) -> bool {
+        self.out_json.is_some() || self.out_dir.is_some()
+    }
+
+    /// Writes all requested standalone CSVs, summary JSON, bundle directory, and materials CSV,
+    /// computing missing standalone observables on demand and enforcing `max_heavy_particles`
+    /// identically for bundle exports.
+    pub fn write_all(&self, input: ExportFanoutInput<'_>) -> Result<()> {
+        let params = &input.export_config.params;
+
+        if let Some(csv_path) = self.out_csv {
+            save_thermo_csv(
+                csv_path,
+                input.thermo_history,
+                &input.config.species_names(),
+            )?;
+            println!("Wrote Thermodynamics CSV: {}", csv_path.display());
+        }
+
+        let owned_velocity = (self.out_speeds.is_some()
+            && input.precomputed.velocity_hist.is_none())
+        .then(|| compute_velocity_histogram(input.snapshot, params.velocity_bins));
+        let velocity_ref = input.precomputed.velocity_hist.or(owned_velocity.as_ref());
+
+        if let Some(speeds_path) = self.out_speeds {
+            if let Some(vh) = velocity_ref {
+                save_velocity_csv(speeds_path, vh)?;
+                println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+            }
+        }
+
+        let need_rdf = self.out_rdf.is_some() || self.out_sq.is_some();
+        let owned_rdf = (need_rdf && input.precomputed.rdf.is_none()).then(|| {
+            compute_rdf(
+                input.snapshot,
+                input.config,
+                params.rdf_r_max,
+                params.rdf_bins,
+            )
+        });
+        let rdf_ref = input.precomputed.rdf.or(owned_rdf.as_ref());
+
+        if let Some(rdf_path) = self.out_rdf {
+            if let Some(rdf) = rdf_ref {
+                save_rdf_csv(rdf_path, rdf)?;
+                println!("Wrote RDF CSV: {}", rdf_path.display());
+            }
+        }
+
+        if let Some(msd_path) = self.out_msd {
+            save_msd_csv(msd_path, input.msd_history, &input.config.species_names())?;
+            println!("Wrote MSD CSV: {}", msd_path.display());
+        }
+
+        let owned_clusters = (self.out_clusters.is_some() && input.precomputed.clusters.is_none())
+            .then(|| {
+                let opts = ClusterOptions {
+                    species_filter: params.dbscan_species_filter.clone(),
+                    radius: params.dbscan_radius,
+                    min_points: params.dbscan_min_points,
+                };
+                dbscan_clusters(input.snapshot, &opts)
+            });
+        let clusters_ref = input.precomputed.clusters.or(owned_clusters.as_ref());
+
+        if let Some(clusters_path) = self.out_clusters {
+            if let Some(cl) = clusters_ref {
+                save_clusters_csv(clusters_path, cl)?;
+                println!("Wrote Clusters CSV: {}", clusters_path.display());
+            }
+        }
+
+        let owned_sq = if self.out_sq.is_some() && input.precomputed.structure_factor.is_none() {
+            let rho = number_density(input.snapshot);
+            rdf_ref.and_then(|rdf| {
+                structure_factor(
+                    &rdf.r_bins,
+                    &rdf.total_gr,
+                    rho,
+                    input.snapshot.is_3d,
+                    params.sq_q_points,
+                )
+            })
+        } else {
+            None
+        };
+        let sq_ref = input.precomputed.structure_factor.or(owned_sq.as_ref());
+
+        if let Some(sq_path) = self.out_sq {
+            let empty = StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            };
+            save_structure_factor_csv(sq_path, sq_ref.unwrap_or(&empty))?;
+            println!("Wrote Structure Factor CSV: {}", sq_path.display());
+        }
+
+        let owned_density =
+            if self.out_density.is_some() && input.precomputed.density_profile.is_none() {
+                density_profile(input.snapshot, params.density_axis, params.density_bins)
+            } else {
+                None
+            };
+        let density_ref = input.precomputed.density_profile.or(owned_density.as_ref());
+
+        if let Some(density_path) = self.out_density {
+            let empty = DensityProfile {
+                axis: params.density_axis,
+                centers: Vec::new(),
+                total: Vec::new(),
+                per_species: Vec::new(),
+                segregation: 0.0,
+            };
+            save_density_profile_csv(density_path, density_ref.unwrap_or(&empty))?;
+            println!("Wrote Density Profile CSV: {}", density_path.display());
+        }
+
+        let mut bundle_materials = None;
+        if self.needs_bundle() {
+            let heavy_allowed = input.snapshot.len() <= params.max_heavy_particles;
+            let cached = CachedObservables {
+                step: Some(input.snapshot.step),
+                velocity_hist: velocity_ref,
+                density_profile: density_ref,
+                rdf: heavy_allowed.then_some(rdf_ref).flatten(),
+                structure_factor: heavy_allowed.then_some(sq_ref).flatten(),
+                order: heavy_allowed.then_some(input.precomputed.order).flatten(),
+                clusters: heavy_allowed.then_some(clusters_ref).flatten(),
+                materials: None,
+                bonds: None,
+            };
+            let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+                config: input.config,
+                snapshot: input.snapshot,
+                thermo_history: input.thermo_history,
+                virial: input.virial,
+                msd_history: Some(input.msd_history),
+                msd_origin_time: input.msd_origin_time,
+                order_history: Some(input.order_history),
+                wall_secs: input.wall_secs,
+                export_config: input.export_config.clone(),
+                provenance: input.provenance,
+                cached,
+                force_recompute: false,
+            });
+            if let Some(json_path) = self.out_json {
+                bundle.write_summary_json(json_path)?;
+                println!("Wrote Summary JSON: {}", json_path.display());
+            }
+            if let Some(out_dir) = self.out_dir {
+                let manifest = bundle.write_bundle_dir(out_dir)?;
+                println!(
+                    "Wrote Analytics Bundle ({} files): {}",
+                    manifest.files.len(),
+                    out_dir.display()
+                );
+            }
+            bundle_materials = bundle.materials;
+        }
+
+        if let Some(materials_path) = self.out_materials {
+            resolve_and_save_materials_csv(
+                materials_path,
+                bundle_materials.as_ref(),
+                input.snapshot,
+                params.materials,
+            )?;
+            println!("Wrote Materials CSV: {}", materials_path.display());
+        }
+
+        Ok(())
+    }
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
 pub fn export_config_from_ui(state: &StudioState, include_curves: bool) -> AnalyticsExportConfig {

@@ -12,6 +12,11 @@ use crate::export::{
     parse_extxyz_header_kv, trajectory_reader, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
 };
 
+pub use crate::replicates::{
+    aggregate_scalars, mean_finite, plateau_range, plateau_window_info, validate_replicates,
+    PlateauWindow, ScalarAggregate, ValidatedReplicates,
+};
+
 #[derive(Clone, Copy)]
 pub enum Fields {
     Positions,

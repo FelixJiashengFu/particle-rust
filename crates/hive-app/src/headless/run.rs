@@ -10,9 +10,7 @@ use crate::export_helpers::{resolve_analytics_params, resolve_materials_options}
 
 use super::backend::SimBackend;
 use super::driver::{drive_headless_simulation, HeadlessDriverOptions};
-use super::export::{
-    write_analytics_bundle, write_materials_export, write_standalone_exports, ComputedObservables,
-};
+use super::export::{write_run_exports, ComputedObservables};
 use super::render::{render_backend_to_png, OffscreenRenderRequest};
 
 fn print_run_banner(sim: &SimBackend, cfg: &hive_core::SimulationConfig, steps: u64) {
@@ -83,19 +81,17 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     let computed =
         ComputedObservables::compute_for_run(&args, &cfg, &run.final_snap, &export_cfg, xyz_stride);
-    write_standalone_exports(&args, &cfg, &export_cfg, xyz_stride, &mut run, &computed)?;
-
-    let bundle_materials = write_analytics_bundle(
+    write_run_exports(
         &args,
         &loaded,
         &cfg,
         &overrides,
         sim.backend_label(),
         &export_cfg,
-        &run,
+        xyz_stride,
+        &mut run,
         &computed,
     )?;
-    write_materials_export(&args, &run.final_snap, materials_opts, bundle_materials)?;
 
     if let Some(png_path) = &args.render_png {
         render_backend_to_png(

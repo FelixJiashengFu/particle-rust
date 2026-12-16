@@ -1,10 +1,12 @@
 //! Tetrahedral order, coordination, and neighbor-shell exchange in periodic 3D networks.
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
 use glam::DVec3;
 use rayon::prelude::*;
 
+use crate::replicates::mean_finite;
 use crate::spatial::PeriodicGridF64;
 use crate::trajectory::{minimum_image, Frame, Trajectory};
 
@@ -315,6 +317,46 @@ pub fn silicon_order_per_site(
     Ok(silicon_order(data, species, cutoff, true)?.sites)
 }
 
+/// Summarizes per-frame silicon tetrahedral order into scalar observables:
+/// `mean_tetrahedral_q`, `mean_coordination`, `four_neighbors_fraction`, and
+/// `neighbor_exchange_rate` (mean `0.5 * (gained + lost) / dt` across consecutive frames).
+pub fn silicon_scalars(frames: &[SiliconFrameSummary]) -> BTreeMap<String, Option<f64>> {
+    let mean_q = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.mean_tetrahedral_q))
+            .collect::<Vec<_>>(),
+    );
+    let mean_coord = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.mean_coordination))
+            .collect::<Vec<_>>(),
+    );
+    let four_frac = mean_finite(
+        &frames
+            .iter()
+            .map(|r| Some(r.four_neighbors_fraction))
+            .collect::<Vec<_>>(),
+    );
+    let mut exchange_rates = Vec::new();
+    for pair in frames.windows(2) {
+        let dt = pair[1].time - pair[0].time;
+        if let (Some(g), Some(l)) = (pair[1].mean_gained, pair[1].mean_lost) {
+            if dt > 0.0 && dt.is_finite() {
+                exchange_rates.push(Some(0.5 * (g + l) / dt));
+            }
+        }
+    }
+    let exchange_rate = mean_finite(&exchange_rates);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("mean_tetrahedral_q".into(), mean_q);
+    scalars.insert("mean_coordination".into(), mean_coord);
+    scalars.insert("four_neighbors_fraction".into(), four_frac);
+    scalars.insert("neighbor_exchange_rate".into(), exchange_rate);
+    scalars
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -465,5 +507,26 @@ mod tests {
                     < 1e-12
             );
         }
+    }
+
+    #[test]
+    fn silicon_scalars_averages_order_and_computes_exchange_rate() {
+        let p0 = sample_positions();
+        let mut p1 = sample_positions();
+        p1.swap(1, 5);
+        let data = sample_trajectory(vec![(0, 0.0, p0), (1, 2.0, p1)]);
+        let frames = silicon_order_summary(&data, "Si", 2.8).unwrap();
+        let scalars = silicon_scalars(&frames);
+        assert!(scalars["mean_tetrahedral_q"].is_some());
+        assert!(scalars["mean_coordination"].is_some());
+        assert!(scalars["four_neighbors_fraction"].is_some());
+        let expected_rate =
+            0.5 * (frames[1].mean_gained.unwrap() + frames[1].mean_lost.unwrap()) / 2.0;
+        assert!((scalars["neighbor_exchange_rate"].unwrap() - expected_rate).abs() < 1e-12);
+
+        // Single frame has no exchange rate
+        let single = silicon_scalars(&frames[..1]);
+        assert!(single["mean_tetrahedral_q"].is_some());
+        assert_eq!(single["neighbor_exchange_rate"], None);
     }
 }
