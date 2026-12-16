@@ -114,10 +114,11 @@ pub fn resolve_materials_options(
 /// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
 pub fn resolve_analytics_params(
     cfg: &SimulationConfig,
-    analysis: &crate::cli::AnalysisWindowArgs,
+    analysis: impl Into<crate::cli::WindowFractionArgs>,
     cli: &crate::cli::AnalyticsCliArgs,
     materials: Option<MaterialsOptions>,
 ) -> Result<AnalyticsParams> {
+    let analysis = analysis.into();
     let mut params = AnalyticsParams::for_config(cfg);
     params.stats_discard = analysis.equilibration_discard;
     params.msd_fit_skip = analysis.msd_fit_skip;

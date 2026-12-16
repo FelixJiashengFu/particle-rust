@@ -327,3 +327,81 @@ fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
     assert_eq!(deduped.frame_orders.len(), 3);
     assert!(deduped.frame_order_complete.iter().all(|&c| c));
 }
+
+#[test]
+fn truncates_to_max_frame_index_and_reconciles_config_geometry() {
+    let frames: Vec<_> = (0..5)
+        .map(|i| {
+            make_frame(
+                i * 5,
+                i as f64 * 0.25,
+                BoundaryMode::Periodic,
+                &["A", "B"],
+                true,
+            )
+        })
+        .collect();
+
+    // Truncate to frame 0 -> single-frame series and step-0 pressure metadata.
+    let frame0 = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            max_frame_index: Some(0),
+            ..Default::default()
+        },
+    )
+    .expect("hydrate frame 0");
+    assert_eq!(frame0.frames.len(), 1);
+    assert_eq!(frame0.frames[0].step, 0);
+    assert_eq!(frame0.thermo_history.len(), 1);
+    assert_eq!(frame0.msd_tracker.history().len(), 1);
+    assert_eq!(frame0.order_history.len(), 1);
+    assert_eq!(frame0.kinetic_only_pressure_through_step, Some(0));
+    assert!(frame0.last_order_complete);
+    assert!(frame0.last_order.is_some());
+
+    // Truncate to frame 1 with mismatched config geometry -> box size & count reconciled.
+    let mut mismatched = config_from_trajectory_frame(&frames[0].snapshot, "big.yml".into());
+    mismatched.simulation.count = 500;
+    mismatched.simulation.size.width = 120.0;
+    mismatched.simulation.size.height = 120.0;
+    mismatched.simulation.size.depth = 120.0;
+    mismatched.simulation.three_dimensions = true;
+    mismatched.simulation.boundary = BoundaryMode::SoftWall;
+
+    let frame1 = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            config: Some(&mismatched),
+            max_frame_index: Some(1),
+            ..Default::default()
+        },
+    )
+    .expect("hydrate frame 1 with reconciled config");
+    assert_eq!(frame1.frames.len(), 2);
+    assert_eq!(frame1.frames.last().unwrap().step, 5);
+    assert_eq!(frame1.thermo_history.len(), 2);
+    assert_eq!(frame1.msd_tracker.history().len(), 2);
+    assert_eq!(frame1.order_history.len(), 2);
+    assert_eq!(frame1.kinetic_only_pressure_through_step, Some(5));
+    assert_eq!(frame1.config.simulation.count, 8);
+    assert!(!frame1.config.simulation.three_dimensions);
+    assert_eq!(frame1.config.simulation.boundary, BoundaryMode::Periodic);
+    assert!((frame1.config.simulation.size.width - 20.0).abs() < 1e-6);
+    assert!((frame1.config.simulation.size.height - 20.0).abs() < 1e-6);
+
+    // Out-of-range max_frame_index fails with frame count in message.
+    let err = hydrate_trajectory(
+        frames,
+        &TrajectoryHydrationOptions {
+            max_frame_index: Some(10),
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("5"),
+        "expected out-of-range error to report frame count 5, got: {err}"
+    );
+}

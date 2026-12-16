@@ -398,3 +398,94 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
         .unwrap();
     assert!(!tampered.status.success());
 }
+
+#[test]
+fn trajectory_bundle_emits_stderr_deprecation_and_matches_analyze() {
+    let gallery_path = "docs/phase-gallery/frames/silicon-cycle.xyz.gz";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let analyze_json = tmp.path().join("analyze.json");
+    let bundle_json = tmp.path().join("bundle.json");
+
+    // `trajectory --help` documents the deprecation note for `bundle`.
+    let help_out = run_ok(&["trajectory", "--help"]);
+    assert!(
+        help_out.contains("Deprecated") && help_out.contains("analyze"),
+        "expected deprecation note in `trajectory --help`, got:\n{help_out}"
+    );
+
+    // `analyze --frame 0 --rdf-bins 32`
+    let analyze_out = Command::new(bin())
+        .current_dir(repo_root())
+        .args([
+            "analyze",
+            gallery_path,
+            "--frame",
+            "0",
+            "--rdf-bins",
+            "32",
+            "--out-json",
+            analyze_json.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run analyze");
+    assert!(
+        analyze_out.status.success(),
+        "analyze failed: {}",
+        String::from_utf8_lossy(&analyze_out.stderr)
+    );
+    let analyze_stderr = String::from_utf8_lossy(&analyze_out.stderr);
+    assert!(
+        !analyze_stderr.contains("deprecated"),
+        "analyze must not emit deprecation warning, got: {analyze_stderr}"
+    );
+
+    // `trajectory bundle --frame 0 --rdf-bins 32` emits deprecation warning on stderr only.
+    let bundle_out = Command::new(bin())
+        .current_dir(repo_root())
+        .args([
+            "trajectory",
+            "bundle",
+            gallery_path,
+            "--frame",
+            "0",
+            "--rdf-bins",
+            "32",
+            "--out-json",
+            bundle_json.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run trajectory bundle");
+    assert!(
+        bundle_out.status.success(),
+        "trajectory bundle failed: {}",
+        String::from_utf8_lossy(&bundle_out.stderr)
+    );
+    let bundle_stdout = String::from_utf8_lossy(&bundle_out.stdout);
+    let bundle_stderr = String::from_utf8_lossy(&bundle_out.stderr);
+    assert!(
+        bundle_stderr.contains("deprecated") && bundle_stderr.contains("analyze"),
+        "expected deprecation warning on stderr, got: {bundle_stderr}"
+    );
+    assert!(
+        !bundle_stdout.contains("deprecated"),
+        "deprecation warning must not leak to stdout, got: {bundle_stdout}"
+    );
+
+    let sum_analyze: Value =
+        serde_json::from_str(&fs::read_to_string(&analyze_json).unwrap()).unwrap();
+    let sum_bundle: Value =
+        serde_json::from_str(&fs::read_to_string(&bundle_json).unwrap()).unwrap();
+    assert_eq!(sum_analyze["step"], 2000);
+    assert_eq!(sum_analyze["thermodynamics"]["samples_recorded"], 1);
+    assert_eq!(sum_analyze["msd"]["samples_recorded"], 1);
+    assert_eq!(
+        sum_analyze["provenance"]["analytics_params"]["rdf_bins"],
+        32
+    );
+    assert_eq!(sum_analyze["step"], sum_bundle["step"]);
+    assert_eq!(sum_analyze["thermodynamics"], sum_bundle["thermodynamics"]);
+    assert_eq!(
+        sum_analyze["provenance"]["analytics_params"],
+        sum_bundle["provenance"]["analytics_params"]
+    );
+}

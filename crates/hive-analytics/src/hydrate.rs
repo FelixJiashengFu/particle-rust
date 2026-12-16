@@ -157,6 +157,8 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub start_step: Option<u64>,
     /// Inclusive upper step bound.
     pub stop_step: Option<u64>,
+    /// Optional 0-based frame index within the step-filtered trajectory at which to truncate.
+    pub max_frame_index: Option<usize>,
     /// Optional capacity cap for `ThermoHistory` (defaults to retained frame count).
     pub thermo_capacity: Option<usize>,
     /// Optional capacity cap for `MsdTracker` (defaults to retained frame count).
@@ -185,6 +187,17 @@ pub struct HydratedTrajectory {
     pub frame_orders: Vec<Option<OrderMetrics>>,
     /// Whether each retained frame carried complete per-particle embedded order columns.
     pub frame_order_complete: Vec<bool>,
+    pub last_order: Option<OrderMetrics>,
+    pub last_order_complete: bool,
+}
+
+/// Reconciles a user-supplied `SimulationConfig`'s particle count, dimensionality, boundary mode,
+/// box geometry, and grid sizing against a trajectory snapshot, validating the resulting config.
+pub fn reconcile_config_to_snapshot(
+    cfg: &SimulationConfig,
+    snapshot: &ParticleSnapshot,
+) -> Result<SimulationConfig> {
+    adapt_config_to_trajectory_frame(cfg, snapshot)
 }
 
 /// Preserve shared metadata when a user-supplied configuration changes species order.
@@ -280,7 +293,11 @@ fn resolve_hydration_config(
 ) -> Result<SimulationConfig> {
     match options.config {
         Some(cfg) => {
-            let adapted = adapt_config_to_trajectory_frame(cfg, &retained[0].snapshot)?;
+            let target_snapshot = &retained
+                .last()
+                .expect("retained trajectory is non-empty")
+                .snapshot;
+            let adapted = adapt_config_to_trajectory_frame(cfg, target_snapshot)?;
             align_frames_to_config(retained, &adapted)?;
             Ok(adapted)
         }
@@ -372,6 +389,15 @@ pub fn hydrate_trajectory(
     options: &TrajectoryHydrationOptions<'_>,
 ) -> Result<HydratedTrajectory> {
     let mut retained = filter_step_window(parsed_frames, options.start_step, options.stop_step)?;
+    if let Some(frame_idx) = options.max_frame_index {
+        let available = retained.len();
+        ensure!(
+            frame_idx < available,
+            "Frame index {frame_idx} is out of range: trajectory has {available} frame(s) (valid indices: 0..={})",
+            available - 1
+        );
+        retained.truncate(frame_idx + 1);
+    }
     let config = resolve_hydration_config(&mut retained, options)?;
 
     let frame_count = retained.len();
@@ -396,6 +422,8 @@ pub fn hydrate_trajectory(
 
     let first_order = frame_orders.first().cloned().flatten();
     let first_order_complete = frame_order_complete.first().copied().unwrap_or(false);
+    let last_order = frame_orders.last().cloned().flatten();
+    let last_order_complete = frame_order_complete.last().copied().unwrap_or(false);
 
     Ok(HydratedTrajectory {
         config,
@@ -409,6 +437,8 @@ pub fn hydrate_trajectory(
         first_order_complete,
         frame_orders,
         frame_order_complete,
+        last_order,
+        last_order_complete,
     })
 }
 

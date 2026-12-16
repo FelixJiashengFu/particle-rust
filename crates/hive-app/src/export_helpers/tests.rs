@@ -597,7 +597,7 @@ fn resolve_analytics_params_validates_and_applies_overrides() {
 fn resolve_structural_options_validates_and_resolves_overrides() {
     use crate::cli::AnalyticsCliArgs;
     let resolve_structural_options = |cfg: &hive_core::SimulationConfig, cli: &AnalyticsCliArgs| {
-        resolve_analytics_params(cfg, &Default::default(), cli, None)
+        resolve_analytics_params(cfg, crate::cli::WindowFractionArgs::default(), cli, None)
     };
 
     let cfg_2d = parse_yaml_config(builtin_presets()[0].yaml).expect("parse 2d preset");

@@ -1,19 +1,18 @@
-use crate::cli::AnalyzeArgs;
+use crate::cli::{AnalyzeArgs, FrameSelector};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    resolve_and_save_materials_csv, resolve_materials_options, save_clusters_csv,
-    save_density_profile_csv, save_msd_csv, save_rdf_csv, save_structure_factor_csv,
-    save_thermo_csv, save_velocity_csv, APP_VERSION,
+    resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, APP_VERSION,
 };
-use crate::orchestration::default_cluster_options;
 use anyhow::Result;
 use hive_analytics::{
     compute_rdf, compute_thermo, compute_velocity_histogram, dbscan_clusters, density_profile,
     hydrate_trajectory, number_density, read_extended_xyz_frames, structure_factor,
     AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
-    ClusterResult, DensityProfile, HydratedTrajectory, MsdTracker, OrderHydrationPolicy, RdfResult,
-    RunProvenance, StructureFactor, ThermoHistory, TrajectoryHydrationOptions,
-    DEFAULT_MAX_HEAVY_PARTICLES,
+    ClusterOptions, ClusterResult, DensityProfile, HydratedTrajectory, MsdTracker,
+    OrderHydrationPolicy, RdfResult, RunProvenance, StructureFactor, ThermoHistory,
+    TrajectoryHydrationOptions, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 
@@ -39,10 +38,15 @@ fn write_series(
             export_cfg.params.rdf_bins,
         )
     });
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let computed_clusters = args
         .out_clusters
         .is_some()
-        .then(|| dbscan_clusters(target_snap, &default_cluster_options(cfg)));
+        .then(|| dbscan_clusters(target_snap, &cluster_opts));
 
     if let Some(csv_path) = &args.out_csv {
         save_thermo_csv(csv_path, history, &cfg.species_names())?;
@@ -127,8 +131,6 @@ pub(crate) struct HydratedAnalysis {
 }
 
 pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<HydratedAnalysis> {
-    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
-    let frame_idx = args.frame.resolve(parsed_frames.len())?;
     let loaded_cfg = if args.config.is_some() || args.preset.is_some() {
         Some(load_config_source(
             args.config.as_deref(),
@@ -138,22 +140,35 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
     } else {
         None
     };
+    let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
     let fallback_name = args
         .trajectory
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("trajectory.xyz");
+    let max_frame_index = match args.frame {
+        FrameSelector::Index(idx) => Some(idx),
+        FrameSelector::Last => None,
+    };
+    let max_heavy_particles = args
+        .analytics
+        .max_heavy_particles
+        .unwrap_or(DEFAULT_MAX_HEAVY_PARTICLES);
     let hydrated = hydrate_trajectory(
         parsed_frames,
         &TrajectoryHydrationOptions {
             name: Some(fallback_name),
             config: loaded_cfg.as_ref().map(|c| &c.config),
+            start_step: args.start_step,
+            stop_step: args.stop_step,
+            max_frame_index,
             order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
-                max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
+                max_heavy_particles,
             },
             ..Default::default()
         },
     )?;
+    let frame_idx = hydrated.frames.len() - 1;
     let (preset_id, config_path) = match loaded_cfg {
         Some(loaded) => (
             loaded.preset_id,
@@ -173,17 +188,12 @@ fn build_analyze_export_config(
     cfg: &SimulationConfig,
     args: &AnalyzeArgs,
     materials_opts: Option<hive_analytics::MaterialsOptions>,
-) -> AnalyticsExportConfig {
+) -> Result<AnalyticsExportConfig> {
+    let params = resolve_analytics_params(cfg, &args.analysis, &args.analytics, materials_opts)?;
     let mut export_cfg = AnalyticsExportConfig::for_config(cfg);
-    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    export_cfg.params.materials = materials_opts;
-    export_cfg.params.materials_pairs = materials_opts
-        .map(|opts| hive_analytics::AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.params = params;
     export_cfg.include_curves = args.include_curves;
-    export_cfg
+    Ok(export_cfg)
 }
 
 fn write_analyze_bundle(
@@ -264,7 +274,7 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
     let cfg = &hydrated.config;
     let target_snap = &hydrated.frames[frame_idx];
     let materials_opts = resolve_materials_options(cfg, &args.materials)?;
-    let export_cfg = build_analyze_export_config(cfg, &args, materials_opts);
+    let export_cfg = build_analyze_export_config(cfg, &args, materials_opts)?;
 
     let exports = write_series(
         &args,
@@ -291,7 +301,11 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
         println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
-    let target_thermo = compute_thermo(target_snap, cfg, 0.0);
+    let target_thermo = hydrated
+        .thermo_history
+        .latest()
+        .cloned()
+        .unwrap_or_else(|| compute_thermo(target_snap, cfg, 0.0));
     println!(
         "Analyzed `{}` ({} frames, target frame {} at step {}, N={}) | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
         cfg.name,

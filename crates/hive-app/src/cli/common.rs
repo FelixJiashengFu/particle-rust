@@ -131,7 +131,7 @@ pub struct MaterialsCliArgs {
     pub materials_slabs: Option<usize>,
 }
 
-/// Optional analytics parameters for `run` and `sweep`.
+/// Optional analytics parameters for `run`, `sweep`, and `analyze`.
 #[derive(Debug, Clone, Args, Default, PartialEq)]
 pub struct AnalyticsCliArgs {
     /// Maximum radial distance r_max for g(r) RDF calculation (> 0)
@@ -175,7 +175,7 @@ pub struct AnalyticsCliArgs {
     pub max_heavy_particles: Option<usize>,
 }
 
-/// Equilibration and MSD fit window fractions for trajectory post-analysis (`analyze`, `trajectory bundle`).
+/// Equilibration and MSD fit window fractions for trajectory post-analysis (`analyze`).
 #[derive(Debug, Clone, Args)]
 pub struct WindowFractionArgs {
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
@@ -203,6 +203,21 @@ impl Default for WindowFractionArgs {
         Self {
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        }
+    }
+}
+
+impl From<&WindowFractionArgs> for WindowFractionArgs {
+    fn from(window: &WindowFractionArgs) -> Self {
+        window.clone()
+    }
+}
+
+impl From<&AnalysisWindowArgs> for WindowFractionArgs {
+    fn from(analysis: &AnalysisWindowArgs) -> Self {
+        Self {
+            equilibration_discard: analysis.equilibration_discard,
+            msd_fit_skip: analysis.msd_fit_skip,
         }
     }
 }
