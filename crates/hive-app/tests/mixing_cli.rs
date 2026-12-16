@@ -48,12 +48,22 @@ fn step_windows_strides_and_pair_outputs_agree() {
 fn html_escapes_species_preserves_large_steps_and_refuses_overwrite() {
     let tmp = tempfile::tempdir().unwrap();
     let xyz = tmp.path().join("input.xyz");
-    fs::write(&xyz,"2\nLattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=species:S:1:pos:R:3:id:I:1 Step=9007199254740993 Time=1.25\n</script> 0 0 0 1\nB 1 0 0 2\n").unwrap();
+    fs::write(
+        &xyz,
+        "2\nLattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=species:S:1:pos:R:3:id:I:1 Step=9007199254740993 Time=1.25\n</script>& 0 0 0 1\nB 1 0 0 2\n",
+    )
+    .unwrap();
     let report = tmp.path().join("report.html");
     let args = ["--format", "html", "--out", report.to_str().unwrap()];
     assert!(stdout(mixing(xyz.to_str().unwrap(), &args)).is_empty());
     let html = fs::read_to_string(&report).unwrap();
-    assert!(html.contains(r#"\u003c/script>"#));
+    assert!(html.contains(r#"\u003c/script\u003e\u0026"#));
+    assert!(!html.contains("</script>&"));
+    assert!(html.contains("base-uri 'none'"));
+    assert!(html.contains("form-action 'none'"));
+    assert!(html.contains("--hive-bg:"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
     assert!(html.contains(r#""step":"9007199254740993""#));
     assert!(!mixing(DEMIX, &args).status.success());
     assert_eq!(fs::read_to_string(&report).unwrap(), html);

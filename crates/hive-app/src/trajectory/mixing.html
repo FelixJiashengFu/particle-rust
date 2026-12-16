@@ -2,44 +2,44 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Particle/Dance · Mixing</title>
 <style>
-:root{color-scheme:light;--paper:#f4f6f7;--ink:#132d3e;--muted:#415e70;--line:#dce5eb;--teal:#006c65;--orange:#a94b18}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+__HIVE_CSS_TOKENS__
+*{box-sizing:border-box}body{margin:0;background:var(--hive-bg);color:var(--hive-fg);font:var(--hive-font-size)/var(--hive-line-height) var(--hive-font-sans);font-variant-numeric:tabular-nums}
 main{max-width:1080px;margin:auto;padding:26px clamp(15px,4vw,48px)}
 header,.row,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 header{padding-bottom:14px;border-bottom:1px solid #cbd7df}
 .brand{font-size:13px;font-weight:750;letter-spacing:.11em;display:flex;align-items:center;gap:10px}
 h1,h2,p{margin:0}h1{letter-spacing:-.035em;font-size:clamp(26px,4vw,38px);line-height:1.26;margin:24px 0 7px}
-h2{font-size:17px;letter-spacing:-.01em}small,p,footer{color:var(--muted);font-size:13px}
-button,select{font:inherit;font-size:14px;min-height:36px;border:1px solid #b6cbd6;border-radius:8px;background:white;color:var(--ink);padding:5px 12px;cursor:pointer}
-button:hover:not(:disabled),select:hover{background:#ecf9f5;border-color:var(--teal)}
-button:disabled{opacity:.35;cursor:default}:focus-visible{outline:3px solid #237ac4;outline-offset:3px}
-.card{background:white;border-radius:15px;border:1px solid var(--line);padding:clamp(14px,2vw,22px);margin-top:16px;min-width:0}
+h2{font-size:17px;letter-spacing:-.01em}small,p,footer{color:var(--hive-muted);font-size:13px}
+button,select{font:inherit;font-size:14px;min-height:36px;border:1px solid var(--hive-border-strong);border-radius:var(--hive-radius-sm);background:var(--hive-surface);color:var(--hive-fg);padding:5px 12px;cursor:pointer}
+button:hover:not(:disabled),select:hover{background:var(--hive-accent-soft);border-color:var(--hive-accent)}
+button:disabled{opacity:.35;cursor:default}:focus-visible{outline:3px solid var(--hive-focus);outline-offset:3px}
+.card{background:var(--hive-surface);border-radius:var(--hive-radius-md);border:1px solid var(--hive-border);padding:clamp(14px,2vw,22px);margin-top:16px;min-width:0}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:20px}
-.stats div{padding:0 18px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border:0}
+.stats div{padding:0 18px;border-left:1px solid var(--hive-border)}.stats div:first-child{padding-left:0;border:0}
 .stats strong{display:block;font-size:clamp(20px,3.3vw,34px);letter-spacing:-.035em;font-weight:650}
-.stats div:first-child strong{color:var(--teal)}
-.chartHead{margin-top:22px;border-top:1px solid var(--line);padding-top:16px}
+.stats div:first-child strong{color:var(--hive-accent)}
+.chartHead{margin-top:22px;border-top:1px solid var(--hive-border);padding-top:16px}
 #chart{display:block;width:100%;height:210px;cursor:crosshair;touch-action:pan-y}
-.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
-.legend span:before{content:"";border-top:3px solid var(--teal);width:21px;display:inline-block;vertical-align:middle;margin-right:6px}
-.legend span+span:before{border-top:2px dashed var(--orange)}
-.track{display:flex;gap:12px;align-items:center;margin-top:3px}.track input{flex:1;min-width:60px;accent-color:var(--teal);cursor:pointer}
-#now{font-weight:650}#index{color:var(--muted);font-size:13px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--hive-muted)}
+.legend span:before{content:"";border-top:3px solid var(--hive-accent);width:21px;display:inline-block;vertical-align:middle;margin-right:6px}
+.legend span+span:before{border-top:2px dashed var(--hive-warn)}
+.track{display:flex;gap:12px;align-items:center;margin-top:3px}.track input{flex:1;min-width:60px;accent-color:var(--hive-accent);cursor:pointer}
+#now{font-weight:650}#index{color:var(--hive-muted);font-size:13px}
 .tables{display:grid;grid-template-columns:1.65fr 1fr;gap:16px}
 .scroll{overflow:auto;max-height:310px;margin:10px 0}
 table{border-collapse:collapse;white-space:nowrap;font-size:14px;width:100%;text-align:right}
-th,td{border-bottom:1px solid #e8eef2;padding:10px 7px}th{font-size:12px;color:var(--muted);font-weight:600;position:sticky;top:0;background:white}
+th,td{border-bottom:1px solid #e8eef2;padding:10px 7px}th{font-size:12px;color:var(--hive-muted);font-weight:600;position:sticky;top:0;background:var(--hive-surface)}
 th:first-child,td:first-child{text-align:left;padding-left:0}
-td b{font-weight:650;color:var(--teal)}td b.low{color:var(--orange)}
+td b{font-weight:650;color:var(--hive-accent)}td b.low{color:var(--hive-warn)}
 footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
 @media(max-width:780px){.tables{display:block}.stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){padding:0;border:0}#chart{height:173px}.stats div{padding-right:0}.brand{font-size:12px}}
 @media(max-width:550px){.track{flex-wrap:wrap;gap:8px}.track input{width:0}.track select{width:100%}.stats div{min-width:0;overflow-wrap:anywhere}.stats div:nth-child(even){padding-left:10px}.scroll{scrollbar-width:thin}}
 @media print{main{padding:0}.track,select{display:none}.card{break-inside:avoid}.scroll{max-height:none}}
 </style>
-</head><body><main>
+</head><body data-theme="light"><main>
 <header><div class="brand"><svg width="32" height="31" viewBox="0 0 32 31" aria-hidden="true"><path d="M4 20 15 6l12 10-8 10Z" fill="none" stroke="#72979e" stroke-width="1.6"/><g fill="#006c65"><circle cx="15" cy="6" r="5"/><circle cx="5" cy="20" r="4"/><circle cx="19" cy="26" r="4"/></g><circle cx="27" cy="16" r="4.5" fill="#cf6636"/></svg>Particle/Dance</div>
 <select id="lang" aria-label="Switch language" title="Switch language (English / 中文 / Українська / Français / Deutsch)" autocomplete="off">
 <option lang="en" value="en">English</option><option lang="zh" value="zh">简体中文</option>
@@ -68,49 +68,9 @@ footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
 </div>
 <footer><p data-t="reference"></p><p data-t="warning"></p></footer>
 </main>
-<script type="application/json" id="data"><!--DATA--></script>
+<script type="application/json" id="data">__HIVE_DATA__</script>
 <!-- Each row follows the language selector order: en, zh, uk, fr, de. -->
-<script id="translations" type="application/json">
-{
- "title":["Contact mixing over time","轨迹中的接触与混合","Змішування частинок у часі","Évolution du mélange par contacts","Kontaktmischung im Zeitverlauf"],
- "frame":["Frame","帧","Кадр","Image","Frame"],
- "step":["Step","步数","Крок","Pas","Schritt"],
- "time":["Time","时间","Час","Temps","Zeit"],
- "unlike":["Unlike contacts","异类接触占比","Різнотипні контакти","Contacts entre espèces","Kontakte zwischen Arten"],
- "random":["Random labels","随机参考","Випадкові мітки","Référence aléatoire","Zufallsreferenz"],
- "ratio":["Observed / random","实测 / 随机","Виміряне / випадкове","Mesure / référence","Messwert / Referenz"],
- "largest":["Largest domain","最大同类畴","Найбільший домен","Plus grand domaine","Größte Domäne"],
- "domains":["Number of domains","同类畴数量","Кількість доменів","Nombre de domaines","Anzahl der Domänen"],
- "observed":["Observed","实测","Виміряне","Mesure","Messwert"],
- "pairs":["Contact pairs","接触对","Контактні пари","Paires en contact","Kontaktpaare"],
- "pair":["Pair","物种对","Пара","Paire","Paar"],
- "count":["Contacts","接触数","Контакти","Contacts","Kontakte"],
- "enrichment":["Enrichment","富集倍数","Збагачення","Enrichissement","Anreicherung"],
- "species":["Composition","物种组成","Склад","Composition","Zusammensetzung"],
- "name":["Species","物种","Вид","Espèce","Art"],
- "particles":["Particles","粒子数","Частинки","Particules","Teilchen"],
- "prev":["Previous frame","上一帧","Попередній кадр","Image précédente","Vorheriger Frame"],
- "next":["Next frame","下一帧","Наступний кадр","Image suivante","Nächster Frame"],
- "back":["Previous pairs","上一页物种对","Попередні пари","Paires précédentes","Vorherige Paare"],
- "more":["More pairs","下一页物种对","Наступні пари","Paires suivantes","Weitere Paare"],
- "cutoff":["Periodic cell · strict cutoff","周期盒 · 严格截断","Періодична комірка · строгий поріг","Cellule périodique · seuil strict","Periodische Zelle · strikte Abstandsgrenze"],
- "domainNote":["A domain connects particles of one species through like contacts. Isolated particles count as singletons.",
-  "同一物种的粒子通过近邻接触相连，构成一个畴。孤立粒子各自算一个畴。",
-  "Домен об’єднує частинки одного виду через контакти. Ізольована частинка утворює окремий домен.",
-  "Un domaine regroupe des particules de même espèce reliées par des contacts. Chaque particule isolée forme son propre domaine.",
-  "Eine Domäne besteht aus Teilchen derselben Art, die über Kontakte verbunden sind. Jedes isolierte Teilchen bildet eine eigene Domäne."],
- "reference":["Each pair is counted once. The reference randomly permutes labels at fixed composition. Enrichment equals the observed share divided by its reference share.",
-  "每对粒子只计一次。随机参考保持各物种数量不变，随机打乱标签。富集倍数等于接触占比除以相应的随机参考值。",
-  "Кожну пару враховано один раз. Еталон перемішує мітки за незмінного складу. Збагачення дорівнює відношенню виміряної частки до еталонної.",
-  "Chaque paire est comptée une seule fois. La référence permute les étiquettes au hasard, à composition constante. L’enrichissement est le rapport entre la fraction mesurée et la fraction de référence.",
-  "Jedes Paar zählt einmal. Für die Referenz werden die Artzuordnungen bei gleichbleibender Zusammensetzung zufällig vertauscht. Die Anreicherung ist der gemessene Anteil geteilt durch den Referenzanteil."],
- "warning":["A dash marks an undefined value. The result depends on cutoff and does not by itself establish phase separation.",
-  "横线表示无法计算。结果取决于截断半径，仅凭接触统计无法判定相分离。",
-  "Риска позначає невизначене значення. Результат залежить від порогу і сам по собі не доводить розділення фаз.",
-  "Un tiret indique une valeur indéfinie. Le résultat dépend du rayon de coupure et ne suffit pas à démontrer une séparation de phases.",
-  "Ein Strich kennzeichnet einen undefinierten Wert. Das Ergebnis hängt vom Grenzradius ab und belegt für sich allein keine Phasentrennung."]
-}
-</script>
+<script id="translations" type="application/json">__HIVE_TRANSLATIONS__</script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), data=JSON.parse($("data").textContent), frames=data.frames, names=data.species;

@@ -6,37 +6,38 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Particle/Dance · Materials lab</title>
 <style>
-*{box-sizing:border-box} :root{color-scheme:dark;--bg:#0b1120;--card:#121d32;--muted:#adbed4;--line:#2c405a;--aqua:#68dfd3;--lav:#bdacff}
-body{margin:0;background:var(--bg);color:#f6f8ff;font:15px/1.55 system-ui,"PingFang SC",sans-serif}
+__HIVE_CSS_TOKENS__
+*{box-sizing:border-box}
+body{margin:0;background:var(--hive-bg);color:var(--hive-fg);font:var(--hive-font-size)/var(--hive-line-height) var(--hive-font-sans)}
 main{max-width:1280px;margin:auto;padding:32px clamp(16px,4vw,50px) 52px}header,nav,.toolbar,.pair,.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header{border-bottom:1px solid var(--line);padding-bottom:18px}.brand{font-weight:650;letter-spacing:.15em;font-size:13px;color:var(--aqua)}
-h1{font-size:clamp(22px,4vw,38px);margin:26px 0 5px;letter-spacing:-.03em;overflow-wrap:anywhere}h2{font-size:17px;margin:0;letter-spacing:.01em}p,.small,footer{color:var(--muted);margin:5px 0 0}code,.value,td,th{font-variant-numeric:tabular-nums}
-nav{margin:20px 0}button,select,a{font:inherit;background:#17253e;border:1px solid #465c7c;border-radius:8px;padding:7px 12px;color:#f4f7ff;cursor:pointer;max-width:100%;text-decoration:none}
-button:hover,a:hover,button[aria-pressed=true]{background:var(--aqua);color:#08262d;border-color:var(--aqua)}:focus-visible{outline:3px solid #ffd37d;outline-offset:3px}
+header{border-bottom:1px solid var(--hive-border);padding-bottom:18px}.brand{font-weight:650;letter-spacing:.15em;font-size:13px;color:var(--hive-accent)}
+h1{font-size:clamp(22px,4vw,38px);margin:26px 0 5px;letter-spacing:-.03em;overflow-wrap:anywhere}h2{font-size:17px;margin:0;letter-spacing:.01em}p,.small,footer{color:var(--hive-muted);margin:5px 0 0}code,.value,td,th{font-variant-numeric:tabular-nums}
+nav{margin:20px 0}button,select,a{font:inherit;background:#17253e;border:1px solid var(--hive-border-strong);border-radius:var(--hive-radius-sm);padding:7px 12px;color:var(--hive-fg);cursor:pointer;max-width:100%;text-decoration:none}
+button:hover,a:hover,button[aria-pressed=true]{background:var(--hive-accent);color:#08262d;border-color:var(--hive-accent)}:focus-visible{outline:3px solid var(--hive-focus);outline-offset:3px}
 #cases{display:flex;gap:7px;flex-wrap:wrap}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;align-items:stretch}
-section{padding:18px;background:var(--card);border:1px solid var(--line);border-radius:15px;min-width:0;margin-top:16px}
-.pair section{margin-top:0;display:flex;flex-direction:column}.sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}.value{font-size:24px;font-weight:650;color:var(--aqua)}
-#conditions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}#conditions div{overflow-wrap:anywhere;padding:12px 15px;background:#151f34;border-radius:9px}
-.diag-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;padding:12px 15px;background:#121d32;border:1px solid var(--line);border-radius:12px}
+section{padding:18px;background:var(--hive-surface);border:1px solid var(--hive-border);border-radius:var(--hive-radius-md);min-width:0;margin-top:16px}
+.pair section{margin-top:0;display:flex;flex-direction:column}.sub{font-size:13px;color:var(--hive-muted);overflow-wrap:anywhere}.value{font-size:24px;font-weight:650;color:var(--hive-accent)}
+#conditions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}#conditions div{overflow-wrap:anywhere;padding:12px 15px;background:var(--hive-surface-subtle);border-radius:9px}
+.diag-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;padding:12px 15px;background:var(--hive-surface);border:1px solid var(--hive-border);border-radius:12px}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.02em}
-.badge.ok{background:rgba(104,223,211,.15);color:#68dfd3;border:1px solid rgba(104,223,211,.45)}
-.badge.warn{background:rgba(255,190,130,.15);color:#ffbe82;border:1px solid rgba(255,190,130,.45)}
-.badge.info{background:rgba(189,172,255,.15);color:#bdacff;border:1px solid rgba(189,172,255,.45)}
-.diag-meta{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
-.notice{margin-top:10px;padding:10px 14px;border-radius:10px;font-size:13px;background:rgba(255,190,130,.1);border:1px solid rgba(255,190,130,.35);color:#ffd2a6}
+.badge.ok{background:var(--hive-accent-soft);color:var(--hive-accent);border:1px solid rgba(104,223,211,.45)}
+.badge.warn{background:var(--hive-warn-bg);color:var(--hive-warn);border:1px solid rgba(255,190,130,.45)}
+.badge.info{background:rgba(189,172,255,.15);color:var(--hive-accent-alt);border:1px solid rgba(189,172,255,.45)}
+.diag-meta{font-size:13px;color:var(--hive-muted);overflow-wrap:anywhere}
+.notice{margin-top:10px;padding:10px 14px;border-radius:10px;font-size:13px;background:var(--hive-warn-bg);border:1px solid rgba(255,190,130,.35);color:var(--hive-warn-fg)}
 .notice:empty{display:none}
-.prov-box{margin-top:12px;padding:12px 15px;background:#10192b;border:1px solid var(--line);border-radius:11px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.prov-box{margin-top:12px;padding:12px 15px;background:#10192b;border:1px solid var(--hive-border);border-radius:11px;font-size:12px;color:var(--hive-muted);overflow-wrap:anywhere}
 .prov-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 16px;margin-top:6px}
 .prov-grid code{color:#d8e6f8;word-break:break-all}
 canvas{display:block;width:100%;height:clamp(234px,29vw,380px);background:#0a1424;border-radius:10px;margin:12px 0;touch-action:pan-y}
-#plot{height:248px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:11px 14px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:right}
-th{color:#cfdef4;font-weight:550}td:first-child,th:first-child{text-align:left}tr.active{background:#233753;color:var(--aqua)}td button{padding:3px 16px}
-footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min-height:45px;color:var(--aqua);font-size:14px}label{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+#plot{height:248px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:11px 14px;border-bottom:1px solid var(--hive-border);white-space:nowrap;text-align:right}
+th{color:#cfdef4;font-weight:550}td:first-child,th:first-child{text-align:left}tr.active{background:#233753;color:var(--hive-accent)}td button{padding:3px 16px}
+footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min-height:45px;color:var(--hive-accent);font-size:14px}label{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 @media(max-width:900px){.pair{grid-template-columns:1fr}#conditions{grid-template-columns:repeat(2,minmax(0,1fr))}.value{font-size:20px}}
 @media(max-width:480px){section{padding:12px}#conditions{gap:6px}#conditions div{padding:9px}.value{font-size:17px}.brand{letter-spacing:.05em}.small{font-size:13px}button,select,a{font-size:14px}#plot{height:205px}}
 </style>
 </head>
-<body>
+<body data-theme="dark">
 <main>
 <header><div class="brand" id="brand"></div><select id="language" aria-label="Switch language" title="Switch language (English / 中文 / Українська / Français / Deutsch)" autocomplete="off">
 <option lang="en" value="en">English</option><option lang="zh" value="zh">简体中文</option>
@@ -66,136 +67,7 @@ footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min
 </main>
 <script id="data" type="application/json">__HIVE_DATA__</script>
 <!-- Each row follows the language selector order: en, zh, uk, fr, de. -->
-<script id="translations" type="application/json">
-{
- "lab":["Materials lab","材料实验室","Лабораторія матеріалів","Laboratoire de matériaux","Materiallabor"],
- "protocol":["{conditions} conditions × {seeds} seeds × {samples} samples · CPU · {steps} steps, discard first {discard} · baseline #{baseIdx}",
-  "{conditions} 组条件 × {seeds} 个种子 × {samples} 采样帧 · CPU · {steps} 步，舍弃前 {discard} 步 · 基线 #{baseIdx}",
-  "Умови: {conditions} × початкові значення: {seeds} × вибірки: {samples} · CPU · Кроки: {steps}, відкинуто перші {discard} · Базовий варіант №{baseIdx}",
-  "{conditions} conditions × {seeds} graines × {samples} échantillons · CPU · {steps} pas, dont les {discard} premiers sont exclus · référence nº {baseIdx}",
-  "{conditions} Bedingungen × {seeds} Startwerte × {samples} Stichproben · CPU · {steps} Schritte, erste {discard} verworfen · Referenz Nr. {baseIdx}"],
- "metrics":[["Coordination","Off target %","Mean distance","Distance SD","Angle RMS °","Displacement RMS","Mean D²min","Temperature","Potential per site"],
-  ["平均配位数","配位偏离率 %","平均近邻距离","距离标准差","键角均方根偏差 °","均方根位移","平均非仿射残差","温度","单粒子势能"],
-  ["Координаційне число","Відхилення від цілі, %","Середня відстань","Станд. відхилення відстані","СКВ кута, °","СКВ зміщення","Середнє D²min","Температура","Потенціальна енергія на частинку"],
-  ["Coordinence","Hors cible (%)","Distance moyenne","Écart type des distances","Écart RMS des angles (°)","Déplacement RMS","D²min moyen","Température","Énergie potentielle par site"],
-  ["Koordinationszahl","Zielabweichung (%)","Mittlerer Abstand","Standardabweichung der Abstände","Winkelabweichung (RMS, °)","Verschiebung (RMS)","Mittleres D²min","Temperatur","Potenzielle Energie pro Platz"]],
- "paint":[["Species","Coordination","Displacement","D²min","Lost neighbors"],
-  ["物种","配位数","位移","非仿射残差","丢失近邻"],
-  ["Вид","Координаційне число","Зміщення","D²min","Втрачені сусіди"],
-  ["Espèce","Coordinence","Déplacement","D²min","Voisins perdus"],
-  ["Art","Koordinationszahl","Verschiebung","D²min","Verlorene Nachbarn"]],
- "seed":["Seed","种子","Початкове значення","Graine","Startwert"],
- "baseline":["baseline","基线","базовий варіант","référence","Referenz"],
- "step":["step {n}","第 {n} 步","крок {n}","pas {n}","Schritt {n}"],
- "change":["Change vs #{baseIdx}","相对基线 #{baseIdx} 变化","Зміна відносно №{baseIdx}","Écart par rapport au nº {baseIdx}","Änderung zu Nr. {baseIdx}"],
- "equilibrated":["Equilibrated","已平衡","У рівновазі","À l’équilibre","Im Gleichgewicht"],
- "drift":["drift > 3σ","漂移 > 3σ","дрейф > 3σ","dérive > 3σ","Drift > 3σ"],
- "perSeed":["samples/seed","样本/种子","вибірок на початкове значення","échantillons/graine","Stichproben/Startwert"],
- "lowPower":["With {count} seeds, the smallest possible two-sided exact sign-test p-value is {p}. At least 6 seeds are needed to reach p < 0.05.",
-  "当前仅 {count} 个种子，双侧精确符号检验最小可达 p = {p}。至少需要 6 个种子才能达到 p < 0.05。",
-  "Для {count} початкових значень найменше можливе p двобічного точного критерію знаків дорівнює {p}. Щоб отримати p < 0,05, потрібно не менше 6 початкових значень.",
-  "Avec {count} graines, la plus petite valeur p possible du test exact bilatéral des signes est {p}. Il faut au moins 6 graines pour atteindre p < 0,05.",
-  "Bei {count} Startwerten beträgt der kleinstmögliche p-Wert des exakten zweiseitigen Vorzeichentests {p}. Für p < 0,05 sind mindestens 6 Startwerte nötig."],
- "multipleTests":["Holm–Bonferroni adjustment covers {count} comparisons of conditions and observables.",
-  "已对 {count} 项条件与观测量的配对比较进行 Holm–Bonferroni 校正。",
-  "Поправка Голма — Бонферроні охоплює порівняння пар умов і спостережуваних величин, усього {count}.",
-  "La correction de Holm–Bonferroni porte sur {count} comparaisons de conditions et de grandeurs observées.",
-  "Die Holm-Bonferroni-Korrektur umfasst {count} Vergleiche von Bedingungen und Messgrößen."],
- "mismatch":["Largest mean off-target fraction across conditions: {value}%. Check coordination before interpreting angle changes.",
-  "各条件平均配位偏离率最高为 {value}%。比较键角前，请检查近邻数的变化。",
-  "Найбільша середня частка відхилень від цільової координації становить {value}%. Перш ніж тлумачити зміни кутів, перевірте координацію.",
-  "La fraction moyenne de sites hors cible atteint {value} % selon les conditions. Vérifiez la coordinence avant d’interpréter les variations d’angle.",
-  "Der mittlere Anteil der Plätze mit abweichender Koordinationszahl beträgt je nach Bedingung bis zu {value} %. Prüfen Sie die Koordinationszahl, bevor Sie Winkeländerungen interpretieren."],
- "no_target_coordination":["No target coordination","未设定目标配位数","Цільове координаційне число не вказано","Coordinence cible non définie","Keine Zielkoordinationszahl festgelegt"],
- "no_reference_angle":["No reference angle","未设定参考角度","Опорний кут не вказано","Angle de référence non défini","Kein Referenzwinkel festgelegt"],
- "no_valid_fits":["No valid fits","无有效拟合","Немає коректних наближень","Aucun ajustement valide","Keine gültigen Anpassungen"],
- "partial_missing_fits":["Some fits are missing","部分拟合缺失","Частина наближень відсутня","Certains ajustements manquent","Einige Anpassungen fehlen"],
- "validCoverage":["{frames} valid frames, {seeds} complete seeds.",
-  "{frames} 有效帧，{seeds} 完整种子。",
-  "Коректні кадри: {frames}, повні серії: {seeds}.",
-  "Images valides : {frames}, graines complètes : {seeds}.",
-  "Gültige Frames: {frames}, vollständige Läufe: {seeds}."],
- "coverage":["Active condition coverage: {frames} frames · {seeds} seeds.",
-  "当前条件有效读数：{frames} 帧 · {seeds} 种子。",
-  "Поточна умова: кадри {frames} · початкові значення {seeds}.",
-  "Condition active : {frames} images · {seeds} graines.",
-  "Aktuelle Bedingung: {frames} Frames · {seeds} Startwerte."],
- "rings":["Orange rings mark off-target counts",
-  "橙圈标出偏离目标配位数的粒子",
-  "Помаранчеві кільця позначають відхилення від цільової координації",
-  "Les cercles orange indiquent les écarts à la coordinence cible",
-  "Orange Ringe markieren abweichende Koordinationszahlen"],
- "colorRange":["Blue → orange","蓝 → 橙","Синій → помаранчевий","Bleu → orange","Blau → Orange"],
- "allSpecies":["All species","全部物种","Усі види","Toutes les espèces","Alle Arten"],
- "provenance":["Execution provenance","运行溯源","Відомості про запуск","Détails de l’exécution","Angaben zum Programmlauf"],
- "current":["Current model","当前模型","Поточна модель","Modèle actuel","Aktuelles Modell"],
- "insufficient_samples":["Insufficient samples","样本数不足","Недостатньо вибірок","Échantillons insuffisants","Zu wenige Stichproben"],
- "significant_drift":["Significant drift","存在显著漂移","Значний дрейф","Dérive significative","Signifikante Drift"],
- "low_effective_samples":["Low n_eff","有效样本数偏低","Низьке n_eff","n_eff faible","Niedriges n_eff"],
- "high_rhat":["R̂ > 1.01","副本间 R̂ > 1.01","R̂ > 1,01","R̂ > 1,01","R̂ > 1,01"],
- "non_finite":["Non-finite values","存在非有限值","Нескінченні або невизначені значення","Valeurs non finies","Nicht endliche Werte"],
- "short_tail":["Short tail","尾部样本过短","Закороткий хвіст ряду","Fin de série trop courte","Zu kurzer Endabschnitt"],
- "constant":["Constant series","序列恒定","Сталий ряд","Série constante","Konstante Reihe"],
- "identical_series":["Identical replicas","副本序列相同","Однакові репліки","Répliques identiques","Identische Replikate"],
- "zero_within_variance":["Zero within-variance","链内方差为零","Нульова дисперсія всередині ланцюга","Variance intra-chaîne nulle","Keine Varianz innerhalb der Kette"],
- "condition":["Condition","条件","Умова","Condition","Bedingung"],
- "mean":["Mean ± SEM","均值 ± SEM","Середнє ± SEM","Moyenne ± SEM","Mittelwert ± SEM"],
- "ci":["95% t-CI","95% 置信区间","95 % ДІ (t)","IC à 95 % (t)","95%-KI (t)"],
- "signP":["Sign p","符号检验 p","p критерію знаків","p du test des signes","p (Vorzeichentest)"],
- "holmP":["Holm p","Holm p","p за Голмом","p de Holm","Holm-p"],
- "valid":["Valid frames / seeds","有效帧 / 种子","Коректні кадри / початкові значення","Images valides / graines","Gültige Frames / Startwerte"],
- "equilibration":["Equilibration","平衡状态","Рівновага","Équilibration","Äquilibrierung"],
- "check":["Check","需检查","Перевірити","À vérifier","Prüfen"],
- "noObservations":["No valid observations","当前设置下没有可用读数","Немає коректних спостережень","Aucune observation valide","Keine gültigen Messwerte"],
- "select":["Select a site for neighbors and local deformation.",
-  "点选粒子查看近邻与局部形变。",
-  "Виберіть частинку, щоб переглянути її сусідів і локальну деформацію.",
-  "Sélectionnez un site pour voir ses voisins et la déformation locale.",
-  "Wählen Sie einen Platz, um Nachbarn und lokale Verformung anzuzeigen."],
- "noValues":["No finite values for this mode","当前着色模式暂无可用数值","Для цього режиму немає скінченних значень","Aucune valeur finie pour ce mode","Keine endlichen Werte in diesem Modus"],
- "periodic":["Periodic systems only","仅周期模型支持","Лише для періодичних систем","Systèmes périodiques uniquement","Nur für periodische Systeme"],
- "noPeaks":["No reciprocal peaks available","无可显示的倒空间峰","Піків в оберненому просторі немає","Aucun pic dans l’espace réciproque","Keine Maxima im reziproken Raum"],
- "checkEquilibration":["Check equilibration","需检查平衡","Перевірте рівновагу","Vérifier l’équilibre","Gleichgewicht prüfen"],
- "outlier":["Example outlier","示例帧偏离均值","Приклад є викидом","Image atypique","Beispiel ist ein Ausreißer"],
- "inEnsemble":["Example within ensemble","示例帧在系综范围内","Приклад у межах ансамблю","Image dans la plage de l’ensemble","Beispiel im Bereich des Ensembles"],
- "schema":["Schema","模式版本","Схема","Schéma","Schema"],
- "binary":["Binary","程序版本","Версія програми","Version du programme","Programmversion"],
- "utc":["UTC time","UTC 时间","Час UTC","Heure UTC","UTC-Zeit"],
- "platform":["Platform","平台","Платформа","Plateforme","Plattform"],
- "origin":["Origin","来源","Походження","Origine","Herkunft"],
- "source":["Source","预设 / 配置","Джерело","Source","Quelle"],
- "inMemory":["In-memory config","内置配置","Конфігурація в пам’яті","Configuration en mémoire","Konfiguration im Arbeitsspeicher"],
- "hash":["Config SHA-256","配置 SHA-256","SHA-256 конфігурації","SHA-256 de la configuration","SHA-256 der Konfiguration"],
- "args":["CLI args","命令行参数","Аргументи командного рядка","Arguments de la ligne de commande","Kommandozeilenargumente"],
- "save":["Save condition YAML","下载所选条件 YAML","Зберегти YAML вибраної умови","Enregistrer la condition en YAML","Bedingung als YAML speichern"],
- "response":["Parameter response","参数响应","Відгук на зміну параметра","Réponse au paramètre","Einfluss des Parameters"],
- "observable":["Observable","观测量","Спостережувана величина","Grandeur observée","Messgröße"],
- "single":["Single condition","单组实验","Одна умова","Condition unique","Einzelbedingung"],
- "paired":["Paired SEM","配对标准误","Парна SEM","SEM appariée","Gepaarter SEM"],
- "errors":["Error bars show SEM across seeds. Each trajectory is averaged over time first. Missing local fits are never imputed.",
-  "误差线为种子间标准误。各列先在每条轨迹内取时间均值，再跨种子平均。缺失拟合不插补。",
-  "Смуги похибок показують SEM за початковими значеннями. Кожну траєкторію спочатку усереднено за часом. Пропущені локальні наближення не заповнюються.",
-  "Les barres d’erreur représentent l’erreur type de la moyenne (SEM) entre graines. On calcule d’abord la moyenne temporelle de chaque trajectoire. Les ajustements locaux manquants ne sont pas imputés.",
-  "Die Fehlerbalken zeigen den Standardfehler des Mittelwerts (SEM) über die Startwerte. Jede Trajektorie wird zuerst über die Zeit gemittelt. Fehlende lokale Anpassungen werden nicht ersetzt."],
- "real":["Real space","实空间","Прямий простір","Espace réel","Realraum"],
- "reciprocal":["Reciprocal section","倒空间截面","Переріз оберненого простору","Coupe de l’espace réciproque","Schnitt im reziproken Raum"],
- "hover":["Hover for intensity. Origin excluded. ±k shown symmetrically.",
-  "移动指针读取峰值。已排除零模，±k 镜像显示。",
-  "Наведіть вказівник, щоб переглянути інтенсивність. Початок координат виключено, ±k показано симетрично.",
-  "Survolez un pic pour lire son intensité. L’origine est exclue et ±k sont affichés symétriquement.",
-  "Bewegen Sie den Mauszeiger über ein Maximum, um die Intensität abzulesen. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."],
- "interpret":["Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.",
-  "结构图只展示首个种子的最后一帧。局部形变以该次运行的初始近邻为参考。配位偏离是几何筛选结果，不能单独确认晶体缺陷。",
-  "Карти показують останній кадр для першого початкового значення. Локальну деформацію визначено відносно початкової оболонки сусідів. За самими відхиленнями координації неможливо встановити дефекти кристала.",
-  "Les cartes montrent la dernière image de la première graine. La déformation locale est calculée par rapport à la couche initiale de voisins. Les écarts de coordinence ne suffisent pas à identifier des défauts cristallins.",
-  "Die Karten zeigen den letzten Frame des ersten Laufs. Die lokale Verformung bezieht sich auf dessen anfängliche Nachbarschale. Abweichende Koordinationszahlen allein belegen keine Kristalldefekte."],
- "about":["Reduced units. Live equilibration badges above evaluate post-discard batch drift, Flyvbjerg–Petersen statistical inefficiency, and cross-seed split R̂.",
-  "数据使用约化单位。上方实时平衡诊断基于舍弃区间后的批级热力学漂移、Flyvbjerg–Petersen 统计非效率与跨种子 R̂。",
-  "Використано зведені одиниці. Після відкидання початкових кроків діагностика рівноваги враховує дрейф за блоками, статистичну неефективність за Флювб’єргом — Петерсеном і розщеплене R̂ між запусками.",
-  "Unités réduites. Après exclusion des premiers pas, le diagnostic d’équilibre évalue la dérive par blocs, l’inefficacité statistique de Flyvbjerg–Petersen et le R̂ calculé sur les demi-chaînes des différentes graines.",
-  "Reduzierte Einheiten. Nach Ausschluss der ersten Schritte berücksichtigt die Gleichgewichtsdiagnose die Drift pro Block, die statistische Ineffizienz nach Flyvbjerg–Petersen und das geteilte R̂ über die Startwerte hinweg."]
-}
-</script>
+<script id="translations" type="application/json">__HIVE_TRANSLATIONS__</script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);

@@ -356,6 +356,7 @@ def _generate(
     check_lj,
     k_max,
     start_step=None,
+    lang="en",
 ):
     from local_order import iter_order
     from research_report import write_report
@@ -470,7 +471,7 @@ def _generate(
             _execute(directory, binary, spectrum, output)
     _json(directory / "diagnostics.json", diagnostics)
     _json(directory / "manifest.json", manifest)
-    write_report(directory)
+    write_report(directory, lang=lang)
     _seal(directory)
     verify(directory)
     return manifest
@@ -490,6 +491,7 @@ def study(
     check_lj=None,
     k_max=None,
     start_step=None,
+    lang="en",
 ):
     """Never replace an existing study or publish a partially written result."""
     if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(s < 0 or s >= 2**64 for s in seeds):
@@ -531,6 +533,7 @@ def study(
             check_lj,
             k_max,
             start_step=start_step,
+            lang=lang,
         )
         if out.exists() or out.is_symlink():
             raise ValueError(f"output already exists: {out}")
@@ -570,6 +573,12 @@ def main():
         nargs=3,
         metavar=("SIGMA", "EPSILON", "RC"),
         help="compare forces and energies with single-species force-shifted LJ",
+    )
+    run.add_argument(
+        "--lang",
+        choices=["en", "zh", "uk", "fr", "de"],
+        default="en",
+        help="HTML report language (default: en)",
     )
     check = subs.add_parser("verify", help="check all local files against SHA256SUMS.txt")
     check.add_argument("directory", type=Path)
