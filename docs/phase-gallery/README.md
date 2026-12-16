@@ -46,12 +46,9 @@ Coordination counts neighbors at **r < 2.8**. For each site, take its four neare
 
 #### Which sites changed neighbors? · 哪些粒子更换了邻居？
 
-From the repository root, use Python 3.10+ with NumPy 1.24+. No simulator build
-is needed to reanalyze these frames. [Script](../../tools/silicon_order.py) ·
-[Trajectory requirements](../../tools/CONTACTS.md)
-
-Use `particle-hive-rs trajectory silicon-order` in the release binary or `python3 tools/silicon_order.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+From the repository root, use `particle-hive-rs trajectory silicon-order` in the
+release binary to reanalyze these frames. See [Trajectory requirements](../../tools/CONTACTS.md).
+发行版内置 Rust 实现，以下示例使用原生命令。Python 测试可单独运行。
 
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。

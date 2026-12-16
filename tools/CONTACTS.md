@@ -8,8 +8,8 @@ check the exit status before using the CSV.
 在仓库根目录运行，需 Python 3.10+ 和 NumPy 1.24+。也可直接使用
 [离子捕获实验](../docs/ION-TRAPS.md) 中的轨迹。输出时间与距离均为约化单位。
 
-Use `particle-hive-rs trajectory contact-survival` in the release binary or `python3 tools/contact_survival.py` with the same arguments.
-发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+Use `particle-hive-rs trajectory contact-survival` in the release binary.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 测试可单独运行。
 
 The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
 原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。

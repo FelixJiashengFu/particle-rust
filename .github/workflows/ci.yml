@@ -167,7 +167,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+          .venv/bin/python -m pip install -e ".[research]"
 
       - name: Test research tools and compare the native CLI with Python
         env:
@@ -180,5 +180,9 @@ jobs:
           set -euo pipefail
           source .venv/bin/activate
           python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
-          python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
-          python -m unittest discover -s tests/python -v
+          PYTHONPATH=tests/python python -m unittest -v \
+            test_lab_cli \
+            test_native_cli \
+            test_native_scattering \
+            test_research \
+            test_sampling

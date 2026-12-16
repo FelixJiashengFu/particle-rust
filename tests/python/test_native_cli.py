@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import _paths  # noqa: F401
+import _paths
 from paired_sweep import compare
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,12 +22,15 @@ GALLERY = ROOT / "docs/phase-gallery/frames"
 @unittest.skipUnless(BIN, "set HIVE_BIN to the built particle-hive-rs executable")
 class NativeCliTests(unittest.TestCase):
     def check_curve(self, name, *args):
-        def rows(cmd):
-            text = subprocess.check_output([*cmd, *args], text=True)
+        def rows(cmd, **kwargs):
+            text = subprocess.check_output([*cmd, *args], text=True, **kwargs)
             return list(csv.DictReader(io.StringIO(text)))
 
         native = rows([BIN, "trajectory", name])
-        expected = rows([sys.executable, str(ROOT / "tools" / (name.replace("-", "_") + ".py"))])
+        expected = rows(
+            [sys.executable, str(_paths.REFERENCE_DIR / (name.replace("-", "_") + ".py"))],
+            env=_paths.subprocess_env(),
+        )
         self.assertTrue(native)
         for actual, reference in zip(native, expected, strict=True):
             self.assertEqual(list(actual), list(reference))
