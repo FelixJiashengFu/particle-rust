@@ -211,9 +211,14 @@ pub fn parse_and_validate_set_overrides(
 /// Scales box dimensions proportionally with particle count to keep density constant during benchmarks.
 pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> SimulationConfig {
     let mut cfg = base.clone();
+    if count == base.simulation.count {
+        return cfg;
+    }
     let base_count = base.simulation.count.max(1) as f64;
     let target_count = count.max(1) as f64;
-    let min_dim = base.simulation.min_grid_size.max(1.0) * 2.0;
+    // Keep scaled boxes strictly above 2 * min_grid_size so periodic shifted-force LJ cutoffs
+    // (validated against `rc < 0.5 * shortest` with `rc <= min_grid_size`) remain valid.
+    let min_dim = base.simulation.min_grid_size.max(1.0) * 2.001;
 
     if base.simulation.three_dimensions {
         let scale = (target_count / base_count).cbrt() as f32;
@@ -226,6 +231,8 @@ pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> Simulation
         cfg.simulation.size.height = (base.simulation.size.height * scale).max(min_dim);
     }
     cfg.simulation.count = count;
+    cfg.simulation.initial_cell = None;
+    cfg.simulation.initial_lattice = false;
     cfg
 }
 
