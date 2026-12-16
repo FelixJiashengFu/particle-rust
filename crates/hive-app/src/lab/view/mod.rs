@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
-
 use anyhow::{ensure, Context, Result};
 use egui::{Color32, RichText, Ui};
 use hive_core::{

@@ -1,4 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 //! Dedicated background analytics worker thread with single-slot latest-wins coalescing
 //! and a debouncer for interactive analytics slider drags.
 

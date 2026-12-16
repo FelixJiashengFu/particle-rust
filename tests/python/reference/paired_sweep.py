@@ -25,12 +25,13 @@ def read_json(path):
         flags |= os.O_NONBLOCK
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
-    fd = os.open(path, flags)
+    raw_fd = os.open(path, flags)
+    fd: int | None = raw_fd
     try:
-        info = os.fstat(fd)
+        info = os.fstat(raw_fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"expected a regular file: {path}")
-        with os.fdopen(fd, "rb") as f:
+        with os.fdopen(raw_fd, "rb") as f:
             fd = None
             raw = f.read(MAX_JSON_BYTES + 1)
     finally:
@@ -74,7 +75,7 @@ def summarize(pairs):
     )
 
 
-def read_condition(folder, manifest, index, metric):
+def read_condition(folder, manifest, index, metric):  # noqa: C901 - legacy function predating C901 gate
     matches = [c for c in manifest["conditions"] if c["condition_index"] == index]
     if len(matches) != 1:
         raise ValueError(f"expected one condition {index}")

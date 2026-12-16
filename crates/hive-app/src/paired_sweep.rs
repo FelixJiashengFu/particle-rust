@@ -345,6 +345,10 @@ fn resolve_candidates(args: &Args, manifest: &Manifest) -> Result<Vec<usize>> {
     Ok(args.candidate.clone())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn compare(args: &Args) -> Result<(Value, PairedCaveatsReport)> {
     let mut seen_metrics = BTreeSet::new();
     for m in &args.metric {

@@ -13,6 +13,10 @@ use super::{
     ReplicateOutput, Window,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn run(
     window: Window,
     target_species: Option<String>,

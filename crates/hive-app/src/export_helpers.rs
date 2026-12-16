@@ -292,6 +292,10 @@ impl<'a> ExportTargets<'a> {
     /// Writes all requested standalone CSVs, summary JSON, bundle directory, and materials CSV,
     /// computing missing standalone observables on demand and enforcing `max_heavy_particles`
     /// identically for bundle exports.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn write_all(&self, input: ExportFanoutInput<'_>) -> Result<()> {
         let params = &input.export_config.params;
 

@@ -77,7 +77,7 @@ line-length = 110
 src = ["tools", "tests/python", "tests/python/reference"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B"]
+select = ["E", "F", "I", "B", "C901"]
 ignore = ["E501", "B905"]
 
 [tool.ruff.lint.isort]
@@ -111,5 +111,6 @@ known-first-party = [
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "tools"
+check_untyped_defs = true
 ignore_missing_imports = true
 warn_unused_ignores = true

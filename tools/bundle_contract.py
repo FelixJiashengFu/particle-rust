@@ -136,43 +136,7 @@ def required_v2_files(kind: str, manifest: dict[str, Any]) -> set[str]:
     return required
 
 
-def validate_manifest_v2(
-    raw: dict[str, Any],
-    *,
-    check_file: FileChecker | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Validate a ``hive-study/2`` manifest and optionally check referenced files via ``check_file``.
-
-    Returns ``(meta, conditions)`` containing only allowlisted metadata fields.
-    """
-    _require(raw.get("schema") == SCHEMA_V2, "unsupported manifest schema")
-    kind = raw.get("study_kind")
-    _require(
-        isinstance(kind, str) and kind in STUDY_KINDS,
-        f"unsupported study_kind in hive-study/2 manifest: {kind!r}",
-    )
-    assert isinstance(kind, str)
-
-    seeds = validate_seeds(raw.get("seeds"))
-    steps = raw.get("steps")
-    if kind == "zao":
-        _require(type(steps) is int and 0 <= steps < 2**64, "invalid steps for zao bundle")
-    else:
-        _require(type(steps) is int and 0 < steps < 2**64, "invalid steps in manifest")
-
-    backend = raw.get("backend")
-    if kind == "zao":
-        _require(backend == "zao", "invalid backend for zao bundle")
-    else:
-        _require(backend in ("cpu", "gpu", "auto"), "invalid backend in manifest")
-
-    binary_version = raw.get("binary_version")
-    _require(
-        isinstance(binary_version, str) and bool(VERSION_RE.fullmatch(binary_version)),
-        "invalid binary_version in manifest",
-    )
-
-    raw_axes = raw.get("parameter_axes", [])
+def _validate_v2_axes(raw_axes: Any) -> list[dict[str, Any]]:
     _require(isinstance(raw_axes, list) and len(raw_axes) <= MAX_AXES, "invalid parameter_axes")
     axes: list[dict[str, Any]] = []
     for axis in raw_axes:
@@ -187,8 +151,10 @@ def validate_manifest_v2(
             "invalid parameter axis values",
         )
         axes.append({"path": path, "values": values})
+    return axes
 
-    raw_conditions = raw.get("conditions")
+
+def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) -> list[dict[str, Any]]:
     min_conditions = 0 if kind == "zao" else 1
     _require(
         isinstance(raw_conditions, list) and min_conditions <= len(raw_conditions) <= MAX_CONDITIONS,
@@ -231,55 +197,86 @@ def validate_manifest_v2(
                 "config_file": config_file,
             }
         )
+    return conditions
 
-    artifacts = raw.get("artifacts")
+
+def _require_artifacts(
+    artifacts: dict[str, Any],
+    check_file: FileChecker | None,
+    specs: tuple[tuple[str, str, int], ...],
+) -> None:
+    for key, filename, limit in specs:
+        _require(artifacts.get(key) == filename)
+        if check_file is not None:
+            check_file(filename, limit)
+
+
+def _check_v2_kind_files(
+    artifacts: dict[str, Any],
+    kind: str,
+    seeds: list[int],
+    conditions: list[dict[str, Any]],
+    check_file: FileChecker,
+) -> None:
+    if kind == "sweep":
+        for cond in conditions:
+            for fname in cond["run_files"] or ():
+                check_file(fname, MAX_JSON)
+    elif kind == "research":
+        check_file("config.yml", MAX_JSON)
+        for seed in seeds:
+            for suffix in (".csv", "-order.csv", "-sk.csv"):
+                check_file(f"seed-{seed}{suffix}", MAX_CSV)
+    elif kind == "zao":
+        embedding = artifacts.get("embedding_csv")
+        if embedding is not None:
+            check_file(embedding, MAX_CSV)
+
+
+def _validate_v2_artifacts(
+    artifacts: Any,
+    kind: str,
+    seeds: list[int],
+    conditions: list[dict[str, Any]],
+    check_file: FileChecker | None,
+) -> None:
     _require(isinstance(artifacts, dict), "invalid artifact mapping")
     assert isinstance(artifacts, dict)
     for v in artifacts.values():
         _require(v is None or is_safe_flat_filename(v), "unsafe artifact filename")
 
-    if kind == "sweep":
-        _require(artifacts.get("sweep_summary") == "sweep_summary.json")
-        _require(artifacts.get("sweep_table") == "sweep_table.csv")
-        if check_file is not None:
-            check_file("sweep_summary.json", MAX_STUDY_JSON)
-            check_file("sweep_table.csv", MAX_CSV)
-            for cond in conditions:
-                if cond["run_files"] is not None:
-                    for fname in cond["run_files"]:
-                        check_file(fname, MAX_JSON)
-    elif kind == "lab":
-        _require(artifacts.get("study_json") == "study.json")
-        _require(artifacts.get("summary_csv") == "summary.csv")
-        _require(artifacts.get("samples_csv") == "samples.csv")
-        if check_file is not None:
-            check_file("study.json", MAX_STUDY_JSON)
-            check_file("summary.csv", MAX_CSV)
-            check_file("samples.csv", MAX_CSV)
-    elif kind == "research":
-        if check_file is not None:
-            check_file("config.yml", MAX_JSON)
-            for seed in seeds:
-                for suffix in (".csv", "-order.csv", "-sk.csv"):
-                    check_file(f"seed-{seed}{suffix}", MAX_CSV)
-    elif kind == "zao":
-        _require(artifacts.get("molecule_json") == "molecule.json")
-        _require(artifacts.get("energies_csv") == "energies.csv")
-        _require(artifacts.get("ensemble_sdf") == "ensemble.sdf")
-        if check_file is not None:
-            check_file("molecule.json", MAX_JSON)
-            check_file("energies.csv", MAX_CSV)
-            check_file("ensemble.sdf", MAX_CSV)
-            embedding = artifacts.get("embedding_csv")
-            if embedding is not None:
-                check_file(embedding, MAX_CSV)
+    required_by_kind: dict[str, tuple[tuple[str, str, int], ...]] = {
+        "sweep": (
+            ("sweep_summary", "sweep_summary.json", MAX_STUDY_JSON),
+            ("sweep_table", "sweep_table.csv", MAX_CSV),
+        ),
+        "lab": (
+            ("study_json", "study.json", MAX_STUDY_JSON),
+            ("summary_csv", "summary.csv", MAX_CSV),
+            ("samples_csv", "samples.csv", MAX_CSV),
+        ),
+        "zao": (
+            ("molecule_json", "molecule.json", MAX_JSON),
+            ("energies_csv", "energies.csv", MAX_CSV),
+            ("ensemble_sdf", "ensemble.sdf", MAX_CSV),
+        ),
+    }
+    if kind in required_by_kind:
+        _require_artifacts(artifacts, check_file, required_by_kind[kind])
 
-    ro_crate = artifacts.get("ro_crate")
-    if ro_crate is not None and check_file is not None:
-        check_file(ro_crate, MAX_JSON)
+    if check_file is not None:
+        _check_v2_kind_files(artifacts, kind, seeds, conditions, check_file)
+        ro_crate = artifacts.get("ro_crate")
+        if ro_crate is not None:
+            check_file(ro_crate, MAX_JSON)
 
+
+def _validate_v2_diagnostics(
+    raw: dict[str, Any],
+    artifacts: dict[str, Any],
+    check_file: FileChecker | None,
+) -> bool:
     diag_meta = raw.get("diagnostics")
-    diag_available = False
     if diag_meta is not None:
         _require(isinstance(diag_meta, dict))
         status = diag_meta.get("status")
@@ -288,23 +285,16 @@ def validate_manifest_v2(
             _require(diag_meta.get("file") == "diagnostics.json")
             if check_file is not None:
                 check_file("diagnostics.json", MAX_JSON)
-            diag_available = True
-    elif artifacts.get("diagnostics") == "diagnostics.json":
+            return True
+        return False
+    if artifacts.get("diagnostics") == "diagnostics.json":
         if check_file is not None:
             check_file("diagnostics.json", MAX_JSON)
-        diag_available = True
+        return True
+    return False
 
-    meta: dict[str, Any] = {
-        "schema": SCHEMA_V2,
-        "study_kind": kind,
-        "backend": backend,
-        "seeds": seeds,
-        "steps": steps,
-        "binary_version": binary_version,
-        "parameter_axes": axes,
-        "condition_count": len(conditions),
-        "diagnostics_available": diag_available,
-    }
+
+def _validate_v2_optional_meta(raw: dict[str, Any], kind: str, meta: dict[str, Any]) -> None:
     if "name" in raw and raw["name"] is not None:
         _require(isinstance(raw["name"], str) and 1 <= len(raw["name"]) <= 256)
         meta["name"] = raw["name"]
@@ -327,6 +317,63 @@ def validate_manifest_v2(
     if "sk_window_mode" in raw and raw["sk_window_mode"] is not None:
         _require(raw["sk_window_mode"] in ("auto", "manual"))
         meta["sk_window_mode"] = raw["sk_window_mode"]
+
+
+def validate_manifest_v2(
+    raw: dict[str, Any],
+    *,
+    check_file: FileChecker | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Validate a ``hive-study/2`` manifest and optionally check referenced files via ``check_file``.
+
+    Returns ``(meta, conditions)`` containing only allowlisted metadata fields.
+    """
+    _require(raw.get("schema") == SCHEMA_V2, "unsupported manifest schema")
+    kind = raw.get("study_kind")
+    _require(
+        isinstance(kind, str) and kind in STUDY_KINDS,
+        f"unsupported study_kind in hive-study/2 manifest: {kind!r}",
+    )
+    assert isinstance(kind, str)
+
+    seeds = validate_seeds(raw.get("seeds"))
+    steps = raw.get("steps")
+    if kind == "zao":
+        _require(type(steps) is int and 0 <= steps < 2**64, "invalid steps for zao bundle")
+    else:
+        _require(type(steps) is int and 0 < steps < 2**64, "invalid steps in manifest")
+
+    backend = raw.get("backend")
+    _require(
+        backend == "zao" if kind == "zao" else backend in ("cpu", "gpu", "auto"),
+        "invalid backend for zao bundle" if kind == "zao" else "invalid backend in manifest",
+    )
+
+    binary_version = raw.get("binary_version")
+    _require(
+        isinstance(binary_version, str) and bool(VERSION_RE.fullmatch(binary_version)),
+        "invalid binary_version in manifest",
+    )
+
+    axes = _validate_v2_axes(raw.get("parameter_axes", []))
+    conditions = _validate_v2_conditions(raw.get("conditions"), kind, seeds)
+    artifacts = raw.get("artifacts")
+    _validate_v2_artifacts(artifacts, kind, seeds, conditions, check_file)
+    assert isinstance(artifacts, dict)
+    diag_available = _validate_v2_diagnostics(raw, artifacts, check_file)
+
+    meta: dict[str, Any] = {
+        "schema": SCHEMA_V2,
+        "study_kind": kind,
+        "backend": backend,
+        "seeds": seeds,
+        "steps": steps,
+        "binary_version": binary_version,
+        "parameter_axes": axes,
+        "condition_count": len(conditions),
+        "diagnostics_available": diag_available,
+    }
+    _validate_v2_optional_meta(raw, kind, meta)
     return meta, conditions
 
 

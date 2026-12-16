@@ -217,6 +217,10 @@ fn to_pascal_case(key: &str) -> String {
     out
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy build catalog generator predating workspace too_many_lines gate"
+)]
 fn generate_i18n_catalog() -> BTreeMap<&'static str, BTreeMap<String, String>> {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
     let locales_dir = Path::new(&manifest_dir).join("locales");
@@ -758,6 +762,10 @@ fn resolve_section(
     resolved
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy build catalog generator predating workspace too_many_lines gate"
+)]
 fn generate_report_catalog(studio_catalogs: &BTreeMap<&'static str, BTreeMap<String, String>>) {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
     let locales_dir = Path::new(&manifest_dir).join("locales");

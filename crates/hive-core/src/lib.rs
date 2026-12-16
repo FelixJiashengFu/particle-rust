@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 pub mod config;
 pub mod cpu_sim;
 pub mod crystal;

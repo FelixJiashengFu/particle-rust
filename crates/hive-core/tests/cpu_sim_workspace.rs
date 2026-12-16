@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use hive_core::{
     parse_yaml_config, CpuSimulation, GpuStatsOut, ParticleSnapshot, RuntimeOverrides,
 };

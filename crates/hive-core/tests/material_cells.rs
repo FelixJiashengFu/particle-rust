@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use hive_core::{
     find_preset, parse_yaml_config, serialize_yaml_config, try_init_particles, SimulationConfig,
     ValidatedConfig,

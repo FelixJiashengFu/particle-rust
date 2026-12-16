@@ -1,4 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 //! Local ZAO Workbench integration. Molecular coordinates stay in Å and never
 //! replace the simulation's reduced-unit coordinates.
 mod client;

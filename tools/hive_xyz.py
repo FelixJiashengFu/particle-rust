@@ -8,6 +8,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -26,27 +27,31 @@ class _CappedReader(io.BufferedIOBase):
         self._max_bytes = max_bytes
         self._bytes_read = 0
 
-    def readable(self):
+    @property
+    def name(self) -> Any:
+        return getattr(self._inner, "name", None)
+
+    def readable(self) -> bool:
         return True
 
-    def _read_chunk(self, size, reader):
+    def _read_chunk(self, size: int, reader) -> bytes:
         if self._bytes_read > self._max_bytes:
             raise ValueError(f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes")
         remaining = self._max_bytes - self._bytes_read
         to_read = min(size, remaining + 1)
-        chunk = reader(to_read)
+        chunk: bytes = reader(to_read)
         self._bytes_read += len(chunk)
         if self._bytes_read > self._max_bytes:
             raise ValueError(f"trajectory stream exceeds maximum allowed size of {self._max_bytes} bytes")
         return chunk
 
-    def read1(self, size=-1):
+    def read1(self, size: int = -1, /) -> bytes:
         reader = getattr(self._inner, "read1", self._inner.read)
         if size is None or size < 0:
             size = io.DEFAULT_BUFFER_SIZE
         return self._read_chunk(size, reader)
 
-    def read(self, size=-1):
+    def read(self, size: int | None = -1, /) -> bytes:
         if size is None or size < 0:
             chunks = []
             while True:
@@ -108,7 +113,7 @@ def _columns(descriptor, required):
     return width, {key: columns[key][2] for key in schema}
 
 
-def _read_frame(
+def _read_frame(  # noqa: C901 - legacy function predating C901 gate
     stream,
     count,
     required,
@@ -163,7 +168,7 @@ def _read_frame(
     return Frame(step, time, box, ids, species, vectors)
 
 
-def frames(
+def frames(  # noqa: C901 - legacy function predating C901 gate
     path,
     required,
     start=0,

@@ -89,7 +89,7 @@ class StagedOutputs:
         for _, target, _ in self._specs:
             if target.exists() or target.is_symlink():
                 raise ValueError(self._message)
-        by_parent = {}
+        by_parent: dict[Path, TemporaryDirectory[str]] = {}
         try:
             for key, target, kind in self._specs:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +155,7 @@ def staged_outputs(*, message="choose a distinct fresh output path", **outputs):
     return StagedOutputs(outputs, message=message)
 
 
-def geometry(args):
+def geometry(args):  # noqa: C901 - legacy function predating C901 gate
     if args.step is None:
         if args.ids or args.element or args.angstrom_per_unit is not None:
             raise ValueError("HIVE extraction requires --step")
@@ -205,7 +205,7 @@ def frontier(energy, occupation):
     empty = energy[occupation == 0]
     homo = float(filled.max()) if filled.size else None
     lumo = float(empty.min()) if empty.size else None
-    gap = lumo - homo if filled.size and empty.size else None
+    gap = lumo - homo if homo is not None and lumo is not None else None
     return dict(homo_eh=homo, lumo_eh=lumo, orbital_gap_eh=gap)
 
 

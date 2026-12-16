@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
-
 pub mod analytics_controller;
 pub use analytics_controller::SelectionCounts;
 pub mod automation;

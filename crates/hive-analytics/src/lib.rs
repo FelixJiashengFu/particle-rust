@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 pub mod bonds;
 pub mod caveats;
 pub mod clustering;

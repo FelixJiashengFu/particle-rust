@@ -1,5 +1,7 @@
 """Compare collective charge displacement with the independent-ion contribution."""
 
+from typing import Any
+
 import numpy as np
 
 from hive_xyz import lag_grid, parser, run
@@ -53,7 +55,8 @@ def curve(positions, charges, volume, kbt, grid):
 def analyze(selected, args):
     if not np.isfinite(args.kbt) or args.kbt <= 0:
         raise ValueError("--kbt must be positive and finite")
-    steps, times, positions = [], [], []
+    steps, times = [], []
+    positions: list[Any] = []
     for frame in selected:
         if not positions:
             q = charges_for(frame.species, args.charge)

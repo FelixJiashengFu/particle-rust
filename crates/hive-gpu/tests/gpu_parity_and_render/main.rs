@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 mod common;
 mod overrides;
 mod parity_boundaries;

@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::too_many_lines))]
-
 mod analyze;
 mod backend;
 mod bench;

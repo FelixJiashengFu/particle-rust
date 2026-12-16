@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use hive_core::{
     builtin_presets, init_particles, parse_yaml_config, validate_config, CpuSimulation,
     RuntimeOverrides, SimulationConfig, ValidatedConfig, ValidationLevel, MAX_GRID_CELLS,

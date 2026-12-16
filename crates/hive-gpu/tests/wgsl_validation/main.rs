@@ -3,6 +3,8 @@
 //! corresponding Rust `#[repr(C)]` `Pod` struct. Runs on CPU only, so CI catches broken shaders
 //! and ABI drift without a GPU adapter.
 
+#![allow(clippy::too_many_lines)]
+
 #[allow(dead_code)]
 #[path = "../../wgsl_preprocessor.rs"]
 mod wgsl_preprocessor;

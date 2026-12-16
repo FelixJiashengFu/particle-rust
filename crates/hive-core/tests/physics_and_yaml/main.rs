@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 mod boundaries_and_grid;
 mod common;
 mod potentials;

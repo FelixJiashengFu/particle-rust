@@ -1,6 +1,8 @@
 //! Regression test: the initializer's anti-overlap check must keep a small particle out of a
 //! large one placed before it (v0.2 only checked the new particle's own radius).
 
+#![allow(clippy::too_many_lines)]
+
 use hive_core::{init_particles, parse_yaml_config, ValidatedConfig};
 
 const YAML: &str = r#"

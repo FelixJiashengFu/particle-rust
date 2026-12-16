@@ -37,7 +37,7 @@ def _reference(frame, sigma, epsilon, rc):
     return mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
 
 
-def audit(trajectory, thermo, *, sigma, epsilon, rc):
+def audit(trajectory, thermo, *, sigma, epsilon, rc):  # noqa: C901 - legacy function predating C901 gate
     """Compare all frames and all active Cartesian components. No fitting or time integration."""
     from openmm import unit
 

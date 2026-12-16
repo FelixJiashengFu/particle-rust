@@ -319,6 +319,10 @@ fn summarize_curves<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryCurves<'a> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryReport<'a> {
     let snap = ctx.snapshot;
     let cfg = ctx.config;
