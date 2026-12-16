@@ -193,6 +193,58 @@ fn single_seed_sweep_propagates_caveats_and_writes_null_uncertainty() {
 }
 
 #[test]
+fn sweep_manifest_round_trip_preserves_all_optional_fields() {
+    let _tmp_dir = tempfile::tempdir().unwrap();
+    let sweep_dir = _tmp_dir.path().join("sweep");
+
+    cmd_sweep(SweepArgs {
+        analytics: Default::default(),
+        include_curves: Default::default(),
+        out_bundles: true,
+        source: crate::cli::ConfigSourceArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+        },
+        params: vec!["simulation.target_velocity=1.0".to_string()],
+        linspace: vec![],
+        set: vec!["simulation.count=24".to_string()],
+        seeds: Some(vec![7]),
+        seed_count: None,
+        seed_start: 1,
+        steps: 40,
+        backend: BackendChoice::Cpu,
+        out_dir: sweep_dir.clone(),
+        out_materials: false,
+        materials: Default::default(),
+        analysis: AnalysisWindowArgs {
+            order_every: Default::default(),
+            thermo_every: Some(2),
+            equilibration_discard: 0.2,
+            msd_fit_skip: 0.3,
+        },
+    })
+    .expect("sweep with bundles should succeed");
+
+    let raw_text = fs::read_to_string(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap();
+    let raw_json: Value = serde_json::from_str(&raw_text).unwrap();
+    let manifest: SweepManifest = serde_json::from_str(&raw_text).unwrap();
+
+    assert!(manifest.provenance_summary.is_some());
+    assert!(manifest.analytics_params.is_some());
+    assert_eq!(manifest.conditions.len(), 1);
+    assert!(manifest.conditions[0].caveats.is_some());
+    assert_eq!(manifest.runs.len(), 1);
+    assert!(manifest.runs[0].thermo_file.is_some());
+    assert!(manifest.runs[0].bundle_dir.is_some());
+
+    let reserialized = to_finite_json_value(&manifest).unwrap();
+    assert_eq!(
+        reserialized, raw_json,
+        "round-tripping SweepManifest must preserve every field written by sweep"
+    );
+}
+
+#[test]
 fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode() {
     use crate::cli::MaterialsCliArgs;
 

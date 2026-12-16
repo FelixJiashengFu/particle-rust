@@ -1,4 +1,5 @@
 pub mod bonds;
+pub mod caveats;
 pub mod clustering;
 pub mod comparison;
 pub mod contacts;
@@ -29,6 +30,7 @@ pub use bonds::{
     detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
     BondSegment,
 };
+pub use caveats::{summarize_caveats, CaveatsSummary, DriftCounts};
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use comparison::{
     compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables, ComparisonStats,

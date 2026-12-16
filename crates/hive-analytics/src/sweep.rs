@@ -11,6 +11,8 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::caveats::CaveatsSummary;
+use crate::pipeline::AnalyticsParams;
 use crate::stats::EnsembleStats;
 
 /// Canonical filename for a sweep manifest inside a sweep output directory.
@@ -43,6 +45,8 @@ pub struct SweepCondition {
     pub n_seeds: usize,
     #[serde(default)]
     pub run_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<CaveatsSummary>,
     #[serde(default)]
     pub observables: BTreeMap<String, EnsembleStats>,
 }
@@ -52,6 +56,10 @@ pub struct SweepRun {
     pub condition_index: usize,
     pub seed: u64,
     pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermo_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_dir: Option<String>,
     #[serde(default)]
     pub wall_seconds: f64,
 }
@@ -78,6 +86,10 @@ pub struct SweepManifest {
     pub total_runs: usize,
     #[serde(default)]
     pub wall_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_summary: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytics_params: Option<AnalyticsParams>,
     pub conditions: Vec<SweepCondition>,
     #[serde(default)]
     pub runs: Vec<SweepRun>,
