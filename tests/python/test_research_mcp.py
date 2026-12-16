@@ -268,6 +268,50 @@ def make_lab_bundle(root, name):
     return folder
 
 
+def make_zao_bundle(root, name, *, with_embedding=True):
+    folder = root / name
+    folder.mkdir()
+    (folder / "molecule.json").write_text(
+        json.dumps({"schema": "particle-dance/zao-1", "canonical": "CC(=O)Oc1ccccc1C(=O)O"}),
+        encoding="utf-8",
+    )
+    (folder / "energies.csv").write_text(
+        "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.5,0.0,true\n",
+        encoding="utf-8",
+    )
+    (folder / "ensemble.sdf").write_text("aspirin\n$$$$\n", encoding="utf-8")
+    if with_embedding:
+        (folder / "embedding.csv").write_text("dimension,value\nzao0,-0.25\n", encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
+    manifest = dict(
+        schema="hive-study/2",
+        study_kind="zao",
+        name="Particle/Dance · ZAO Workbench",
+        backend="zao",
+        seeds=[42],
+        steps=0,
+        units="angstrom",
+        binary_version="0.12.0",
+        parameter_axes=[],
+        conditions=[],
+        artifacts=dict(
+            molecule_json="molecule.json",
+            energies_csv="energies.csv",
+            ensemble_sdf="ensemble.sdf",
+            embedding_csv="embedding.csv" if with_embedding else None,
+            diagnostics=None,
+            ro_crate="ro-crate-metadata.json",
+        ),
+        diagnostics=dict(status="unavailable", file=None),
+        openmm_passed=None,
+        note="do not expose this",
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return folder
+
+
 @unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors and O_NOFOLLOW")
 class ResearchMCPMultiFormatTests(unittest.TestCase):
     def setUp(self):
@@ -279,6 +323,7 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
         self.sweep = make_sweep_bundle(self.root, "b-sweep", with_diagnostics=False)
         self.sweep_diag = make_sweep_bundle(self.root, "c-sweep-diag", with_diagnostics=True)
         self.lab = make_lab_bundle(self.root, "d-lab")
+        self.zao = make_zao_bundle(self.root, "e-zao")
 
     def test_list_studies_and_multi_format_tools(self):
         from research_mcp import (
@@ -293,7 +338,7 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             listed = list_studies_data(root_fd, offset=0, limit=10)
             self.assertIsNone(listed["next_offset"])
             by_name = {s["study"]: s for s in listed["studies"]}
-            self.assertEqual(set(by_name), {"a-research", "b-sweep", "c-sweep-diag", "d-lab"})
+            self.assertEqual(set(by_name), {"a-research", "b-sweep", "c-sweep-diag", "d-lab", "e-zao"})
             self.assertEqual(by_name["a-research"]["study_kind"], "research")
             self.assertEqual(by_name["a-research"]["schema"], "hive-research/1")
             self.assertEqual(by_name["b-sweep"]["study_kind"], "sweep")
@@ -302,6 +347,17 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertFalse(by_name["b-sweep"]["diagnostics_available"])
             self.assertTrue(by_name["c-sweep-diag"]["diagnostics_available"])
             self.assertEqual(by_name["d-lab"]["study_kind"], "lab")
+            self.assertEqual(by_name["e-zao"]["study_kind"], "zao")
+            self.assertEqual(by_name["e-zao"]["units"], "angstrom")
+            self.assertNotIn("note", by_name["e-zao"])
+            self.assertFalse(by_name["e-zao"]["diagnostics_available"])
+
+            zao_conds = study_conditions_data(root_fd, "e-zao", offset=0, limit=10)
+            self.assertEqual(zao_conds["study_kind"], "zao")
+            self.assertEqual(zao_conds["total_conditions"], 0)
+            self.assertEqual(zao_conds["conditions"], [])
+            zao_diag = sampling_diagnostics_data(root_fd, "e-zao")
+            self.assertEqual(zao_diag["status"], "unavailable")
 
             # Paginated study_conditions on sweep
             page1 = study_conditions_data(root_fd, "b-sweep", offset=0, limit=2)
@@ -378,6 +434,18 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 with _bundle(root_fd, "bad-manifest"):
                     self.fail("path traversal in manifest accepted")
+
+            # Symlinked and hardlinked ZAO artifact rejected via dir_fd/O_NOFOLLOW
+            mol_file = self.zao / "molecule.json"
+            outside_mol = self.root.parent / "outside_mol.json"
+            mol_file.rename(outside_mol)
+            for action in (mol_file.symlink_to, mol_file.hardlink_to):
+                action(outside_mol)
+                with self.assertRaises(ValueError):
+                    with _bundle(root_fd, "e-zao"):
+                        self.fail("linked ZAO artifact was followed")
+                mol_file.unlink()
+            outside_mol.rename(mol_file)
 
             # Invalid metric name rejected
             with self.assertRaises(ValueError):

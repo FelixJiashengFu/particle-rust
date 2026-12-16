@@ -54,3 +54,41 @@ fn seal_bundle_writes_ro_crate_and_sha256sums() {
         format!("{}  a.txt", sha256_file(&dir.join("a.txt")).unwrap())
     );
 }
+
+#[test]
+fn study_kind_zao_and_artifacts_serialize_as_hive_study_v2() {
+    let artifacts = StudyArtifacts {
+        molecule_json: Some("molecule.json".to_string()),
+        energies_csv: Some("energies.csv".to_string()),
+        ensemble_sdf: Some("ensemble.sdf".to_string()),
+        embedding_csv: Some("embedding.csv".to_string()),
+        diagnostics: None,
+        ro_crate: "ro-crate-metadata.json".to_string(),
+        ..Default::default()
+    };
+    let manifest = StudyManifestV2 {
+        schema: STUDY_SCHEMA_V2.to_string(),
+        study_kind: StudyKind::Zao,
+        name: "ZAO test".to_string(),
+        preset: None,
+        backend: "zao".to_string(),
+        seeds: vec![42],
+        steps: 0,
+        units: "angstrom".to_string(),
+        binary_version: "0.12.0".to_string(),
+        config_sha256: None,
+        parameter_axes: Vec::new(),
+        conditions: Vec::new(),
+        artifacts,
+        diagnostics: DiagnosticsStatus::unavailable(),
+        openmm_passed: None,
+    };
+    let val = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(val["schema"], STUDY_SCHEMA_V2);
+    assert_eq!(val["study_kind"], "zao");
+    assert_eq!(val["artifacts"]["molecule_json"], "molecule.json");
+    assert_eq!(val["artifacts"]["energies_csv"], "energies.csv");
+    assert_eq!(val["artifacts"]["ensemble_sdf"], "ensemble.sdf");
+    assert_eq!(val["artifacts"]["embedding_csv"], "embedding.csv");
+    assert!(val["artifacts"].get("sweep_summary").is_none());
+}

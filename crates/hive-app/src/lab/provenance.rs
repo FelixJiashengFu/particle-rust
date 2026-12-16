@@ -2,6 +2,11 @@
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Internal payload schema version for `study.json` (Materials Lab study data).
+///
+/// This versions only the `study.json` payload structure, not the study bundle
+/// contract. `manifest.json` (`crate::study_bundle::STUDY_SCHEMA_V2`, `"hive-study/2"`)
+/// is the single bundle-level schema authority for all exported study directories.
 pub const LAB_SCHEMA_VERSION: &str = "2.0.0";
 
 /// Optional caller metadata passed into `study::run_with_provenance`.
@@ -15,8 +20,12 @@ pub struct ProvenanceInput {
 }
 
 /// Execution provenance embedded in `study.json` and `index.html`.
+///
+/// Bundle-level schema metadata lives in `manifest.json` (`hive-study/2`);
+/// `schema_version` here identifies only the internal `study.json` payload version.
 #[derive(Debug, Clone, Serialize)]
 pub struct StudyProvenance {
+    /// Internal `study.json` payload version (`LAB_SCHEMA_VERSION`).
     pub schema_version: &'static str,
     pub binary_version: &'static str,
     pub timestamp_utc: String,

@@ -46,6 +46,7 @@ dev = [
 [tool.setuptools]
 package-dir = { "" = "tools" }
 py-modules = [
+    "bundle_contract",
     "hive_xyz",
     "local_order",
     "molecular_qm",
@@ -82,6 +83,7 @@ ignore = ["E501", "B905"]
 [tool.ruff.lint.isort]
 known-first-party = [
     "_paths",
+    "bundle_contract",
     "hive_xyz",
     "local_order",
     "molecular_qm",

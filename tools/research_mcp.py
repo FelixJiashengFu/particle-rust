@@ -1,4 +1,4 @@
-"""Serve completed HIVE research, sweep, and lab bundles over read-only MCP stdio (macOS/Linux)."""
+"""Serve completed HIVE research, sweep, lab, and zao bundles over read-only MCP stdio (macOS/Linux)."""
 
 import argparse
 import csv
@@ -8,16 +8,30 @@ import os
 import re
 import stat
 import statistics
+import sys
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 
-MAX_JSON = 1024 * 1024
-MAX_STUDY_JSON = 16 * MAX_JSON
-MAX_CSV = 64 * MAX_JSON
-MAX_SEEDS = 64
-MAX_CONDITIONS = 256
-MAX_AXES = 16
+try:
+    import bundle_contract as _contract
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import bundle_contract as _contract
+
+MAX_JSON = _contract.MAX_JSON
+MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
+MAX_CSV = _contract.MAX_CSV
+MAX_SEEDS = _contract.MAX_SEEDS
+MAX_CONDITIONS = _contract.MAX_CONDITIONS
+SCHEMA_V1 = _contract.SCHEMA_V1
+SCHEMA_V2 = _contract.SCHEMA_V2
+_numeric = _contract.is_numeric
+_safe_filename = _contract.is_safe_flat_filename
+_validate_params = _contract.validate_params
+_validate_seeds = _contract.validate_seeds
+validate_legacy_v1_manifest = _contract.validate_legacy_v1_manifest
+validate_manifest_v2 = _contract.validate_manifest_v2
 ORDER = (
     "step",
     "time",
@@ -43,9 +57,7 @@ THERMO = (
 ORDER_OBSERVABLES = ("mean_abs_psi6", "global_psi6", "mean_q6", "global_q6")
 DRIFT_FIELDS = ("temperature", "kinetic", "potential", "total", "pressure")
 SERIES_STATS_FIELDS = ("n", "mean", "std", "sem", "inefficiency", "drift", "drift_err", "span", "min", "max")
-MANIFEST = ("seeds", "steps", "backend", "cutoff", "thermo_every", "xyz_every")
 LAB_META_COLS = frozenset({"condition", "value", "seed", "step", "time", "centers", "fitted"})
-FILENAME_RE = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 STUDY_NAME_RE = re.compile(r"[\w-][\w .-]{0,127}")
 METRIC_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -55,10 +67,6 @@ THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_
 def _require(condition):
     if not condition:
         raise ValueError("invalid or incomplete research bundle")
-
-
-def _safe_filename(name):
-    return isinstance(name, str) and name not in (".", "..") and bool(FILENAME_RE.fullmatch(name))
 
 
 @contextmanager
@@ -95,177 +103,19 @@ def _json(directory, name, maximum=MAX_JSON):
     return obj
 
 
-def _numeric(value):
-    return type(value) in (float, int) and math.isfinite(value)
+def _check_regular_fd(directory):
+    def _check(name, maximum):
+        _regular(os.stat(name, dir_fd=directory, follow_symlinks=False), maximum)
 
-
-def _validate_seeds(seeds):
-    _require(isinstance(seeds, list) and 1 <= len(seeds) <= MAX_SEEDS)
-    _require(all(type(s) is int and 0 <= s < 2**64 for s in seeds))
-    _require(len(set(seeds)) == len(seeds))
-    return seeds
-
-
-def _validate_params(params):
-    _require(isinstance(params, dict) and len(params) <= 64)
-    clean = {}
-    for k, v in params.items():
-        _require(isinstance(k, str) and 1 <= len(k) <= 128)
-        _require(_numeric(v))
-        clean[k] = v
-    return clean
+    return _check
 
 
 def _validate_v1(directory, raw):
-    meta = {key: raw[key] for key in MANIFEST}
-    seeds = _validate_seeds(meta["seeds"])
-    _require(meta["backend"] in ("cpu", "gpu", "auto"))
-    _require(_numeric(meta["cutoff"]) and meta["cutoff"] > 0)
-    _require(
-        all(type(meta[k]) is int and 0 < meta[k] < 2**64 for k in ("steps", "xyz_every", "thermo_every"))
-    )
-    meta["schema"] = "hive-research/1"
-    meta["study_kind"] = "research"
-    if "units" in raw:
-        _require(raw["units"] == "reduced")
-        meta["units"] = raw["units"]
-    if "config_sha256" in raw:
-        _require(isinstance(raw["config_sha256"], str) and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
-        meta["config_sha256"] = raw["config_sha256"]
-    meta["openmm_passed"] = raw.get("openmm_passed")
-    _require(meta["openmm_passed"] is None or type(meta["openmm_passed"]) is bool)
-    if "sk_start_step" in raw:
-        _require(type(raw["sk_start_step"]) is int and 0 <= raw["sk_start_step"] < 2**64)
-        meta["sk_start_step"] = raw["sk_start_step"]
-    if "sk_window_mode" in raw:
-        _require(raw["sk_window_mode"] in ("auto", "manual"))
-        meta["sk_window_mode"] = raw["sk_window_mode"]
-    _regular(os.stat("diagnostics.json", dir_fd=directory, follow_symlinks=False), MAX_JSON)
-    for seed in seeds:
-        for suffix in (".csv", "-order.csv", "-sk.csv"):
-            name = f"seed-{seed}{suffix}"
-            _regular(os.stat(name, dir_fd=directory, follow_symlinks=False), MAX_CSV)
-    return meta
+    return validate_legacy_v1_manifest(raw, check_file=_check_regular_fd(directory))
 
 
 def _validate_v2(directory, raw):
-    kind = raw.get("study_kind")
-    _require(kind in ("research", "sweep", "lab"))
-    seeds = _validate_seeds(raw.get("seeds"))
-    steps = raw.get("steps")
-    _require(type(steps) is int and 0 < steps < 2**64)
-    backend = raw.get("backend")
-    _require(backend in ("cpu", "gpu", "auto"))
-    binary_version = raw.get("binary_version")
-    _require(isinstance(binary_version, str) and bool(re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", binary_version)))
-
-    raw_axes = raw.get("parameter_axes", [])
-    _require(isinstance(raw_axes, list) and len(raw_axes) <= MAX_AXES)
-    axes = []
-    for axis in raw_axes:
-        _require(isinstance(axis, dict))
-        path = axis.get("path")
-        values = axis.get("values")
-        _require(isinstance(path, str) and 1 <= len(path) <= 128)
-        _require(
-            isinstance(values, list)
-            and 1 <= len(values) <= MAX_CONDITIONS
-            and all(_numeric(v) for v in values)
-        )
-        axes.append({"path": path, "values": values})
-
-    raw_conditions = raw.get("conditions")
-    _require(isinstance(raw_conditions, list) and 1 <= len(raw_conditions) <= MAX_CONDITIONS)
-    seen_indices = set()
-    conditions = []
-    for cond in raw_conditions:
-        _require(isinstance(cond, dict))
-        idx = cond.get("condition_index")
-        _require(type(idx) is int and 0 <= idx < 1_000_000 and idx not in seen_indices)
-        seen_indices.add(idx)
-        params = _validate_params(cond.get("params", {}))
-        run_files = cond.get("run_files")
-        if run_files is not None:
-            _require(
-                isinstance(run_files, list)
-                and len(run_files) == len(seeds)
-                and all(_safe_filename(f) for f in run_files)
-            )
-        conditions.append({"condition_index": idx, "params": params, "run_files": run_files})
-
-    artifacts = raw.get("artifacts")
-    _require(isinstance(artifacts, dict))
-    for v in artifacts.values():
-        _require(v is None or _safe_filename(v))
-
-    if kind == "sweep":
-        _require(artifacts.get("sweep_summary") == "sweep_summary.json")
-        _require(artifacts.get("sweep_table") == "sweep_table.csv")
-        _regular(os.stat("sweep_summary.json", dir_fd=directory, follow_symlinks=False), MAX_STUDY_JSON)
-        _regular(os.stat("sweep_table.csv", dir_fd=directory, follow_symlinks=False), MAX_CSV)
-        for cond in conditions:
-            if cond["run_files"] is not None:
-                for fname in cond["run_files"]:
-                    _regular(os.stat(fname, dir_fd=directory, follow_symlinks=False), MAX_JSON)
-    elif kind == "lab":
-        _require(artifacts.get("study_json") == "study.json")
-        _require(artifacts.get("summary_csv") == "summary.csv")
-        _require(artifacts.get("samples_csv") == "samples.csv")
-        _regular(os.stat("study.json", dir_fd=directory, follow_symlinks=False), MAX_STUDY_JSON)
-        _regular(os.stat("summary.csv", dir_fd=directory, follow_symlinks=False), MAX_CSV)
-        _regular(os.stat("samples.csv", dir_fd=directory, follow_symlinks=False), MAX_CSV)
-    elif kind == "research":
-        _regular(os.stat("config.yml", dir_fd=directory, follow_symlinks=False), MAX_JSON)
-        for seed in seeds:
-            for suffix in (".csv", "-order.csv", "-sk.csv"):
-                name = f"seed-{seed}{suffix}"
-                _regular(os.stat(name, dir_fd=directory, follow_symlinks=False), MAX_CSV)
-
-    ro_crate = artifacts.get("ro_crate")
-    if ro_crate is not None:
-        _regular(os.stat(ro_crate, dir_fd=directory, follow_symlinks=False), MAX_JSON)
-
-    diag_meta = raw.get("diagnostics")
-    diag_available = False
-    if diag_meta is not None:
-        _require(isinstance(diag_meta, dict))
-        status = diag_meta.get("status")
-        _require(status in ("available", "unavailable"))
-        if status == "available":
-            _require(diag_meta.get("file") == "diagnostics.json")
-            _regular(os.stat("diagnostics.json", dir_fd=directory, follow_symlinks=False), MAX_JSON)
-            diag_available = True
-    elif artifacts.get("diagnostics") == "diagnostics.json":
-        _regular(os.stat("diagnostics.json", dir_fd=directory, follow_symlinks=False), MAX_JSON)
-        diag_available = True
-
-    meta = {
-        "schema": "hive-study/2",
-        "study_kind": kind,
-        "backend": backend,
-        "seeds": seeds,
-        "steps": steps,
-        "binary_version": binary_version,
-        "parameter_axes": axes,
-        "condition_count": len(conditions),
-        "diagnostics_available": diag_available,
-    }
-    if "name" in raw and raw["name"] is not None:
-        _require(isinstance(raw["name"], str) and 1 <= len(raw["name"]) <= 256)
-        meta["name"] = raw["name"]
-    if "preset" in raw and raw["preset"] is not None:
-        _require(isinstance(raw["preset"], str) and 1 <= len(raw["preset"]) <= 128)
-        meta["preset"] = raw["preset"]
-    if "units" in raw:
-        _require(raw["units"] == "reduced")
-        meta["units"] = raw["units"]
-    if "config_sha256" in raw and raw["config_sha256"] is not None:
-        _require(isinstance(raw["config_sha256"], str) and re.fullmatch("[0-9a-f]{64}", raw["config_sha256"]))
-        meta["config_sha256"] = raw["config_sha256"]
-    openmm_passed = raw.get("openmm_passed")
-    _require(openmm_passed is None or type(openmm_passed) is bool)
-    meta["openmm_passed"] = openmm_passed
-    return meta, conditions
+    return validate_manifest_v2(raw, check_file=_check_regular_fd(directory))
 
 
 @contextmanager
@@ -276,10 +126,10 @@ def _bundle(root, study):
         with _directory(study, root) as directory:
             raw = _json(directory, "manifest.json")
             schema = raw.get("schema")
-            if schema == "hive-research/1":
+            if schema == SCHEMA_V1:
                 meta = _validate_v1(directory, raw)
                 yield directory, meta
-            elif schema == "hive-study/2":
+            elif schema == SCHEMA_V2:
                 meta, _ = _validate_v2(directory, raw)
                 yield directory, meta
             else:
@@ -757,8 +607,10 @@ def study_conditions_data(root, study, offset=0, limit=20):
     with _bundle(root, study) as (directory, meta):
         kind = meta["study_kind"]
         axes = meta.get("parameter_axes", [])
-        if meta["schema"] == "hive-research/1" or kind == "research":
+        if meta["schema"] == SCHEMA_V1 or kind == "research":
             all_conds = [dict(condition_index=0, params={}, n_seeds=len(meta["seeds"]), observables={})]
+        elif kind == "zao":
+            all_conds = []
         elif kind == "sweep":
             summary = _json(directory, "sweep_summary.json", MAX_STUDY_JSON)
             raw_conds = summary.get("conditions")

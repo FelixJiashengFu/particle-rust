@@ -1,4 +1,4 @@
-use super::{provenance::sha256_hex, reading::Metric, study::Study};
+use super::{reading::Metric, study::Study};
 use crate::export_helpers::APP_VERSION;
 use crate::study_bundle::{
     publish_staged_dir, seal_bundle, validate_output_dir, write_manifest_json, ConditionRef,
@@ -142,15 +142,12 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     fs::create_dir_all(parent)?;
     let tmp = tempfile::tempdir_in(parent)?;
     let dir = tmp.path();
-    let mut manifests: BTreeMap<String, String> = BTreeMap::new();
-    let mut write_tracked = |name: String, bytes: &[u8]| -> Result<()> {
-        fs::write(dir.join(&name), bytes)?;
-        manifests.insert(name, sha256_hex(bytes));
-        Ok(())
-    };
 
     for (index, c) in study.conditions.iter().enumerate() {
-        write_tracked(format!("condition-{index:02}.yml"), c.yaml.as_bytes())?;
+        fs::write(
+            dir.join(format!("condition-{index:02}.yml")),
+            c.yaml.as_bytes(),
+        )?;
     }
     let summary = format_summary_csv(study)?;
     let frames = format_samples_csv(study)?;
@@ -162,18 +159,12 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
         ("sites.csv", sites),
         ("modes.csv", modes),
     ] {
-        write_tracked(name.to_owned(), content.as_bytes())?;
+        fs::write(dir.join(name), content.as_bytes())?;
     }
     let html = super::report::render(study)?;
-    write_tracked("index.html".to_owned(), html.as_bytes())?;
+    fs::write(dir.join("index.html"), html.as_bytes())?;
     let json_bytes = serde_json::to_vec(study)?;
-    write_tracked("study.json".to_owned(), &json_bytes)?;
-
-    let mut checksums = String::new();
-    for (name, digest) in &manifests {
-        writeln!(checksums, "{digest}  {name}")?;
-    }
-    fs::write(dir.join("SHA256SUMS"), checksums)?;
+    fs::write(dir.join("study.json"), &json_bytes)?;
 
     let parameter_axes = match &study.plan.parameter {
         Some(path) => vec![ParameterAxisRef {
@@ -260,11 +251,15 @@ mod tests {
         let out = parent.path().join("study-out");
         write_study(&study, &out).unwrap();
 
-        let sums = fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+        assert!(
+            !out.join("SHA256SUMS").exists(),
+            "legacy duplicate SHA256SUMS file must not be written"
+        );
+        let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
         let mut listed = Vec::new();
         for line in sums.lines() {
             let (digest, name) = line.split_once("  ").expect("expected two-space separator");
-            let actual = sha256_hex(&fs::read(out.join(name)).unwrap());
+            let actual = sha256_file(&out.join(name)).unwrap();
             assert_eq!(digest, actual, "checksum mismatch for {name}");
             listed.push(name.to_owned());
         }
@@ -273,7 +268,9 @@ mod tests {
             "condition-01.yml",
             "condition-02.yml",
             "index.html",
+            "manifest.json",
             "modes.csv",
+            "ro-crate-metadata.json",
             "samples.csv",
             "sites.csv",
             "study.json",
@@ -281,7 +278,7 @@ mod tests {
         ] {
             assert!(
                 listed.iter().any(|n| n == expected),
-                "SHA256SUMS missing {expected}"
+                "SHA256SUMS.txt missing {expected}"
             );
         }
 

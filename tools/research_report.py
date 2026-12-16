@@ -243,7 +243,14 @@ def write_report(directory, *, lang: str = "en"):
     ui, _, _ = _load_locale(lang)
     directory = Path(directory)
     data = json.loads((directory / "diagnostics.json").read_text(encoding="utf-8"))
-    if not isinstance(data.get("column"), str) or not data["column"] or not data.get("runs"):
+    runs_data = data.get("runs")
+    rep = data.get("replicas")
+    if not runs_data and isinstance(data.get("conditions"), list) and data["conditions"]:
+        first_cond = data["conditions"][0]
+        if isinstance(first_cond, dict):
+            runs_data = first_cond.get("runs")
+            rep = first_cond.get("replicas")
+    if not isinstance(data.get("column"), str) or not data["column"] or not runs_data:
         raise ValueError("expected non-empty sampling diagnostics")
     energy, order, spectra, table, legend, links = [], [], [], [], [], []
     toggles, checks = [], []
@@ -251,7 +258,7 @@ def write_report(directory, *, lang: str = "en"):
     start_t0_label = escape(ui["col_start_t0"], quote=True)
     retained_label = escape(ui["col_retained"], quote=True)
     mean_label = escape(ui["col_mean"], quote=True)
-    for i, run in enumerate(data["runs"]):
+    for i, run in enumerate(runs_data):
         if not re.fullmatch(r"seed-[0-9]+\.csv", run["file"]):
             raise ValueError("invalid seed CSV name")
         name = run["file"][:-4]
@@ -283,7 +290,6 @@ def write_report(directory, *, lang: str = "en"):
     dim = int(meta["dimensions"])
     label, metric = ("⟨|ψ₆|⟩", "mean_abs_psi6") if dim == 2 else ("⟨q₆⟩", "mean_q6")
     fractions = [_number(row["qualified_fraction"]) for trace in order for row in trace]
-    rep = data["replicas"]
     rhat = (
         f"R̂ <b>{_fmt(rep['rhat'])}</b> · {escape(ui['common_start'])} {int(rep['common_start_step'])}"
         if rep

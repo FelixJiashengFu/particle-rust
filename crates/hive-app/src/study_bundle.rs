@@ -22,6 +22,7 @@ pub enum StudyKind {
     Research,
     Sweep,
     Lab,
+    Zao,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +61,14 @@ pub struct StudyArtifacts {
     pub modes_csv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub molecule_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energies_csv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ensemble_sdf: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_csv: Option<String>,
     pub diagnostics: Option<String>,
     pub ro_crate: String,
 }
