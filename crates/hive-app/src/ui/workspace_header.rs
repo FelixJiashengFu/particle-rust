@@ -1,0 +1,100 @@
+//! Shared top header bar for full-screen workspaces (Lab and ZAO).
+
+use egui::{Align, Button, Layout, RichText, Ui};
+
+use crate::ui::i18n::{Msg, UiLang};
+use crate::ui::theme::accent;
+
+/// Configuration for the shared full-screen workspace header bar.
+pub struct WorkspaceHeaderConfig<'a> {
+    pub title: &'a str,
+    pub back_enabled: bool,
+    pub right_note: Option<&'a str>,
+}
+
+/// Renders the shared full-screen workspace header bar: brand mark, workspace heading,
+/// optional center controls, right-aligned return button, language toggle, and optional note.
+/// Returns `true` if the user clicked the return-to-Studio button.
+pub fn show_workspace_header(
+    ui: &mut Ui,
+    lang: &mut UiLang,
+    config: WorkspaceHeaderConfig<'_>,
+    add_center: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut back = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Particle/Dance")
+                .size(20.0)
+                .strong()
+                .color(accent())
+                .extra_letter_spacing(2.0),
+        );
+        ui.add_space(10.0);
+        ui.heading(config.title);
+        add_center(ui);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(config.back_enabled, Button::new(lang.tr(Msg::LabBack)))
+                .clicked()
+            {
+                back = true;
+            }
+            if ui
+                .button(lang.toggle_label())
+                .on_hover_text(UiLang::SWITCH_HINT)
+                .clicked()
+            {
+                *lang = lang.toggle();
+            }
+            if let Some(note) = config.right_note {
+                ui.weak(note);
+            }
+        });
+    });
+    back
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_renders_brand_title_and_controls_in_all_locales() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        for mut lang in UiLang::ALL {
+            let current = lang;
+            let mut back = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                back = show_workspace_header(
+                    ui,
+                    &mut lang,
+                    WorkspaceHeaderConfig {
+                        title: current.tr(Msg::ZaoOpen),
+                        back_enabled: true,
+                        right_note: Some(current.tr(Msg::LabUnits)),
+                    },
+                    |_| {},
+                );
+            });
+            out.textures_delta.clear();
+            assert!(!back);
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+            let has_text = |text: &str| {
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+            };
+            assert!(has_text("Particle/Dance"));
+            assert!(has_text(lang.tr(Msg::ZaoOpen)));
+            assert!(has_text(lang.tr(Msg::LabBack)));
+            assert!(has_text(lang.toggle_label()));
+            assert!(has_text(lang.tr(Msg::LabUnits)));
+        }
+    }
+}

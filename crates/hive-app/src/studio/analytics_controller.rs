@@ -417,6 +417,52 @@ impl AnalyticsController {
                 return;
             }
         };
+        let current_epoch = polled.sim_epoch;
+        self.ingest_async_readbacks(state, polled);
+
+        if self.worker.is_none() {
+            let detail = self.worker_fault_detail.clone();
+            self.handle_worker_unavailable(state, detail.as_deref());
+            return;
+        }
+
+        let mut worker_disconnected = false;
+        while let Some(poll) = self.worker.as_ref().map(AnalyticsWorker::try_recv) {
+            match poll {
+                AnalyticsWorkerPoll::Empty => break,
+                AnalyticsWorkerPoll::Disconnected => {
+                    worker_disconnected = true;
+                    break;
+                }
+                AnalyticsWorkerPoll::JobPanicked(fault) => {
+                    if fault.sim_epoch == current_epoch {
+                        self.handle_worker_job_panic(state, fault);
+                    }
+                }
+                AnalyticsWorkerPoll::Result(res) => {
+                    if res.sim_epoch == current_epoch {
+                        self.apply_worker_result(state, sim, *res);
+                    }
+                }
+            }
+        }
+
+        if worker_disconnected {
+            self.worker = None;
+            self.handle_worker_unavailable(state, None);
+            return;
+        }
+
+        if let Some(targets) = self.distribution_debouncer.poll_ready(Instant::now()) {
+            self.dispatch_targeted(state, sim, targets);
+        }
+    }
+
+    fn ingest_async_readbacks(
+        &mut self,
+        state: &StudioState,
+        polled: crate::studio::sim_backend::AsyncReadbacks,
+    ) {
         let current_buf_gen = polled.buffer_generation;
         let current_epoch = polled.sim_epoch;
         if self
@@ -463,129 +509,104 @@ impl AnalyticsController {
                 }
             }
         }
+    }
 
-        if self.worker.is_none() {
-            if self.cache.materials_pending.is_some() {
-                self.cache.materials_pending = None;
-                self.cache.materials_error = Some(self.unavailable_message(state));
+    fn apply_worker_result(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        res: crate::analytics_worker::AnalyticsWorkerResult,
+    ) {
+        if let Some(snap) = res.snapshot {
+            self.capture_for_history(state, &snap);
+            self.set_cached_snapshot(snap);
+            if res.velocity_hist.is_some() || res.density.is_some() {
+                self.last_refreshed_snapshot_gen = self.snapshot_gen;
             }
-            self.distribution_debouncer.clear();
-            let detail = self.worker_fault_detail.clone();
-            self.report_worker_fault(state, detail.as_deref(), true);
-            return;
         }
-
-        let mut worker_disconnected = false;
-        while let Some(poll) = self.worker.as_ref().map(AnalyticsWorker::try_recv) {
-            match poll {
-                AnalyticsWorkerPoll::Empty => break,
-                AnalyticsWorkerPoll::Disconnected => {
-                    worker_disconnected = true;
-                    break;
+        if let Some((point, step, n_particles)) = res.thermo {
+            // Random starts overlap and relax violently (forces are clipped, so energy is not
+            // conserved then): the NVE drift is measured from the first sample after that.
+            if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
+                self.cache.energy_reference = Some(point.total_energy as f64);
+            }
+            self.cache.push_thermo(point);
+            self.cache.last_sample_step = step;
+            self.cache.n_particles = n_particles;
+        }
+        if let Some(msd_pt) = res.msd_point {
+            self.cache.push_msd_sample(msd_pt);
+        }
+        if let Some(vh) = res.velocity_hist {
+            self.cache.set_velocity_hist(Some(vh));
+        }
+        if let Some(bundle) = res.rdf {
+            self.cache
+                .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+        }
+        if let Some(materials) = res.materials {
+            self.cache.materials_pending = None;
+            match materials {
+                Ok(result) => {
+                    self.cache.materials = Some(result.morphology);
+                    self.cache.mixing = result.mixing;
+                    self.cache.materials_error = None;
                 }
-                AnalyticsWorkerPoll::JobPanicked(fault) => {
-                    if fault.sim_epoch != current_epoch {
-                        continue;
-                    }
-                    if fault.materials_requested {
-                        self.cache.materials_pending = None;
-                        let prefix = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
-                        self.cache.materials_error =
-                            Some(format!("{prefix}: {}", fault.panic_summary));
-                    }
-                    self.report_worker_fault(state, Some(&fault.panic_summary), false);
-                }
-                AnalyticsWorkerPoll::Result(res) => {
-                    let res = *res;
-                    if res.sim_epoch != current_epoch {
-                        continue;
-                    }
-                    if let Some(snap) = res.snapshot {
-                        self.capture_for_history(state, &snap);
-                        self.set_cached_snapshot(snap);
-                        if res.velocity_hist.is_some() || res.density.is_some() {
-                            self.last_refreshed_snapshot_gen = self.snapshot_gen;
-                        }
-                    }
-                    if let Some((point, step, n_particles)) = res.thermo {
-                        // Random starts overlap and relax violently (forces are clipped, so energy is not
-                        // conserved then): the NVE drift is measured from the first sample after that.
-                        if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
-                            self.cache.energy_reference = Some(point.total_energy as f64);
-                        }
-                        self.cache.push_thermo(point);
-                        self.cache.last_sample_step = step;
-                        self.cache.n_particles = n_particles;
-                    }
-                    if let Some(msd_pt) = res.msd_point {
-                        self.cache.push_msd_sample(msd_pt);
-                    }
-                    if let Some(vh) = res.velocity_hist {
-                        self.cache.set_velocity_hist(Some(vh));
-                    }
-                    if let Some(bundle) = res.rdf {
-                        self.cache
-                            .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
-                    }
-                    if let Some(materials) = res.materials {
-                        self.cache.materials_pending = None;
-                        match materials {
-                            Ok(result) => {
-                                self.cache.materials = Some(result.morphology);
-                                self.cache.mixing = result.mixing;
-                                self.cache.materials_error = None;
-                            }
-                            Err(error) => {
-                                self.cache.materials = None;
-                                self.cache.mixing = None;
-                                self.cache.materials_error = Some(error);
-                            }
-                        }
-                    }
-                    if let Some(density) = res.density {
-                        self.cache.set_density_profile(density);
-                    }
-                    let still_current =
-                        || sim.sim_epoch().is_ok_and(|epoch| epoch == res.sim_epoch);
-                    if let Some(ord_res) = res.order {
-                        if still_current() {
-                            if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
-                                sim.report_lock_error(state, &err);
-                            }
-                        }
-                        self.cache.set_order_precomputed(
-                            ord_res.order,
-                            ord_res.orig_ids,
-                            ord_res.sim_time,
-                            ord_res.is_3d,
-                            Self::is_live(state),
-                        );
-                    }
-                    if let Some(clusters) = res.clusters {
-                        if still_current() {
-                            if let Err(err) = sim.upload_clusters(&clusters.assignments_by_orig_id)
-                            {
-                                sim.report_lock_error(state, &err);
-                            }
-                        }
-                        self.cache.set_clusters(Some(clusters));
-                    }
+                Err(error) => {
+                    self.cache.materials = None;
+                    self.cache.mixing = None;
+                    self.cache.materials_error = Some(error);
                 }
             }
         }
+        if let Some(density) = res.density {
+            self.cache.set_density_profile(density);
+        }
+        let still_current = || sim.sim_epoch().is_ok_and(|epoch| epoch == res.sim_epoch);
+        if let Some(ord_res) = res.order {
+            if still_current() {
+                if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
+                    sim.report_lock_error(state, &err);
+                }
+            }
+            self.cache.set_order_precomputed(
+                ord_res.order,
+                ord_res.orig_ids,
+                ord_res.sim_time,
+                ord_res.is_3d,
+                Self::is_live(state),
+            );
+        }
+        if let Some(clusters) = res.clusters {
+            if still_current() {
+                if let Err(err) = sim.upload_clusters(&clusters.assignments_by_orig_id) {
+                    sim.report_lock_error(state, &err);
+                }
+            }
+            self.cache.set_clusters(Some(clusters));
+        }
+    }
 
-        if worker_disconnected {
-            self.worker = None;
+    fn handle_worker_job_panic(
+        &mut self,
+        state: &mut StudioState,
+        fault: crate::analytics_worker::AnalyticsJobFault,
+    ) {
+        if fault.materials_requested {
+            self.cache.materials_pending = None;
+            let prefix = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
+            self.cache.materials_error = Some(format!("{prefix}: {}", fault.panic_summary));
+        }
+        self.report_worker_fault(state, Some(&fault.panic_summary), false);
+    }
+
+    fn handle_worker_unavailable(&mut self, state: &mut StudioState, detail: Option<&str>) {
+        if self.cache.materials_pending.is_some() || detail.is_none() {
             self.cache.materials_pending = None;
             self.cache.materials_error = Some(self.unavailable_message(state));
-            self.distribution_debouncer.clear();
-            self.report_worker_fault(state, None, true);
-            return;
         }
-
-        if let Some(targets) = self.distribution_debouncer.poll_ready(Instant::now()) {
-            self.dispatch_targeted(state, sim, targets);
-        }
+        self.distribution_debouncer.clear();
+        self.report_worker_fault(state, detail, true);
     }
 
     /// Order and cluster colouring need their data computed asynchronously on the worker.
@@ -684,90 +705,92 @@ impl AnalyticsController {
                     ..Default::default()
                 },
             ),
-            AnalyticsAction::ComputeMaterials => {
-                if self.cache.materials_pending.is_none() {
-                    self.cache.materials_error = None;
-                    if self
-                        .worker
-                        .as_ref()
-                        .is_none_or(AnalyticsWorker::is_disconnected)
-                    {
-                        self.cache.materials_error = Some(self.unavailable_message(state));
-                        let detail = self.worker_fault_detail.clone();
-                        self.report_worker_fault(state, detail.as_deref(), true);
-                    } else {
-                        self.cache.materials_pending = self.try_submit_targeted(
-                            state,
-                            sim,
-                            TargetedFlags {
-                                materials: Some(state.analytics_sim.materials),
-                                ..Default::default()
-                            },
-                        );
-                        if self.cache.materials_pending.is_none() {
-                            self.cache.materials_error = Some(
-                                state
-                                    .chrome
-                                    .lang
-                                    .tr(Msg::WaitingForAParticleSnapshot)
-                                    .to_string(),
-                            );
-                        }
-                    }
-                }
-            }
-            AnalyticsAction::SaveMaterialsCsv => {
-                return self
-                    .cache
-                    .materials
-                    .as_ref()
-                    .filter(|r| r.options == state.analytics_sim.materials)
-                    .map(|_| DialogKind::ExportMaterialsCsv);
-            }
-            AnalyticsAction::SaveClustersCsv => {
-                return self
-                    .cache
-                    .clusters
-                    .is_some()
-                    .then_some(DialogKind::ExportClustersCsv);
-            }
-            AnalyticsAction::SaveThermoCsv => {
-                return (!self.cache.thermo_history.is_empty()).then_some(DialogKind::ExportCsv);
-            }
-            AnalyticsAction::SaveSpeedsCsv => {
-                return self
-                    .cache
-                    .velocity_hist
-                    .is_some()
-                    .then_some(DialogKind::ExportSpeedsCsv);
-            }
-            AnalyticsAction::SaveRdfCsv => {
-                return self.cache.rdf.is_some().then_some(DialogKind::ExportRdfCsv);
-            }
-            AnalyticsAction::SaveMsdCsv => {
-                return (!self.cache.msd_tracker.history().is_empty())
-                    .then_some(DialogKind::ExportMsdCsv);
-            }
-            AnalyticsAction::SaveOrderHistoryCsv => {
-                return (!self.cache.order_history.is_empty())
-                    .then_some(DialogKind::ExportOrderHistoryCsv);
-            }
-            AnalyticsAction::SaveStructureFactorCsv => {
-                return self
-                    .cache
-                    .structure
-                    .is_some()
-                    .then_some(DialogKind::ExportStructureFactorCsv);
-            }
-            AnalyticsAction::SaveDensityProfileCsv => {
-                return self
-                    .cache
-                    .density
-                    .is_some()
-                    .then_some(DialogKind::ExportDensityProfileCsv);
-            }
+            AnalyticsAction::ComputeMaterials => self.handle_compute_materials(state, sim),
+            other => return self.export_dialog_for_action(state, other),
         }
         None
+    }
+
+    fn handle_compute_materials(&mut self, state: &mut StudioState, sim: &dyn SimulationBackend) {
+        if self.cache.materials_pending.is_some() {
+            return;
+        }
+        self.cache.materials_error = None;
+        if self
+            .worker
+            .as_ref()
+            .is_none_or(AnalyticsWorker::is_disconnected)
+        {
+            self.cache.materials_error = Some(self.unavailable_message(state));
+            let detail = self.worker_fault_detail.clone();
+            self.report_worker_fault(state, detail.as_deref(), true);
+            return;
+        }
+        self.cache.materials_pending = self.try_submit_targeted(
+            state,
+            sim,
+            TargetedFlags {
+                materials: Some(state.analytics_sim.materials),
+                ..Default::default()
+            },
+        );
+        if self.cache.materials_pending.is_none() {
+            self.cache.materials_error = Some(
+                state
+                    .chrome
+                    .lang
+                    .tr(Msg::WaitingForAParticleSnapshot)
+                    .to_string(),
+            );
+        }
+    }
+
+    fn export_dialog_for_action(
+        &self,
+        state: &StudioState,
+        action: AnalyticsAction,
+    ) -> Option<DialogKind> {
+        match action {
+            AnalyticsAction::SaveMaterialsCsv => self
+                .cache
+                .materials
+                .as_ref()
+                .filter(|r| r.options == state.analytics_sim.materials)
+                .map(|_| DialogKind::ExportMaterialsCsv),
+            AnalyticsAction::SaveClustersCsv => self
+                .cache
+                .clusters
+                .is_some()
+                .then_some(DialogKind::ExportClustersCsv),
+            AnalyticsAction::SaveThermoCsv => {
+                (!self.cache.thermo_history.is_empty()).then_some(DialogKind::ExportCsv)
+            }
+            AnalyticsAction::SaveSpeedsCsv => self
+                .cache
+                .velocity_hist
+                .is_some()
+                .then_some(DialogKind::ExportSpeedsCsv),
+            AnalyticsAction::SaveRdfCsv => {
+                self.cache.rdf.is_some().then_some(DialogKind::ExportRdfCsv)
+            }
+            AnalyticsAction::SaveMsdCsv => {
+                (!self.cache.msd_tracker.history().is_empty()).then_some(DialogKind::ExportMsdCsv)
+            }
+            AnalyticsAction::SaveOrderHistoryCsv => {
+                (!self.cache.order_history.is_empty()).then_some(DialogKind::ExportOrderHistoryCsv)
+            }
+            AnalyticsAction::SaveStructureFactorCsv => self
+                .cache
+                .structure
+                .is_some()
+                .then_some(DialogKind::ExportStructureFactorCsv),
+            AnalyticsAction::SaveDensityProfileCsv => self
+                .cache
+                .density
+                .is_some()
+                .then_some(DialogKind::ExportDensityProfileCsv),
+            _ => None,
+        }
     }
 
     /// What a single (paused) step refreshes: distributions, materials, and order / auto-DBSCAN

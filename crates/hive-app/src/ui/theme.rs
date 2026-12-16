@@ -78,6 +78,80 @@ pub fn plot_series(index: usize) -> Color32 {
     series[index % series.len()]
 }
 
+/// Molecular viewer canvas background color, adapting to dark and light themes.
+pub fn molecule_canvas_bg() -> Color32 {
+    if pal().dark {
+        Color32::from_rgb(11, 23, 38)
+    } else {
+        Color32::from_rgb(236, 241, 247)
+    }
+}
+
+/// Molecular viewer background dot-grid color, adapting to dark and light themes.
+pub fn molecule_canvas_grid() -> Color32 {
+    if pal().dark {
+        Color32::from_rgb(23, 39, 57)
+    } else {
+        Color32::from_rgb(204, 214, 226)
+    }
+}
+
+/// Molecular viewer bond stroke color, adapting to dark and light themes.
+pub fn molecule_bond_color() -> Color32 {
+    if pal().dark {
+        Color32::from_rgb(147, 172, 199)
+    } else {
+        Color32::from_rgb(92, 108, 128)
+    }
+}
+
+/// Molecular viewer atom outline color, adapting to dark and light themes.
+pub fn molecule_atom_outline() -> Color32 {
+    if pal().dark {
+        Color32::from_rgb(6, 16, 33)
+    } else {
+        Color32::from_rgb(56, 70, 88)
+    }
+}
+
+/// Palette-aware CPK element color for molecular visualizations.
+pub fn cpk_element_color(symbol: &str) -> Color32 {
+    if pal().dark {
+        match symbol {
+            "H" => Color32::from_rgb(215, 232, 240),
+            "C" => Color32::from_rgb(87, 122, 159),
+            "O" => Color32::from_rgb(229, 78, 78),
+            "N" => Color32::from_rgb(58, 107, 244),
+            "F" | "Cl" => Color32::from_rgb(47, 192, 130),
+            "S" => Color32::from_rgb(245, 195, 44),
+            "P" => Color32::from_rgb(249, 142, 54),
+            "Br" => Color32::from_rgb(170, 79, 54),
+            _ => Color32::from_rgb(148, 107, 190),
+        }
+    } else {
+        match symbol {
+            "H" => Color32::from_rgb(196, 212, 224),
+            "C" => Color32::from_rgb(72, 104, 138),
+            "O" => Color32::from_rgb(212, 62, 62),
+            "N" => Color32::from_rgb(48, 92, 218),
+            "F" | "Cl" => Color32::from_rgb(34, 162, 108),
+            "S" => Color32::from_rgb(218, 165, 20),
+            "P" => Color32::from_rgb(224, 118, 32),
+            "Br" => Color32::from_rgb(154, 68, 46),
+            _ => Color32::from_rgb(128, 88, 172),
+        }
+    }
+}
+
+/// High-contrast label ink color for atom symbols rendered over `cpk_element_color`.
+pub fn cpk_label_ink(symbol: &str) -> Color32 {
+    if matches!(symbol, "H" | "F" | "Cl" | "S" | "P") {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
 /// Register only the active face set. Code keeps its fixed-width Latin face, while CJK
 /// follows the selection. The unsubsetted WenKai remains available for user-entered names.
 pub fn install_fonts(ctx: &egui::Context, selection: super::themes::InterfaceFont) {
@@ -1003,5 +1077,30 @@ mod font_tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn molecule_palette_and_cpk_colors_adapt_to_dark_and_light_themes() {
+        let dark = Palette::new(true, Color32::from_rgb(80, 160, 255), [0.05, 0.07, 0.1]);
+        let light = Palette::new(false, Color32::from_rgb(20, 90, 200), [0.95, 0.96, 0.98]);
+
+        set_pal(dark);
+        let dark_bg = molecule_canvas_bg();
+        let dark_grid = molecule_canvas_grid();
+        let dark_bond = molecule_bond_color();
+        let dark_h = cpk_element_color("H");
+
+        set_pal(light);
+        let light_bg = molecule_canvas_bg();
+        let light_grid = molecule_canvas_grid();
+        let light_bond = molecule_bond_color();
+        let light_h = cpk_element_color("H");
+
+        assert_ne!(dark_bg, light_bg);
+        assert_ne!(dark_grid, light_grid);
+        assert_ne!(dark_bond, light_bond);
+        assert_ne!(dark_h, light_h);
+        assert_eq!(cpk_label_ink("H"), Color32::BLACK);
+        assert_eq!(cpk_label_ink("C"), Color32::WHITE);
     }
 }

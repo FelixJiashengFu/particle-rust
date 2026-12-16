@@ -607,10 +607,69 @@ pub fn apply_action<B: SimulationBackend>(
     action: StudioAction,
     session: &mut StudioSession<B>,
 ) {
-    let lang = session.state.chrome.lang;
-    let layout = session.panels.layout;
     match action {
         StudioAction::None => {}
+        StudioAction::SetReplaySpeed(_)
+        | StudioAction::ToggleReplayLoop
+        | StudioAction::SetCaptureStride(_)
+        | StudioAction::SetHistoryMaxBytes(_)
+        | StudioAction::TogglePlay
+        | StudioAction::StepOnce
+        | StudioAction::StepBack
+        | StudioAction::SeekFrame(_)
+        | StudioAction::ReturnToLive
+        | StudioAction::CycleParticle(_)
+        | StudioAction::ResetSim
+        | StudioAction::PassesChanged
+        | StudioAction::SelectPreset(_) => apply_playback_action(action, session),
+        StudioAction::OpenYaml
+        | StudioAction::OpenTrajectory
+        | StudioAction::SaveYaml
+        | StudioAction::SavePng
+        | StudioAction::SaveStudioScreenshot
+        | StudioAction::ExportXyz
+        | StudioAction::ExportCsv
+        | StudioAction::ExportJson
+        | StudioAction::ExportBundle
+        | StudioAction::ExportTrajectoryXyz
+        | StudioAction::ToggleRecording => apply_file_io_action(ctx, action, session),
+        StudioAction::SetTool(_)
+        | StudioAction::MoveBrushReticle(_, _)
+        | StudioAction::CenterBrushReticle
+        | StudioAction::ApplyBrushOnce
+        | StudioAction::ToggleBrushLatch => apply_brush_action(ctx, action, session),
+        StudioAction::ToggleLeft
+        | StudioAction::ToggleRight
+        | StudioAction::OpenPalette
+        | StudioAction::ToggleHelp
+        | StudioAction::OpenLab
+        | StudioAction::OpenAppearance
+        | StudioAction::ApplyLayout(_)
+        | StudioAction::DockPanel(_, _)
+        | StudioAction::ResizePanel(_, _, _)
+        | StudioAction::ResetPanelSize(_)
+        | StudioAction::AdjustSplit(_)
+        | StudioAction::ResetSplit => apply_panel_layout_action(ctx, action, session),
+        StudioAction::Camera(_)
+        | StudioAction::ToggleLanguage
+        | StudioAction::ToggleAutoRotate
+        | StudioAction::ToggleFollow
+        | StudioAction::ToggleTransparency
+        | StudioAction::SetColorMode(_)
+        | StudioAction::SetTheme(_)
+        | StudioAction::ToggleTone
+        | StudioAction::SetSingleKeyShortcutMode(_)
+        | StudioAction::CycleSingleKeyShortcutMode => {
+            apply_appearance_and_misc_action(ctx, action, session);
+        }
+    }
+}
+
+fn apply_playback_action<B: SimulationBackend>(
+    action: StudioAction,
+    session: &mut StudioSession<B>,
+) {
+    match action {
         StudioAction::SetReplaySpeed(speed) => {
             session.state.sim.set_replay_speed(speed);
         }
@@ -656,61 +715,45 @@ pub fn apply_action<B: SimulationBackend>(
             load_preset(session, p);
             session.io.invalidate_trajectory_loads();
         }
-        StudioAction::OpenYaml => {
-            session.io.open_dialog(DialogKind::OpenYaml, ctx, lang);
+        _ => {}
+    }
+}
+
+fn apply_file_io_action<B: SimulationBackend>(
+    ctx: &egui::Context,
+    action: StudioAction,
+    session: &mut StudioSession<B>,
+) {
+    let lang = session.state.chrome.lang;
+    let dialog_kind = match action {
+        StudioAction::OpenYaml => Some(DialogKind::OpenYaml),
+        StudioAction::OpenTrajectory => Some(DialogKind::OpenTrajectory),
+        StudioAction::SaveYaml => Some(DialogKind::SaveYaml),
+        StudioAction::SavePng => Some(DialogKind::SavePng),
+        StudioAction::SaveStudioScreenshot => Some(DialogKind::SaveStudioScreenshot),
+        StudioAction::ExportXyz => Some(DialogKind::ExportXyz),
+        StudioAction::ExportCsv => Some(DialogKind::ExportCsv),
+        StudioAction::ExportJson => Some(DialogKind::ExportJson),
+        StudioAction::ExportBundle => Some(DialogKind::ExportBundle),
+        StudioAction::ExportTrajectoryXyz => Some(DialogKind::ExportTrajectoryXyz),
+        StudioAction::ToggleRecording => {
+            session.io.toggle_recording(&mut session.state, ctx);
+            None
         }
-        StudioAction::OpenTrajectory => {
-            session
-                .io
-                .open_dialog(DialogKind::OpenTrajectory, ctx, lang);
-        }
-        StudioAction::SaveYaml => {
-            session.io.open_dialog(DialogKind::SaveYaml, ctx, lang);
-        }
-        StudioAction::SavePng => {
-            session.io.open_dialog(DialogKind::SavePng, ctx, lang);
-        }
-        StudioAction::SaveStudioScreenshot => {
-            session
-                .io
-                .open_dialog(DialogKind::SaveStudioScreenshot, ctx, lang);
-        }
-        StudioAction::ExportXyz => {
-            session.io.open_dialog(DialogKind::ExportXyz, ctx, lang);
-        }
-        StudioAction::ExportCsv => {
-            session.io.open_dialog(DialogKind::ExportCsv, ctx, lang);
-        }
-        StudioAction::ExportJson => {
-            session.io.open_dialog(DialogKind::ExportJson, ctx, lang);
-        }
-        StudioAction::ExportBundle => {
-            session.io.open_dialog(DialogKind::ExportBundle, ctx, lang);
-        }
-        StudioAction::ExportTrajectoryXyz => {
-            session
-                .io
-                .open_dialog(DialogKind::ExportTrajectoryXyz, ctx, lang);
-        }
-        StudioAction::Camera(cam) => {
-            session
-                .camera
-                .handle_camera_action(&mut session.state, layout.as_ref(), cam)
-        }
-        StudioAction::ToggleLanguage => {
-            let chrome = &mut session.state.chrome;
-            chrome.lang = chrome.lang.toggle();
-            ctx.send_viewport_cmd(ViewportCommand::Title(
-                studio_window_title(chrome.lang).to_string(),
-            ));
-        }
-        StudioAction::ToggleLeft => session.state.chrome.panels.toggle(PanelId::Workbench),
-        StudioAction::ToggleRight => {
-            session.state.chrome.panels.toggle(PanelId::Inspector);
-            session
-                .analytics
-                .refresh_if_stale(&mut session.state, &session.sim);
-        }
+        _ => None,
+    };
+    if let Some(kind) = dialog_kind {
+        session.io.open_dialog(kind, ctx, lang);
+    }
+}
+
+fn apply_brush_action<B: SimulationBackend>(
+    ctx: &egui::Context,
+    action: StudioAction,
+    session: &mut StudioSession<B>,
+) {
+    let lang = session.state.chrome.lang;
+    match action {
         StudioAction::SetTool(t) => {
             session.state.tool.select_tool(t);
         }
@@ -742,28 +785,24 @@ pub fn apply_action<B: SimulationBackend>(
                 ctx.request_repaint();
             }
         }
-        StudioAction::ToggleAutoRotate => {
-            let StudioState { chrome, sim, .. } = &mut session.state;
-            chrome.auto_rotate = !chrome.auto_rotate;
-            if chrome.auto_rotate && !sim.effective_config().simulation.three_dimensions {
-                chrome.notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
-            }
+        _ => {}
+    }
+}
+
+fn apply_panel_layout_action<B: SimulationBackend>(
+    ctx: &egui::Context,
+    action: StudioAction,
+    session: &mut StudioSession<B>,
+) {
+    let layout = session.panels.layout;
+    match action {
+        StudioAction::ToggleLeft => session.state.chrome.panels.toggle(PanelId::Workbench),
+        StudioAction::ToggleRight => {
+            session.state.chrome.panels.toggle(PanelId::Inspector);
+            session
+                .analytics
+                .refresh_if_stale(&mut session.state, &session.sim);
         }
-        StudioAction::ToggleFollow => {
-            let StudioState {
-                tool,
-                runtime,
-                chrome,
-                ..
-            } = &mut session.state;
-            if tool.selected_orig_id.is_some() {
-                runtime.follow_selected = !runtime.follow_selected;
-            } else {
-                runtime.follow_selected = false;
-                chrome.notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
-            }
-        }
-        StudioAction::ToggleRecording => session.io.toggle_recording(&mut session.state, ctx),
         StudioAction::OpenPalette => {
             if session.palette.open {
                 session.palette.close(ctx);
@@ -791,19 +830,6 @@ pub fn apply_action<B: SimulationBackend>(
                 session.help_focus.on_open(ctx);
             }
         }
-        StudioAction::ToggleTransparency => {
-            let chrome = &mut session.state.chrome;
-            chrome.glass.transparency = !chrome.glass.transparency;
-        }
-        StudioAction::SetColorMode(mode) => {
-            {
-                let visuals = &mut session.state.visuals;
-                visuals.color_mode = mode;
-            }
-            session
-                .analytics
-                .on_color_mode_changed(&mut session.state, &session.sim);
-        }
         StudioAction::OpenLab => {
             session.state.tool.clear_brush_actuation();
             if session.state.runtime.is_recording() {
@@ -824,24 +850,6 @@ pub fn apply_action<B: SimulationBackend>(
             } else {
                 chrome.right_tab = RightTab::Appearance;
             }
-        }
-        StudioAction::SetTheme(t) => {
-            let StudioState {
-                appearance, chrome, ..
-            } = &mut session.state;
-            appearance.theme_id = t.id.to_string();
-            chrome.notify(
-                format!("{}: {}", lang.tr(Msg::Theme), t.name(lang)),
-                ToastKind::Info,
-            );
-        }
-        StudioAction::ToggleTone => {
-            let appearance = &mut session.state.appearance;
-            appearance.tone = if appearance.is_dark() {
-                UiTone::Light
-            } else {
-                UiTone::Dark
-            };
         }
         StudioAction::ApplyLayout(preset) => {
             session.state.chrome.panels.apply_preset(preset);
@@ -869,6 +877,80 @@ pub fn apply_action<B: SimulationBackend>(
         StudioAction::AdjustSplit(delta) => {
             session.state.chrome.panels.adjust_split(delta);
         }
+        StudioAction::ResetSplit => {
+            session.state.chrome.panels.reset_split();
+        }
+        _ => {}
+    }
+}
+
+fn apply_appearance_and_misc_action<B: SimulationBackend>(
+    ctx: &egui::Context,
+    action: StudioAction,
+    session: &mut StudioSession<B>,
+) {
+    let lang = session.state.chrome.lang;
+    let layout = session.panels.layout;
+    match action {
+        StudioAction::Camera(cam) => {
+            session
+                .camera
+                .handle_camera_action(&mut session.state, layout.as_ref(), cam);
+        }
+        StudioAction::ToggleLanguage => {
+            session.state.chrome.lang = session.state.chrome.lang.toggle();
+            ctx.send_viewport_cmd(ViewportCommand::Title(
+                studio_window_title(session.state.chrome.lang).to_string(),
+            ));
+        }
+        StudioAction::ToggleAutoRotate => {
+            session.state.chrome.auto_rotate = !session.state.chrome.auto_rotate;
+            if session.state.chrome.auto_rotate
+                && !session
+                    .state
+                    .sim
+                    .effective_config()
+                    .simulation
+                    .three_dimensions
+            {
+                session
+                    .state
+                    .notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
+            }
+        }
+        StudioAction::ToggleFollow => {
+            if session.state.tool.selected_orig_id.is_some() {
+                session.state.runtime.follow_selected = !session.state.runtime.follow_selected;
+            } else {
+                session.state.runtime.follow_selected = false;
+                session
+                    .state
+                    .notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
+            }
+        }
+        StudioAction::ToggleTransparency => {
+            session.state.chrome.glass.transparency = !session.state.chrome.glass.transparency;
+        }
+        StudioAction::SetColorMode(mode) => {
+            session.state.visuals.color_mode = mode;
+            session
+                .analytics
+                .on_color_mode_changed(&mut session.state, &session.sim);
+        }
+        StudioAction::SetTheme(t) => {
+            session.state.appearance.theme_id = t.id.to_string();
+            session.state.notify(
+                format!("{}: {}", lang.tr(Msg::Theme), t.name(lang)),
+                ToastKind::Info,
+            );
+        }
+        StudioAction::ToggleTone => {
+            session.state.appearance.tone = if session.state.appearance.is_dark() {
+                UiTone::Light
+            } else {
+                UiTone::Dark
+            };
+        }
         StudioAction::SetSingleKeyShortcutMode(mode) => {
             let chrome = &mut session.state.chrome;
             chrome.single_key_shortcuts = mode;
@@ -886,9 +968,7 @@ pub fn apply_action<B: SimulationBackend>(
                 ToastKind::Info,
             );
         }
-        StudioAction::ResetSplit => {
-            session.state.chrome.panels.reset_split();
-        }
+        _ => {}
     }
 }
 
