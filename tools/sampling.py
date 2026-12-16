@@ -7,6 +7,7 @@ import math
 from importlib.metadata import version
 from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -171,7 +172,8 @@ def diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, 
         raise ValueError("choose an observable column")
     if start_step < 0 or (stop_step is not None and stop_step < start_step):
         raise ValueError("invalid step range")
-    runs, series = [], []
+    runs: list[dict[str, Any]] = []
+    series = []
     with np.errstate(over="raise", invalid="raise", divide="raise"):
         for path in paths:
             steps, times, values = _read(path, column, start_step, stop_step)
@@ -190,7 +192,7 @@ def diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, 
         )
 
 
-def _read_order(path, column, start, stop):
+def _read_order(path, column, start, stop):  # noqa: C901 - legacy function predating C901 gate
     steps, times, values, qfracs = [], [], [], []
     dim = None
     with path.open(encoding="utf-8-sig", newline="") as f:
@@ -314,7 +316,8 @@ def _replicas_order(runs, series):
 
 
 def _diagnose_order(paths, column, *, start_step=0, stop_step=None, detect=True):
-    runs, series = [], []
+    runs: list[dict[str, Any]] = []
+    series = []
     dim = None
     with np.errstate(over="raise", invalid="raise", divide="raise"):
         for path in paths:

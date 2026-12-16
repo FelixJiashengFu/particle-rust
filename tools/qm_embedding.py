@@ -9,7 +9,7 @@ from hive_xyz import frames
 from molecular_qm import geometry, metadata, nuclear_gradient, parser, reference, run_cli, solve
 
 
-def environment(args, qm_ids, xyz):
+def environment(args, qm_ids, xyz):  # noqa: C901 - legacy function predating C901 gate
     """Match explicit HIVE IDs, or read external coordinates in the same molecular frame."""
     columns = ["id", "charge_e"]
     if args.step is None:

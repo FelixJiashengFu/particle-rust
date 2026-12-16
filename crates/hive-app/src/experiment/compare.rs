@@ -541,6 +541,10 @@ pub(super) fn write_multi_condition_compare_markdown(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
     if !args.against.is_empty() {
         bail!("`--all-conditions` compares conditions within a single sweep directory; do not pass `--against`.");

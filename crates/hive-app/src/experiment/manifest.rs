@@ -5,6 +5,10 @@ pub(super) struct CompareInputFile {
     pub(super) required: bool,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub(super) fn resolve_directory_summary_files(
     dir: &Path,
     label: &str,

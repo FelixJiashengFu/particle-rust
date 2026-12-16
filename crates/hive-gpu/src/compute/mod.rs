@@ -13,8 +13,12 @@ pub use buffers::{GpuBufferAllocDesc, GpuBuffers};
 pub const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
 
 pub use descriptors::{
-    BindingKind, BindingSpec, ComputeStageDescriptor, ALL_COMPUTE_STAGE_DESCRIPTORS,
-    MAX_STORAGE_BUFFERS_PER_BIND_GROUP, PREFIX_SUM_STAGE,
+    BindingKind, BindingSpec, ComputeStageDescriptor, RenderBindingKind, RenderBindingSpec,
+    RenderStageDescriptor, VertexAttributeSpec, VertexBufferLayoutSpec,
+    ALL_COMPUTE_STAGE_DESCRIPTORS, ALL_RENDER_STAGE_DESCRIPTORS, BACKGROUND_RENDER_STAGE,
+    BLIT_RENDER_STAGE, BONDS_RENDER_STAGE, GLASS_DOWNSAMPLE_RENDER_STAGE, GLASS_RENDER_STAGE,
+    LINES_RENDER_STAGE, LINE_VERTEX_ATTRIBUTES, LINE_VERTEX_BUFFER_LAYOUTS,
+    MAX_STORAGE_BUFFERS_PER_BIND_GROUP, PREFIX_SUM_STAGE, SPHERE_RENDER_STAGE, TRAILS_RENDER_STAGE,
 };
 pub use stages::forces::{FORCES_STAGE, LOCAL_COUNT_STAGE, SW_BUILD_STAGE, SW_EVAL_STAGE};
 pub use stages::integration::VERLET_STAGE;

@@ -208,12 +208,62 @@ pub struct RunProvenanceInit {
     pub analytics_params: AnalyticsParams,
 }
 
+/// Scalar filter criteria captured in export provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScalarFilterProvenance {
+    pub mode: String,
+    pub metric: String,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Active axis-aligned slab slice bounds captured in export provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlabSliceProvenance {
+    pub axis: String,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Active linked 2D plot brush captured in export provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlotBrushProvenance {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Active filter, slab, and plot-brush selection metadata recorded when exporting a subset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectionProvenance {
+    pub scope: String,
+    pub matched_particles: usize,
+    pub total_particles: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_species: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar_filter: Option<ScalarFilterProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_cluster_noise: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate_cluster_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slab_slices: Option<Vec<SlabSliceProvenance>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_brush: Option<PlotBrushProvenance>,
+}
+
 /// Full run provenance recorded in `summary.json`, `manifest.json`, and copied Markdown tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenance {
     /// Last retained imported XYZ step whose pressure excludes the interaction virial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinetic_only_pressure_through_step: Option<u64>,
+    /// Active filter/slab/brush subset provenance when exported with "Active selection" scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionProvenance>,
     pub schema_version: String,
     pub app_version: String,
     pub seed: u64,
@@ -230,6 +280,7 @@ impl RunProvenance {
     pub fn new(init: RunProvenanceInit) -> Self {
         Self {
             kinetic_only_pressure_through_step: None,
+            selection: None,
             schema_version: ANALYTICS_SCHEMA_VERSION.to_string(),
             app_version: init.app_version,
             seed: init.seed,
@@ -265,6 +316,12 @@ impl RunProvenance {
         );
         if let Some(step) = self.kinetic_only_pressure_through_step {
             s.push_str(&format!(" kinetic_only_pressure_through_step={step}"));
+        }
+        if let Some(sel) = &self.selection {
+            s.push_str(&format!(
+                " selection={}/{}",
+                sel.matched_particles, sel.total_particles
+            ));
         }
         if !self.overrides.is_empty() {
             s.push_str(&format!(

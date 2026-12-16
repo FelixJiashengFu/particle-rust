@@ -69,6 +69,10 @@ impl AnalyticsExportBundle {
 
     /// Writes a self-contained export directory containing `manifest.json`, `summary.json`,
     /// and tabular CSV files for all available observables.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn write_bundle_dir(&self, dir: &Path) -> Result<BundleManifest> {
         fs::create_dir_all(dir)
             .with_context(|| format!("failed to create export directory {}", dir.display()))?;

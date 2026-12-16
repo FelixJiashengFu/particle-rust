@@ -1,8 +1,8 @@
 use egui::{RichText, Slider, Ui};
 use hive_gpu::BackdropPattern;
 
-use crate::app_state::{SingleKeyShortcutMode, StudioState};
-use crate::ui::glass;
+use crate::app_state::SingleKeyShortcutMode;
+use crate::ui::glass::{self, GlassPrefs};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{compact_button, labeled_row, text_muted};
 use crate::ui::themes::AppearanceState;
@@ -111,56 +111,57 @@ pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) 
     }
 }
 
-pub(super) fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
-    let mut reduce = !state.chrome.glass.transparency;
+pub(super) fn glass_editor(
+    ui: &mut Ui,
+    lang: UiLang,
+    glass_prefs: &mut GlassPrefs,
+    single_key_shortcuts: &mut SingleKeyShortcutMode,
+) {
+    let mut reduce = !glass_prefs.transparency;
     if ui
         .checkbox(&mut reduce, lang.tr(Msg::ReduceTransparency))
         .on_hover_text(lang.tr(Msg::NearlyOpaquePanelsForTheHighestText))
         .changed()
     {
-        state.chrome.glass.transparency = !reduce;
+        glass_prefs.transparency = !reduce;
     }
-    let mut reduce_motion = !state.chrome.glass.motion;
+    let mut reduce_motion = !glass_prefs.motion;
     if ui
         .checkbox(&mut reduce_motion, lang.tr(Msg::ReduceMotion))
         .on_hover_text(lang.tr(Msg::TurnsOffSpringsAndCameraGlides))
         .changed()
     {
-        state.chrome.glass.motion = !reduce_motion;
+        glass_prefs.motion = !reduce_motion;
     }
     labeled_row(ui, lang.tr(Msg::SingleKey), |ui, label_id| {
         let tip = lang.tr(Msg::ControlsSingleCharacterGlobalShortcuts);
         ui.horizontal_wrapped(|ui| {
             for mode in SingleKeyShortcutMode::ALL {
-                ui.selectable_value(
-                    &mut state.chrome.single_key_shortcuts,
-                    mode,
-                    mode.label(lang),
-                )
-                .labelled_by(label_id)
-                .on_hover_text(tip);
+                ui.selectable_value(single_key_shortcuts, mode, mode.label(lang))
+                    .labelled_by(label_id)
+                    .on_hover_text(tip);
             }
         });
     });
-    ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
+    ui.add_enabled_ui(glass_prefs.transparency, |ui| {
         labeled_row(ui, lang.tr(Msg::Frost), |ui, label_id| {
-            ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5))
+            ui.add(Slider::new(&mut glass_prefs.frost, 0.0..=2.5))
                 .labelled_by(label_id);
         });
         labeled_row(ui, lang.tr(Msg::Tint), |ui, label_id| {
-            ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95))
+            ui.add(Slider::new(&mut glass_prefs.tint, 0.2..=0.95))
                 .labelled_by(label_id);
         });
         labeled_row(ui, lang.tr(Msg::Refraction), |ui, label_id| {
-            ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5))
+            ui.add(Slider::new(&mut glass_prefs.refraction, 0.0..=2.5))
                 .labelled_by(label_id);
         });
         labeled_row(ui, lang.tr(Msg::RimMirror), |ui, label_id| {
-            ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5))
+            ui.add(Slider::new(&mut glass_prefs.mirror, 0.0..=1.5))
                 .labelled_by(label_id);
         });
         labeled_row(ui, lang.tr(Msg::FrostTaps), |ui, label_id| {
-            ui.add(Slider::new(&mut state.chrome.glass.frost_taps, 8..=32))
+            ui.add(Slider::new(&mut glass_prefs.frost_taps, 8..=32))
                 .labelled_by(label_id)
                 .on_hover_text(lang.tr(Msg::TapsPerPixelFewerIsFaster12OnWeakGpus));
         });

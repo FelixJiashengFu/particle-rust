@@ -1,6 +1,8 @@
 //! Verifies the 3-level GPU Blelloch exclusive prefix sum against a CPU reference scan.
 //! Needs a GPU adapter (or Mesa lavapipe).
 
+#![allow(clippy::too_many_lines)]
+
 use hive_gpu::prefix_sum::PrefixSumPipeline;
 use pollster::block_on;
 use wgpu::util::DeviceExt;

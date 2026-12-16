@@ -40,23 +40,7 @@ fn run_frame(
     out
 }
 
-fn click_events(pos: Pos2) -> Vec<egui::Event> {
-    vec![
-        egui::Event::PointerMoved(pos),
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-    ]
-}
+use crate::ui::test_support::click_events;
 
 fn button_center(out: &egui::FullOutput, label_contains: &str) -> Option<Pos2> {
     let update = out.platform_output.accesskit_update.as_ref()?;
@@ -84,28 +68,73 @@ fn top_bar_dispatches_play_language_and_palette_actions() {
     let layout = test_layout(&state, screen);
 
     let _ = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_top_bar(c, &mut state, &layout);
+        let _ = show_top_bar(
+            c,
+            &mut state.sim,
+            &mut state.chrome,
+            &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     let out = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_top_bar(c, &mut state, &layout);
+        let _ = show_top_bar(
+            c,
+            &mut state.sim,
+            &mut state.chrome,
+            &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
 
     let play_pos = button_center(&out, "Play").expect("Play button bounds");
     let mut action = StudioAction::None;
     let _ = run_frame(&ctx, screen, click_events(play_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state.sim,
+            &mut state.chrome,
+            &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::TogglePlay));
 
     let lang_pos = button_center(&out, "EN").expect("English language switch");
     let _ = run_frame(&ctx, screen, click_events(lang_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state.sim,
+            &mut state.chrome,
+            &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::ToggleLanguage));
 
     let search_pos = button_center(&out, "Search").expect("Search button bounds");
     let _ = run_frame(&ctx, screen, click_events(search_pos), |c| {
-        action = show_top_bar(c, &mut state, &layout);
+        action = show_top_bar(
+            c,
+            &mut state.sim,
+            &mut state.chrome,
+            &state.runtime,
+            &mut state.filters,
+            &state.analytics_sim,
+            &layout,
+            crate::studio::SelectionCounts::default(),
+        );
     });
     assert!(matches!(action, StudioAction::OpenPalette));
 }
@@ -137,8 +166,11 @@ fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
             install_fonts(&ctx, font);
             apply_palette(&ctx, &Palette::default());
             let mut state = test_state(lang);
-            state.sim.effective_config.simulation.passes_per_frame =
-                hive_core::MAX_PASSES_PER_FRAME;
+            state
+                .sim
+                .effective_config_mut_for_test()
+                .simulation
+                .passes_per_frame = hive_core::MAX_PASSES_PER_FRAME;
 
             for preset in [Some(reported_preset), Some(longest_preset), None] {
                 state.sim.active_preset_id = preset.map(|preset| preset.id.to_owned());
@@ -149,11 +181,29 @@ fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
                     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
                     let layout = test_layout(&state, screen);
                     let render = |c: &egui::Context| {
-                        let _ = show_top_bar(c, &mut state, &layout);
+                        let _ = show_top_bar(
+                            c,
+                            &mut state.sim,
+                            &mut state.chrome,
+                            &state.runtime,
+                            &mut state.filters,
+                            &state.analytics_sim,
+                            &layout,
+                            crate::studio::SelectionCounts::default(),
+                        );
                     };
                     let _ = run_frame(&ctx, screen, vec![], render);
                     let out = run_frame(&ctx, screen, vec![], |c| {
-                        let _ = show_top_bar(c, &mut state, &layout);
+                        let _ = show_top_bar(
+                            c,
+                            &mut state.sim,
+                            &mut state.chrome,
+                            &state.runtime,
+                            &mut state.filters,
+                            &state.analytics_sim,
+                            &layout,
+                            crate::studio::SelectionCounts::default(),
+                        );
                     });
                     let area = |id| {
                         egui::AreaState::load(&ctx, egui::Id::unique(id))
@@ -217,6 +267,7 @@ fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
                     step: 12_345_678,
                     time: 12_345.6,
                     count: 1_000_000,
+                    visible_count: None,
                     temperature: Some(1.25),
                     energy_drift: Some(0.010),
                     timeline: TimelineInfo {
@@ -230,7 +281,8 @@ fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
                 let mut rail_rect = Rect::NOTHING;
                 let mut render = |c: &egui::Context| {
                     let _ = show_camera_pill(c, &state, &layout, true);
-                    rail_rect = show_tool_rail(c, &mut state, &layout).1;
+                    rail_rect =
+                        show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).1;
                     status_rect = show_status_bar(c, &state, &layout, telemetry).1;
                 };
                 let _ = run_frame(&ctx, screen, vec![], &mut render);
@@ -299,11 +351,11 @@ fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
 
     let mut rail_rect = Rect::NOTHING;
     let _ = run_frame(&ctx, screen, vec![], |c| {
-        let (_, r) = show_tool_rail(c, &mut state, &layout);
+        let (_, r) = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
         rail_rect = r;
     });
     let out = run_frame(&ctx, screen, vec![], |c| {
-        let (_, r) = show_tool_rail(c, &mut state, &layout);
+        let (_, r) = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
         rail_rect = r;
     });
     assert!(rail_rect.width() > 0.0 && rail_rect.height() > 0.0);
@@ -312,7 +364,7 @@ fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
     let attract_pos = button_center(&out, "Attract").expect("Attract tool bounds");
     let mut action = StudioAction::None;
     let _ = run_frame(&ctx, screen, click_events(attract_pos), |c| {
-        let (a, _) = show_tool_rail(c, &mut state, &layout);
+        let (a, _) = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
         action = a;
     });
     assert!(matches!(
@@ -364,6 +416,7 @@ fn status_bar_renders_replay_timeline_and_dispatches_resume_live() {
         step: 120,
         time: 1.25,
         count: 512,
+        visible_count: None,
         temperature: Some(0.85),
         energy_drift: Some(0.002),
         timeline: TimelineInfo {
@@ -407,6 +460,7 @@ fn status_bar_timeline_settings_popover_opens_and_emits_actions() {
         step: 100,
         time: 1.0,
         count: 128,
+        visible_count: None,
         temperature: Some(1.0),
         energy_drift: None,
         timeline: TimelineInfo {
@@ -538,52 +592,112 @@ fn brush_popover_dispatches_reticle_nudge_center_apply_hold_and_spawn() {
 
     // Advance several frames so the brush popover spring opens fully.
     let mut out = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_tool_rail(c, &mut state, &layout);
+        let _ = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
     });
     for _ in 0..8 {
         out = run_frame(&ctx, screen, vec![], |c| {
-            let _ = show_tool_rail(c, &mut state, &layout);
+            let _ = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
         });
     }
 
     let left_pos = button_center(&out, "Move brush reticle left").expect("reticle left button");
     let mut action = StudioAction::None;
     let _ = run_frame(&ctx, screen, click_events(left_pos), |c| {
-        action = show_tool_rail(c, &mut state, &layout).0;
+        action = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).0;
     });
     assert!(matches!(action, StudioAction::MoveBrushReticle(-1, 0)));
 
     let apply_pos = button_center(&out, "Apply brush pulse").expect("apply brush button");
     let _ = run_frame(&ctx, screen, click_events(apply_pos), |c| {
-        action = show_tool_rail(c, &mut state, &layout).0;
+        action = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).0;
     });
     assert!(matches!(action, StudioAction::ApplyBrushOnce));
 
     let hold_pos = button_center(&out, "Hold brush").expect("hold brush button");
     let _ = run_frame(&ctx, screen, click_events(hold_pos), |c| {
-        action = show_tool_rail(c, &mut state, &layout).0;
+        action = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).0;
     });
     assert!(matches!(action, StudioAction::ToggleBrushLatch));
 
     let center_pos = button_center(&out, "Center brush reticle").expect("center reticle button");
     let _ = run_frame(&ctx, screen, click_events(center_pos), |c| {
-        action = show_tool_rail(c, &mut state, &layout).0;
+        action = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).0;
     });
     assert!(matches!(action, StudioAction::CenterBrushReticle));
 
     // Switch to Spawn: Spawn button dispatches ApplyBrushOnce and Hold brush is omitted.
     state.tool.active_tool = InteractiveTool::Spawn;
     let _ = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_tool_rail(c, &mut state, &layout);
+        let _ = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
     });
     let spawn_out = run_frame(&ctx, screen, vec![], |c| {
-        let _ = show_tool_rail(c, &mut state, &layout);
+        let _ = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout);
     });
     assert!(button_center(&spawn_out, "Hold brush").is_none());
     let spawn_pos =
         button_center(&spawn_out, "Spawn particle at reticle").expect("spawn reticle button");
     let _ = run_frame(&ctx, screen, click_events(spawn_pos), |c| {
-        action = show_tool_rail(c, &mut state, &layout).0;
+        action = show_tool_rail(c, &mut state.tool, &state.chrome, &state.sim, &layout).0;
     });
     assert!(matches!(action, StudioAction::ApplyBrushOnce));
+}
+
+#[test]
+fn status_bar_shows_visible_over_total_only_when_filtered() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let state = test_state(UiLang::En);
+    let layout = test_layout(&state, screen);
+
+    let unfiltered = Telemetry {
+        step: 10,
+        time: 0.5,
+        count: 100,
+        visible_count: None,
+        temperature: Some(1.0),
+        energy_drift: None,
+        timeline: TimelineInfo::default(),
+    };
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, unfiltered);
+    });
+    let out_unfiltered = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, unfiltered);
+    });
+    let up_unfiltered = out_unfiltered
+        .platform_output
+        .accesskit_update
+        .expect("unfiltered update");
+    assert!(
+        !up_unfiltered.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("/ 100"))
+        }),
+        "unfiltered status bar must not show `visible / total`"
+    );
+
+    let filtered = Telemetry {
+        visible_count: Some(25),
+        ..unfiltered
+    };
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, filtered);
+    });
+    let out_filtered = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_status_bar(c, &state, &layout, filtered);
+    });
+    let up_filtered = out_filtered
+        .platform_output
+        .accesskit_update
+        .expect("filtered update");
+    assert!(
+        up_filtered.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("25 / 100"))
+        }),
+        "filtered status bar must show `25 / 100`"
+    );
 }

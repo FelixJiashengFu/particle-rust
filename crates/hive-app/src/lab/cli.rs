@@ -95,7 +95,7 @@ pub struct Lab {
     #[arg(long)]
     discard: Option<u32>,
     /// Frames per seed after the discarded interval.
-    #[arg(long, default_value_t = 6)]
+    #[arg(long, default_value_t = 8)]
     samples: u32,
     /// Central species name. Use '*' for all.
     #[arg(long)]

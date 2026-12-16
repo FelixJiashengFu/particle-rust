@@ -11,15 +11,14 @@ pub use compute::AnalyticsExportPipeline;
 pub use config::{
     ensemble_of, is_drift_significant, non_canonical_reason, AnalyticsExportConfig,
     AnalyticsExportInput, AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance,
-    ExportCaveats, ManifestFileEntry, RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
+    ExportCaveats, ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use markdown::format_thermo_markdown_table;
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
     use crate::bonds::summarize_bonds;
     use crate::clustering::{dbscan_clusters, ClusterOptions};
@@ -310,18 +309,14 @@ mod tests {
         assert!(bundle.summary_json["materials"]["count_a"].is_number());
         assert!(bundle.summary_json["curves"]["materials"]["bins_a"].is_array());
 
-        let dir = std::env::temp_dir().join(format!(
-            "hive_pipeline_materials_test_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let dir = _tmp_dir_1.path().to_path_buf();
         let manifest = bundle.write_bundle_dir(&dir).expect("write bundle");
         assert!(dir.join("materials.csv").exists());
         assert!(manifest
             .files
             .iter()
             .any(|f| f.dataset == "materials" && f.path == "materials.csv"));
-        let _ = fs::remove_dir_all(&dir);
 
         // Invalid species selection records a caveat without aborting the bundle.
         let mut bad_cfg = export_cfg;
@@ -377,7 +372,8 @@ mod tests {
             force_recompute: false,
         });
 
-        let path = std::env::temp_dir().join(format!(
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_2.path().join(format!(
             "hive_pipeline_nan_summary_{}.json",
             std::process::id()
         ));
@@ -385,6 +381,5 @@ mod tests {
             .write_summary_json(&path)
             .expect_err("NaN wall_seconds must fail validation");
         assert!(err.to_string().contains("wall_seconds"));
-        let _ = fs::remove_file(&path);
     }
 }

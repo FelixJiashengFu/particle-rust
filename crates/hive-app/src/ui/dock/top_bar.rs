@@ -3,11 +3,15 @@ use egui::{Align2, AtomExt, ComboBox, Pos2, RichText, Slider, Ui};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::StudioAction;
-use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::app_state::{
+    AnalyticsSimState, ExportScope, RightTab, RuntimeStatusState, SimConfigState,
+    SingleKeyShortcutMode, UiChromeState, VisualFilterState,
+};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::glass;
 use crate::ui::i18n::preset_text;
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{accent, rose, text_secondary};
+use crate::ui::theme::{accent, amber, rose, text_muted, text_secondary};
 
 use super::layout_menu::layout_menu;
 use super::{
@@ -16,10 +20,16 @@ use super::{
 
 /// The top bar: playback on the left, the preset and files in the middle, search and
 /// language on the right.
+#[allow(clippy::too_many_arguments)]
 pub fn show_top_bar(
     ctx: &egui::Context,
-    state: &mut StudioState,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
+    runtime: &RuntimeStatusState,
+    filters: &mut VisualFilterState,
+    analytics_sim: &AnalyticsSimState,
     layout: &StudioLayout,
+    selection: SelectionCounts,
 ) -> StudioAction {
     let mut action = StudioAction::None;
     let s = layout.screen;
@@ -30,7 +40,7 @@ pub fn show_top_bar(
         "dock_left",
         Align2::LEFT_TOP,
         Pos2::new(s.left() + MARGIN, y),
-        |ui| top_bar_left(ui, state, &mut action),
+        |ui| top_bar_left(ui, sim, chrome, runtime, &mut action),
     )
     .response
     .rect;
@@ -39,7 +49,7 @@ pub fn show_top_bar(
         "dock_right",
         Align2::RIGHT_TOP,
         Pos2::new(s.right() - MARGIN, y),
-        |ui| top_bar_right(ui, state, &mut action),
+        |ui| top_bar_right(ui, chrome, runtime, &mut action),
     )
     .response
     .rect;
@@ -51,20 +61,34 @@ pub fn show_top_bar(
         Pos2::new((left.right() + right.left()) * 0.5, y)
     };
     bar_pill(ctx, "dock_center", Align2::CENTER_TOP, center, |ui| {
-        top_bar_center(ui, state, &mut action);
+        top_bar_center(
+            ui,
+            sim,
+            filters,
+            analytics_sim.active_brush.is_some(),
+            chrome.lang,
+            selection,
+            &mut action,
+        );
     });
 
     action
 }
 
-fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
-    let lang = state.chrome.lang;
-    let shortcut_mode = state.chrome.single_key_shortcuts;
+fn top_bar_left(
+    ui: &mut Ui,
+    sim: &mut SimConfigState,
+    chrome: &mut UiChromeState,
+    runtime: &RuntimeStatusState,
+    action: &mut StudioAction,
+) {
+    let lang = chrome.lang;
+    let shortcut_mode = chrome.single_key_shortcuts;
     let workbench_tip = shortcut_mode.format_tooltip(lang.tr(Msg::WorkbenchPanel), "[");
     if icon(
         ui,
         Icon::SidebarLeft,
-        state.chrome.panels.workbench.open,
+        chrome.panels.workbench.open,
         &workbench_tip,
     ) {
         *action = StudioAction::ToggleLeft;
@@ -78,7 +102,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     if icon(ui, Icon::StepBack, false, back_tip) {
         *action = StudioAction::StepBack;
     }
-    let (which, tip) = if state.sim.paused {
+    let (which, tip) = if sim.paused {
         (
             Icon::Play,
             if shortcut_mode == SingleKeyShortcutMode::Enabled {
@@ -97,7 +121,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
             },
         )
     };
-    if icon(ui, which, !state.sim.paused, &tip) {
+    if icon(ui, which, !sim.paused, &tip) {
         *action = StudioAction::TogglePlay;
     }
     let step_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
@@ -112,7 +136,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     if icon(ui, Icon::Reset, false, &reset_tip) {
         *action = StudioAction::ResetSim;
     }
-    let recording = state.runtime.recording.is_some();
+    let recording = runtime.is_recording();
     let rec_tip = if recording {
         lang.tr(Msg::StopRecording)
     } else {
@@ -135,23 +159,29 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
             .size(11.5)
             .color(text_secondary()),
     );
-    let mut passes = state.sim.effective_config.simulation.passes_per_frame;
+    let mut passes = sim.effective_config().simulation.passes_per_frame;
     ui.spacing_mut().slider_width = 96.0;
     if ui
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
         .labelled_by(passes_label.id)
         .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
         .changed()
-        && state.update_sim_overrides(|sim| sim.passes_per_frame = Some(passes))
+        && sim.update_sim_overrides(|s| s.passes_per_frame = Some(passes), chrome)
     {
         *action = StudioAction::PassesChanged;
     }
 }
 
-fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
-    let lang = state.chrome.lang;
-    let current = state
-        .sim
+fn top_bar_center(
+    ui: &mut Ui,
+    sim: &SimConfigState,
+    filters: &mut VisualFilterState,
+    has_brush: bool,
+    lang: UiLang,
+    selection: SelectionCounts,
+    action: &mut StudioAction,
+) {
+    let current = sim
         .active_preset_id
         .as_deref()
         .and_then(|id| builtin_presets().iter().find(|p| p.id == id))
@@ -170,7 +200,7 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         .height(420.0)
         .show_ui(ui, |ui| {
             for p in builtin_presets() {
-                let selected = state.sim.active_preset_id.as_deref() == Some(p.id);
+                let selected = sim.active_preset_id.as_deref() == Some(p.id);
                 let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
                 if ui
                     .selectable_label(selected, title)
@@ -195,6 +225,8 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         *action = StudioAction::SaveYaml;
     }
     ui.menu_button(RichText::new(lang.tr(Msg::Export)).size(12.5), |ui| {
+        export_scope_controls(ui, lang, sim, filters, has_brush, selection);
+        ui.separator();
         for (act, label) in [
             (StudioAction::SavePng, lang.tr(Msg::ScenePng19201080)),
             (
@@ -204,6 +236,10 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
             (
                 StudioAction::ExportXyz,
                 lang.tr(Msg::ExportExtendedXyzCurrentFrame),
+            ),
+            (
+                StudioAction::ExportTrajectoryXyz,
+                lang.tr(Msg::ExportTrajectoryExtendedXyz),
             ),
             (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
             (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
@@ -220,9 +256,62 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
     });
 }
 
-fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
-    let lang = state.chrome.lang;
-    let shortcut_mode = state.chrome.single_key_shortcuts;
+fn export_scope_controls(
+    ui: &mut Ui,
+    lang: UiLang,
+    sim: &SimConfigState,
+    filters: &mut VisualFilterState,
+    has_brush: bool,
+    selection: SelectionCounts,
+) {
+    let is_3d = sim.effective_config().simulation.three_dimensions;
+    let n_species = sim.effective_config().particles.len();
+    let filter_active = filters.has_any_selection_filter(is_3d, n_species, has_brush);
+    ui.label(
+        RichText::new(lang.tr(Msg::ExportScope))
+            .size(11.0)
+            .color(text_muted()),
+    );
+    ui.radio_value(
+        &mut filters.export_scope,
+        ExportScope::AllParticles,
+        lang.tr(Msg::ExportAllParticles),
+    );
+    let sel_label = if filter_active && selection.total > 0 {
+        format!(
+            "{} ({} / {})",
+            lang.tr(Msg::ExportActiveSelection),
+            selection.selected,
+            selection.total
+        )
+    } else {
+        lang.tr(Msg::ExportActiveSelection).to_string()
+    };
+    ui.radio_value(
+        &mut filters.export_scope,
+        ExportScope::ActiveSelection,
+        sel_label,
+    );
+    if filters.export_uses_active_selection(is_3d, n_species, has_brush)
+        && selection.total > 0
+        && selection.selected == 0
+    {
+        ui.label(
+            RichText::new(lang.tr(Msg::ExportEmptySelectionWarning))
+                .size(10.5)
+                .color(amber()),
+        );
+    }
+}
+
+fn top_bar_right(
+    ui: &mut Ui,
+    chrome: &mut UiChromeState,
+    runtime: &RuntimeStatusState,
+    action: &mut StudioAction,
+) {
+    let lang = chrome.lang;
+    let shortcut_mode = chrome.single_key_shortcuts;
     let search_key = if cfg!(target_os = "macos") {
         "⌘ K"
     } else {
@@ -244,7 +333,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     if icon(
         ui,
         Icon::Help,
-        state.runtime.help_open,
+        runtime.help_open,
         lang.tr(Msg::KeyboardShortcutsF1),
     ) {
         *action = StudioAction::ToggleHelp;
@@ -264,8 +353,8 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     {
         *action = StudioAction::ToggleLanguage;
     }
-    let appearance_active = state.chrome.panels.inspector.open
-        && state.chrome.right_tab == crate::app_state::RightTab::Appearance;
+    let appearance_active =
+        chrome.panels.inspector.open && chrome.right_tab == RightTab::Appearance;
     if icon(
         ui,
         Icon::Appearance,
@@ -274,13 +363,13 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     ) {
         *action = StudioAction::OpenAppearance;
     }
-    layout_menu(ui, state, action);
+    layout_menu(ui, chrome, action);
     glass::hairline_v(ui, 30.0);
     let inspector_tip = shortcut_mode.format_tooltip(lang.tr(Msg::InspectorPanel), "]");
     if icon(
         ui,
         Icon::SidebarRight,
-        state.chrome.panels.inspector.open,
+        chrome.panels.inspector.open,
         &inspector_tip,
     ) {
         *action = StudioAction::ToggleRight;

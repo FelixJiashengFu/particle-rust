@@ -2,6 +2,8 @@
 //! pixels: glass frosts and tints what lies beneath, casts its shadow below itself and leaves
 //! everything else exactly as the scene blit drew it. Needs a GPU adapter (or lavapipe).
 
+#![allow(clippy::too_many_lines)]
+
 use hive_core::{find_preset, parse_yaml_config, ValidatedConfig};
 use hive_gpu::{
     Camera3D, CameraPreset, GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape,

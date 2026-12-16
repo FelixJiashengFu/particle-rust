@@ -8,7 +8,7 @@ use hive_gpu::{
     OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
-use crate::app_state::{InteractiveTool, StudioState};
+use crate::app_state::{InteractiveTool, RuntimeStatusState, StudioState, ToolState};
 use crate::orchestration::{
     backdrop_from_appearance, build_visual_options as build_shared_visual_options,
 };
@@ -140,10 +140,16 @@ impl ViewportMotion {
         }
     }
 
-    fn apply(self, camera: &mut CameraController, state: &mut StudioState, size: Vec2) {
+    fn apply(
+        self,
+        camera: &mut CameraController,
+        runtime: &mut RuntimeStatusState,
+        tool: &mut ToolState,
+        size: Vec2,
+    ) {
         match self {
             Self::Pan(points) => {
-                state.runtime.follow_selected = false;
+                runtime.follow_selected = false;
                 camera
                     .camera
                     .pan_screen(points.x / size.x, points.y / size.y, size.x / size.y);
@@ -159,7 +165,7 @@ impl ViewportMotion {
             Self::Roll(radians) => camera.camera.roll += radians,
             Self::Zoom(factor) => camera.camera.zoom(factor),
             Self::ResizeBrush(factor) => {
-                state.tool.brush_radius = (state.tool.brush_radius * factor).clamp(1.0, 200.0);
+                tool.scale_brush_radius(factor);
                 return;
             }
         }
@@ -172,16 +178,17 @@ impl ViewportMotion {
 fn handle_viewport_gestures(
     response: &egui::Response,
     camera: &mut CameraController,
-    state: &mut StudioState,
+    runtime: &mut RuntimeStatusState,
+    tool: &mut ToolState,
     size: Vec2,
 ) {
     if response.hovered() {
         response.ctx.input(|input| {
             for event in &input.events {
                 if let Some(motion) =
-                    ViewportMotion::from_gesture(event, size.y, state.tool.active_tool.is_brush())
+                    ViewportMotion::from_gesture(event, size.y, tool.active_tool.is_brush())
                 {
-                    motion.apply(camera, state, size);
+                    motion.apply(camera, runtime, tool, size);
                 }
             }
         });
@@ -279,7 +286,7 @@ impl ViewportController {
         clusters: Option<&hive_analytics::ClusterResult>,
     ) -> VisualOptions {
         let (bg_color, bg) = backdrop_from_appearance(&state.appearance, pixels_per_point);
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
         let base = build_shared_visual_options(
             &state.visuals,
             is_3d,
@@ -434,12 +441,8 @@ impl ViewportController {
             self.primary_override = CameraDrag::from_modifiers(modifiers);
         }
 
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-
-        let mut brush_preview: Option<BrushPreview> = None;
-        let mut active_brush = BrushState::default();
-
-        handle_viewport_gestures(resp, camera, state, size);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        handle_viewport_gestures(resp, camera, &mut state.runtime, &mut state.tool, size);
 
         let (primary_down, pointer_delta) = resp
             .ctx
@@ -448,6 +451,30 @@ impl ViewportController {
             && ((primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
                 || resp.clicked());
 
+        self.update_pointer_uv(resp, rect, pointer_delta, pointer_brush_active, state);
+        let brush_result = self.actuate_brush(
+            resp,
+            state,
+            sim,
+            camera,
+            aspect,
+            is_3d,
+            pointer_brush_active,
+        );
+        self.handle_camera_drag(resp, state, camera, size, is_3d);
+        self.pick_particle_at_click(resp, rect, aspect, state, sim, camera, analytics);
+
+        brush_result
+    }
+
+    fn update_pointer_uv(
+        &mut self,
+        resp: &egui::Response,
+        rect: egui::Rect,
+        pointer_delta: Vec2,
+        pointer_brush_active: bool,
+        state: &mut StudioState,
+    ) {
         if let Some(pointer_pos) = resp.hover_pos().or_else(|| {
             pointer_brush_active
                 .then(|| resp.interact_pointer_pos())
@@ -456,7 +483,8 @@ impl ViewportController {
             let moved = pointer_delta != Vec2::ZERO || self.last_pointer_pos != Some(pointer_pos);
             self.last_pointer_pos = Some(pointer_pos);
             if moved || pointer_brush_active {
-                state.tool.brush_cursor_uv = [
+                let tool = &mut state.tool;
+                tool.brush_cursor_uv = [
                     ((pointer_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pointer_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
@@ -464,147 +492,180 @@ impl ViewportController {
         } else if !resp.ctx.input(|i| i.pointer.has_pointer()) {
             self.last_pointer_pos = None;
         }
+    }
 
-        if state.tool.active_tool.is_brush() {
-            if let Some(hit) =
-                camera
-                    .camera
-                    .brush_plane_hit(state.tool.brush_cursor_uv, aspect, is_3d)
+    #[allow(clippy::too_many_arguments)]
+    fn actuate_brush(
+        &mut self,
+        resp: &egui::Response,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        camera: &CameraController,
+        aspect: f32,
+        is_3d: bool,
+        pointer_brush_active: bool,
+    ) -> (Option<BrushPreview>, BrushState) {
+        let mut active_brush = BrushState::default();
+        if !state.tool.active_tool.is_brush() {
+            return (None, active_brush);
+        }
+        let Some(hit) = camera
+            .camera
+            .brush_plane_hit(state.tool.brush_cursor_uv, aspect, is_3d)
+        else {
+            return (None, active_brush);
+        };
+        let gpu_mode = match state.tool.active_tool {
+            InteractiveTool::Attract => BrushMode::Attract,
+            InteractiveTool::Repel => BrushMode::Repel,
+            InteractiveTool::Vortex => BrushMode::Vortex,
+            InteractiveTool::Heat => BrushMode::Heat,
+            InteractiveTool::Freeze => BrushMode::Freeze,
+            _ => BrushMode::Off,
+        };
+        let brush_preview = Some(BrushPreview {
+            active: true,
+            mode: gpu_mode,
+            position: hit,
+            radius: state.tool.brush_radius,
+            strength: state.tool.brush_strength,
+        });
+
+        let pulse_active = state.tool.brush_pulse_frames > 0;
+        let latched_active =
+            state.tool.brush_latched && state.tool.active_tool != InteractiveTool::Spawn;
+
+        if state.sim.is_replaying() {
+            if pulse_active || resp.clicked() {
+                let msg = state
+                    .chrome
+                    .lang
+                    .tr(crate::ui::i18n::Msg::ReplayBrushReadOnly);
+                state.notify(msg, crate::ui::toasts::ToastKind::Info);
+            }
+            state.tool.clear_brush_actuation();
+        } else if state.tool.active_tool == InteractiveTool::Spawn {
+            if pulse_active {
+                state.tool.clear_brush_actuation();
+                if let Err(err) = sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3]) {
+                    sim.report_lock_error(state, &err);
+                }
+                self.last_spawn_time = Instant::now();
+            } else if pointer_brush_active
+                && (resp.clicked() || self.last_spawn_time.elapsed() >= Duration::from_millis(45))
             {
-                let gpu_mode = match state.tool.active_tool {
-                    InteractiveTool::Attract => BrushMode::Attract,
-                    InteractiveTool::Repel => BrushMode::Repel,
-                    InteractiveTool::Vortex => BrushMode::Vortex,
-                    InteractiveTool::Heat => BrushMode::Heat,
-                    InteractiveTool::Freeze => BrushMode::Freeze,
-                    _ => BrushMode::Off,
-                };
-                brush_preview = Some(BrushPreview {
-                    active: true,
+                if let Err(err) = sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3]) {
+                    sim.report_lock_error(state, &err);
+                }
+                self.last_spawn_time = Instant::now();
+            }
+        } else {
+            if pointer_brush_active || pulse_active || latched_active {
+                let (view_dir, _, _, _) = camera.camera.basis();
+                active_brush = BrushState {
                     mode: gpu_mode,
                     position: hit,
+                    direction: [view_dir.x, view_dir.y, view_dir.z],
                     radius: state.tool.brush_radius,
                     strength: state.tool.brush_strength,
-                });
-
-                let pulse_active = state.tool.brush_pulse_frames > 0;
-                let latched_active =
-                    state.tool.brush_latched && state.tool.active_tool != InteractiveTool::Spawn;
-
-                if state.sim.playback_mode == crate::history::PlaybackMode::Replay {
-                    if pulse_active || resp.clicked() {
-                        let msg = state
-                            .chrome
-                            .lang
-                            .tr(crate::ui::i18n::Msg::ReplayBrushReadOnly);
-                        state.notify(msg, crate::ui::toasts::ToastKind::Info);
-                    }
-                    state.tool.clear_brush_actuation();
-                } else if state.tool.active_tool == InteractiveTool::Spawn {
-                    if pulse_active {
-                        state.tool.brush_pulse_frames = 0;
-                        if let Err(err) =
-                            sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
-                        {
-                            sim.report_lock_error(state, &err);
-                        }
-                        self.last_spawn_time = Instant::now();
-                    } else if pointer_brush_active
-                        && (resp.clicked()
-                            || self.last_spawn_time.elapsed() >= Duration::from_millis(45))
-                    {
-                        if let Err(err) =
-                            sim.spawn_particle(state.tool.spawn_species_idx, hit, [0.0; 3])
-                        {
-                            sim.report_lock_error(state, &err);
-                        }
-                        self.last_spawn_time = Instant::now();
-                    }
-                } else {
-                    if pointer_brush_active || pulse_active || latched_active {
-                        let (view_dir, _, _, _) = camera.camera.basis();
-                        active_brush = BrushState {
-                            mode: gpu_mode,
-                            position: hit,
-                            direction: [view_dir.x, view_dir.y, view_dir.z],
-                            radius: state.tool.brush_radius,
-                            strength: state.tool.brush_strength,
-                        };
-                    }
-                    if pulse_active {
-                        state.tool.brush_pulse_frames =
-                            state.tool.brush_pulse_frames.saturating_sub(1);
-                    }
-                    if state.tool.brush_pulse_frames > 0 || latched_active {
-                        resp.ctx.request_repaint();
-                    }
-                }
+                };
             }
-        }
-
-        let drag = resp.drag_delta();
-        if drag != Vec2::ZERO {
-            if let Some(button) = [
-                PointerButton::Secondary,
-                PointerButton::Middle,
-                PointerButton::Primary,
-            ]
-            .into_iter()
-            .find(|&button| resp.dragged_by(button))
-            {
-                if let Some(mode) = CameraDrag::from_button(
-                    button,
-                    state.tool.active_tool,
-                    is_3d,
-                    self.primary_override,
-                ) {
-                    mode.motion(drag).apply(camera, state, size);
-                }
+            if pulse_active {
+                state.tool.consume_brush_pulse_frame();
             }
-        }
-
-        if resp.clicked()
-            && self.primary_override.is_none()
-            && matches!(
-                state.tool.active_tool,
-                InteractiveTool::Orbit | InteractiveTool::Inspect
-            )
-        {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let uv = [
-                    ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
-                    ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
-                ];
-                if let Some(snap) = analytics.cached_snapshot.clone() {
-                    let vis_pick =
-                        self.build_visual_options(state, None, analytics.cache.clusters.as_ref());
-                    let picked = camera.camera.pick_particle_with_filters(
-                        uv,
-                        aspect,
-                        &snap,
-                        &vis_pick,
-                        analytics.cache.order_by_orig_id_slice(),
-                        analytics
-                            .cache
-                            .clusters
-                            .as_ref()
-                            .map(|c| c.assignments_by_orig_id.as_slice()),
-                    );
-                    if picked != state.tool.selected_orig_id {
-                        state.runtime.follow_selected = false;
-                        analytics.inspected_particle = None;
-                    }
-                    state.tool.selected_orig_id = picked;
-                    if let Some(oid) = picked {
-                        analytics.request_particle_readback(state, sim, oid);
-                        let targets = analytics.picked_targets(state);
-                        analytics.dispatch_targeted(state, sim, targets);
-                    }
-                }
+            if state.tool.brush_pulse_frames > 0 || latched_active {
+                resp.ctx.request_repaint();
             }
         }
 
         (brush_preview, active_brush)
+    }
+
+    fn handle_camera_drag(
+        &self,
+        resp: &egui::Response,
+        state: &mut StudioState,
+        camera: &mut CameraController,
+        size: Vec2,
+        is_3d: bool,
+    ) {
+        let drag = resp.drag_delta();
+        if drag == Vec2::ZERO {
+            return;
+        }
+        if let Some(button) = [
+            PointerButton::Secondary,
+            PointerButton::Middle,
+            PointerButton::Primary,
+        ]
+        .into_iter()
+        .find(|&button| resp.dragged_by(button))
+        {
+            if let Some(mode) = CameraDrag::from_button(
+                button,
+                state.tool.active_tool,
+                is_3d,
+                self.primary_override,
+            ) {
+                mode.motion(drag)
+                    .apply(camera, &mut state.runtime, &mut state.tool, size);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_particle_at_click(
+        &self,
+        resp: &egui::Response,
+        rect: egui::Rect,
+        aspect: f32,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        camera: &CameraController,
+        analytics: &mut AnalyticsController,
+    ) {
+        if !(resp.clicked()
+            && self.primary_override.is_none()
+            && matches!(
+                state.tool.active_tool,
+                InteractiveTool::Orbit | InteractiveTool::Inspect
+            ))
+        {
+            return;
+        }
+        let Some(pos) = resp.interact_pointer_pos() else {
+            return;
+        };
+        let uv = [
+            ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
+            ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
+        ];
+        let Some(snap) = analytics.cached_snapshot.clone() else {
+            return;
+        };
+        let vis_pick = self.build_visual_options(state, None, analytics.cache.clusters.as_ref());
+        let picked = camera.camera.pick_particle_with_filters(
+            uv,
+            aspect,
+            &snap,
+            &vis_pick,
+            analytics.cache.order_by_orig_id_slice(),
+            analytics
+                .cache
+                .clusters
+                .as_ref()
+                .map(|c| c.assignments_by_orig_id.as_slice()),
+        );
+        if picked != state.tool.selected_orig_id {
+            state.runtime.follow_selected = false;
+            analytics.inspected_particle = None;
+        }
+        state.tool.selected_orig_id = picked;
+        if let Some(oid) = picked {
+            analytics.request_particle_readback(state, sim, oid);
+            let targets = analytics.picked_targets(state);
+            analytics.dispatch_targeted(state, sim, targets);
+        }
     }
 }
 
@@ -708,7 +769,13 @@ mod tests {
                     egui::CentralPanel::no_frame().show(ui, |ui| {
                         if let Some(response) = viewport.input_response(ui, modal) {
                             accepts_input = true;
-                            handle_viewport_gestures(&response, camera, state, size);
+                            handle_viewport_gestures(
+                                &response,
+                                camera,
+                                &mut state.runtime,
+                                &mut state.tool,
+                                size,
+                            );
                         }
                     });
                 });
@@ -974,9 +1041,9 @@ mod tests {
         let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
         let mut state =
             StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
         let sim = MockSimBackend::new(snap.clone());
-        let box_arr = state.sim.effective_config.simulation.size.as_array(true);
+        let box_arr = state.sim.effective_config().simulation.size.as_array(true);
         let mut camera = CameraController::new(box_arr, true);
         let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let mut viewport = ViewportController::new(None, 1.0);

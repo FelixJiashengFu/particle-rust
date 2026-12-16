@@ -63,13 +63,11 @@ pub fn render(study: &Study) -> Result<String> {
         "metrics": metrics,
         "scatterSpecies": study.plan.scatter_species,
     });
-    let safe = serde_json::to_string(&data)?
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    Ok(include_str!("report.html").replacen("__HIVE_DATA__", &safe, 1))
+    crate::report::render_html(
+        include_str!("report.html"),
+        &data,
+        crate::report::LAB_TRANSLATIONS_JSON,
+    )
 }
 
 #[cfg(test)]
@@ -81,7 +79,7 @@ mod tests {
     fn untrusted_names_cannot_terminate_the_embedded_data_or_inject_markup() {
         let mut cfg =
             hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-        cfg.name = "</script><script>malicious()</script> & '晶胞'".into();
+        cfg.name = "</script><script>malicious()</script> & \u{2028}\u{2029} '晶胞'".into();
         let mut p = Plan::new(&cfg);
         p.steps = 2;
         p.samples = 1;
@@ -91,6 +89,15 @@ mod tests {
         let report = render(&run(&cfg, p, |_, _| true).unwrap()).unwrap();
         assert!(!report.contains("<script>malicious"));
         assert!(report.contains("\\u003c/script\\u003e"));
+        assert!(report.contains("\\u0026"));
+        assert!(report.contains("\\u2028"));
+        assert!(report.contains("\\u2029"));
+        assert!(!report.contains('\u{2028}'));
+        assert!(!report.contains('\u{2029}'));
+        assert!(report.contains("base-uri 'none'"));
+        assert!(report.contains("form-action 'none'"));
+        assert!(!report.contains("http://"));
+        assert!(!report.contains("https://"));
         assert!(report.contains(&format!("\"{}\"", u64::MAX)));
     }
 

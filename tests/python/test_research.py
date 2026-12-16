@@ -83,6 +83,8 @@ class StudyTests(unittest.TestCase):
         from rocrate.rocrate import ROCrate
 
         manifest = study(**self.opts)
+        self.assertEqual(manifest["schema"], "hive-study/2")
+        self.assertEqual(manifest["study_kind"], "research")
         self.assertTrue(manifest["openmm_passed"])
         self.assertEqual(manifest["config_sha256"], sha256(EXAMPLE))
         self.assertEqual(manifest["sk_window_mode"], "auto")
@@ -133,6 +135,25 @@ class StudyTests(unittest.TestCase):
                 sk_rows = list(csv.DictReader(f))
             # Frames at steps 20, 30, 40 -> 3 frames
             self.assertEqual(int(sk_rows[0]["frames"]), 3)
+
+        # Re-diagnosing a v2 research bundle and loading it via MCP must succeed.
+        rediag = diagnose_bundle(manual_out)
+        self.assertEqual(rediag["schema"], "hive-diagnostics/2")
+        self.assertEqual(rediag["study_kind"], "research")
+        self.assertEqual(len(rediag["conditions"]), 1)
+        self.assertEqual(verify(manual_out), 17)
+        if os.name == "posix":
+            from research_mcp import _directory, list_studies_data, sampling_diagnostics_data
+
+            with _directory(self.root) as root_fd:
+                listed = list_studies_data(root_fd, limit=10)
+                by_name = {s["study"]: s for s in listed["studies"]}
+                self.assertIn("study-manual", by_name)
+                self.assertEqual(by_name["study-manual"]["schema"], "hive-study/2")
+                self.assertEqual(by_name["study-manual"]["study_kind"], "research")
+                diag_mcp = sampling_diagnostics_data(root_fd, "study-manual")
+                self.assertEqual(diag_mcp["status"], "available")
+                self.assertEqual(len(diag_mcp["conditions"]), 1)
 
     @unittest.skipUnless(DEPS and BIN, "requires HIVE_BIN and tools/requirements-research.txt")
     def test_failed_study_does_not_publish_partial_output(self):
@@ -310,3 +331,237 @@ class StudyTests(unittest.TestCase):
         (sweep_dir / "sweep_table.csv").write_text("tampered\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             verify(sweep_dir)
+
+    def test_verify_legacy_v1_and_traversal_guardrails(self):
+        from research import _seal
+
+        legacy_dir = self.root / "legacy-v1"
+        legacy_dir.mkdir()
+        (legacy_dir / "config.yml").write_text("simulation:\n  count: 8\n", encoding="utf-8")
+        (legacy_dir / "index.html").write_text("<!doctype html><html></html>\n", encoding="utf-8")
+        (legacy_dir / "diagnostics.json").write_text(
+            json.dumps({"column": "potential_energy", "detect": True, "runs": [], "replicas": None}),
+            encoding="utf-8",
+        )
+        (legacy_dir / "manifest.json").write_text(
+            json.dumps({"schema": "hive-research/1", "seeds": [17], "steps": 40, "backend": "cpu"}),
+            encoding="utf-8",
+        )
+        _seal(legacy_dir, name="Legacy v1", description="Archived hive-research/1 fixture.")
+        self.assertEqual(verify(legacy_dir), 5)
+
+        # Reject directories outside run_c*.
+        bad_dir = legacy_dir / "extra_dir"
+        bad_dir.mkdir()
+        (bad_dir / "a.txt").write_text("x\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no links"):
+            verify(legacy_dir)
+        (bad_dir / "a.txt").unlink()
+        bad_dir.rmdir()
+
+        # Reject nested directories deeper than one run_c* level.
+        run_dir = legacy_dir / "run_c000_s17"
+        nested = run_dir / "deeper"
+        nested.mkdir(parents=True)
+        (nested / "a.txt").write_text("x\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no links"):
+            verify(legacy_dir)
+        (nested / "a.txt").unlink()
+        nested.rmdir()
+
+        # Reject symlinks and hardlinks inside run_c*.
+        outside = self.root / "outside.txt"
+        outside.write_text("outside\n", encoding="utf-8")
+        linked = run_dir / "linked.txt"
+        for action in (linked.symlink_to, linked.hardlink_to):
+            action(outside)
+            with self.assertRaisesRegex(ValueError, "no links"):
+                verify(legacy_dir)
+            linked.unlink()
+        run_dir.rmdir()
+
+    @unittest.skipUnless(BIN, "requires HIVE_BIN")
+    def test_cross_language_contract_sweep_out_bundles_default_lab_and_zao(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        # 1. Native sweep with --out-bundles (one-level run_c* subdirectories)
+        sweep_dir = self.root / "sweep-bundles"
+        subprocess.run(
+            [
+                BIN,
+                "sweep",
+                "--preset",
+                "01_morse_liquids",
+                "--param",
+                "simulation.targetVelocity=1.0,4.0",
+                "--set",
+                "simulation.count=32",
+                "--seeds",
+                "17,42",
+                "--steps",
+                "40",
+                "--thermo-every",
+                "4",
+                "--out-bundles",
+                "--out-dir",
+                str(sweep_dir),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        run_subdirs = [p for p in sweep_dir.iterdir() if p.is_dir() and p.name.startswith("run_c")]
+        self.assertGreaterEqual(len(run_subdirs), 4)
+        count_before = verify(sweep_dir)
+        self.assertGreater(count_before, 12)
+
+        # 2. Default Lab run (no --samples flag -> defaults to 8 samples, sole SHA256SUMS.txt)
+        default_lab = self.root / "default-lab"
+        subprocess.run(
+            [
+                BIN,
+                "lab",
+                "--preset",
+                "21",
+                "--values",
+                "4,28",
+                "--seeds",
+                "17,42",
+                "--steps",
+                "24",
+                "--discard",
+                "8",
+                "--order",
+                "4",
+                "--out",
+                str(default_lab),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.assertTrue((default_lab / "SHA256SUMS.txt").is_file())
+        self.assertFalse((default_lab / "SHA256SUMS").exists())
+        self.assertGreaterEqual(verify(default_lab), 10)
+
+        # 3. Lab run with --samples < 8 gives a clear insufficient-samples error on diagnose
+        short_lab = self.root / "short-lab"
+        subprocess.run(
+            [
+                BIN,
+                "lab",
+                "--preset",
+                "21",
+                "--values",
+                "4,28",
+                "--seeds",
+                "17,42",
+                "--steps",
+                "24",
+                "--discard",
+                "8",
+                "--samples",
+                "4",
+                "--order",
+                "4",
+                "--out",
+                str(short_lab),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.assertGreaterEqual(verify(short_lab), 10)
+
+        # 4. Native ZAO export via loopback mock server
+        aspirin_json = (_paths.REPO_ROOT / "crates/hive-app/src/zao/aspirin.json").read_bytes()
+
+        class ZaoHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/health":
+                    body = b'{"status":"ok","pid":31}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                if self.path == "/api/studio/conformers":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(aspirin_json)))
+                    self.end_headers()
+                    self.wfile.write(aspirin_json)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), ZaoHandler)
+        port = httpd.server_address[1]
+        thread = Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        zao_dir = self.root / "native-zao"
+        try:
+            subprocess.run(
+                [
+                    BIN,
+                    "zao",
+                    "--smiles",
+                    "CC(=O)Oc1ccccc1C(=O)O",
+                    "--count",
+                    "6",
+                    "--port",
+                    str(port),
+                    "--out",
+                    str(zao_dir),
+                ],
+                check=True,
+                capture_output=True,
+            )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        self.assertGreaterEqual(verify(zao_dir), 7)
+        zao_manifest = json.loads((zao_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(zao_manifest["schema"], "hive-study/2")
+        self.assertEqual(zao_manifest["study_kind"], "zao")
+
+        # Diagnose sweep --out-bundles, default lab, short lab (error), and zao (error)
+        if find_spec("pymbar"):
+            sweep_diag = diagnose_bundle(sweep_dir)
+            lab_diag = diagnose_bundle(default_lab)
+            self.assertEqual(len(sweep_diag["conditions"]), 2)
+            self.assertEqual(len(lab_diag["conditions"]), 2)
+            self.assertEqual(verify(sweep_dir), count_before + 1)
+            self.assertGreaterEqual(verify(default_lab), 11)
+            with self.assertRaisesRegex(ValueError, "insufficient samples.*--samples 8"):
+                diagnose_bundle(short_lab)
+            with self.assertRaisesRegex(ValueError, "zao"):
+                diagnose_bundle(zao_dir)
+
+        # Verify MCP lists and validates all three real Rust bundles cleanly.
+        if os.name == "posix":
+            from research_mcp import (
+                _directory,
+                list_studies_data,
+                sampling_diagnostics_data,
+                study_conditions_data,
+            )
+
+            with _directory(self.root) as root_fd:
+                listed = list_studies_data(root_fd, limit=20)
+                by_name = {s["study"]: s for s in listed["studies"]}
+                self.assertEqual(by_name["sweep-bundles"]["study_kind"], "sweep")
+                self.assertEqual(by_name["default-lab"]["study_kind"], "lab")
+                self.assertEqual(by_name["native-zao"]["study_kind"], "zao")
+                self.assertEqual(by_name["native-zao"]["units"], "angstrom")
+                zao_conds = study_conditions_data(root_fd, "native-zao")
+                self.assertEqual(zao_conds["total_conditions"], 0)
+                zao_diag = sampling_diagnostics_data(root_fd, "native-zao")
+                self.assertEqual(zao_diag["status"], "unavailable")

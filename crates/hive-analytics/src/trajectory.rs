@@ -12,6 +12,11 @@ use crate::export::{
     parse_extxyz_header_kv, trajectory_reader, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
 };
 
+pub use crate::replicates::{
+    aggregate_scalars, mean_finite, plateau_range, plateau_window_info, validate_replicates,
+    PlateauWindow, ScalarAggregate, ValidatedReplicates,
+};
+
 #[derive(Clone, Copy)]
 pub enum Fields {
     Positions,
@@ -156,6 +161,10 @@ impl Trajectory {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;

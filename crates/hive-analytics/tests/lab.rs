@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use hive_analytics::scattering::reciprocal_plane;
 use hive_core::{find_preset, parse_yaml_config, CpuSimulation, ParticleSnapshot};
 

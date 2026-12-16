@@ -207,7 +207,7 @@ fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction)
         icons::paint(p, Icon::Navigate, r, c)
     })
     .on_hover_text(nav_tip);
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
     egui::Popup::menu(&nav_resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {

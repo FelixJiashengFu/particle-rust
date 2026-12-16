@@ -1,6 +1,9 @@
 //! Velocity autocorrelation, non-Gaussian parameter, and displacement moments for tracer species.
+use std::collections::BTreeMap;
+
 use anyhow::{ensure, Result};
 
+use crate::replicates::{mean_finite, plateau_range};
 use crate::trajectory::Trajectory;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -93,6 +96,37 @@ pub fn tracer_dynamics(
         });
     }
     Ok(rows)
+}
+
+/// Summarizes tracer dynamics rows into plateau scalar observables:
+/// `plateau_diffusion_msd`, `vacf_running_diffusion`, and `peak_alpha2`
+/// computed over positive lag frames (`rows[1..]`).
+pub fn dynamics_scalars(rows: &[TracerDynamicsRow]) -> BTreeMap<String, Option<f64>> {
+    // Positive lag rows are indices 1..rows.len() (lag_frames = 1..=max_lag).
+    let positive_lags = if rows.len() > 1 { &rows[1..] } else { &[] };
+    let plateau = &positive_lags[plateau_range(positive_lags.len())];
+    let plateau_diffusion_msd = mean_finite(
+        &plateau
+            .iter()
+            .map(|r| r.diffusion_msd_lag)
+            .collect::<Vec<_>>(),
+    );
+    let vacf_running_diffusion = mean_finite(
+        &plateau
+            .iter()
+            .map(|r| Some(r.diffusion_vacf_running))
+            .collect::<Vec<_>>(),
+    );
+    let peak_alpha2 = positive_lags
+        .iter()
+        .filter_map(|r| r.alpha2)
+        .filter(|v| v.is_finite())
+        .max_by(f64::total_cmp);
+    let mut scalars = BTreeMap::new();
+    scalars.insert("plateau_diffusion_msd".into(), plateau_diffusion_msd);
+    scalars.insert("vacf_running_diffusion".into(), vacf_running_diffusion);
+    scalars.insert("peak_alpha2".into(), peak_alpha2);
+    scalars
 }
 
 #[cfg(test)]
@@ -234,5 +268,29 @@ mod tests {
         let mean_temp = temps.iter().sum::<f64>() / temps.len() as f64;
         assert!((rows[0].vacf - 3.0 * mean_temp).abs() < 1e-9);
         assert_eq!(rows[0].particles, 512);
+    }
+
+    #[test]
+    fn dynamics_scalars_summarizes_positive_lags_and_peak_alpha2() {
+        let v = [DVec3::new(2.0, 0.0, 0.0), DVec3::new(-2.0, 0.0, 0.0)];
+        let times = [0.0, 0.5, 1.0];
+        let frames = times
+            .iter()
+            .enumerate()
+            .map(|(s, &t)| (s as u64, t, vec![v[0] * t, v[1] * t], v.to_vec()))
+            .collect();
+        let data = make_traj(2, &["Li", "Li"], frames);
+        let rows = tracer_dynamics(&data, "Li", Some(2)).unwrap();
+        let scalars = dynamics_scalars(&rows);
+        // positive_lags has length 2 -> plateau_range(2) is 1..2 -> rows[2]
+        assert_eq!(scalars["plateau_diffusion_msd"], Some(1.0));
+        assert_eq!(scalars["vacf_running_diffusion"], Some(2.0));
+        assert_eq!(scalars["peak_alpha2"], Some(-0.5));
+
+        // Only zero-lag row => all scalars None
+        let empty = dynamics_scalars(&rows[..1]);
+        assert_eq!(empty["plateau_diffusion_msd"], None);
+        assert_eq!(empty["vacf_running_diffusion"], None);
+        assert_eq!(empty["peak_alpha2"], None);
     }
 }

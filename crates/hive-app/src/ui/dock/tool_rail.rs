@@ -2,7 +2,7 @@ use crate::ui::i18n::Msg;
 use egui::{Align2, Color32, CornerRadius, Id, Pos2, Rect, RichText, Slider, Vec2};
 
 use crate::actions::StudioAction;
-use crate::app_state::{InteractiveTool, StudioState};
+use crate::app_state::{InteractiveTool, SimConfigState, ToolState, UiChromeState};
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
 use crate::ui::i18n::tool_label;
 use crate::ui::icons::{self, Icon};
@@ -23,15 +23,17 @@ pub fn brush_popover_rect(ctx: &egui::Context) -> Option<Rect> {
 /// The tool rail on one side of the viewport, and the brush popover beside it.
 pub fn show_tool_rail(
     ctx: &egui::Context,
-    state: &mut StudioState,
+    tool: &mut ToolState,
+    chrome: &UiChromeState,
+    sim: &SimConfigState,
     layout: &StudioLayout,
 ) -> (StudioAction, Rect) {
-    let lang = state.chrome.lang;
+    let lang = chrome.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
     let selected = InteractiveTool::ALL
         .iter()
-        .position(|&t| t == state.tool.active_tool)
+        .position(|&t| t == tool.active_tool)
         .unwrap_or(0);
     let on_right = layout.rail == RailSide::Right;
     let rail = glass::floating(
@@ -60,8 +62,7 @@ pub fn show_tool_rail(
                 |p, i, r, c| icons::paint(p, Icon::for_tool(InteractiveTool::ALL[i]), r, c),
                 |i| {
                     let t = InteractiveTool::ALL[i];
-                    state
-                        .chrome
+                    chrome
                         .single_key_shortcuts
                         .format_tooltip(tool_label(lang, t), t.shortcut())
                 },
@@ -76,7 +77,7 @@ pub fn show_tool_rail(
     let brush_open = glass::spring(
         ctx,
         Id::unique("brush_popover_shown"),
-        if state.tool.active_tool.is_brush() {
+        if tool.active_tool.is_brush() {
             1.0
         } else {
             0.0
@@ -87,7 +88,7 @@ pub fn show_tool_rail(
     let mut popover_rect = None;
     if brush_open > 0.01 {
         let (popover_action, rect) =
-            show_brush_popover(ctx, state, rail_rect, on_right, brush_open);
+            show_brush_popover(ctx, tool, chrome, sim, rail_rect, on_right, brush_open);
         action = action.or(popover_action);
         popover_rect = Some(rect);
     }
@@ -97,12 +98,14 @@ pub fn show_tool_rail(
 
 fn show_brush_popover(
     ctx: &egui::Context,
-    state: &mut StudioState,
+    tool: &mut ToolState,
+    chrome: &UiChromeState,
+    sim: &SimConfigState,
     rail_rect: Rect,
     on_right: bool,
     brush_open: f32,
 ) -> (StudioAction, Rect) {
-    let lang = state.chrome.lang;
+    let lang = chrome.lang;
     let slide = (1.0 - brush_open) * 12.0;
     let mut action = StudioAction::None;
     let resp = glass::floating(
@@ -126,7 +129,7 @@ fn show_brush_popover(
             ui.set_width(196.0);
             ui.spacing_mut().slider_width = 120.0;
             ui.label(
-                RichText::new(tool_label(lang, state.tool.active_tool))
+                RichText::new(tool_label(lang, tool.active_tool))
                     .strong()
                     .size(13.5)
                     .color(strong()),
@@ -138,18 +141,17 @@ fn show_brush_popover(
                     RichText::new(lang.tr(Msg::Radius))
                         .size(12.0)
                         .color(text_secondary()),
-                    Slider::new(&mut state.tool.brush_radius, 1.0..=100.0)
+                    Slider::new(&mut tool.brush_radius, 1.0..=100.0)
                         .clamping(egui::SliderClamping::Never),
                 );
-                state.tool.brush_radius = state.tool.brush_radius.clamp(0.5, 500.0);
+                tool.brush_radius = tool.brush_radius.clamp(0.5, 500.0);
             });
-            if state.tool.active_tool == InteractiveTool::Spawn {
+            if tool.active_tool == InteractiveTool::Spawn {
                 ui.horizontal(|ui| {
-                    let name = state
-                        .sim
-                        .effective_config
+                    let name = sim
+                        .effective_config()
                         .particles
-                        .get(state.tool.spawn_species_idx)
+                        .get(tool.spawn_species_idx)
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| "default".into());
                     labeled_combo_box(
@@ -161,13 +163,8 @@ fn show_brush_popover(
                         name,
                         Some(110.0),
                         |ui| {
-                            for (idx, sp) in state.sim.effective_config.particles.iter().enumerate()
-                            {
-                                ui.selectable_value(
-                                    &mut state.tool.spawn_species_idx,
-                                    idx,
-                                    &sp.name,
-                                );
+                            for (idx, sp) in sim.effective_config().particles.iter().enumerate() {
+                                ui.selectable_value(&mut tool.spawn_species_idx, idx, &sp.name);
                             }
                         },
                     );
@@ -179,14 +176,14 @@ fn show_brush_popover(
                         RichText::new(lang.tr(Msg::Strength2))
                             .size(12.0)
                             .color(text_secondary()),
-                        Slider::new(&mut state.tool.brush_strength, 1.0..=150.0)
+                        Slider::new(&mut tool.brush_strength, 1.0..=150.0)
                             .clamping(egui::SliderClamping::Never),
                     );
-                    state.tool.brush_strength = state.tool.brush_strength.clamp(0.0, 2000.0);
+                    tool.brush_strength = tool.brush_strength.clamp(0.0, 2000.0);
                 });
             }
             ui.add_space(4.0);
-            show_brush_reticle_controls(ui, state, &mut action);
+            show_brush_reticle_controls(ui, tool, lang, &mut action);
             ui.add_space(2.0);
             ui.label(
                 RichText::new(lang.tr(Msg::WheelBrushRadiusTwoFingerSlidePan))
@@ -198,8 +195,12 @@ fn show_brush_popover(
     (action, resp.response.rect)
 }
 
-fn show_brush_reticle_controls(ui: &mut egui::Ui, state: &StudioState, action: &mut StudioAction) {
-    let lang = state.chrome.lang;
+fn show_brush_reticle_controls(
+    ui: &mut egui::Ui,
+    tool: &ToolState,
+    lang: crate::ui::i18n::UiLang,
+    action: &mut StudioAction,
+) {
     ui.label(
         RichText::new(lang.tr(Msg::BrushReticleArrows))
             .size(11.5)
@@ -225,7 +226,7 @@ fn show_brush_reticle_controls(ui: &mut egui::Ui, state: &StudioState, action: &
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let min = Vec2::new(24.0, 26.0);
-        if state.tool.active_tool == InteractiveTool::Spawn {
+        if tool.active_tool == InteractiveTool::Spawn {
             if labeled_compact_button(
                 ui,
                 tool_label(lang, InteractiveTool::Spawn),
@@ -247,7 +248,7 @@ fn show_brush_reticle_controls(ui: &mut egui::Ui, state: &StudioState, action: &
             {
                 *action = StudioAction::ApplyBrushOnce;
             }
-            let latched = state.tool.brush_latched;
+            let latched = tool.brush_latched;
             let hold_label = lang.tr(Msg::HoldBrush);
             let hold_btn =
                 egui::Button::new(RichText::new(hold_label).size(12.0).color(if latched {

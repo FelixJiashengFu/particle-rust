@@ -4,29 +4,40 @@ mod scene;
 
 use super::{client::Workbench, Query, Study};
 use crate::ui::{
+    file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec},
     i18n::{Msg, UiLang},
     theme::*,
     themes::{color32, pal},
+    workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
 };
 use anyhow::Result;
 use egui::{Align, Button, Layout, RichText, Ui};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-enum Output {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ZaoDialog {
+    ExportBundle,
+}
+
+pub(super) enum Output {
     Geometry(Study),
     Vector(Vec<f32>),
+    Exported(PathBuf),
 }
 
 pub(crate) struct Panel {
     input: Query,
-    result: Study,
+    result: Arc<Study>,
     example: bool,
     active: usize,
     scene: scene::Scene,
-    job: Option<Receiver<Result<Output>>>,
-    error: Option<String>,
-    message: String,
+    pub(super) job: Option<Receiver<Result<Output>>>,
+    pub(super) dialogs: AsyncDialogRunner<ZaoDialog>,
+    pub(super) error: Option<String>,
+    pub(super) message: String,
 }
 
 impl Panel {
@@ -41,7 +52,7 @@ impl Panel {
         // This offline example includes only RDKit coordinates and energies.
         let ensemble =
             serde_json::from_str(include_str!("aspirin.json")).expect("bundled conformers");
-        let result = Study::new(input.clone(), ensemble).expect("valid bundled geometry");
+        let result = Arc::new(Study::new(input.clone(), ensemble).expect("valid bundled geometry"));
         if let Some(s) = smiles {
             input.smiles = s.to_owned();
         }
@@ -52,11 +63,12 @@ impl Panel {
             active: 0,
             scene: scene::Scene::default(),
             job: None,
+            dialogs: AsyncDialogRunner::new(),
             error: None,
             message: String::new(),
         };
         if smiles.is_some() {
-            panel.start(false);
+            panel.start(false, None);
         }
         panel
     }
@@ -65,36 +77,71 @@ impl Panel {
         self.job.is_some()
     }
 
-    fn start(&mut self, encode: bool) {
+    fn spawn_job(
+        &mut self,
+        ctx: Option<egui::Context>,
+        work: impl FnOnce() -> Result<Output> + Send + 'static,
+    ) {
         if self.busy() {
             return;
         }
-        let q = if encode {
-            self.result.query.clone()
-        } else {
-            self.input.clone()
-        };
         self.error = None;
         self.message.clear();
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
             .name("zao-local".into())
             .spawn(move || {
-                let result = if encode {
-                    Workbench::connect(q.port)
-                        .and_then(|api| api.encode(&q))
-                        .map(Output::Vector)
-                } else {
-                    q.run().map(Output::Geometry)
-                };
-                let _ = tx.send(result);
+                let _ = tx.send(work());
+                if let Some(wake) = ctx {
+                    wake.request_repaint();
+                }
             }) {
             Ok(_) => self.job = Some(rx),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, encode: bool, ctx: Option<egui::Context>) {
+        let q = if encode {
+            self.result.query.clone()
+        } else {
+            self.input.clone()
+        };
+        self.spawn_job(ctx, move || {
+            if encode {
+                Workbench::connect(q.port)
+                    .and_then(|api| api.encode(&q))
+                    .map(Output::Vector)
+            } else {
+                q.run().map(Output::Geometry)
+            }
+        });
+    }
+
+    fn start_export(&mut self, out: PathBuf, ctx: &egui::Context) {
+        let study = Arc::clone(&self.result);
+        self.spawn_job(Some(ctx.clone()), move || {
+            study.export(&out)?;
+            Ok(Output::Exported(out))
+        });
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context, lang: UiLang) {
+        for result in self.dialogs.poll() {
+            if let DialogResult::Selected {
+                key: ZaoDialog::ExportBundle,
+                path,
+            } = result
+            {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                let out = path.join(format!("Particle-Dance-ZAO-{now}"));
+                self.start_export(out, ctx);
+            }
+        }
+
         let Some(job) = &self.job else {
             return;
         };
@@ -106,18 +153,24 @@ impl Panel {
             Err(TryRecvError::Disconnected) => self.error = Some("ZAO worker stopped".into()),
             Ok(Err(e)) => self.error = Some(format!("{e:#}")),
             Ok(Ok(Output::Geometry(study))) => {
-                self.result = study;
+                self.result = Arc::new(study);
                 self.active = 0;
                 self.example = false;
                 self.scene.reset();
             }
-            Ok(Ok(Output::Vector(values))) => self.result.embedding = Some(values),
+            Ok(Ok(Output::Vector(values))) => {
+                Arc::make_mut(&mut self.result).embedding = Some(values);
+            }
+            Ok(Ok(Output::Exported(out))) => {
+                self.error = None;
+                self.message = format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
+            }
         }
         self.job = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, lang: &mut UiLang) -> bool {
-        self.poll(ui.ctx());
+        self.poll(ui.ctx(), *lang);
         let mut back = false;
         egui::CentralPanel::no_frame()
             .frame(
@@ -126,26 +179,17 @@ impl Panel {
                     .inner_margin(18),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Particle/Dance")
-                            .size(21.)
-                            .strong()
-                            .color(accent()),
-                    );
-                    ui.add_space(12.);
-                    ui.heading(lang.tr(Msg::ZaoOpen));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        back = ui.button(lang.tr(Msg::LabBack)).clicked();
-                        if ui
-                            .button(lang.toggle_label())
-                            .on_hover_text(UiLang::SWITCH_HINT)
-                            .clicked()
-                        {
-                            *lang = lang.toggle();
-                        }
-                    });
-                });
+                let current_lang = *lang;
+                back = show_workspace_header(
+                    ui,
+                    lang,
+                    WorkspaceHeaderConfig {
+                        title: current_lang.tr(Msg::ZaoOpen),
+                        back_enabled: true,
+                        right_note: None,
+                    },
+                    |_| {},
+                );
                 ui.add_space(8.);
                 ui.separator();
                 ui.add_space(8.);
@@ -183,6 +227,18 @@ impl Panel {
     }
 
     fn controls(&mut self, ui: &mut Ui, l: UiLang) {
+        if self.show_input_card(ui, l) {
+            self.start(false, Some(ui.ctx().clone()));
+        }
+        ui.add_space(10.);
+        self.show_conformers_card(ui, l);
+        ui.add_space(10.);
+        if self.show_embedding_card(ui, l) {
+            self.start(true, Some(ui.ctx().clone()));
+        }
+    }
+
+    fn show_input_card(&mut self, ui: &mut Ui, l: UiLang) -> bool {
         let busy = self.busy();
         let mut generate = false;
         card_frame(false).show(ui, |ui| {
@@ -195,12 +251,8 @@ impl Panel {
                     && std::path::Path::new(app).is_dir()
                     && ui.button(l.tr(Msg::ZaoLaunch)).clicked()
                 {
-                    match std::process::Command::new("/usr/bin/open")
-                        .arg(app)
-                        .status()
-                    {
-                        Ok(status) if status.success() => self.error = None,
-                        Ok(status) => self.error = Some(format!("ZAO Workbench · {status}")),
+                    match std::process::Command::new("/usr/bin/open").arg(app).spawn() {
+                        Ok(_child) => self.error = None,
                         Err(e) => self.error = Some(e.to_string()),
                     }
                 }
@@ -243,10 +295,10 @@ impl Panel {
                 ui.colored_label(rose(), e);
             }
         });
-        if generate {
-            self.start(false);
-        }
-        ui.add_space(10.);
+        generate
+    }
+
+    fn show_conformers_card(&mut self, ui: &mut Ui, l: UiLang) {
         let e = &self.result.ensemble;
         card_frame(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -280,7 +332,9 @@ impl Panel {
                 );
             }
         });
-        ui.add_space(10.);
+    }
+
+    fn show_embedding_card(&self, ui: &mut Ui, l: UiLang) -> bool {
         let mut encode = false;
         card_frame(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -313,9 +367,7 @@ impl Panel {
                     .clicked();
             }
         });
-        if encode {
-            self.start(true);
-        }
+        encode
     }
 
     fn viewer(&mut self, ui: &mut Ui, l: UiLang) {
@@ -344,24 +396,17 @@ impl Panel {
                 self.message = l.tr(Msg::ZaoCopied).to_string();
             }
             if ui
-                .add_enabled(!self.busy(), Button::new(l.tr(Msg::ZaoExport)))
+                .add_enabled(
+                    !self.busy() && !self.dialogs.has_active(),
+                    Button::new(l.tr(Msg::ZaoExport)),
+                )
                 .clicked()
             {
-                if let Some(dir) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder()) {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis();
-                    let out = dir.path().join(format!("Particle-Dance-ZAO-{now}"));
-                    self.message.clear();
-                    match self.result.export(&out) {
-                        Ok(()) => {
-                            self.error = None;
-                            self.message = format!("{} · {}", l.tr(Msg::LabSaved), out.display());
-                        }
-                        Err(e) => self.error = Some(format!("{e:#}")),
-                    }
-                }
+                self.dialogs.open(
+                    ZaoDialog::ExportBundle,
+                    FileDialogSpec::pick_folder(),
+                    ui.ctx(),
+                );
             }
             ui.weak(if self.result.embedding.is_some() {
                 "XYZ  /  SDF  /  CSV  /  JSON  /  ZAO 2048"

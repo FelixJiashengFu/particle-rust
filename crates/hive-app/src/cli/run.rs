@@ -127,6 +127,14 @@ pub struct AnalyzeArgs {
     )]
     pub frame: FrameSelector,
 
+    /// Inclusive lower simulation step bound
+    #[arg(long)]
+    pub start_step: Option<u64>,
+
+    /// Inclusive upper simulation step bound
+    #[arg(long)]
+    pub stop_step: Option<u64>,
+
     /// Export thermodynamics time-series CSV path
     #[arg(long, value_name = "PATH")]
     pub out_csv: Option<PathBuf>,
@@ -173,6 +181,9 @@ pub struct AnalyzeArgs {
 
     #[command(flatten)]
     pub analysis: WindowFractionArgs,
+
+    #[command(flatten)]
+    pub analytics: AnalyticsCliArgs,
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,

@@ -26,9 +26,12 @@ jobs:
   verify:
     name: Verify (workspace + Lavapipe GPU tests)
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.validate_tag.outputs.tag }}
 
     steps:
       - name: Validate release tag
+        id: validate_tag
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -51,6 +54,7 @@ jobs:
             exit 1
           fi
           printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +105,7 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -132,6 +136,8 @@ jobs:
     name: Build (${{ matrix.platform }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -164,30 +170,6 @@ jobs:
             run_tests: false
 
     steps:
-      - name: Validate release tag
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "${TAG//[[:space:]]/}" ]; then
-            TAG="${REF_NAME:-}"
-          fi
-          case "$TAG" in
-            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
-              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
-              exit 1
-              ;;
-          esac
-          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
-          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
-            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
-            exit 1
-          fi
-          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -319,8 +301,8 @@ jobs:
           }
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
-          Copy-Item "$stage\particle-hive-rs.exe" "$stage\particle-dance.exe"
+          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\particle-dance.exe"
+          Set-Content -Path "$stage\particle-hive-rs.cmd" -Value '@"%~dp0particle-dance.exe" %*' -Encoding Ascii
           Copy-Item -Recurse "presets" "$stage\presets"
           Copy-Item -Recurse "docs" "$stage\docs"
           Copy-Item -Recurse "tools" "$stage\tools"
@@ -355,7 +337,7 @@ jobs:
           if (-not $expectedScripts.Count -or (Compare-Object $expectedScripts $toolScripts)) {
             throw "Archive tools differ from the production scripts"
           }
-          foreach ($required in @("$pkgName/particle-dance.exe", "$pkgName/particle-hive-rs.exe", "$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
+          foreach ($required in @("$pkgName/particle-dance.exe", "$pkgName/particle-hive-rs.cmd", "$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
             if ($entries -notcontains $required) {
               throw "Release archive is missing required entry: $required"
             }
@@ -437,32 +419,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
 
     steps:
-      - name: Validate release tag
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "${TAG//[[:space:]]/}" ]; then
-            TAG="${REF_NAME:-}"
-          fi
-          case "$TAG" in
-            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
-              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
-              exit 1
-              ;;
-          esac
-          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
-          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
-            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
-            exit 1
-          fi
-          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

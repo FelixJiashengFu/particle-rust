@@ -5,8 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
-import hive_xyz
+import _paths
 from hive_xyz import (
     MAX_LINE_BYTES,
     MAX_PARTICLE_COUNT,
@@ -132,7 +131,7 @@ class HiveXyzLimitTests(unittest.TestCase):
                 list(frames(path, ("unwrapped_pos",), max_line_bytes=0))
 
     def test_cli_surfaces_clean_error_for_oversized_line(self):
-        tool = Path(hive_xyz.__file__).resolve().parent / "tracer_dynamics.py"
+        tool = _paths.REFERENCE_DIR / "tracer_dynamics.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             bad = Path(tmpdir) / "oversized.xyz.gz"
             with gzip.open(bad, "wb") as fh:
@@ -142,6 +141,7 @@ class HiveXyzLimitTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=30,
+                env=_paths.subprocess_env(),
             )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("tracer_dynamics.py: error:", proc.stderr)

@@ -175,9 +175,31 @@ fn local_zao_bundle_is_complete_and_never_clobbers_existing_data() {
             .count(),
         23
     );
-    assert!(fs::read_to_string(out.join("SHA256SUMS.txt"))
-        .unwrap()
-        .contains("molecule.json"));
+    let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
+    assert!(sums.contains("molecule.json"));
+    assert!(sums.contains("manifest.json"));
+    let manifest: crate::study_bundle::StudyManifestV2 =
+        serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest.schema, crate::study_bundle::STUDY_SCHEMA_V2);
+    assert_eq!(manifest.study_kind, crate::study_bundle::StudyKind::Zao);
+    assert_eq!(manifest.backend, "zao");
+    assert_eq!(manifest.units, "angstrom");
+    assert_eq!(
+        manifest.artifacts.molecule_json.as_deref(),
+        Some("molecule.json")
+    );
+    assert_eq!(
+        manifest.artifacts.energies_csv.as_deref(),
+        Some("energies.csv")
+    );
+    assert_eq!(
+        manifest.artifacts.ensemble_sdf.as_deref(),
+        Some("ensemble.sdf")
+    );
+    assert_eq!(
+        manifest.artifacts.embedding_csv.as_deref(),
+        Some("embedding.csv")
+    );
     assert!(study.export(&out).is_err());
 }
 
@@ -221,4 +243,162 @@ fn example_renders_offline_in_every_locale() {
         assert!(!panel.busy());
         assert!(!out.shapes.is_empty());
     }
+}
+
+#[test]
+fn background_export_writes_bundle_without_blocking_ui() {
+    use crate::ui::file_dialog::DialogResult;
+    use crate::ui::i18n::UiLang;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut panel = view::Panel::new(None, None);
+    let ctx = egui::Context::default();
+    let mut lang = UiLang::En;
+
+    panel.dialogs.mark_active(view::ZaoDialog::ExportBundle);
+    panel.dialogs.inject_result(DialogResult::Selected {
+        key: view::ZaoDialog::ExportBundle,
+        path: tmp.path().to_path_buf(),
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 620.),
+            )),
+            ..Default::default()
+        };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            assert!(!panel.show(ui, &mut lang));
+        });
+        frame.textures_delta.clear();
+        if !panel.busy() && !panel.message.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background ZAO export did not complete in time"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let exported_dir = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("Particle-Dance-ZAO-"))
+        })
+        .expect("expected Particle-Dance-ZAO-* export directory");
+    assert!(exported_dir.join("molecule.json").is_file());
+    assert!(exported_dir.join("manifest.json").is_file());
+    assert!(exported_dir.join("SHA256SUMS.txt").is_file());
+    assert!(panel.message.contains("Particle-Dance-ZAO-"));
+}
+
+#[test]
+fn export_poll_handles_success_cancel_failure_and_disconnect() {
+    use crate::ui::file_dialog::DialogResult;
+    use crate::ui::i18n::{Msg, UiLang};
+    use std::sync::mpsc;
+
+    let ctx = egui::Context::default();
+
+    // Pending channel keeps panel busy without setting error or message.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    assert!(panel.busy());
+    panel.poll(&ctx, UiLang::En);
+    assert!(panel.busy());
+    assert!(panel.error.is_none());
+    assert!(panel.message.is_empty());
+
+    // Export success clears error, sets localized saved message, and clears job.
+    panel.error = Some("stale error".into());
+    let exported = PathBuf::from("/tmp/Particle-Dance-ZAO-12345");
+    tx.send(Ok(view::Output::Exported(exported.clone())))
+        .unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert!(panel.error.is_none());
+    assert_eq!(
+        panel.message,
+        format!("{} · {}", UiLang::En.tr(Msg::LabSaved), exported.display())
+    );
+
+    // Dialog cancellation clears active dialog without spawning job or setting an error.
+    let mut panel = view::Panel::new(None, None);
+    panel.dialogs.mark_active(view::ZaoDialog::ExportBundle);
+    panel
+        .dialogs
+        .inject_result(DialogResult::Cancelled(view::ZaoDialog::ExportBundle));
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert!(panel.error.is_none());
+    assert!(panel.message.is_empty());
+
+    // Export failure records error and clears job.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    tx.send(Err(anyhow::anyhow!("disk full"))).unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert_eq!(panel.error.as_deref(), Some("disk full"));
+    assert!(panel.message.is_empty());
+
+    // Worker disconnection records worker stopped error and clears job.
+    let mut panel = view::Panel::new(None, None);
+    let (tx, rx) = mpsc::channel();
+    panel.job = Some(rx);
+    drop(tx);
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert_eq!(panel.error.as_deref(), Some("ZAO worker stopped"));
+    assert!(panel.message.is_empty());
+}
+
+#[test]
+fn renders_in_light_and_dark_themes() {
+    use crate::ui::i18n::UiLang;
+    use crate::ui::themes::{pal, set_pal, Palette};
+
+    let prev = pal();
+    let mut panel = view::Panel::new(None, None);
+    let ctx = egui::Context::default();
+    let mut lang = UiLang::En;
+
+    let palettes = [
+        Palette::new(
+            true,
+            egui::Color32::from_rgb(0x4A, 0x90, 0xE2),
+            [0.06, 0.08, 0.12],
+        ),
+        Palette::new(
+            false,
+            egui::Color32::from_rgb(0x2B, 0x6C, 0xB0),
+            [0.95, 0.96, 0.97],
+        ),
+    ];
+    for palette in palettes {
+        set_pal(palette);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 620.),
+            )),
+            ..Default::default()
+        };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            assert!(!panel.show(ui, &mut lang));
+        });
+        frame.textures_delta.clear();
+        assert!(!frame.shapes.is_empty());
+    }
+    set_pal(prev);
 }

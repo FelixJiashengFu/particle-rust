@@ -49,7 +49,7 @@ impl Plan {
             seeds: vec![17, 42, 73],
             steps: 600,
             discard: 300,
-            samples: 6,
+            samples: 8,
             probe: defaults(cfg).0,
             axes: [0, 1],
             order: 32,
@@ -568,6 +568,10 @@ fn collapse_reason(
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn populate_metrics_and_power(conditions: &mut [Condition], plan: &Plan) -> PowerDiagnostics {
     let baseline_idx = plan.baseline;
     let total_seeds = plan.seeds.len();
@@ -882,6 +886,10 @@ pub fn run(
 }
 
 /// Runs a laboratory study and attaches execution provenance metadata.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn run_with_provenance(
     source: &SimulationConfig,
     plan: Plan,

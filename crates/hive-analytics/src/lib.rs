@@ -1,4 +1,7 @@
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 pub mod bonds;
+pub mod caveats;
 pub mod clustering;
 pub mod comparison;
 pub mod contacts;
@@ -13,11 +16,14 @@ pub mod msd;
 pub mod order;
 pub mod pipeline;
 pub mod rdf;
+pub mod replicates;
 pub mod scattering;
 pub mod silicon;
 mod spatial;
 pub mod stats;
 pub mod sweep;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod thermo;
 pub mod trajectory;
 pub mod transport;
@@ -27,6 +33,7 @@ pub use bonds::{
     detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
     BondSegment,
 };
+pub use caveats::{summarize_caveats, CaveatsSummary, DriftCounts};
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use comparison::{
     compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables, ComparisonStats,
@@ -49,23 +56,30 @@ pub use export::{
     MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use hydrate::{
-    config_from_trajectory_frame, hydrate_trajectory, HydratedTrajectory,
+    adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
+    reconcile_config_to_snapshot, HydratedTrajectory, OrderHydrationPolicy,
     TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, compute_primary_global_order,
-    OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
+    OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
+    ORDER_CUTOFF_REFRESH_EVERY,
 };
 pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
     AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
-    ManifestFileEntry, RunProvenance, RunProvenanceInit, ANALYTICS_SCHEMA_VERSION,
+    ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
+pub use replicates::{
+    aggregate_scalars, mean_finite, plateau_range, plateau_window_info, validate_replicates,
+    PlateauWindow, ScalarAggregate, ValidatedReplicates,
+};
 pub use stats::{
     benjamini_hochberg_fdr, blocked_sem, density_profile, diffusion_fit, diffusion_fit_with_origin,
     ensemble_stats, holm_bonferroni, linear_fit, number_density, paired_t_ci95,

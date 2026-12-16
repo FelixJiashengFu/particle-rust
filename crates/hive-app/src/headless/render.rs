@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::time::Instant;
 
-use super::analyze::resolve_trajectory_config;
 use crate::config_io::load_config_source;
 use anyhow::{bail, Result};
-use hive_analytics::read_extended_xyz_frames;
+use hive_analytics::{
+    adapt_config_to_trajectory_frame, config_from_trajectory_frame, read_extended_xyz_frames,
+};
 use hive_core::{ensure_valid_config, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
@@ -93,15 +94,28 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
             .unwrap_or(FrameSelector::Last)
             .resolve(parsed_frames.len())?;
         let snap = &parsed_frames[frame_idx].snapshot;
-        let resolved =
-            resolve_trajectory_config(config_path, args.source.preset.as_deref(), xyz_path, snap)?;
-        let cfg = resolved.config;
-        if config_path.is_some() || args.source.preset.is_some() {
+        let cfg = if config_path.is_some() || args.source.preset.is_some() {
+            let loaded = load_config_source(
+                config_path,
+                args.source.preset.as_deref(),
+                "01_morse_liquids",
+            )?;
+            let cfg = adapt_config_to_trajectory_frame(&loaded.config, snap)?;
             hive_analytics::hydrate::align_frames_to_config(
                 &mut parsed_frames[frame_idx..=frame_idx],
                 &cfg,
             )?;
-        }
+            cfg
+        } else {
+            let name = xyz_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("trajectory.xyz")
+                .to_string();
+            let cfg = config_from_trajectory_frame(snap, name);
+            ensure_valid_config(&cfg)?;
+            cfg
+        };
         let snap = &parsed_frames[frame_idx].snapshot;
         let t0 = Instant::now();
         let mut sim = GpuSimulation::new_headless_from_snapshot(&cfg, snap)?;

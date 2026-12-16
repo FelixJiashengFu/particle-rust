@@ -16,6 +16,8 @@ pub struct Telemetry {
     pub step: u64,
     pub time: f64,
     pub count: usize,
+    /// When any filter, slab slice, or plot brush is active, the number of visible particles.
+    pub visible_count: Option<usize>,
     pub temperature: Option<f32>,
     /// Relative drift of the total energy since the last reset, when the run is microcanonical.
     pub energy_drift: Option<f64>,
@@ -86,10 +88,10 @@ pub fn show_status_bar(
 
 fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
     let lang = state.chrome.lang;
-    let (dot, label, live_summary, is_alert) = if state.runtime.gpu_fault {
+    let (dot, label, live_summary, is_alert) = if state.runtime.has_gpu_fault() {
         let text = lang.tr(Msg::GpuFaultResetToRecover).to_string();
         (rose(), text.clone(), text, true)
-    } else if let Some(rec) = &state.runtime.recording {
+    } else if let Some(rec) = state.runtime.recording() {
         (
             rose(),
             format!("REC {}", rec.frames_written),
@@ -134,15 +136,19 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
                 .monospace()
                 .color(text_secondary())
         };
-        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed())));
         if wide && tl.mode == PlaybackMode::Live {
             ui.label(mono(format!(
                 "{:.0} {}",
-                state.timing.sims_per_sec,
+                state.timing.sims_per_sec(),
                 lang.tr(Msg::StepsS)
             )));
         }
-        crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
+        if let Some(vis) = t.visible_count {
+            ui.label(mono(format!("N={vis} / {}", t.count)));
+        } else {
+            crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
+        }
         ui.label(mono(format!("{} {}", lang.tr(Msg::StepLower), t.step)));
         crate::ui::math::formula_styled(ui, &format!("t={:.3}", t.time), 12.0, text_secondary());
         if let Some(temp) = t.temperature {
@@ -173,7 +179,7 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
             )
             .on_hover_text(lang.tr(Msg::SnapshotRingBufferMemoryUsedCap));
         }
-        let dim = if state.sim.effective_config.simulation.three_dimensions {
+        let dim = if state.sim.effective_config().simulation.three_dimensions {
             "3D"
         } else {
             "2D"

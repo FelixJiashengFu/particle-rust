@@ -5,8 +5,12 @@ use egui::{ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_analytics::ClusterResult;
 use hive_gpu::ScalarFilterMode;
 
-use crate::app_state::StudioState;
+use crate::app_state::{
+    SimConfigState, SingleKeyShortcutMode, TimingState, UiChromeState, VisualFilterState,
+    VisualSettingsState,
+};
 use crate::choices::{ColorModeChoice, ColormapChoice};
+use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::glass;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
@@ -39,41 +43,58 @@ pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> egui::Response {
     resp
 }
 
+/// Read-only simulation and legend context for the Visuals tab.
+#[derive(Clone, Copy)]
+pub struct VisualsTabCtx<'a> {
+    pub sim: &'a SimConfigState,
+    pub legend: LegendRange,
+    pub clusters: Option<&'a ClusterResult>,
+    pub selection: SelectionCounts,
+}
+
 /// Renders the Visuals tab: colouring and its legend, independent filters, lighting, bonds and
 /// overlays, the camera turntable and FPS calibration. (Themes, the backdrop and the glass live in
 /// Appearance.)
 pub fn show_visuals_tab(
     ui: &mut Ui,
-    state: &mut StudioState,
-    legend: LegendRange,
-    clusters: Option<&ClusterResult>,
+    visuals: &mut VisualSettingsState,
+    filters: &mut VisualFilterState,
+    chrome: &mut UiChromeState,
+    timing: &mut TimingState,
+    ctx: VisualsTabCtx<'_>,
 ) {
+    let lang = chrome.lang;
     ScrollArea::vertical()
         .id_salt("visuals_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            coloring_section(ui, state, legend);
-            filters_section(ui, state, legend, clusters);
-            lighting_section(ui, state);
-            bonds_and_trails_section(ui, state);
-            viewport_section(ui, state);
-            slab_slice_section(ui, state);
-            fps_calibration_section(ui, state);
+            coloring_section(ui, lang, visuals, filters, ctx.legend);
+            filters_section(ui, lang, visuals.color_mode, filters, ctx);
+            lighting_section(ui, lang, visuals);
+            bonds_and_trails_section(ui, lang, visuals, ctx.sim);
+            viewport_section(ui, visuals, chrome);
+            slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
+            fps_calibration_section(ui, lang, timing, ctx.sim);
             ui.add_space(8.0);
         });
 }
 
-fn coloring_section(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
-    let lang = state.chrome.lang;
+fn coloring_section(
+    ui: &mut Ui,
+    lang: UiLang,
+    visuals: &mut VisualSettingsState,
+    filters: &mut VisualFilterState,
+    legend: LegendRange,
+) {
     section_header(ui, lang.tr(Msg::ColoringColormap));
     labeled_row(ui, lang.tr(Msg::ColorMode), |ui, label_id| {
         ComboBox::from_id_salt("vis_color_mode")
-            .selected_text(color_mode_label(lang, state.visuals.color_mode))
+            .selected_text(color_mode_label(lang, visuals.color_mode))
             .width(160.0)
             .show_ui(ui, |ui| {
                 for mode in ColorModeChoice::ALL {
                     ui.selectable_value(
-                        &mut state.visuals.color_mode,
+                        &mut visuals.color_mode,
                         mode,
                         color_mode_label(lang, mode),
                     );
@@ -93,34 +114,37 @@ fn coloring_section(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
             );
         }
         LegendRange::Auto(_, _) | LegendRange::Locked(_, _) | LegendRange::Unknown => {
-            scalar_colormap_controls(ui, state, legend);
+            scalar_colormap_controls(ui, lang, visuals, filters, legend);
         }
     }
 }
 
-fn active_filter_count(state: &StudioState) -> usize {
-    let n_species = state.sim.effective_config.particles.len().min(64);
+fn active_filter_count(sim: &SimConfigState, filters: &VisualFilterState) -> usize {
+    let n_species = sim.effective_config().particles.len().min(64);
     let all_species_mask = if n_species == 64 {
         u64::MAX
     } else {
         (1u64 << n_species) - 1
     };
-    let species_hidden =
-        (state.filters.species_visibility_mask & all_species_mask) != all_species_mask;
+    let species_hidden = (filters.species_visibility_mask & all_species_mask) != all_species_mask;
+    let is_3d = sim.effective_config().simulation.three_dimensions;
+    let slab_axes = filters.slab_axis_mask(is_3d).count_ones() as usize;
     usize::from(species_hidden)
-        + usize::from(state.filters.hide_cluster_noise)
-        + usize::from(state.filters.isolate_cluster_id.is_some())
-        + usize::from(state.filters.scalar_filter_mode != ScalarFilterMode::Off)
+        + usize::from(filters.hide_cluster_noise)
+        + usize::from(filters.isolate_cluster_id.is_some())
+        + usize::from(filters.scalar_filter_mode != ScalarFilterMode::Off)
+        + slab_axes
 }
 
 fn filters_section(
     ui: &mut Ui,
-    state: &mut StudioState,
-    legend: LegendRange,
-    clusters: Option<&ClusterResult>,
+    lang: UiLang,
+    color_mode: ColorModeChoice,
+    filters: &mut VisualFilterState,
+    ctx: VisualsTabCtx<'_>,
 ) {
-    let lang = state.chrome.lang;
-    let active_count = active_filter_count(state);
+    let selection = ctx.selection;
+    let active_count = active_filter_count(ctx.sim, filters);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -139,32 +163,49 @@ fn filters_section(
                 UiLang::De => format!("{active_count} aktiv"),
             };
             pill_badge(ui, &badge, amber(), amber_dim());
+            if selection.total > 0 {
+                ui.label(
+                    RichText::new(format!("{} / {}", selection.visible, selection.total))
+                        .size(11.0)
+                        .monospace()
+                        .color(text_secondary()),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if compact_button(ui, lang.tr(Msg::ResetAll)).clicked() {
-                    state.filters.species_visibility_mask = u64::MAX;
-                    state.filters.hide_cluster_noise = false;
-                    state.filters.isolate_cluster_id = None;
-                    state.filters.scalar_filter_mode = ScalarFilterMode::Off;
+                    let is_3d = ctx.sim.effective_config().simulation.three_dimensions;
+                    let box_arr = ctx.sim.effective_config().simulation.size.as_array(is_3d);
+                    let extents = [
+                        box_arr[0].max(1.0),
+                        box_arr[1].max(1.0),
+                        box_arr[2].max(1.0),
+                    ];
+                    filters.species_visibility_mask = u64::MAX;
+                    filters.hide_cluster_noise = false;
+                    filters.isolate_cluster_id = None;
+                    filters.scalar_filter_mode = ScalarFilterMode::Off;
+                    filters.reset_slab(extents);
                 }
             });
         }
     });
     ui.add_space(2.0);
-    legend::species_legend(ui, state);
+    legend::species_legend(ui, lang, &ctx.sim.effective_config().particles, filters);
     ui.add_space(4.0);
-    cluster_filter_controls(ui, state, clusters);
+    cluster_filter_controls(ui, lang, filters, ctx.clusters);
     ui.add_space(4.0);
-    scalar_filter_controls(ui, state, legend);
+    scalar_filter_controls(ui, lang, color_mode, filters, ctx.legend);
 }
 
-fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Option<&ClusterResult>) {
-    let lang = state.chrome.lang;
-    ui.checkbox(
-        &mut state.filters.hide_cluster_noise,
-        lang.tr(Msg::HideNoise),
-    )
-    .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
-    let mut iso_on = state.filters.isolate_cluster_id.is_some();
+fn cluster_filter_controls(
+    ui: &mut Ui,
+    lang: UiLang,
+    filters: &mut VisualFilterState,
+    clusters: Option<&ClusterResult>,
+) {
+    ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise))
+        .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
+    let mut iso_on = filters.isolate_cluster_id.is_some();
     let max_cid = clusters
         .map(|cl| cl.num_clusters.saturating_sub(1) as u32)
         .unwrap_or(100_000);
@@ -173,9 +214,9 @@ fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Optio
             .checkbox(&mut iso_on, lang.tr(Msg::IsolateCluster))
             .changed()
         {
-            state.filters.isolate_cluster_id = iso_on.then_some(0);
+            filters.isolate_cluster_id = iso_on.then_some(0);
         }
-        if let Some(cid) = &mut state.filters.isolate_cluster_id {
+        if let Some(cid) = &mut filters.isolate_cluster_id {
             if clusters.is_some() {
                 *cid = (*cid).min(max_cid);
             }
@@ -184,7 +225,7 @@ fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Optio
             glass::a11y_name(&resp, format!("{} #", lang.tr(Msg::IsolateCluster)));
         }
     });
-    if state.filters.hide_cluster_noise || state.filters.isolate_cluster_id.is_some() {
+    if filters.hide_cluster_noise || filters.isolate_cluster_id.is_some() {
         let hint = match clusters {
             None => Some(lang.tr(Msg::DbscanComputing)),
             Some(cl) if cl.num_clusters == 0 => Some(lang.tr(Msg::DbscanEmpty)),
@@ -196,22 +237,27 @@ fn cluster_filter_controls(ui: &mut Ui, state: &mut StudioState, clusters: Optio
     }
 }
 
-fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
-    let lang = state.chrome.lang;
-    let mut filter_on = state.filters.scalar_filter_mode != ScalarFilterMode::Off;
+fn scalar_filter_controls(
+    ui: &mut Ui,
+    lang: UiLang,
+    color_mode: ColorModeChoice,
+    filters: &mut VisualFilterState,
+    legend: LegendRange,
+) {
+    let mut filter_on = filters.scalar_filter_mode != ScalarFilterMode::Off;
     ui.horizontal_wrapped(|ui| {
         if ui
             .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
             .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
             .changed()
         {
-            state.filters.scalar_filter_mode = if filter_on {
-                if ColorModeChoice::SCALAR_MODES.contains(&state.visuals.color_mode) {
-                    state.filters.scalar_filter_metric = state.visuals.color_mode;
+            filters.scalar_filter_mode = if filter_on {
+                if ColorModeChoice::SCALAR_MODES.contains(&color_mode) {
+                    filters.scalar_filter_metric = color_mode;
                     if let LegendRange::Auto(lo, hi) | LegendRange::Locked(lo, hi) = legend {
                         if lo.is_finite() && hi.is_finite() && hi > lo {
-                            state.filters.scalar_filter_min = lo;
-                            state.filters.scalar_filter_max = hi;
+                            filters.scalar_filter_min = lo;
+                            filters.scalar_filter_max = hi;
                         }
                     }
                 }
@@ -222,12 +268,12 @@ fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRa
         }
         if filter_on {
             ui.selectable_value(
-                &mut state.filters.scalar_filter_mode,
+                &mut filters.scalar_filter_mode,
                 ScalarFilterMode::Hide,
                 lang.tr(Msg::Hide),
             );
             ui.selectable_value(
-                &mut state.filters.scalar_filter_mode,
+                &mut filters.scalar_filter_mode,
                 ScalarFilterMode::Dim,
                 lang.tr(Msg::Dim),
             );
@@ -236,12 +282,12 @@ fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRa
     if filter_on {
         labeled_row(ui, lang.tr(Msg::ScalarFilterMetric), |ui, label_id| {
             ComboBox::from_id_salt("vis_scalar_filter_metric")
-                .selected_text(color_mode_label(lang, state.filters.scalar_filter_metric))
+                .selected_text(color_mode_label(lang, filters.scalar_filter_metric))
                 .width(160.0)
                 .show_ui(ui, |ui| {
                     for mode in ColorModeChoice::SCALAR_MODES {
                         ui.selectable_value(
-                            &mut state.filters.scalar_filter_metric,
+                            &mut filters.scalar_filter_metric,
                             mode,
                             color_mode_label(lang, mode),
                         );
@@ -251,35 +297,35 @@ fn scalar_filter_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRa
                 .labelled_by(label_id);
         });
         ui.horizontal(|ui| {
-            let speed = ((state.filters.scalar_filter_max - state.filters.scalar_filter_min).abs()
-                * 0.005)
+            let speed = ((filters.scalar_filter_max - filters.scalar_filter_min).abs() * 0.005)
                 .max(1e-4) as f64;
             let min_label = ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
-            ui.add(DragValue::new(&mut state.filters.scalar_filter_min).speed(speed))
+            ui.add(DragValue::new(&mut filters.scalar_filter_min).speed(speed))
                 .labelled_by(min_label.id);
             let max_label = ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
-            ui.add(DragValue::new(&mut state.filters.scalar_filter_max).speed(speed))
+            ui.add(DragValue::new(&mut filters.scalar_filter_max).speed(speed))
                 .labelled_by(max_label.id);
         });
-        if state.filters.scalar_filter_max <= state.filters.scalar_filter_min {
-            state.filters.scalar_filter_max = state.filters.scalar_filter_min + 1e-3;
+        if filters.scalar_filter_max <= filters.scalar_filter_min {
+            filters.scalar_filter_max = filters.scalar_filter_min + 1e-3;
         }
     }
 }
 
-fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
-    let lang = state.chrome.lang;
+fn scalar_colormap_controls(
+    ui: &mut Ui,
+    lang: UiLang,
+    visuals: &mut VisualSettingsState,
+    filters: &mut VisualFilterState,
+    legend: LegendRange,
+) {
     labeled_row(ui, lang.tr(Msg::Colormap), |ui, label_id| {
         ComboBox::from_id_salt("vis_colormap")
-            .selected_text(colormap_label(lang, state.visuals.colormap))
+            .selected_text(colormap_label(lang, visuals.colormap))
             .width(160.0)
             .show_ui(ui, |ui| {
                 for map in ColormapChoice::ALL {
-                    ui.selectable_value(
-                        &mut state.visuals.colormap,
-                        map,
-                        colormap_label(lang, map),
-                    );
+                    ui.selectable_value(&mut visuals.colormap, map, colormap_label(lang, map));
                 }
             })
             .response
@@ -289,21 +335,18 @@ fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: Legend
         LegendRange::Auto(lo, hi) | LegendRange::Locked(lo, hi) => Some((lo, hi)),
         _ => None,
     };
-    colormap_legend_bar(ui, state.visuals.colormap, lang, range);
-    let was_locked = state.filters.range_lock;
-    ui.checkbox(
-        &mut state.filters.range_lock,
-        lang.tr(Msg::LockTheColorRange),
-    )
-    .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
-    if state.filters.range_lock && !was_locked {
+    colormap_legend_bar(ui, visuals.colormap, lang, range);
+    let was_locked = filters.range_lock;
+    ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange))
+        .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
+    if filters.range_lock && !was_locked {
         if let LegendRange::Auto(lo, hi) = legend {
-            state.filters.range_min = lo;
-            state.filters.range_max = hi;
+            filters.range_min = lo;
+            filters.range_max = hi;
         }
     }
-    if state.filters.range_lock {
-        locked_range_controls(ui, state, lang);
+    if filters.range_lock {
+        locked_range_controls(ui, filters, lang);
     } else if let LegendRange::Auto(lo, hi) = legend {
         ui.horizontal_wrapped(|ui| {
             ui.label(lang.tr(Msg::LiveDataRange));
@@ -313,19 +356,18 @@ fn scalar_colormap_controls(ui: &mut Ui, state: &mut StudioState, legend: Legend
     }
 }
 
-fn locked_range_controls(ui: &mut Ui, state: &mut StudioState, lang: UiLang) {
+fn locked_range_controls(ui: &mut Ui, filters: &mut VisualFilterState, lang: UiLang) {
     ui.horizontal(|ui| {
-        let speed =
-            ((state.filters.range_max - state.filters.range_min).abs() * 0.005).max(1e-4) as f64;
+        let speed = ((filters.range_max - filters.range_min).abs() * 0.005).max(1e-4) as f64;
         let min_label = ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
-        ui.add(DragValue::new(&mut state.filters.range_min).speed(speed))
+        ui.add(DragValue::new(&mut filters.range_min).speed(speed))
             .labelled_by(min_label.id);
         let max_label = ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
-        ui.add(DragValue::new(&mut state.filters.range_max).speed(speed))
+        ui.add(DragValue::new(&mut filters.range_max).speed(speed))
             .labelled_by(max_label.id);
     });
-    if state.filters.range_max <= state.filters.range_min {
-        state.filters.range_max = state.filters.range_min + 1e-3;
+    if filters.range_max <= filters.range_min {
+        filters.range_max = filters.range_min + 1e-3;
     }
 }
 
@@ -340,41 +382,44 @@ fn slider_row<Num: egui::emath::Numeric>(
     });
 }
 
-fn lighting_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
+fn lighting_section(ui: &mut Ui, lang: UiLang, visuals: &mut VisualSettingsState) {
     section_header(ui, lang.tr(Msg::SpheresLightingFog));
     slider_row(
         ui,
         lang.tr(Msg::SphereScale),
-        &mut state.visuals.sphere_scale,
+        &mut visuals.sphere_scale,
         0.2..=3.0,
     );
     slider_row(
         ui,
         lang.tr(Msg::AmbientLight),
-        &mut state.visuals.ambient,
+        &mut visuals.ambient,
         0.0..=1.0,
     );
     slider_row(
         ui,
         lang.tr(Msg::DistanceFog),
-        &mut state.visuals.fog_strength,
+        &mut visuals.fog_strength,
         0.0..=1.0,
     );
 }
 
-fn bonds_and_trails_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
+fn bonds_and_trails_section(
+    ui: &mut Ui,
+    lang: UiLang,
+    visuals: &mut VisualSettingsState,
+    sim: &SimConfigState,
+) {
     section_header(ui, lang.tr(Msg::BondsHiddenSitesTrails));
-    ui.checkbox(&mut state.visuals.show_bonds, lang.tr(Msg::DynamicBonds));
-    if state.visuals.show_bonds {
+    ui.checkbox(&mut visuals.show_bonds, lang.tr(Msg::DynamicBonds));
+    if visuals.show_bonds {
         slider_row(
             ui,
             lang.tr(Msg::BondRadius),
-            &mut state.visuals.bond_radius_scale,
+            &mut visuals.bond_radius_scale,
             0.25..=2.5,
         );
-        let rules = state.sim.effective_config.resolve_bond_rules();
+        let rules = sim.effective_config().resolve_bond_rules();
         if rules.is_empty() {
             ui.label(
                 RichText::new(lang.tr(Msg::NoBondRulesDefinedInYaml))
@@ -383,8 +428,8 @@ fn bonds_and_trails_section(ui: &mut Ui, state: &mut StudioState) {
             );
         } else {
             for br in &rules {
-                let a = &state.sim.effective_config.particles[br.species_a].name;
-                let b = &state.sim.effective_config.particles[br.species_b].name;
+                let a = &sim.effective_config().particles[br.species_a].name;
+                let b = &sim.effective_config().particles[br.species_b].name;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{a}–{b}"));
                     formula_styled(ui, &format!("r ≤ {:.2}", br.cutoff), 13.0, text_secondary());
@@ -394,67 +439,71 @@ fn bonds_and_trails_section(ui: &mut Ui, state: &mut StudioState) {
         }
     }
     ui.checkbox(
-        &mut state.visuals.show_hidden_sites,
+        &mut visuals.show_hidden_sites,
         lang.tr(Msg::ShowZeroRadiusSites),
     )
     .on_hover_text(lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater));
-    ui.checkbox(&mut state.visuals.show_trails, lang.tr(Msg::MotionTrails));
-    if state.visuals.show_trails {
+    ui.checkbox(&mut visuals.show_trails, lang.tr(Msg::MotionTrails));
+    if visuals.show_trails {
         slider_row(
             ui,
             lang.tr(Msg::TrailLength),
-            &mut state.visuals.trail_length,
+            &mut visuals.trail_length,
             4..=64,
         );
     }
 }
 
-fn viewport_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
-    let shortcut_mode = state.chrome.single_key_shortcuts;
+fn viewport_section(ui: &mut Ui, visuals: &mut VisualSettingsState, chrome: &mut UiChromeState) {
+    let lang = chrome.lang;
+    let shortcut_mode = chrome.single_key_shortcuts;
     section_header(ui, lang.tr(Msg::ViewportCamera));
-    let ortho_label = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+    let ortho_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::OrthographicProjectionO).to_string()
     } else {
         let ortho_base = lang.tr(Msg::OrthoProjection);
         shortcut_mode.format_tooltip(ortho_base, "O")
     };
-    ui.checkbox(&mut state.visuals.orthographic, ortho_label)
+    ui.checkbox(&mut visuals.orthographic, ortho_label)
         .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
-    ui.checkbox(&mut state.visuals.show_box, lang.tr(Msg::SimulationBox));
-    ui.checkbox(&mut state.visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
-    let auto_rotate_label = if shortcut_mode == crate::app_state::SingleKeyShortcutMode::Enabled {
+    ui.checkbox(&mut visuals.show_box, lang.tr(Msg::SimulationBox));
+    ui.checkbox(&mut visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
+    let auto_rotate_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::AutoRotateTurntableA).to_string()
     } else {
         shortcut_mode.format_tooltip(lang.tr(Msg::AutoRotate), "A")
     };
-    ui.checkbox(&mut state.chrome.auto_rotate, auto_rotate_label);
-    if state.chrome.auto_rotate {
+    ui.checkbox(&mut chrome.auto_rotate, auto_rotate_label);
+    if chrome.auto_rotate {
         slider_row(
             ui,
             lang.tr(Msg::SpeedS),
-            &mut state.chrome.auto_rotate_speed,
+            &mut chrome.auto_rotate_speed,
             -60.0..=60.0,
         );
     }
 }
 
-fn fps_calibration_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
+fn fps_calibration_section(
+    ui: &mut Ui,
+    lang: UiLang,
+    timing: &mut TimingState,
+    sim: &SimConfigState,
+) {
     section_header(ui, lang.tr(Msg::FpsCalibration));
     ui.checkbox(
-        &mut state.timing.fps_calibration,
+        &mut timing.fps_calibration,
         lang.tr(Msg::AutoCalibratePassesFrameToTargetFps),
     );
     labeled_row(ui, lang.tr(Msg::TargetFps), |ui, label_id| {
         ui.add_enabled(
-            state.timing.fps_calibration,
-            Slider::new(&mut state.timing.target_fps, 24.0..=144.0).step_by(1.0),
+            timing.fps_calibration,
+            Slider::new(&mut timing.target_fps, 24.0..=144.0).step_by(1.0),
         )
         .labelled_by(label_id);
     });
-    let passes = state.sim.effective_config.simulation.passes_per_frame;
-    let fps = state.timing.fps_smoothed;
+    let passes = sim.effective_config().simulation.passes_per_frame;
+    let fps = timing.fps_smoothed();
     let perf_txt = match lang {
         UiLang::Zh => format!("当前 {fps:.1} FPS · {passes} 步/帧"),
         UiLang::En => format!("Now {fps:.1} FPS · {passes} passes/frame"),
@@ -471,10 +520,15 @@ fn fps_calibration_section(ui: &mut Ui, state: &mut StudioState) {
 }
 
 /// Axis-aligned X/Y/Z slab slice controls under `Viewport & camera`.
-fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.chrome.lang;
-    let is_3d = state.sim.effective_config.simulation.three_dimensions;
-    let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+fn slab_slice_section(
+    ui: &mut Ui,
+    lang: UiLang,
+    filters: &mut VisualFilterState,
+    sim: &SimConfigState,
+    selection: SelectionCounts,
+) {
+    let is_3d = sim.effective_config().simulation.three_dimensions;
+    let box_arr = sim.effective_config().simulation.size.as_array(is_3d);
     let extents = [
         box_arr[0].max(1.0),
         box_arr[1].max(1.0),
@@ -489,10 +543,18 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
                 .strong()
                 .color(text_secondary()),
         );
-        if state.filters.slab_axis_mask(is_3d) != 0
-            && compact_button(ui, lang.tr(Msg::ResetSlab)).clicked()
-        {
-            state.filters.reset_slab(extents);
+        if filters.slab_axis_mask(is_3d) != 0 {
+            if selection.total > 0 {
+                ui.label(
+                    RichText::new(format!("{} / {}", selection.visible, selection.total))
+                        .size(11.0)
+                        .monospace()
+                        .color(text_secondary()),
+                );
+            }
+            if compact_button(ui, lang.tr(Msg::ResetSlab)).clicked() {
+                filters.reset_slab(extents);
+            }
         }
     });
 
@@ -503,24 +565,24 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
     };
     for &(axis, name) in axes {
         let max_ext = extents[axis];
-        let mut enabled = state.filters.slab_enabled[axis];
+        let mut enabled = filters.slab_enabled[axis];
         if ui
             .checkbox(&mut enabled, format!("{} {}", name, lang.tr(Msg::Slab)))
             .changed()
         {
-            state.filters.slab_enabled[axis] = enabled;
+            filters.slab_enabled[axis] = enabled;
             if enabled {
-                state.filters.slab_min[axis] = state.filters.slab_min[axis].clamp(0.0, max_ext);
-                state.filters.slab_max[axis] = state.filters.slab_max[axis].clamp(0.0, max_ext);
-                if state.filters.slab_max[axis] <= state.filters.slab_min[axis] {
-                    state.filters.slab_min[axis] = 0.0;
-                    state.filters.slab_max[axis] = max_ext;
+                filters.slab_min[axis] = filters.slab_min[axis].clamp(0.0, max_ext);
+                filters.slab_max[axis] = filters.slab_max[axis].clamp(0.0, max_ext);
+                if filters.slab_max[axis] <= filters.slab_min[axis] {
+                    filters.slab_min[axis] = 0.0;
+                    filters.slab_max[axis] = max_ext;
                 }
             }
         }
-        if state.filters.slab_enabled[axis] {
-            let lo = &mut state.filters.slab_min[axis];
-            let hi = &mut state.filters.slab_max[axis];
+        if filters.slab_enabled[axis] {
+            let lo = &mut filters.slab_min[axis];
+            let hi = &mut filters.slab_max[axis];
             *lo = lo.clamp(0.0, max_ext);
             *hi = hi.clamp(0.0, max_ext);
             labeled_row(
@@ -558,6 +620,7 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::StudioState;
 
     fn test_state() -> StudioState {
         let yaml = r#"
@@ -577,9 +640,14 @@ particles:
         StudioState::from_yaml(yaml, None, None, 42, UiLang::En).unwrap()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_visuals_frame(
         ctx: &egui::Context,
-        state: &mut StudioState,
+        visuals: &mut VisualSettingsState,
+        filters: &mut VisualFilterState,
+        chrome: &mut UiChromeState,
+        timing: &mut TimingState,
+        sim: &SimConfigState,
         legend: LegendRange,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
@@ -593,7 +661,19 @@ particles:
         };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                show_visuals_tab(ui, state, legend, None);
+                show_visuals_tab(
+                    ui,
+                    visuals,
+                    filters,
+                    chrome,
+                    timing,
+                    VisualsTabCtx {
+                        sim,
+                        legend,
+                        clusters: None,
+                        selection: SelectionCounts::default(),
+                    },
+                );
             });
         });
         out.textures_delta.clear();
@@ -616,23 +696,7 @@ particles:
         None
     }
 
-    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
-        vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]
-    }
+    use crate::ui::test_support::click_events;
 
     #[test]
     fn headless_locking_color_range_captures_auto_bounds_and_clamps_inversion() {
@@ -641,14 +705,36 @@ particles:
         let mut state = test_state();
         assert!(!state.filters.range_lock);
 
-        let _ = run_visuals_frame(&ctx, &mut state, LegendRange::Auto(0.25, 4.75), vec![]);
-        let out = run_visuals_frame(&ctx, &mut state, LegendRange::Auto(0.25, 4.75), vec![]);
+        let _ = run_visuals_frame(
+            &ctx,
+            &mut state.visuals,
+            &mut state.filters,
+            &mut state.chrome,
+            &mut state.timing,
+            &state.sim,
+            LegendRange::Auto(0.25, 4.75),
+            vec![],
+        );
+        let out = run_visuals_frame(
+            &ctx,
+            &mut state.visuals,
+            &mut state.filters,
+            &mut state.chrome,
+            &mut state.timing,
+            &state.sim,
+            LegendRange::Auto(0.25, 4.75),
+            vec![],
+        );
         let lock_pos =
             find_node_center(&out, "Lock the color range").expect("Lock the color range checkbox");
 
         let _ = run_visuals_frame(
             &ctx,
-            &mut state,
+            &mut state.visuals,
+            &mut state.filters,
+            &mut state.chrome,
+            &mut state.timing,
+            &state.sim,
             LegendRange::Auto(0.25, 4.75),
             click_events(lock_pos),
         );
@@ -659,7 +745,16 @@ particles:
         // Inverted bounds are automatically repaired on the next frame.
         state.filters.range_min = 5.0;
         state.filters.range_max = 2.0;
-        let _ = run_visuals_frame(&ctx, &mut state, LegendRange::Locked(5.0, 2.0), vec![]);
+        let _ = run_visuals_frame(
+            &ctx,
+            &mut state.visuals,
+            &mut state.filters,
+            &mut state.chrome,
+            &mut state.timing,
+            &state.sim,
+            LegendRange::Locked(5.0, 2.0),
+            vec![],
+        );
         assert!(state.filters.range_max > state.filters.range_min);
     }
 
@@ -678,7 +773,16 @@ particles:
             LegendRange::Locked(1.0, 5.0),
             LegendRange::Unknown,
         ] {
-            let out = run_visuals_frame(&ctx, &mut state, legend, vec![]);
+            let out = run_visuals_frame(
+                &ctx,
+                &mut state.visuals,
+                &mut state.filters,
+                &mut state.chrome,
+                &mut state.timing,
+                &state.sim,
+                legend,
+                vec![],
+            );
             assert!(!out.shapes.is_empty());
         }
     }
@@ -692,7 +796,19 @@ particles:
         ctx.enable_accesskit();
 
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            show_visuals_tab(ui, &mut state, LegendRange::Auto(0.0, 1.0), None);
+            show_visuals_tab(
+                ui,
+                &mut state.visuals,
+                &mut state.filters,
+                &mut state.chrome,
+                &mut state.timing,
+                VisualsTabCtx {
+                    sim: &state.sim,
+                    legend: LegendRange::Auto(0.0, 1.0),
+                    clusters: None,
+                    selection: SelectionCounts::default(),
+                },
+            );
         });
         out.textures_delta.clear();
         let update = out
@@ -760,7 +876,19 @@ particles:
 
             // 1. Discrete mode -> isolate_cluster_id DragValue
             let mut out_disc = ctx.run_ui(Default::default(), |ui| {
-                show_visuals_tab(ui, &mut state, LegendRange::Discrete, None);
+                show_visuals_tab(
+                    ui,
+                    &mut state.visuals,
+                    &mut state.filters,
+                    &mut state.chrome,
+                    &mut state.timing,
+                    VisualsTabCtx {
+                        sim: &state.sim,
+                        legend: LegendRange::Discrete,
+                        clusters: None,
+                        selection: SelectionCounts::default(),
+                    },
+                );
             });
             out_disc.textures_delta.clear();
             let update_disc = out_disc
@@ -785,7 +913,19 @@ particles:
 
             // 2. Locked range mode -> range_min & range_max DragValues + all Sliders
             let mut out_locked = ctx.run_ui(Default::default(), |ui| {
-                show_visuals_tab(ui, &mut state, LegendRange::Locked(1.0, 5.0), None);
+                show_visuals_tab(
+                    ui,
+                    &mut state.visuals,
+                    &mut state.filters,
+                    &mut state.chrome,
+                    &mut state.timing,
+                    VisualsTabCtx {
+                        sim: &state.sim,
+                        legend: LegendRange::Locked(1.0, 5.0),
+                        clusters: None,
+                        selection: SelectionCounts::default(),
+                    },
+                );
             });
             out_locked.textures_delta.clear();
             let update_locked = out_locked
@@ -838,8 +978,26 @@ particles:
             state.visuals.color_mode = mode;
             state.filters.range_lock = range_lock;
             state.filters.scalar_filter_mode = ScalarFilterMode::Hide;
-            let _ = run_visuals_frame(&ctx, &mut state, legend, vec![]);
-            let out = run_visuals_frame(&ctx, &mut state, legend, vec![]);
+            let _ = run_visuals_frame(
+                &ctx,
+                &mut state.visuals,
+                &mut state.filters,
+                &mut state.chrome,
+                &mut state.timing,
+                &state.sim,
+                legend,
+                vec![],
+            );
+            let out = run_visuals_frame(
+                &ctx,
+                &mut state.visuals,
+                &mut state.filters,
+                &mut state.chrome,
+                &mut state.timing,
+                &state.sim,
+                legend,
+                vec![],
+            );
 
             for expected in [
                 "Host",
@@ -854,5 +1012,63 @@ particles:
                 );
             }
         }
+    }
+
+    #[test]
+    fn active_filter_count_includes_slab_and_reset_all_clears_slab() {
+        let mut state = test_state();
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 0);
+
+        state.filters.slab_enabled[0] = true;
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 1);
+        state.filters.slab_enabled[1] = true;
+        assert_eq!(active_filter_count(&state.sim, &state.filters), 2);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let counts = SelectionCounts {
+            visible: 42,
+            brushed: 42,
+            selected: 42,
+            total: 100,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_visuals_tab(
+                    ui,
+                    &mut state.visuals,
+                    &mut state.filters,
+                    &mut state.chrome,
+                    &mut state.timing,
+                    VisualsTabCtx {
+                        sim: &state.sim,
+                        legend: LegendRange::Auto(0.0, 5.0),
+                        clusters: None,
+                        selection: counts,
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let has_count = update.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains("42 / 100"))
+        });
+        assert!(
+            has_count,
+            "expected matched count `42 / 100` in visuals tab"
+        );
     }
 }

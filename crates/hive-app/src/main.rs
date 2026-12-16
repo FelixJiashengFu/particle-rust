@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 mod actions;
 mod analytics_worker;
 mod app_state;
@@ -12,6 +14,7 @@ mod lab;
 mod orchestration;
 mod paired_sweep;
 mod png_worker;
+mod report;
 mod studio;
 mod studio_app;
 mod study_bundle;

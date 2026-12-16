@@ -206,6 +206,10 @@ impl GpuBuffers {
     }
 
     /// Prepare the full replacement without writing any uniforms until the caller commits it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub(crate) fn allocate_uncommitted(
         device: &wgpu::Device,
         pipelines: &ComputePipelines,
@@ -578,7 +582,9 @@ impl GpuBuffers {
         let thermo_state = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("thermo_state"),
             contents: bytemuck::bytes_of(&ThermoStateGpu::default()),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
         });
 
         StatsBuffers {

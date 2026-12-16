@@ -52,6 +52,10 @@ pub(super) fn execute_sweep_job(
     execute_sweep_job_with_gpu(ctx, job, reusable_gpu, false)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 fn execute_sweep_job_with_gpu(
     ctx: &SweepExecContext<'_>,
     job: &SweepJob,
@@ -259,6 +263,10 @@ pub(super) fn write_sweep_table_csv(
 }
 
 /// Executes the `sweep` subcommand.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     if args.source.is_empty() {
         bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");
@@ -485,85 +493,57 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         "runs_with_drift": overall_caveats.runs_with_drift,
         "omitted_observables": overall_caveats.omitted_observables,
     });
-    #[derive(serde::Serialize)]
-    struct SweepConditionSummary<'a> {
-        condition_index: usize,
-        params: &'a BTreeMap<String, f32>,
-        n_seeds: usize,
-        run_files: &'a [String],
-        caveats: &'a CaveatsSummary,
-        observables: &'a BTreeMap<String, EnsembleStats>,
-    }
+    let params_to_sweep_params = |params: &BTreeMap<String, f32>| -> Result<SweepParams> {
+        params
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), to_finite_json_value(v)?)))
+            .collect()
+    };
 
-    #[derive(serde::Serialize)]
-    struct SweepRunSummary<'a> {
-        condition_index: usize,
-        seed: u64,
-        file: &'a str,
-        thermo_file: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        bundle_dir: Option<&'a str>,
-        wall_seconds: f64,
-    }
+    let sweep_conditions: Vec<ManifestCondition> = conditions
+        .iter()
+        .enumerate()
+        .map(|(idx, params)| {
+            Ok(ManifestCondition {
+                condition_index: idx,
+                params: params_to_sweep_params(params)?,
+                n_seeds: seed_counts[idx],
+                run_files: condition_files[idx].clone(),
+                caveats: Some(condition_caveats[idx].clone()),
+                observables: condition_stats[idx].clone(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
 
-    #[derive(serde::Serialize)]
-    struct SweepSummary<'a> {
-        name: &'a str,
-        preset: Option<&'a str>,
-        config: Option<&'a str>,
-        backend: &'static str,
-        steps: u64,
-        seeds: &'a [u64],
-        fixed_overrides: &'a BTreeMap<String, f32>,
-        axes: &'a [SweepAxis],
-        total_runs: usize,
-        wall_seconds: f64,
-        provenance_summary: Value,
-        analytics_params: Option<&'a hive_analytics::AnalyticsParams>,
-        conditions: Vec<SweepConditionSummary<'a>>,
-        runs: Vec<SweepRunSummary<'a>>,
-    }
-
-    let sweep_summary = SweepSummary {
-        name: &base_cfg.name,
-        preset: preset_id,
-        config: config_path,
-        backend: backend_str,
+    let sweep_manifest = SweepManifest {
+        name: base_cfg.name.clone(),
+        preset: preset_id.map(str::to_string),
+        config: config_path.map(str::to_string),
+        backend: backend_str.to_string(),
         steps: args.steps,
-        seeds: &seeds,
-        fixed_overrides: &fixed_overrides.params,
-        axes: &axes,
+        seeds: seeds.clone(),
+        fixed_overrides: params_to_sweep_params(&fixed_overrides.params)?,
+        axes: axes.iter().map(ManifestSweepAxis::from).collect(),
         total_runs: outcomes.len(),
         wall_seconds: total_wall_secs,
-        provenance_summary,
-        analytics_params: first_prov.map(|p| &p.analytics_params),
-        conditions: conditions
-            .iter()
-            .enumerate()
-            .map(|(idx, params)| SweepConditionSummary {
-                condition_index: idx,
-                params,
-                n_seeds: seed_counts[idx],
-                run_files: &condition_files[idx],
-                caveats: &condition_caveats[idx],
-                observables: &condition_stats[idx],
-            })
-            .collect(),
+        provenance_summary: Some(provenance_summary),
+        analytics_params: first_prov.map(|p| p.analytics_params.clone()),
+        conditions: sweep_conditions,
         runs: outcomes
             .iter()
-            .map(|o| SweepRunSummary {
+            .map(|o| SweepRun {
                 condition_index: o.condition_index,
                 seed: o.seed,
-                file: &o.file_name,
-                thermo_file: &o.thermo_file_name,
-                bundle_dir: o.bundle_dir.as_deref(),
+                file: o.file_name.clone(),
+                thermo_file: Some(o.thermo_file_name.clone()),
+                bundle_dir: o.bundle_dir.clone(),
                 wall_seconds: o.wall_secs,
             })
             .collect(),
     };
 
     let summary_path = stage_dir.join(SWEEP_SUMMARY_FILENAME);
-    write_finite_json_pretty(&summary_path, &sweep_summary)?;
+    write_finite_json_pretty(&summary_path, &sweep_manifest)?;
 
     let table_path = stage_dir.join("sweep_table.csv");
     write_sweep_table_csv(

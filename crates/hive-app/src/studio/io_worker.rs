@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -6,7 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use anyhow::{Context, Result};
 use hive_core::serialize_yaml_config;
 
-use crate::app_state::{RecordingState, StudioState};
+use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChromeState};
 use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
@@ -19,6 +18,7 @@ use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
+use crate::ui::file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
@@ -85,9 +85,7 @@ struct TrajectoryLoadRequest {
 /// Owns non-blocking file dialog dispatch, background trajectory loading, pending screenshot
 /// capture, file exports, and recording.
 pub struct IoWorker {
-    tx: mpsc::Sender<DialogOutcome>,
-    rx: mpsc::Receiver<DialogOutcome>,
-    active_dialogs: HashSet<DialogKind>,
+    dialogs: AsyncDialogRunner<DialogKind>,
     trajectory_req_tx: Option<mpsc::Sender<TrajectoryLoadRequest>>,
     pub(crate) trajectory_tx: mpsc::Sender<TrajectoryLoadOutcome>,
     trajectory_rx: mpsc::Receiver<TrajectoryLoadOutcome>,
@@ -108,12 +106,9 @@ impl Default for IoWorker {
 
 impl IoWorker {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel();
         let (trajectory_tx, trajectory_rx) = mpsc::channel();
         Self {
-            tx,
-            rx,
-            active_dialogs: HashSet::new(),
+            dialogs: AsyncDialogRunner::new(),
             trajectory_req_tx: None,
             trajectory_tx,
             trajectory_rx,
@@ -222,33 +217,25 @@ impl IoWorker {
 
     #[cfg(test)]
     pub fn is_dialog_active(&self, kind: DialogKind) -> bool {
-        self.active_dialogs.contains(&kind)
+        self.dialogs.is_active(kind)
     }
 
-    /// Opens a non-blocking native dialog on a background thread using `rfd::AsyncFileDialog`
-    /// and `pollster::block_on`. Prevents duplicate concurrent dialogs of the same kind.
+    /// Opens a non-blocking native dialog on a background thread via the shared dialog runner.
+    /// Prevents duplicate concurrent dialogs of the same kind.
     pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context, lang: UiLang) -> bool {
-        if !self.active_dialogs.insert(kind) {
-            return false;
-        }
-        let tx = self.tx.clone();
-        let ctx_c = ctx.clone();
-        std::thread::spawn(move || {
-            let outcome = pollster::block_on(run_async_dialog(kind, lang));
-            let _ = tx.send(outcome);
-            ctx_c.request_repaint();
-        });
-        true
+        self.dialogs.open(kind, dialog_spec(kind, lang), ctx)
     }
 
     /// Drains completed dialog outcomes from the background worker channel.
     pub fn poll_dialog_outcomes(&mut self) -> Vec<DialogOutcome> {
-        let mut outcomes = Vec::new();
-        while let Ok(outcome) = self.rx.try_recv() {
-            self.active_dialogs.remove(&outcome.kind());
-            outcomes.push(outcome);
-        }
-        outcomes
+        self.dialogs
+            .poll()
+            .into_iter()
+            .map(|res| match res {
+                DialogResult::Selected { key, path } => DialogOutcome::Selected { kind: key, path },
+                DialogResult::Cancelled(key) => DialogOutcome::Cancelled(key),
+            })
+            .collect()
     }
 
     /// Stops an active recording immediately, or opens the folder picker asynchronously.
@@ -262,28 +249,28 @@ impl IoWorker {
     /// toast; returns `true` if a recording was active.
     pub fn stop_recording(&mut self, state: &mut StudioState) -> bool {
         let was_active =
-            state.runtime.recording.take().is_some() || self.recording_worker.is_some();
-        self.finalize_recording(state);
+            state.runtime.stop_recording().is_some() || self.recording_worker.is_some();
+        self.finalize_recording(&state.runtime, &mut state.chrome);
         was_active
     }
 
     /// Drains the PNG worker once the recording state is gone (stopped, reloaded or reset)
     /// and reports the outcome. A no-op while a recording is active or no worker exists.
-    pub fn finalize_recording(&mut self, state: &mut StudioState) {
-        if state.runtime.recording.is_some() {
+    pub fn finalize_recording(&mut self, runtime: &RuntimeStatusState, chrome: &mut UiChromeState) {
+        if runtime.is_recording() {
             return;
         }
         let Some(worker) = self.recording_worker.take() else {
             return;
         };
         let dir = self.recording_dir.take();
-        let lang = state.chrome.lang;
+        let lang = chrome.lang;
         let summary = worker.finish();
         if let Some(err) = summary.error.as_deref() {
-            state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
+            chrome.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
             return;
         }
-        state.notify(
+        chrome.notify(
             format!(
                 "{} {} {} → {}",
                 lang.tr(Msg::Recorded),
@@ -296,14 +283,19 @@ impl IoWorker {
     }
 
     /// Aborts the recording after a failure: drops state and drains the worker, keeping the error.
-    fn abort_recording(&mut self, state: &mut StudioState, err: String) {
-        state.runtime.recording = None;
+    fn abort_recording(
+        &mut self,
+        runtime: &mut RuntimeStatusState,
+        chrome: &mut UiChromeState,
+        err: String,
+    ) {
+        runtime.stop_recording();
         self.recording_dir = None;
         if let Some(worker) = self.recording_worker.take() {
             let _ = worker.finish();
         }
-        let lang = state.chrome.lang;
-        state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
+        let lang = chrome.lang;
+        chrome.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
     }
 
     /// Schedules an egui window screenshot capture to `path`.
@@ -322,11 +314,11 @@ impl IoWorker {
     }
 
     /// Polls a completed studio screenshot save and shows its status toast.
-    pub fn poll_studio_shot(&mut self, state: &mut StudioState) {
+    pub fn poll_studio_shot(&mut self, chrome: &mut UiChromeState) {
         if let Some(res) = self.studio_shot.lock().ok().and_then(|mut s| s.take()) {
-            let lang = state.chrome.lang;
+            let lang = chrome.lang;
             match res {
-                Ok(path) => state.notify(
+                Ok(path) => chrome.notify(
                     format!(
                         "{}: {}",
                         lang.tr(Msg::SavedStudioScreenshot),
@@ -335,7 +327,7 @@ impl IoWorker {
                     ToastKind::Success,
                 ),
                 Err(e) => {
-                    state.set_status(format!("{}: {e}", lang.tr(Msg::ScreenshotFailed)), true)
+                    chrome.set_status(format!("{}: {e}", lang.tr(Msg::ScreenshotFailed)), true)
                 }
             }
         }
@@ -362,323 +354,30 @@ impl IoWorker {
         };
         let lang = session.state.chrome.lang;
         match kind {
-            DialogKind::OpenTrajectory => {
-                session.io.enqueue_trajectory_load(
-                    path,
-                    ctx,
-                    &mut session.state,
-                    &session.analytics,
-                );
+            DialogKind::OpenTrajectory | DialogKind::OpenYaml => {
+                apply_open_dialog(kind, path, ctx, session, lang);
             }
-            DialogKind::OpenYaml if replay::is_trajectory_path(&path) => {
-                session.io.enqueue_trajectory_load(
-                    path,
-                    ctx,
-                    &mut session.state,
-                    &session.analytics,
-                );
+            DialogKind::SaveYaml => apply_save_yaml(path, session, lang),
+            DialogKind::SavePng | DialogKind::SaveStudioScreenshot => {
+                apply_image_capture(kind, path, ctx, session, lang, render_png);
             }
-            DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
-                Ok(text) => {
-                    if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
-                        session.io.invalidate_trajectory_loads();
-                        session.state.notify(
-                            format!("{}: {}", lang.tr(Msg::Opened), path.display()),
-                            ToastKind::Success,
-                        );
-                    }
-                }
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
-            },
-            DialogKind::SaveYaml => {
-                let text = if session.state.yaml.dirty {
-                    session.state.yaml.text.clone()
-                } else {
-                    serialize_yaml_config(&session.state.sim.effective_config)
-                        .unwrap_or_else(|_| session.state.yaml.text.clone())
-                };
-                match std::fs::write(&path, text) {
-                    Ok(()) => {
-                        session.state.sim.active_file_path = Some(path.clone());
-                        session.state.notify(
-                            format!("{}: {}", lang.tr(Msg::Saved), path.display()),
-                            ToastKind::Success,
-                        );
-                    }
-                    Err(e) => session
-                        .state
-                        .set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
-                }
+            DialogKind::ExportXyz | DialogKind::ExportTrajectoryXyz => {
+                apply_trajectory_export(kind, path, session, lang);
             }
-            DialogKind::SavePng => {
-                match render_png(
-                    &session.state,
-                    &session.sim,
-                    session.analytics.cache.clusters.as_ref(),
-                    &path,
-                    [1920, 1080],
-                ) {
-                    Ok(()) => session.state.notify(
-                        format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
-                        ToastKind::Success,
-                    ),
-                    Err(e) => session
-                        .state
-                        .set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
-                }
-            }
-            DialogKind::SaveStudioScreenshot => {
-                session.io.request_studio_screenshot(ctx, path);
-            }
-            DialogKind::ExportXyz => {
-                let state = &mut session.state;
-                let sim = &session.sim;
-                let analytics = &session.analytics;
-                if let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) {
-                    // A native dialog may stay open while the simulation advances. Compute
-                    // optional per-particle annotations on the exact snapshot being written.
-                    let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
-                    let order = (within_guard && analytics.cache.order.is_some())
-                        .then(|| hive_analytics::compute_order_metrics(&snap, None));
-                    let clusters =
-                        (within_guard && analytics.cache.clusters.is_some()).then(|| {
-                            hive_analytics::dbscan_clusters(
-                                &snap,
-                                &hive_analytics::ClusterOptions {
-                                    species_filter: state
-                                        .analytics_sim
-                                        .dbscan_species
-                                        .map(|s| vec![s as u32]),
-                                    radius: state.analytics_sim.dbscan_radius,
-                                    min_points: state.analytics_sim.dbscan_min_points,
-                                },
-                            )
-                        });
-                    match save_xyz(
-                        &path,
-                        &snap,
-                        &state.sim.effective_config,
-                        order.as_ref(),
-                        clusters.as_ref(),
-                        false,
-                    ) {
-                        Ok(()) => state.notify(
-                            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                            ToastKind::Success,
-                        ),
-                        Err(e) => state
-                            .set_status(format!("{}: {e}", lang.tr(Msg::XyzExportFailed)), true),
-                    }
-                }
-            }
-            DialogKind::ExportTrajectoryXyz => {
-                let state = &mut session.state;
-                let sim = &session.sim;
-                let analytics = &session.analytics;
-                let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics)
-                else {
-                    return;
-                };
-                match save_trajectory_xyz(&path, &frames, &state.sim.effective_config) {
-                    Ok(()) => state.notify(
-                        format!(
-                            "{}: {} ({} {})",
-                            lang.tr(Msg::ExportedTrajectory),
-                            path.display(),
-                            frames.len(),
-                            lang.tr(Msg::Frames)
-                        ),
-                        ToastKind::Success,
-                    ),
-                    Err(e) => state.set_status(
-                        format!("{}: {e}", lang.tr(Msg::TrajectoryExportFailed)),
-                        true,
-                    ),
-                }
-            }
-            DialogKind::ExportCsv => {
-                let species_names = session.state.sim.effective_config.species_names();
-                match save_thermo_csv(
-                    &path,
-                    &session.analytics.cache.thermo_history,
-                    &species_names,
-                ) {
-                    Ok(()) => session.state.notify(
-                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                        ToastKind::Success,
-                    ),
-                    Err(e) => session
-                        .state
-                        .set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true),
-                }
-            }
-            DialogKind::ExportJson => {
-                let state = &mut session.state;
-                let sim = &session.sim;
-                let analytics = &mut session.analytics;
-                if let Some((snap, stats)) =
-                    readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
-                {
-                    if let Some(stats) = stats {
-                        analytics.last_stats = stats;
-                    }
-                    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
-                    match bundle.write_summary_json(&path) {
-                        Ok(()) => state.notify(
-                            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                            ToastKind::Success,
-                        ),
-                        Err(e) => state
-                            .set_status(format!("{}: {e}", lang.tr(Msg::JsonExportFailed)), true),
-                    }
-                }
-            }
-            DialogKind::ExportBundle => {
-                let state = &mut session.state;
-                let sim = &session.sim;
-                let analytics = &mut session.analytics;
-                if let Some((snap, stats)) =
-                    readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
-                {
-                    if let Some(stats) = stats {
-                        analytics.last_stats = stats;
-                    }
-                    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
-                    match bundle.write_bundle_dir(&path) {
-                        Ok(manifest) => state.notify(
-                            format!(
-                                "{} ({} {}): {}",
-                                lang.tr(Msg::ExportedAnalyticsBundle),
-                                manifest.files.len(),
-                                lang.tr(Msg::Files),
-                                path.display()
-                            ),
-                            ToastKind::Success,
-                        ),
-                        Err(e) => state
-                            .set_status(format!("{}: {e}", lang.tr(Msg::BundleExportFailed)), true),
-                    }
-                }
-            }
-            DialogKind::ExportClustersCsv => {
-                let Some(cl) = &session.analytics.cache.clusters else {
-                    session.state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr(Msg::ClustersCsvFailed),
-                            lang.tr(Msg::NoData)
-                        ),
-                        ToastKind::Info,
-                    );
-                    return;
-                };
-                match save_clusters_csv(&path, cl) {
-                    Ok(()) => session.state.notify(
-                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                        ToastKind::Success,
-                    ),
-                    Err(e) => session
-                        .state
-                        .set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true),
-                }
-            }
-            DialogKind::ExportSpeedsCsv
+            DialogKind::ExportCsv
+            | DialogKind::ExportJson
+            | DialogKind::ExportBundle
+            | DialogKind::ExportClustersCsv
+            | DialogKind::ExportSpeedsCsv
             | DialogKind::ExportRdfCsv
             | DialogKind::ExportMsdCsv
             | DialogKind::ExportOrderHistoryCsv
             | DialogKind::ExportStructureFactorCsv
             | DialogKind::ExportDensityProfileCsv
             | DialogKind::ExportMaterialsCsv => {
-                let is_3d = session
-                    .state
-                    .sim
-                    .effective_config
-                    .simulation
-                    .three_dimensions;
-                let cache = &session.analytics.cache;
-                let (result, failed) = match kind {
-                    DialogKind::ExportSpeedsCsv => (
-                        cache
-                            .velocity_hist
-                            .as_ref()
-                            .map(|vh| save_velocity_csv(&path, vh)),
-                        lang.tr(Msg::SpeedsCsvFailed),
-                    ),
-                    DialogKind::ExportRdfCsv => (
-                        cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
-                        lang.tr(Msg::RdfCsvFailed),
-                    ),
-                    DialogKind::ExportMsdCsv => (
-                        Some(save_msd_csv(
-                            &path,
-                            cache.msd_tracker.history(),
-                            &session.state.sim.effective_config.species_names(),
-                        )),
-                        lang.tr(Msg::MsdCsvFailed),
-                    ),
-                    DialogKind::ExportOrderHistoryCsv => (
-                        Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
-                        lang.tr(Msg::OrderHistoryCsvFailed),
-                    ),
-                    DialogKind::ExportStructureFactorCsv => (
-                        cache
-                            .structure
-                            .as_ref()
-                            .map(|sq| save_structure_factor_csv(&path, sq)),
-                        lang.tr(Msg::SQCsvFailed),
-                    ),
-                    DialogKind::ExportMaterialsCsv => (
-                        session
-                            .io
-                            .materials_to_export
-                            .take()
-                            .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
-                        lang.tr(Msg::MaterialsCsvFailed),
-                    ),
-                    _ => (
-                        cache
-                            .density
-                            .as_ref()
-                            .map(|profile| save_density_profile_csv(&path, profile)),
-                        lang.tr(Msg::DensityCsvFailed),
-                    ),
-                };
-                match result {
-                    Some(Ok(())) => session.state.notify(
-                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                        ToastKind::Success,
-                    ),
-                    Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
-                    None => session.state.notify(
-                        format!("{failed}: {}", lang.tr(Msg::NoData)),
-                        ToastKind::Info,
-                    ),
-                }
+                apply_analytics_export(kind, path, session, lang);
             }
-            DialogKind::PickRecordingDir => match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
-                Ok(worker) => {
-                    session.io.recording_worker = Some(worker);
-                    session.io.recording_dir = Some(path.clone());
-                    session.state.runtime.recording = Some(RecordingState {
-                        dir: path.clone(),
-                        every: 2,
-                        frames_written: 0,
-                        frame_counter: 0,
-                        max_frames: DEFAULT_MAX_RECORDING_FRAMES,
-                    });
-                    session.state.sim.paused = false;
-                    session.state.notify(
-                        format!("{}: {}", lang.tr(Msg::RecordingTo), path.display()),
-                        ToastKind::Info,
-                    );
-                }
-                Err(e) => session.state.set_status(
-                    format!("{}: {e}", lang.tr(Msg::FailedToStartRecording)),
-                    true,
-                ),
-            },
+            DialogKind::PickRecordingDir => apply_recording_dir(path, session, lang),
         }
     }
 
@@ -690,7 +389,7 @@ impl IoWorker {
         size: [u32; 2],
         render_rgba: impl FnOnce(&StudioState, [u32; 2]) -> Result<Vec<u8>>,
     ) {
-        if state.runtime.recording.is_none() {
+        if !state.runtime.is_recording() {
             return;
         }
         if let Some(err) = self
@@ -698,7 +397,7 @@ impl IoWorker {
             .as_ref()
             .and_then(PngEncodeWorker::take_error)
         {
-            self.abort_recording(state, err);
+            self.abort_recording(&mut state.runtime, &mut state.chrome, err);
             return;
         }
         if size[0] == 0 || size[1] == 0 || state.sim.paused {
@@ -712,7 +411,7 @@ impl IoWorker {
             return;
         }
         let path = {
-            let Some(rec) = state.runtime.recording.as_mut() else {
+            let Some(rec) = state.runtime.recording_mut() else {
                 return;
             };
             rec.frame_counter += 1;
@@ -725,7 +424,7 @@ impl IoWorker {
         let pixels = match render_rgba(state, size) {
             Ok(pixels) => pixels,
             Err(e) => {
-                self.abort_recording(state, e.to_string());
+                self.abort_recording(&mut state.runtime, &mut state.chrome, e.to_string());
                 return;
             }
         };
@@ -740,7 +439,7 @@ impl IoWorker {
         };
         match enqueued {
             Ok(EnqueueOutcome::Enqueued) => {
-                let reached_cap = state.runtime.recording.as_mut().is_some_and(|rec| {
+                let reached_cap = state.runtime.recording_mut().is_some_and(|rec| {
                     rec.frames_written += 1;
                     rec.max_frames > 0 && rec.frames_written >= rec.max_frames
                 });
@@ -750,82 +449,449 @@ impl IoWorker {
             }
             // Bounded queue saturated: skip this frame to keep the UI responsive.
             Ok(EnqueueOutcome::QueueFull) => {}
-            Err(e) => self.abort_recording(state, format!("{e:#}")),
+            Err(e) => self.abort_recording(&mut state.runtime, &mut state.chrome, format!("{e:#}")),
         }
     }
 }
 
-async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
-    let picked = match kind {
-        DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
-            .add_filter(
+fn apply_open_dialog<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    ctx: &egui::Context,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    if kind == DialogKind::OpenTrajectory || replay::is_trajectory_path(&path) {
+        session
+            .io
+            .enqueue_trajectory_load(path, ctx, &mut session.state, &session.analytics);
+        return;
+    }
+    match read_yaml_file_bounded(&path) {
+        Ok(text) => {
+            if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
+                session.io.invalidate_trajectory_loads();
+                session.state.notify(
+                    format!("{}: {}", lang.tr(Msg::Opened), path.display()),
+                    ToastKind::Success,
+                );
+            }
+        }
+        Err(e) => session
+            .state
+            .set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
+    }
+}
+
+fn apply_save_yaml<B: SimulationBackend>(
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    let text = if session.state.yaml.is_dirty() {
+        session.state.yaml.text.clone()
+    } else {
+        serialize_yaml_config(session.state.sim.effective_config())
+            .unwrap_or_else(|_| session.state.yaml.text.clone())
+    };
+    match std::fs::write(&path, text) {
+        Ok(()) => {
+            session.state.sim.active_file_path = Some(path.clone());
+            session.state.notify(
+                format!("{}: {}", lang.tr(Msg::Saved), path.display()),
+                ToastKind::Success,
+            );
+        }
+        Err(e) => session
+            .state
+            .set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
+    }
+}
+
+fn apply_image_capture<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    ctx: &egui::Context,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+    render_png: impl FnOnce(
+        &StudioState,
+        &B,
+        Option<&hive_analytics::ClusterResult>,
+        &Path,
+        [u32; 2],
+    ) -> Result<()>,
+) {
+    if kind == DialogKind::SaveStudioScreenshot {
+        session.io.request_studio_screenshot(ctx, path);
+        return;
+    }
+    match render_png(
+        &session.state,
+        &session.sim,
+        session.analytics.cache.clusters.as_ref(),
+        &path,
+        [1920, 1080],
+    ) {
+        Ok(()) => session.state.notify(
+            format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
+            ToastKind::Success,
+        ),
+        Err(e) => session
+            .state
+            .set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
+    }
+}
+
+fn apply_trajectory_export<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    let state = &mut session.state;
+    let sim = &session.sim;
+    let analytics = &session.analytics;
+    if kind == DialogKind::ExportTrajectoryXyz {
+        let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics) else {
+            return;
+        };
+        if state.export_uses_active_selection() && frames.iter().all(|f| f.is_empty()) {
+            state.notify(
+                lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                ToastKind::Info,
+            );
+        }
+        match save_trajectory_xyz(&path, &frames, state.sim.effective_config()) {
+            Ok(()) => state.notify(
+                format!(
+                    "{}: {} ({} {})",
+                    lang.tr(Msg::ExportedTrajectory),
+                    path.display(),
+                    frames.len(),
+                    lang.tr(Msg::Frames)
+                ),
+                ToastKind::Success,
+            ),
+            Err(e) => state.set_status(
+                format!("{}: {e}", lang.tr(Msg::TrajectoryExportFailed)),
+                true,
+            ),
+        }
+        return;
+    }
+    let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) else {
+        return;
+    };
+    // A native dialog may stay open while the simulation advances. Compute
+    // optional per-particle annotations on the exact snapshot being written.
+    let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
+    let use_selection = state.export_uses_active_selection();
+    let need_order_for_filter = use_selection
+        && state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+        && state.filters.scalar_filter_metric == crate::choices::ColorModeChoice::Order;
+    let need_clusters_for_filter = use_selection
+        && (state.filters.hide_cluster_noise
+            || state.filters.isolate_cluster_id.is_some()
+            || matches!(
+                state.analytics_sim.active_brush,
+                Some(crate::app_state::ActivePlotBrush::ClusterSize { .. })
+            ));
+    let order = (within_guard && (analytics.cache.order.is_some() || need_order_for_filter))
+        .then(|| hive_analytics::compute_order_metrics(&snap, None));
+    let clusters = (within_guard
+        && (analytics.cache.clusters.is_some() || need_clusters_for_filter))
+        .then(|| {
+            hive_analytics::dbscan_clusters(
+                &snap,
+                &hive_analytics::ClusterOptions {
+                    species_filter: state.analytics_sim.dbscan_species.map(|s| vec![s as u32]),
+                    radius: state.analytics_sim.dbscan_radius,
+                    min_points: state.analytics_sim.dbscan_min_points,
+                },
+            )
+        });
+    let (export_snap, export_order) = if use_selection {
+        let indices = crate::export_helpers::selection_indices_for_snapshot(
+            state,
+            &snap,
+            order.as_ref(),
+            clusters.as_ref(),
+        );
+        if indices.is_empty() {
+            state.notify(
+                lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+                ToastKind::Info,
+            );
+        }
+        let filtered_order = order
+            .as_ref()
+            .map(|o| crate::export_helpers::filter_order_metrics_by_indices(o, &indices));
+        (snap.filter_by_indices(&indices), filtered_order)
+    } else {
+        (snap, order)
+    };
+    match save_xyz(
+        &path,
+        &export_snap,
+        state.sim.effective_config(),
+        export_order.as_ref(),
+        clusters.as_ref(),
+        false,
+    ) {
+        Ok(()) => state.notify(
+            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
+            ToastKind::Success,
+        ),
+        Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::XyzExportFailed)), true),
+    }
+}
+
+fn apply_analytics_export<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    match kind {
+        DialogKind::ExportCsv => {
+            let species_names = session.state.sim.effective_config().species_names();
+            match save_thermo_csv(
+                &path,
+                &session.analytics.cache.thermo_history,
+                &species_names,
+            ) {
+                Ok(()) => session.state.notify(
+                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => session
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true),
+            }
+        }
+        DialogKind::ExportJson | DialogKind::ExportBundle => {
+            apply_summary_or_bundle_export(kind, path, session, lang);
+        }
+        DialogKind::ExportClustersCsv => {
+            let Some(cl) = &session.analytics.cache.clusters else {
+                session.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr(Msg::ClustersCsvFailed),
+                        lang.tr(Msg::NoData)
+                    ),
+                    ToastKind::Info,
+                );
+                return;
+            };
+            match save_clusters_csv(&path, cl) {
+                Ok(()) => session.state.notify(
+                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => session
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true),
+            }
+        }
+        _ => apply_analytics_csv_export(kind, path, session, lang),
+    }
+}
+
+fn apply_summary_or_bundle_export<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    let state = &mut session.state;
+    let sim = &session.sim;
+    let analytics = &mut session.analytics;
+    let Some((snap, stats)) =
+        readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
+    else {
+        return;
+    };
+    if let Some(stats) = stats {
+        analytics.last_stats = stats;
+    }
+    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
+    if bundle
+        .provenance
+        .selection
+        .as_ref()
+        .is_some_and(|s| s.matched_particles == 0)
+    {
+        state.notify(
+            lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
+            ToastKind::Info,
+        );
+    }
+    if kind == DialogKind::ExportJson {
+        match bundle.write_summary_json(&path) {
+            Ok(()) => state.notify(
+                format!("{}: {}", lang.tr(Msg::Exported), path.display()),
+                ToastKind::Success,
+            ),
+            Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::JsonExportFailed)), true),
+        }
+    } else {
+        match bundle.write_bundle_dir(&path) {
+            Ok(manifest) => state.notify(
+                format!(
+                    "{} ({} {}): {}",
+                    lang.tr(Msg::ExportedAnalyticsBundle),
+                    manifest.files.len(),
+                    lang.tr(Msg::Files),
+                    path.display()
+                ),
+                ToastKind::Success,
+            ),
+            Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::BundleExportFailed)), true),
+        }
+    }
+}
+
+fn apply_analytics_csv_export<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    let is_3d = session
+        .state
+        .sim
+        .effective_config()
+        .simulation
+        .three_dimensions;
+    let cache = &session.analytics.cache;
+    let (result, failed) = match kind {
+        DialogKind::ExportSpeedsCsv => (
+            cache
+                .velocity_hist
+                .as_ref()
+                .map(|vh| save_velocity_csv(&path, vh)),
+            lang.tr(Msg::SpeedsCsvFailed),
+        ),
+        DialogKind::ExportRdfCsv => (
+            cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
+            lang.tr(Msg::RdfCsvFailed),
+        ),
+        DialogKind::ExportMsdCsv => (
+            Some(save_msd_csv(
+                &path,
+                cache.msd_tracker.history(),
+                &session.state.sim.effective_config().species_names(),
+            )),
+            lang.tr(Msg::MsdCsvFailed),
+        ),
+        DialogKind::ExportOrderHistoryCsv => (
+            Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
+            lang.tr(Msg::OrderHistoryCsvFailed),
+        ),
+        DialogKind::ExportStructureFactorCsv => (
+            cache
+                .structure
+                .as_ref()
+                .map(|sq| save_structure_factor_csv(&path, sq)),
+            lang.tr(Msg::SQCsvFailed),
+        ),
+        DialogKind::ExportMaterialsCsv => (
+            session
+                .io
+                .materials_to_export
+                .take()
+                .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
+            lang.tr(Msg::MaterialsCsvFailed),
+        ),
+        _ => (
+            cache
+                .density
+                .as_ref()
+                .map(|profile| save_density_profile_csv(&path, profile)),
+            lang.tr(Msg::DensityCsvFailed),
+        ),
+    };
+    match result {
+        Some(Ok(())) => session.state.notify(
+            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
+            ToastKind::Success,
+        ),
+        Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
+        None => session.state.notify(
+            format!("{failed}: {}", lang.tr(Msg::NoData)),
+            ToastKind::Info,
+        ),
+    }
+}
+
+fn apply_recording_dir<B: SimulationBackend>(
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) {
+    match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
+        Ok(worker) => {
+            session.io.recording_worker = Some(worker);
+            session.io.recording_dir = Some(path.clone());
+            session.state.runtime.start_recording(RecordingState {
+                dir: path.clone(),
+                every: 2,
+                frames_written: 0,
+                frame_counter: 0,
+                max_frames: DEFAULT_MAX_RECORDING_FRAMES,
+            });
+            session.state.sim.resume();
+            session.state.notify(
+                format!("{}: {}", lang.tr(Msg::RecordingTo), path.display()),
+                ToastKind::Info,
+            );
+        }
+        Err(e) => session.state.set_status(
+            format!("{}: {e}", lang.tr(Msg::FailedToStartRecording)),
+            true,
+        ),
+    }
+}
+
+fn dialog_spec(kind: DialogKind, lang: UiLang) -> FileDialogSpec {
+    match kind {
+        DialogKind::OpenYaml => FileDialogSpec::pick_file()
+            .with_filter(
                 lang.tr(Msg::YamlConfigExtendedXyz),
                 &["yml", "yaml", "xyz", "extxyz", "gz"],
             )
-            .add_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"])
-            .add_filter(
+            .with_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"])
+            .with_filter(
                 lang.tr(Msg::ExtendedXyzTrajectory),
                 &["xyz", "extxyz", "gz"],
-            )
-            .pick_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::OpenTrajectory => rfd::AsyncFileDialog::new()
-            .add_filter(
-                lang.tr(Msg::ExtendedXyzTrajectory),
-                &["xyz", "extxyz", "gz"],
-            )
-            .pick_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::SaveYaml => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"])
-            .set_file_name("simulation.yml")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::SavePng => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr(Msg::PngImage), &["png"])
-            .set_file_name("render.png")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::SaveStudioScreenshot => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr(Msg::PngImage), &["png"])
-            .set_file_name("studio.png")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::ExportXyz => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr(Msg::ExtendedXyz), &["xyz"])
-            .set_file_name("particles.xyz")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::ExportTrajectoryXyz => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr(Msg::ExtendedXyzTrajectory), &["xyz", "extxyz"])
-            .set_file_name("trajectory.xyz")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::ExportCsv => rfd::AsyncFileDialog::new()
-            .add_filter("CSV", &["csv"])
-            .set_file_name("thermodynamics.csv")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::ExportJson => rfd::AsyncFileDialog::new()
-            .add_filter("JSON", &["json"])
-            .set_file_name("summary.json")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-        DialogKind::ExportClustersCsv => rfd::AsyncFileDialog::new()
-            .add_filter("CSV", &["csv"])
-            .set_file_name("clusters.csv")
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
+            ),
+        DialogKind::OpenTrajectory => FileDialogSpec::pick_file().with_filter(
+            lang.tr(Msg::ExtendedXyzTrajectory),
+            &["xyz", "extxyz", "gz"],
+        ),
+        DialogKind::SaveYaml => FileDialogSpec::save_file("simulation.yml")
+            .with_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"]),
+        DialogKind::SavePng => {
+            FileDialogSpec::save_file("render.png").with_filter(lang.tr(Msg::PngImage), &["png"])
+        }
+        DialogKind::SaveStudioScreenshot => {
+            FileDialogSpec::save_file("studio.png").with_filter(lang.tr(Msg::PngImage), &["png"])
+        }
+        DialogKind::ExportXyz => FileDialogSpec::save_file("particles.xyz")
+            .with_filter(lang.tr(Msg::ExtendedXyz), &["xyz"]),
+        DialogKind::ExportTrajectoryXyz => FileDialogSpec::save_file("trajectory.xyz")
+            .with_filter(lang.tr(Msg::ExtendedXyzTrajectory), &["xyz", "extxyz"]),
+        DialogKind::ExportCsv => {
+            FileDialogSpec::save_file("thermodynamics.csv").with_filter("CSV", &["csv"])
+        }
+        DialogKind::ExportJson => {
+            FileDialogSpec::save_file("summary.json").with_filter("JSON", &["json"])
+        }
+        DialogKind::ExportClustersCsv => {
+            FileDialogSpec::save_file("clusters.csv").with_filter("CSV", &["csv"])
+        }
         DialogKind::ExportSpeedsCsv
         | DialogKind::ExportRdfCsv
         | DialogKind::ExportMsdCsv
@@ -842,21 +908,9 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
                 DialogKind::ExportMaterialsCsv => "material_morphology.csv",
                 _ => "density_profile.csv",
             };
-            rfd::AsyncFileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .set_file_name(file_name)
-                .save_file()
-                .await
-                .map(|h| h.path().to_path_buf())
+            FileDialogSpec::save_file(file_name).with_filter("CSV", &["csv"])
         }
-        DialogKind::ExportBundle | DialogKind::PickRecordingDir => rfd::AsyncFileDialog::new()
-            .pick_folder()
-            .await
-            .map(|h| h.path().to_path_buf()),
-    };
-    match picked {
-        Some(path) => DialogOutcome::Selected { kind, path },
-        None => DialogOutcome::Cancelled(kind),
+        DialogKind::ExportBundle | DialogKind::PickRecordingDir => FileDialogSpec::pick_folder(),
     }
 }
 
@@ -908,6 +962,10 @@ fn build_and_sync_export_bundle(
         "gpu",
         include_curves,
     );
+    // Do not overwrite live full-system Analytics tab caches with subset-filtered observables.
+    if state.export_uses_active_selection() {
+        return bundle;
+    }
     let cache = &mut analytics.cache;
     cache.set_velocity_hist(Some(bundle.velocity_hist.clone()));
     if let Some(rdf) = &bundle.rdf {
@@ -945,8 +1003,8 @@ mod tests {
         sim: MockSimBackend,
         analytics: AnalyticsController,
     ) -> StudioSession<MockSimBackend> {
-        let is_3d = state.sim.effective_config.simulation.three_dimensions;
-        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let is_3d = state.sim.effective_config().simulation.three_dimensions;
+        let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         StudioSession {
             sim,
             state,
@@ -963,29 +1021,26 @@ mod tests {
     fn dialog_deduplication_and_outcome_handling() {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
         let sim = MockSimBackend::new(snap.clone());
         let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let mut session = make_session(state, sim, analytics);
         let ctx = egui::Context::default();
 
         // Duplicate dialog kind is rejected while active.
-        session.io.active_dialogs.insert(DialogKind::SaveYaml);
+        session.io.dialogs.mark_active(DialogKind::SaveYaml);
         assert!(session.io.is_dialog_active(DialogKind::SaveYaml));
         assert!(!session
             .io
             .open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
 
         // Sending an outcome clears the active flag and executes the save.
-        let tmp = std::env::temp_dir().join("hive_io_worker_save_test.yml");
-        session
-            .io
-            .tx
-            .send(DialogOutcome::Selected {
-                kind: DialogKind::SaveYaml,
-                path: tmp.clone(),
-            })
-            .unwrap();
+        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_1.path().join("hive_io_worker_save_test.yml");
+        session.io.dialogs.inject_result(DialogResult::Selected {
+            key: DialogKind::SaveYaml,
+            path: tmp.clone(),
+        });
         let outcomes = session.io.poll_dialog_outcomes();
         assert_eq!(outcomes.len(), 1);
         assert!(!session.io.is_dialog_active(DialogKind::SaveYaml));
@@ -998,11 +1053,11 @@ mod tests {
         );
         assert!(tmp.exists());
         assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
-        let _ = std::fs::remove_file(&tmp);
 
         // Recording dir outcome starts recording and unpauses simulation.
         session.state.sim.paused = true;
-        let rec_dir = std::env::temp_dir().join("hive_io_worker_rec_dir");
+        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
+        let rec_dir = _tmp_dir_2.path().to_path_buf();
         IoWorker::apply_dialog_outcome(
             DialogOutcome::Selected {
                 kind: DialogKind::PickRecordingDir,
@@ -1014,19 +1069,19 @@ mod tests {
         );
         assert!(!session.state.sim.paused);
         assert_eq!(
-            session.state.runtime.recording.as_ref().map(|r| &r.dir),
+            session.state.runtime.recording().map(|r| &r.dir),
             Some(&rec_dir)
         );
         assert!(session.io.stop_recording(&mut session.state));
-        assert!(session.state.runtime.recording.is_none());
+        assert!(!session.state.runtime.is_recording());
     }
 
     #[test]
     fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
-        let initial = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
-        let current = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 10);
+        let initial = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
+        let current = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 10);
         let sim = MockSimBackend::new(current);
         let mut analytics =
             AnalyticsController::new(&state, initial.clone(), GpuStatsOut::default());
@@ -1037,7 +1092,8 @@ mod tests {
         stale_clusters.assignments_by_orig_id.fill(12345);
         analytics.cache.set_clusters(Some(stale_clusters));
         let mut session = make_session(state, sim, analytics);
-        let path = std::env::temp_dir().join(format!(
+        let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
+        let path = _tmp_dir_3.path().join(format!(
             "hive_xyz_annotation_test_{}.xyz",
             std::process::id()
         ));
@@ -1069,7 +1125,8 @@ mod tests {
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0),
         ];
         let img = egui::ColorImage::new([2, 2], pixels);
-        let tmp = std::env::temp_dir().join("hive_app_screenshot_unit_test.png");
+        let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
+        let tmp = _tmp_dir_4.path().join("hive_app_screenshot_unit_test.png");
         save_color_image_png(&tmp, &img).expect("save png");
 
         let decoded = image::open(&tmp).expect("read png").to_rgba8();
@@ -1077,6 +1134,5 @@ mod tests {
         for p in decoded.pixels() {
             assert_eq!(p[3], 255);
         }
-        let _ = std::fs::remove_file(&tmp);
     }
 }

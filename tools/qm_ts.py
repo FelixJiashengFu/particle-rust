@@ -4,6 +4,7 @@ import sys
 from contextlib import redirect_stdout
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -41,7 +42,7 @@ def follow(args, symbols, xyz, saddle, mode, sign):
     root = np.sqrt(saddle.mol.atom_mass_list(isotope_avg=True))[:, None]
     energy = float(saddle.e_tot)
     distance = 0.0
-    records = []
+    records: list[dict[str, Any]] = []
     left_saddle = False
     # dq/ds = -grad_q E / |grad_q E|, q = sqrt(m) x.
     # At the saddle the gradient vanishes, so launch along the unstable mode.
@@ -94,7 +95,7 @@ def follow(args, symbols, xyz, saddle, mode, sign):
     return dict(status="step_limit", points=records)
 
 
-def calculate(args):
+def calculate(args):  # noqa: C901 - legacy function predating C901 gate
     if args.multiplicity != 1 or args.max_steps < 1 or args.irc_steps < 0:
         raise ValueError("use a singlet, positive optimization budget and nonnegative IRC budget")
     if not 0 < args.ds <= 0.15 or not 0 < args.force_tol <= 3e-4:

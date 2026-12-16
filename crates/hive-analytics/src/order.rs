@@ -154,6 +154,56 @@ pub fn compute_order_metrics(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -
     )
 }
 
+/// Number of order samples between automatic first-shell cutoff refreshes.
+pub const ORDER_CUTOFF_REFRESH_EVERY: usize = 8;
+
+/// Caches the estimated first-shell cutoff across order samples and refreshes it periodically.
+#[derive(Debug, Clone, Default)]
+pub struct OrderCutoffCache {
+    cutoff: Option<f32>,
+    samples_taken: usize,
+    cutoff_refreshes: usize,
+}
+
+impl OrderCutoffCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of times the neighbor cutoff was freshly estimated.
+    pub fn cutoff_refreshes(&self) -> usize {
+        self.cutoff_refreshes
+    }
+
+    /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
+    pub fn record_sample(
+        &mut self,
+        history: &mut Vec<[f64; 2]>,
+        snap: &ParticleSnapshot,
+        max_heavy: usize,
+    ) {
+        if snap.len() > max_heavy {
+            return;
+        }
+        if self
+            .samples_taken
+            .is_multiple_of(ORDER_CUTOFF_REFRESH_EVERY)
+        {
+            self.cutoff = None;
+        }
+        if self.cutoff.is_none() {
+            self.cutoff_refreshes += 1;
+        }
+        let (primary, cutoff) = compute_primary_global_order_with_cutoff(snap, self.cutoff);
+        self.cutoff = cutoff;
+        self.samples_taken += 1;
+        let primary = primary as f64;
+        if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
+            history.push([snap.sim_time, primary]);
+        }
+    }
+}
+
 /// Computes only the primary global order scalar (`q6_global` in 3D, `psi6_global` in 2D)
 /// without allocating per-particle buffers or evaluating `l = 4` harmonics.
 pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -> f32 {
@@ -247,6 +297,10 @@ pub fn compute_primary_global_order_with_cutoff(
 }
 
 /// Computes order metrics with optional species filtering and explicit or automatic cutoff.
+#[expect(
+    clippy::too_many_lines,
+    reason = "legacy function predating workspace too_many_lines gate"
+)]
 pub fn compute_order_metrics_with_options(
     snapshot: &ParticleSnapshot,
     options: &OrderOptions,
@@ -960,33 +1014,7 @@ mod tests {
         (norm_ref(4, &sum_c4, &sum_s4), norm_ref(6, &sum_c6, &sum_s6))
     }
 
-    fn make_snap(
-        positions: Vec<[f32; 3]>,
-        is_3d: bool,
-        boundary: BoundaryMode,
-        box_size: [f32; 3],
-    ) -> ParticleSnapshot {
-        let n = positions.len();
-        ParticleSnapshot {
-            unwrapped_positions: positions.clone(),
-            positions,
-            velocities: vec![[0.0; 3]; n],
-            forces: vec![[0.0; 3]; n],
-            potential_energies: vec![0.0; n],
-            types: vec![0; n],
-            orig_ids: (0..n as u32).collect(),
-            local_counts: vec![0.0; n],
-            cluster_ids: None,
-            step: 0,
-            sim_time: 0.0,
-            box_size,
-            is_3d,
-            boundary,
-            species_names: vec!["A".to_string()].into(),
-            species_masses: vec![1.0].into(),
-            species_radii: vec![0.5].into(),
-        }
-    }
+    use crate::test_support::make_snap;
 
     #[test]
     fn closed_form_steinhardt_matches_reference_legendre_recurrence() {

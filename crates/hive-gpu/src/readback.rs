@@ -609,6 +609,10 @@ impl SyncSnapshotStaging {
     /// Copies `particles_src`, `aux_src`, and `stats_src` into reusable staging buffers in one
     /// command submission and waits once via `PollType::wait_indefinitely()`.
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "legacy function predating workspace too_many_lines gate"
+    )]
     pub fn readback_sync(
         &mut self,
         device: &wgpu::Device,

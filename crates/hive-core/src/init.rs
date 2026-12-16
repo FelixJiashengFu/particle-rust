@@ -89,6 +89,195 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
     try_init_particles(config, seed).unwrap_or_else(|e| panic!("{e}"))
 }
 
+fn sanitize_box_dim(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(1e-3)
+    } else {
+        1.0
+    }
+}
+
+fn finite_nonneg(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn sanitized_box_dims(config: &SimulationConfig) -> [f32; 3] {
+    [
+        sanitize_box_dim(config.simulation.size.width),
+        sanitize_box_dim(config.simulation.size.height),
+        if config.simulation.three_dimensions {
+            sanitize_box_dim(config.simulation.size.depth)
+        } else {
+            0.0
+        },
+    ]
+}
+
+fn sample_random_position(
+    rng: &mut ChaCha8Rng,
+    margins: [f32; 3],
+    box_arr: [f32; 3],
+    is_3d: bool,
+) -> [f32; 3] {
+    [
+        sample_finite_coord(rng, margins[0], box_arr[0]),
+        sample_finite_coord(rng, margins[1], box_arr[1]),
+        if is_3d {
+            sample_finite_coord(rng, margins[2], box_arr[2])
+        } else {
+            0.0
+        },
+    ]
+}
+
+fn initial_candidate_position(
+    orig_id: usize,
+    cell: Option<&crate::config::InitialCell>,
+    lattice: Option<usize>,
+    box_arr: [f32; 3],
+    margins: [f32; 3],
+    is_3d: bool,
+    rng: &mut ChaCha8Rng,
+) -> [f32; 3] {
+    if let Some(cell) = cell {
+        cell.position(orig_id, box_arr)
+    } else if let Some(side) = lattice {
+        let center = |i: usize, length: f32| ((i as f32 + 0.5) / side as f32) * length;
+        [
+            center(orig_id % side, box_arr[0]),
+            center(orig_id / side % side, box_arr[1]),
+            center(orig_id / (side * side), box_arr[2]),
+        ]
+    } else {
+        sample_random_position(rng, margins, box_arr, is_3d)
+    }
+}
+
+fn occupied_cell_key(pos: [f32; 3], cell_spacing: f32, is_3d: bool) -> (i32, i32, i32) {
+    (
+        (pos[0] / cell_spacing).floor() as i32,
+        (pos[1] / cell_spacing).floor() as i32,
+        if is_3d {
+            (pos[2] / cell_spacing).floor() as i32
+        } else {
+            0
+        },
+    )
+}
+
+fn has_overlap(
+    occupied: &HashMap<(i32, i32, i32), Vec<PlacedSite>>,
+    candidate: [f32; 3],
+    radius: f32,
+    cell_spacing: f32,
+    is_3d: bool,
+) -> bool {
+    let (cx, cy, cz) = occupied_cell_key(candidate, cell_spacing, is_3d);
+    let dz_range = if is_3d { -1..=1 } else { 0..=0 };
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in dz_range.clone() {
+                if let Some(pts) = occupied.get(&(
+                    cx.saturating_add(dx),
+                    cy.saturating_add(dy),
+                    cz.saturating_add(dz),
+                )) {
+                    for (p, other_radius) in pts {
+                        // The larger of the two radii sets the separation: a small
+                        // particle must not land inside a large one placed before it.
+                        let min_sep = (radius.max(*other_radius) * 1.1).max(0.35);
+                        let ddx = candidate[0] - p[0];
+                        let ddy = candidate[1] - p[1];
+                        let ddz = candidate[2] - p[2];
+                        if ddx * ddx + ddy * ddy + ddz * ddz < min_sep * min_sep {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_non_overlapping_position(
+    occupied: &mut HashMap<(i32, i32, i32), Vec<PlacedSite>>,
+    initial: [f32; 3],
+    radius: f32,
+    margins: [f32; 3],
+    box_arr: [f32; 3],
+    cell_spacing: f32,
+    count: usize,
+    is_3d: bool,
+    rng: &mut ChaCha8Rng,
+) -> [f32; 3] {
+    let max_tries = if count <= 4000 { 12 } else { 4 };
+    let mut chosen = initial;
+    for attempt in 0..max_tries {
+        let candidate = if attempt == 0 {
+            chosen
+        } else {
+            sample_random_position(rng, margins, box_arr, is_3d)
+        };
+        if !has_overlap(occupied, candidate, radius, cell_spacing, is_3d)
+            || attempt + 1 == max_tries
+        {
+            chosen = candidate;
+            break;
+        }
+    }
+    let key = occupied_cell_key(chosen, cell_spacing, is_3d);
+    occupied.entry(key).or_default().push((chosen, radius));
+    chosen
+}
+
+fn assign_maxwell_boltzmann_velocities(
+    particles: &mut [ParticleGpu],
+    temp: f32,
+    is_3d: bool,
+    rng: &mut ChaCha8Rng,
+) {
+    let mut com_momentum = [0.0f64; 3];
+    let mut total_mass = 0.0f64;
+    for p in particles.iter_mut() {
+        let mass = 1.0 / p.vel_inv_mass[3].max(1e-6);
+        let sigma_v = (temp / mass).sqrt();
+        let vx: f32 = rng.sample::<f32, _>(StandardNormal) * sigma_v;
+        let vy: f32 = rng.sample::<f32, _>(StandardNormal) * sigma_v;
+        let vz: f32 = if is_3d {
+            rng.sample::<f32, _>(StandardNormal) * sigma_v
+        } else {
+            0.0
+        };
+        p.vel_inv_mass[0] = vx;
+        p.vel_inv_mass[1] = vy;
+        p.vel_inv_mass[2] = vz;
+        com_momentum[0] += (vx * mass) as f64;
+        com_momentum[1] += (vy * mass) as f64;
+        com_momentum[2] += (vz * mass) as f64;
+        total_mass += mass as f64;
+    }
+    if particles.len() > 1 && total_mass > 0.0 {
+        let v_cm = [
+            (com_momentum[0] / total_mass) as f32,
+            (com_momentum[1] / total_mass) as f32,
+            (com_momentum[2] / total_mass) as f32,
+        ];
+        for p in particles.iter_mut() {
+            p.vel_inv_mass[0] -= v_cm[0];
+            p.vel_inv_mass[1] -= v_cm[1];
+            if is_3d {
+                p.vel_inv_mass[2] -= v_cm[2];
+            }
+        }
+    }
+}
+
 /// Initializes particles deterministically from `config` and `seed`, enforcing particle/species
 /// limits and using fallible reservations to prevent unchecked OOM aborts.
 pub fn try_init_particles(
@@ -121,22 +310,7 @@ pub fn try_init_particles(
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let is_3d = config.simulation.three_dimensions;
-    let sanitize_box_dim = |v: f32| -> f32 {
-        if v.is_finite() {
-            v.max(1e-3)
-        } else {
-            1.0
-        }
-    };
-    let box_arr = [
-        sanitize_box_dim(config.simulation.size.width),
-        sanitize_box_dim(config.simulation.size.height),
-        if is_3d {
-            sanitize_box_dim(config.simulation.size.depth)
-        } else {
-            0.0
-        },
-    ];
+    let box_arr = sanitized_box_dims(config);
 
     // A labelled basis repeats once per cell. A shuffled list spans the entire box.
     let type_ids = match fixed_types {
@@ -144,21 +318,12 @@ pub fn try_init_particles(
         None => shuffled_types(config, &mut rng)?,
     };
 
-    // Margin inside walls for non-periodic boxes
-    let finite_nonneg = |v: f32| -> f32 {
-        if v.is_finite() {
-            v.max(0.0)
-        } else {
-            0.0
-        }
-    };
     let max_radius = config
         .particles
         .iter()
         .map(|s| finite_nonneg(s.def.radius))
         .fold(0.5f32, f32::max);
     let cell_spacing = (max_radius * 2.0).max(0.5);
-    // Placed positions with their radii, bucketed by cell, for the anti-overlap check.
     let mut occupied: HashMap<(i32, i32, i32), Vec<PlacedSite>> = HashMap::new();
 
     let mut particles = Vec::new();
@@ -180,101 +345,32 @@ pub fn try_init_particles(
         };
         let inv_mass = 1.0 / mass;
 
-        let margin_x = (radius + 0.5).min(box_arr[0] * 0.25);
-        let margin_y = (radius + 0.5).min(box_arr[1] * 0.25);
-        let margin_z = if is_3d {
-            (radius + 0.5).min(box_arr[2] * 0.25)
-        } else {
-            0.0
-        };
+        let margins = [
+            (radius + 0.5).min(box_arr[0] * 0.25),
+            (radius + 0.5).min(box_arr[1] * 0.25),
+            if is_3d {
+                (radius + 0.5).min(box_arr[2] * 0.25)
+            } else {
+                0.0
+            },
+        ];
 
-        let mut chosen = if let Some(cell) = cell {
-            cell.position(orig_id, box_arr)
-        } else if let Some(side) = lattice {
-            let center = |i: usize, length: f32| ((i as f32 + 0.5) / side as f32) * length;
-            [
-                center(orig_id % side, box_arr[0]),
-                center(orig_id / side % side, box_arr[1]),
-                center(orig_id / (side * side), box_arr[2]),
-            ]
-        } else {
-            [
-                sample_finite_coord(&mut rng, margin_x, box_arr[0]),
-                sample_finite_coord(&mut rng, margin_y, box_arr[1]),
-                if is_3d {
-                    sample_finite_coord(&mut rng, margin_z, box_arr[2])
-                } else {
-                    0.0
-                },
-            ]
-        };
+        let mut chosen =
+            initial_candidate_position(orig_id, cell, lattice, box_arr, margins, is_3d, &mut rng);
 
         // Random starts use a best-effort rejection sampler. A lattice skips it entirely.
         if cell.is_none() && lattice.is_none() && count <= 25_000 {
-            let max_tries = if count <= 4000 { 12 } else { 4 };
-            for attempt in 0..max_tries {
-                let candidate = if attempt == 0 {
-                    chosen
-                } else {
-                    [
-                        sample_finite_coord(&mut rng, margin_x, box_arr[0]),
-                        sample_finite_coord(&mut rng, margin_y, box_arr[1]),
-                        if is_3d {
-                            sample_finite_coord(&mut rng, margin_z, box_arr[2])
-                        } else {
-                            0.0
-                        },
-                    ]
-                };
-                let cx = (candidate[0] / cell_spacing).floor() as i32;
-                let cy = (candidate[1] / cell_spacing).floor() as i32;
-                let cz = if is_3d {
-                    (candidate[2] / cell_spacing).floor() as i32
-                } else {
-                    0
-                };
-                let mut ok = true;
-                let dz_range = if is_3d { -1..=1 } else { 0..=0 };
-                'check: for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in dz_range.clone() {
-                            if let Some(pts) = occupied.get(&(
-                                cx.saturating_add(dx),
-                                cy.saturating_add(dy),
-                                cz.saturating_add(dz),
-                            )) {
-                                for (p, other_radius) in pts {
-                                    // The larger of the two radii sets the separation: a small
-                                    // particle must not land inside a large one placed before it.
-                                    let min_sep = (radius.max(*other_radius) * 1.1).max(0.35);
-                                    let ddx = candidate[0] - p[0];
-                                    let ddy = candidate[1] - p[1];
-                                    let ddz = candidate[2] - p[2];
-                                    if ddx * ddx + ddy * ddy + ddz * ddz < min_sep * min_sep {
-                                        ok = false;
-                                        break 'check;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if ok || attempt + 1 == max_tries {
-                    chosen = candidate;
-                    break;
-                }
-            }
-            let cx = (chosen[0] / cell_spacing).floor() as i32;
-            let cy = (chosen[1] / cell_spacing).floor() as i32;
-            let cz = if is_3d {
-                (chosen[2] / cell_spacing).floor() as i32
-            } else {
-                0
-            };
-            occupied
-                .entry((cx, cy, cz))
-                .or_default()
-                .push((chosen, radius));
+            chosen = resolve_non_overlapping_position(
+                &mut occupied,
+                chosen,
+                radius,
+                margins,
+                box_arr,
+                cell_spacing,
+                count,
+                is_3d,
+                &mut rng,
+            );
         }
 
         particles.push(ParticleGpu {
@@ -294,40 +390,7 @@ pub fn try_init_particles(
         .init_temperature
         .filter(|&t| t.is_finite() && t > 0.0)
     {
-        let mut com_momentum = [0.0f64; 3];
-        let mut total_mass = 0.0f64;
-        for p in &mut particles {
-            let mass = 1.0 / p.vel_inv_mass[3].max(1e-6);
-            let sigma_v = (temp / mass).sqrt();
-            let vx: f32 = rng.sample::<f32, _>(StandardNormal) * sigma_v;
-            let vy: f32 = rng.sample::<f32, _>(StandardNormal) * sigma_v;
-            let vz: f32 = if is_3d {
-                rng.sample::<f32, _>(StandardNormal) * sigma_v
-            } else {
-                0.0
-            };
-            p.vel_inv_mass[0] = vx;
-            p.vel_inv_mass[1] = vy;
-            p.vel_inv_mass[2] = vz;
-            com_momentum[0] += (vx * mass) as f64;
-            com_momentum[1] += (vy * mass) as f64;
-            com_momentum[2] += (vz * mass) as f64;
-            total_mass += mass as f64;
-        }
-        if count > 1 && total_mass > 0.0 {
-            let v_cm = [
-                (com_momentum[0] / total_mass) as f32,
-                (com_momentum[1] / total_mass) as f32,
-                (com_momentum[2] / total_mass) as f32,
-            ];
-            for p in &mut particles {
-                p.vel_inv_mass[0] -= v_cm[0];
-                p.vel_inv_mass[1] -= v_cm[1];
-                if is_3d {
-                    p.vel_inv_mass[2] -= v_cm[2];
-                }
-            }
-        }
+        assign_maxwell_boltzmann_velocities(&mut particles, temp, is_3d, &mut rng);
     }
 
     Ok(InitializedParticles { particles, aux })
