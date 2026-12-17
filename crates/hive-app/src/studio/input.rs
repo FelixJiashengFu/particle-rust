@@ -1033,10 +1033,8 @@ pub fn apply_panel_events<B: SimulationBackend>(
         AnalyticsAction::SeekTime(time) => replay::seek_to_time(state, sim, analytics, time),
         other => {
             if let Some(kind) = analytics.handle_analytics_action(state, sim, other) {
-                if io.open_dialog(kind, ctx, state.chrome.lang)
-                    && kind == DialogKind::ExportMaterialsCsv
-                {
-                    io.materials_to_export = analytics.cache.materials.clone();
+                if io.open_dialog(kind, ctx, state.chrome.lang) {
+                    io.stage_export_snapshot(kind, &analytics.cache, state);
                 }
             }
         }

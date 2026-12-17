@@ -5,7 +5,9 @@ pub(super) use brush::{
 mod cache;
 mod clusters;
 mod distributions;
+mod mixing_history;
 mod order_msd;
+mod plot_buffers;
 mod statistics;
 mod structure_density;
 #[cfg(test)]
@@ -27,6 +29,8 @@ use crate::ui::theme::{
 #[allow(unused_imports)]
 pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
 pub use hive_analytics::ensemble_of;
+#[allow(unused_imports)]
+pub use mixing_history::{MixingHistoryPoint, MIXING_HISTORY_CAPACITY};
 
 /// Particle count above which automatic heavy analytics (RDF, S(q), order parameters) are paused
 /// to avoid UI stalls; users can still trigger them manually.
@@ -216,6 +220,7 @@ pub enum AnalyticsAction {
     ComputeMaterials,
     SeekTime(f64),
     SaveMaterialsCsv,
+    SaveMixingCsv,
     SaveThermoCsv,
     SaveSpeedsCsv,
     SaveRdfCsv,

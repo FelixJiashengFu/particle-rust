@@ -17,6 +17,34 @@ pub use config::{
 };
 pub use markdown::format_thermo_markdown_table;
 
+pub(super) fn reconcile_order_history(
+    input_history: Option<&[[f64; 2]]>,
+    order: Option<&crate::order::OrderMetrics>,
+    sim_time: f64,
+    is_3d: bool,
+) -> Vec<[f64; 2]> {
+    let mut order_history: Vec<[f64; 2]> = input_history.map(|h| h.to_vec()).unwrap_or_default();
+    if let Some(ord) = order {
+        let primary = if is_3d {
+            ord.q6_global as f64
+        } else {
+            ord.psi6_global as f64
+        };
+        if primary.is_finite() {
+            match order_history.last_mut() {
+                Some(last) if (sim_time - last[0]).abs() <= 1e-12 => {
+                    *last = [sim_time, primary];
+                }
+                Some(last) if sim_time <= last[0] + 1e-12 => {}
+                _ => {
+                    order_history.push([sim_time, primary]);
+                }
+            }
+        }
+    }
+    order_history
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +113,9 @@ mod tests {
         cached_clusters.num_clusters = 1234;
         let mut cached_materials = materials_morphology(&snap, mat_opts).expect("materials");
         cached_materials.pair_count = 98765;
+        let mut cached_mixing =
+            crate::mixing::mixing_snapshot(&snap, mat_opts.cutoff).expect("mixing");
+        cached_mixing.contacts = 77777;
         let mut cached_bonds = summarize_bonds(&snap, &cfg);
         cached_bonds.total_bonds = 54321;
 
@@ -112,6 +143,7 @@ mod tests {
                 order: Some(&cached_order),
                 clusters: Some(&cached_clusters),
                 materials: Some(&cached_materials),
+                mixing: Some(&cached_mixing),
                 bonds: Some(&cached_bonds),
             },
             force_recompute: false,
@@ -122,6 +154,7 @@ mod tests {
         assert_eq!(bundle.clusters.as_ref().unwrap().num_clusters, 1234);
         assert_eq!(bundle.bonds.as_ref().unwrap().total_bonds, 54321);
         assert_eq!(bundle.materials.as_ref().unwrap().pair_count, 98765);
+        assert_eq!(bundle.mixing.as_ref().unwrap().contacts, 77777);
         assert!(bundle.caveats.omitted_observables.is_empty());
         assert!(bundle.caveats.omitted_reason.is_none());
     }
@@ -262,6 +295,7 @@ mod tests {
         assert!(bundle.bonds.is_none());
         assert!(bundle.materials.is_none());
         assert!(bundle.materials_pairs.is_empty());
+        assert!(bundle.mixing.is_none());
         assert!(bundle.density_profile.is_some());
         assert_eq!(
             bundle.caveats.omitted_observables,
@@ -272,7 +306,8 @@ mod tests {
                 "clusters",
                 "bonds",
                 "materials_morphology",
-                "materials_pairs"
+                "materials_pairs",
+                "mixing"
             ]
         );
         assert!(bundle
@@ -281,6 +316,7 @@ mod tests {
             .as_deref()
             .is_some_and(|r| r.contains("max_heavy_particles")));
         assert!(bundle.summary_json.get("materials").is_none());
+        assert!(bundle.summary_json.get("mixing").is_none());
     }
 
     #[test]

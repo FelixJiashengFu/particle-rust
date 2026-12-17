@@ -10,9 +10,10 @@ use hive_core::{
 };
 
 use crate::export::ExtendedXyzFrame;
+use crate::mixing::{mixing_snapshot, MixingFrame};
 use crate::msd::MsdTracker;
 use crate::order::{OrderCutoffCache, OrderMetrics};
-use crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES;
+use crate::pipeline::{AnalyticsParams, DEFAULT_MAX_HEAVY_PARTICLES};
 use crate::thermo::{compute_thermo, ThermoHistory};
 
 const TRAJECTORY_SPECIES_PALETTE: &[&str] = &[
@@ -165,6 +166,10 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub msd_capacity: Option<usize>,
     /// Optional capacity cap for `order_history` (unbounded when `None`).
     pub order_history_capacity: Option<usize>,
+    /// Optional contact cutoff override for mixing history hydration (defaults to `AnalyticsParams::for_config`).
+    pub mixing_cutoff: Option<f32>,
+    /// Optional capacity cap for `mixing_history` (unbounded when `None`).
+    pub mixing_history_capacity: Option<usize>,
     /// Policy governing embedded-only vs fallback-recomputed order hydration.
     pub order_policy: OrderHydrationPolicy,
 }
@@ -181,6 +186,8 @@ pub struct HydratedTrajectory {
     pub kinetic_only_pressure_through_step: Option<u64>,
     pub msd_tracker: MsdTracker,
     pub order_history: Vec<[f64; 2]>,
+    pub mixing_history: Vec<MixingFrame>,
+    pub mixing_cutoff: Option<f32>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
     /// Embedded per-frame order metrics aligned with `frames`.
@@ -382,6 +389,51 @@ fn hydrate_order_history(
     order_history
 }
 
+fn hydrate_mixing_history(
+    frames: &[Arc<ParticleSnapshot>],
+    config: &SimulationConfig,
+    options: &TrajectoryHydrationOptions<'_>,
+) -> (Vec<MixingFrame>, Option<f32>) {
+    if config.species_count() < 2 {
+        return (Vec::new(), None);
+    }
+    let cutoff = options.mixing_cutoff.or_else(|| {
+        AnalyticsParams::for_config(config)
+            .materials
+            .map(|m| m.cutoff)
+    });
+    let Some(cutoff) = cutoff.filter(|c| c.is_finite() && *c > 0.0) else {
+        return (Vec::new(), None);
+    };
+    let max_heavy = match options.order_policy {
+        OrderHydrationPolicy::EmbeddedOrRecompute {
+            max_heavy_particles,
+        } => max_heavy_particles,
+        OrderHydrationPolicy::EmbeddedOnly => DEFAULT_MAX_HEAVY_PARTICLES,
+    };
+    let mut history = Vec::new();
+    for frame in frames {
+        if frame.len() > max_heavy || frame.species_names.len() < 2 {
+            continue;
+        }
+        if let Ok(mix) = mixing_snapshot(frame, cutoff) {
+            if history
+                .last()
+                .is_none_or(|p: &MixingFrame| mix.time > p.time + 1e-12)
+            {
+                history.push(mix);
+            }
+            if let Some(cap) = options.mixing_history_capacity {
+                if history.len() > cap {
+                    let excess = history.len() - cap;
+                    history.drain(0..excess);
+                }
+            }
+        }
+    }
+    (history, Some(cutoff))
+}
+
 /// Filters parsed Extended XYZ frames to the requested step window, resolves or validates
 /// `SimulationConfig`, and hydrates `ThermoHistory`, `MsdTracker`, and `order_history`.
 pub fn hydrate_trajectory(
@@ -419,12 +471,11 @@ pub fn hydrate_trajectory(
         options.order_policy,
         options.order_history_capacity,
     );
-
+    let (mixing_history, mixing_cutoff) = hydrate_mixing_history(&frames, &config, options);
     let first_order = frame_orders.first().cloned().flatten();
     let first_order_complete = frame_order_complete.first().copied().unwrap_or(false);
     let last_order = frame_orders.last().cloned().flatten();
     let last_order_complete = frame_order_complete.last().copied().unwrap_or(false);
-
     Ok(HydratedTrajectory {
         config,
         frames,
@@ -433,6 +484,8 @@ pub fn hydrate_trajectory(
         kinetic_only_pressure_through_step,
         msd_tracker,
         order_history,
+        mixing_history,
+        mixing_cutoff,
         first_order,
         first_order_complete,
         frame_orders,

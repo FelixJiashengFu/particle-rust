@@ -158,10 +158,13 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let manifest_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
-    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 11); // summary.json + 10 CSVs (incl. bonds.csv)
+    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 12); // summary.json + 11 CSVs (incl. bonds.csv, mixing.csv)
     assert!(dir.join("bonds.csv").exists());
+    assert!(dir.join("mixing.csv").exists());
     assert!(bundle.summary_json["materials"]["count_a"].is_number());
+    assert!(bundle.summary_json["mixing"]["contacts"].is_number());
     assert!(bundle.summary_json["curves"]["materials"]["bins_a"].is_array());
+    assert!(bundle.summary_json["curves"]["mixing"]["pairs"].is_array());
 
     // Test particle-count guard omits heavy observables with explicit omitted_reason
     let mut guarded_cfg = export_cfg;

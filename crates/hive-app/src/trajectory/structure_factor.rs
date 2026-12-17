@@ -147,6 +147,9 @@ pub(super) fn run(
                 replicates,
             )?;
         }
+        OutputFormat::Html => {
+            anyhow::bail!("--format html is only supported by `trajectory mixing`")
+        }
     }
     out.flush()?;
     Ok(())

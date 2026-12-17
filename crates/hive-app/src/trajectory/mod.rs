@@ -26,6 +26,7 @@ pub use self::bundle::BundleArgs;
 pub enum OutputFormat {
     Csv,
     Json,
+    Html,
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -40,7 +41,7 @@ pub struct Window {
     /// Write output to a file instead of stdout
     #[arg(long)]
     pub(super) out: Option<PathBuf>,
-    /// Output format: csv (default) or json
+    /// Output format: csv (default), json, or html (mixing only)
     #[arg(long, value_enum, default_value_t = OutputFormat::Csv)]
     pub(super) format: OutputFormat,
     /// Prepend `# ` provenance comment lines before the CSV header

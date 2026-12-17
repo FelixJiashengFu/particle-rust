@@ -599,6 +599,20 @@
       "fr": "Enrichissement",
       "de": "Anreicherung"
     },
+    "pairEnrichment": {
+      "en": "Pair enrichment",
+      "zh": "物种对富集倍数",
+      "uk": "Збагачення пар",
+      "fr": "Enrichissement par paire",
+      "de": "Paaranreicherung"
+    },
+    "speciesDomains": {
+      "en": "Largest domain by species",
+      "zh": "各物种最大同类畴",
+      "uk": "Найбільший домен за видом",
+      "fr": "Plus grand domaine par espèce",
+      "de": "Größte Domäne je Art"
+    },
     "species": {
       "en": "Composition",
       "zh": "物种组成",
