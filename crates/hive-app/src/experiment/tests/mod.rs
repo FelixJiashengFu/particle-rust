@@ -1,3 +1,4 @@
+mod bonds_and_pairs;
 mod compare;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
