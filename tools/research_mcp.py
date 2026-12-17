@@ -597,7 +597,10 @@ def _sanitize_observables(obs):
         _require(isinstance(stats_obj, dict))
         entry = {}
         for sk, sv in stats_obj.items():
-            if sk in ("mean", "std", "sem", "min", "max", "n"):
+            if sk in ("std", "sem"):
+                _require(sv is None or _numeric(sv))
+                entry[sk] = sv
+            elif sk in ("mean", "min", "max", "n"):
                 _require(_numeric(sv))
                 entry[sk] = sv
         clean[key] = entry

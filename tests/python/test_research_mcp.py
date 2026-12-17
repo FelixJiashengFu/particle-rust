@@ -63,15 +63,17 @@ def make_v1_bundle(root, name):
     return folder
 
 
-def make_sweep_bundle(root, name, *, with_diagnostics=False):
+def make_sweep_bundle(root, name, *, with_diagnostics=False, seeds=None, observables_by_cond=None):
     folder = root / name
     folder.mkdir()
-    seeds = [17, 42, 73]
-    cond_vals = [
+    default_seeds = seeds is None
+    seeds = [17, 42, 73] if default_seeds else list(seeds)
+    raw_cond_vals = [
         (0, 1.0, [10.0, 20.0, 30.0]),
         (1, 2.0, [11.0, 22.0, 33.0]),
         (2, 3.0, [15.0, 25.0, 35.0]),
     ]
+    cond_vals = [(idx, val, metrics[: len(seeds)]) for idx, val, metrics in raw_cond_vals]
     conditions_summary = []
     conditions_manifest = []
     runs = []
@@ -93,13 +95,28 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
             (folder / rfile).write_text(json.dumps(run_doc), encoding="utf-8")
             (folder / tfile).write_text("step,time,potential_energy\n0,0,-1.0\n", encoding="utf-8")
         mean_val = sum(metrics) / len(metrics)
+        if observables_by_cond is not None:
+            observables = observables_by_cond[idx]
+        elif default_seeds:
+            observables = {"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)}
+        else:
+            observables = {
+                "statistics.thermo.potential.mean": dict(
+                    n=len(metrics),
+                    mean=mean_val,
+                    std=1.0 if len(metrics) >= 2 else None,
+                    sem=0.5 if len(metrics) >= 2 else None,
+                    min=min(metrics),
+                    max=max(metrics),
+                )
+            }
         conditions_summary.append(
             dict(
                 condition_index=idx,
                 params=params,
                 n_seeds=len(seeds),
                 run_files=run_files,
-                observables={"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)},
+                observables=observables,
             )
         )
         conditions_manifest.append(
@@ -544,6 +561,115 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
 
             # Restore minimal fixture
             thermo.write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
+
+    def test_sweep_observables_allow_null_std_and_sem(self):
+        from research_mcp import (
+            _directory,
+            list_studies_data,
+            paired_comparison_data,
+            study_conditions_data,
+        )
+
+        # Single-seed sweep (matches default resolve_seeds = [42], EnsembleStats std=None, sem=None)
+        make_sweep_bundle(self.root, "f-single-seed-sweep", seeds=[42])
+
+        # Multi-seed sweep with a partial-sample (n=1) observable alongside a full (n=3) observable
+        partial_obs = {
+            idx: {
+                "statistics.thermo.potential.mean": dict(
+                    n=3, mean=mean_val, std=1.0, sem=0.5, min=mean_val - 1.0, max=mean_val + 1.0
+                ),
+                "statistics.order.psi6.mean": dict(n=1, mean=0.75, std=None, sem=None, min=0.75, max=0.75),
+            }
+            for idx, mean_val in ((0, 20.0), (1, 22.0), (2, 25.0))
+        }
+        make_sweep_bundle(
+            self.root, "g-partial-sample-sweep", seeds=[17, 42, 73], observables_by_cond=partial_obs
+        )
+
+        # Minimal sweep fixture omitting n, min, and max while std and sem are null
+        minimal_obs = {
+            idx: {"statistics.thermo.potential.mean": dict(mean=10.0 + idx, std=None, sem=None)}
+            for idx in (0, 1, 2)
+        }
+        make_sweep_bundle(self.root, "h-minimal-null-sweep", seeds=[42], observables_by_cond=minimal_obs)
+
+        with _directory(self.root) as root_fd:
+            listed = list_studies_data(root_fd, offset=0, limit=20)
+            by_name = {s["study"]: s for s in listed["studies"]}
+            self.assertEqual(by_name["f-single-seed-sweep"]["seeds"], [42])
+
+            single = study_conditions_data(root_fd, "f-single-seed-sweep", offset=0, limit=10)
+            self.assertEqual(single["total_conditions"], 3)
+            cond0 = single["conditions"][0]
+            self.assertEqual(cond0["n_seeds"], 1)
+            obs0 = cond0["observables"]["statistics.thermo.potential.mean"]
+            self.assertEqual(obs0["n"], 1)
+            self.assertEqual(obs0["mean"], 10.0)
+            self.assertIsNone(obs0["std"])
+            self.assertIsNone(obs0["sem"])
+            self.assertEqual(obs0["min"], 10.0)
+            self.assertEqual(obs0["max"], 10.0)
+
+            # paired_comparison still requires at least 2 seeds
+            with self.assertRaises(ValueError):
+                paired_comparison_data(
+                    root_fd, "f-single-seed-sweep", 0, 1, "statistics.thermo.potential.mean"
+                )
+
+            # Multi-seed sweep preserves numeric std/sem on n=3 and null std/sem on n=1
+            partial = study_conditions_data(root_fd, "g-partial-sample-sweep", offset=0, limit=10)
+            p_obs = partial["conditions"][0]["observables"]
+            self.assertEqual(p_obs["statistics.thermo.potential.mean"]["std"], 1.0)
+            self.assertEqual(p_obs["statistics.thermo.potential.mean"]["sem"], 0.5)
+            self.assertEqual(p_obs["statistics.order.psi6.mean"]["n"], 1)
+            self.assertEqual(p_obs["statistics.order.psi6.mean"]["mean"], 0.75)
+            self.assertIsNone(p_obs["statistics.order.psi6.mean"]["std"])
+            self.assertIsNone(p_obs["statistics.order.psi6.mean"]["sem"])
+
+            # Minimal fixture omits n, min, max cleanly
+            minimal = study_conditions_data(root_fd, "h-minimal-null-sweep", offset=0, limit=10)
+            self.assertEqual(
+                minimal["conditions"][0]["observables"]["statistics.thermo.potential.mean"],
+                dict(mean=10.0, std=None, sem=None),
+            )
+
+    def test_sweep_observables_reject_invalid_std_sem_and_null_required_fields(self):
+        from research_mcp import _directory, study_conditions_data
+
+        bad_sweep = make_sweep_bundle(self.root, "bad-obs-sweep", seeds=[42])
+        summary_path = bad_sweep / "sweep_summary.json"
+        base_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+        def write_obs(obs_entry):
+            doc = json.loads(json.dumps(base_summary))
+            doc["conditions"][0]["observables"]["statistics.thermo.potential.mean"] = obs_entry
+            summary_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        invalid_std_sem_values = [True, False, "0.5", float("nan"), float("inf"), float("-inf"), [], {}]
+        with _directory(self.root) as root_fd:
+            for field in ("std", "sem"):
+                for bad_val in invalid_std_sem_values:
+                    entry = dict(n=1, mean=10.0, std=None, sem=None, min=10.0, max=10.0)
+                    entry[field] = bad_val
+                    write_obs(entry)
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "unavailable study, invalid bundle or unknown seed",
+                        msg=f"{field}={bad_val!r}",
+                    ):
+                        study_conditions_data(root_fd, "bad-obs-sweep", offset=0, limit=10)
+
+            for required_field in ("mean", "min", "max", "n"):
+                entry = dict(n=1, mean=10.0, std=None, sem=None, min=10.0, max=10.0)
+                entry[required_field] = None
+                write_obs(entry)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "unavailable study, invalid bundle or unknown seed",
+                    msg=f"{required_field}=None",
+                ):
+                    study_conditions_data(root_fd, "bad-obs-sweep", offset=0, limit=10)
 
 
 @unittest.skipUnless(os.name == "posix" and find_spec("mcp"), "requires mcp and POSIX")
