@@ -38,9 +38,10 @@ impl<B: SimulationBackend> StudioSession<B> {
         self.io.stop_recording(&mut self.state);
         if lab {
             self.state.runtime.lab_open = true;
+            ctx.request_repaint();
         } else {
-            self.state.runtime.zao_open = true;
+            // Saves the focused Studio widget so closing ZAO hands focus back.
+            self.state.runtime.open_zao(ctx);
         }
-        ctx.request_repaint();
     }
 }
