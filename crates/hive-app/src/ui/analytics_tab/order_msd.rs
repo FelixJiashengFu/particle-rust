@@ -90,7 +90,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             );
         }
 
-        if let Some(msd) = cache.msd_tracker.latest() {
+        if let Some(msd) = cache.active_msd() {
             ui.horizontal_wrapped(|ui| {
                 formula_styled(
                     ui,
@@ -161,7 +161,7 @@ pub(super) fn order_msd_section(
     order_msd_summary_card(ui, lang, is_3d, cache);
 
     ui.vertical(|ui| {
-        labeled_slider(
+        let resp = labeled_slider(
             ui,
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
@@ -169,8 +169,8 @@ pub(super) fn order_msd_section(
             Slider::new(&mut analytics.msd_fit_skip, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(parse_percent_fraction),
-        )
-        .on_hover_ui(|ui| {
+        );
+        crate::ui::glass::accessible_popover(ui, &resp, |ui| {
             ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));
             formula(ui, r"\mathrm{MSD} ∝ t^2");
         });

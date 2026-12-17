@@ -397,3 +397,93 @@ interactions:
     assert!(sim.pair_cache.entries[0].r2_only);
     assert_matches_reference_full_shell("lj_wca_tiny_and_clamped", &sim, 1e-5);
 }
+
+#[test]
+fn multithread_skewed_density_and_dirty_recovery_match_reference() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("4-thread rayon pool");
+    let yaml = r#"
+simulation:
+  count: 512
+  minGridSize: 8.0
+  dT: 0.002
+  conversionRate: 0
+  maxVelocity: 10.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 160, height: 160, depth: 160 }
+particles:
+  A: { color: "ff4444", radius: 1.0, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 2.5, a: 1.0, re: 3.2 }
+"#;
+    let cfg = parse_yaml_config(yaml).expect("valid skewed config");
+    // Place 75% of particles in a dense corner cluster and 25% sparsely across the rest of the box.
+    let mut particles = Vec::with_capacity(512);
+    let mut aux = Vec::with_capacity(512);
+    for idx in 0..512usize {
+        let (x, y) = if idx < 384 {
+            let row = idx / 24;
+            let col = idx % 24;
+            let jitter_x = ((idx * 17) % 7) as f32 * 0.05;
+            let jitter_y = ((idx * 31) % 7) as f32 * 0.05;
+            (
+                2.0 + col as f32 * 2.6 + jitter_x,
+                2.0 + row as f32 * 2.6 + jitter_y,
+            )
+        } else {
+            let k = idx - 384;
+            let row = k / 16;
+            let col = k % 16;
+            (80.0 + col as f32 * 4.5, 80.0 + row as f32 * 9.0)
+        };
+        particles.push(ParticleGpu {
+            pos_radius: [x, y, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, idx as u32, 0, 0],
+        });
+        aux.push(AuxParticleGpu {
+            unwrapped_local: [x, y, 0.0, 0.0],
+        });
+    }
+
+    pool.install(|| {
+        let mut sim = CpuSimulation::from_particles(&cfg, particles, aux, 99);
+        assert!(sim.chunk_scratch.len() <= 4);
+        assert!(sim.chunk_scratch.iter().all(|s| !s.dirty));
+        assert!(sim
+            .chunk_scratch
+            .iter()
+            .all(|s| s.force_pot.iter().all(|&v| v == Vec4::ZERO)));
+        assert_matches_reference_full_shell("skewed_density_init", &sim, 1e-5);
+
+        sim.step(3);
+        assert_matches_reference_full_shell("skewed_density_step3", &sim, 1e-5);
+
+        // Simulate panic-interrupted scatter leaving dirty non-zero scratch data.
+        for scratch in &mut sim.chunk_scratch {
+            scratch.dirty = true;
+            scratch.force_pot.fill(Vec4::splat(9999.0));
+        }
+        sim.last_virial = sim.compute_all_forces();
+        assert!(sim.chunk_scratch.iter().all(|s| !s.dirty));
+        assert_matches_reference_full_shell("skewed_density_dirty_recovery", &sim, 1e-5);
+    });
+
+    // Edge case: n < 64 caps worker_count to 1 even on a 4-thread pool.
+    let small_yaml = yaml.replace("count: 512", "count: 20");
+    let small_cfg = parse_yaml_config(&small_yaml).expect("small config");
+    pool.install(|| {
+        let mut small_sim = CpuSimulation::new(&small_cfg, 7);
+        assert_eq!(small_sim.chunk_scratch.len(), 1);
+        small_sim.step(2);
+        assert_matches_reference_full_shell("small_n_lt_64", &small_sim, 1e-5);
+    });
+}

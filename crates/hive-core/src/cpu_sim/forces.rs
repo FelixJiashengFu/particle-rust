@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 use rayon::prelude::*;
 
 use crate::config::{BoundaryMode, MAX_SPECIES_COUNT};
@@ -27,27 +28,29 @@ struct SwNeighbor {
     pre: SwPrecomputedPair,
 }
 
-/// Persistent per-chunk force workspace reused across steps to avoid per-step heap
+/// Number of particles claimed per worker from the shared dynamic tile cursor.
+const FORCE_TILE_SIZE: usize = 64;
+
+/// Persistent per-worker force workspace reused across steps to avoid per-step heap
 /// allocations during half-shell pairwise scatter and single-pass Stillinger-Weber apex scatter.
 pub(super) struct ForceChunkScratch {
-    forces: Vec<Vec3>,
-    pe: Vec<f32>,
+    force_pot: Vec<Vec4>,
     neighbors: Vec<SwNeighbor>,
+    dirty: bool,
 }
 
 impl ForceChunkScratch {
     fn new(n: usize) -> Self {
         Self {
-            forces: vec![Vec3::ZERO; n],
-            pe: vec![0.0; n],
+            force_pot: vec![Vec4::ZERO; n],
             neighbors: Vec::with_capacity(32),
+            dirty: false,
         }
     }
 
     fn ensure_len(&mut self, n: usize) {
-        if self.forces.len() != n {
-            self.forces.resize(n, Vec3::ZERO);
-            self.pe.resize(n, 0.0);
+        if self.force_pot.len() != n {
+            self.force_pot.resize(n, Vec4::ZERO);
         }
     }
 }
@@ -170,8 +173,7 @@ impl PairAccum<'_> {
         self.pe += 0.5 * v;
         if HALF {
             let out = self.scratch.as_deref_mut().expect("half-shell workspace");
-            out.forces[j] -= force;
-            out.pe[j] += 0.5 * v;
+            out.force_pot[j] += (-force).extend(0.5 * v);
             self.virial += virial_term;
         } else {
             self.virial += 0.5 * virial_term;
@@ -379,10 +381,8 @@ fn accumulate_sw_triplets(
             let pe_share = v3 / 3.0;
             *net_force_i += f_center;
             *pe_i += pe_share;
-            scratch.forces[na.idx] += f_arm_a;
-            scratch.pe[na.idx] += pe_share;
-            scratch.forces[nb.idx] += f_arm_b;
-            scratch.pe[nb.idx] += pe_share;
+            scratch.force_pot[na.idx] += f_arm_a.extend(pe_share);
+            scratch.force_pot[nb.idx] += f_arm_b.extend(pe_share);
             *virial_i += na.u.dot(f_arm_a) + nb.u.dot(f_arm_b);
         }
     }
@@ -518,18 +518,17 @@ impl CpuSimulation {
         &mut self,
         params: ForceEvalParams,
     ) -> f32 {
-        // Single-pass 3-body Stillinger-Weber with persistent per-chunk workspaces (zero steady-state allocs).
+        // Single-pass 3-body Stillinger-Weber / half-shell pairwise scatter with persistent
+        // packed Vec4 per-worker workspaces, dynamic tile stealing, and fused zeroing reduction.
         let n = self.particles.len();
-        let num_chunks = rayon::current_num_threads()
+        let worker_count = rayon::current_num_threads()
             .clamp(1, MAX_HISTOGRAM_CHUNKS)
-            .min(n);
-        let chunk_size = n.div_ceil(num_chunks);
-        let actual_chunks = n.div_ceil(chunk_size);
+            .min(n.div_ceil(FORCE_TILE_SIZE));
 
-        while self.chunk_scratch.len() < actual_chunks {
+        while self.chunk_scratch.len() < worker_count {
             self.chunk_scratch.push(ForceChunkScratch::new(n));
         }
-        for scratch in &mut self.chunk_scratch[..actual_chunks] {
+        for scratch in &mut self.chunk_scratch[..worker_count] {
             scratch.ensure_len(n);
         }
 
@@ -543,26 +542,32 @@ impl CpuSimulation {
             grid: &self.grid,
         };
 
-        let total_virial: f64 = self.chunk_scratch[..actual_chunks]
+        let next_tile = AtomicUsize::new(0);
+        let total_virial: f64 = self.chunk_scratch[..worker_count]
             .par_iter_mut()
-            .enumerate()
-            .map(|(chunk_idx, scratch)| {
-                scratch.forces.fill(Vec3::ZERO);
-                scratch.pe.fill(0.0);
+            .map(|scratch| {
+                if scratch.dirty {
+                    scratch.force_pot.fill(Vec4::ZERO);
+                }
+                scratch.dirty = true;
                 let mut chunk_virial = 0.0f64;
 
-                let start_i = chunk_idx * chunk_size;
-                let end_i = (start_i + chunk_size).min(n);
+                loop {
+                    let start_i = next_tile.fetch_add(FORCE_TILE_SIZE, Ordering::Relaxed);
+                    if start_i >= n {
+                        break;
+                    }
+                    let end_i = (start_i + FORCE_TILE_SIZE).min(n);
 
-                for i in start_i..end_i {
-                    scratch.neighbors.clear();
-                    let (_, net_force_i, pe_i, virial_i) =
-                        eval_particle_forces::<HALF, SW>(i, bufs, params, Some(scratch));
+                    for i in start_i..end_i {
+                        scratch.neighbors.clear();
+                        let (_, net_force_i, pe_i, virial_i) =
+                            eval_particle_forces::<HALF, SW>(i, bufs, params, Some(scratch));
 
-                    scratch.forces[i] += net_force_i;
-                    scratch.pe[i] += pe_i;
-                    if virial_i.is_finite() {
-                        chunk_virial += virial_i as f64;
+                        scratch.force_pot[i] += net_force_i.extend(pe_i);
+                        if virial_i.is_finite() {
+                            chunk_virial += virial_i as f64;
+                        }
                     }
                 }
 
@@ -570,21 +575,28 @@ impl CpuSimulation {
             })
             .sum();
 
-        let chunk_scratch = &self.chunk_scratch[..actual_chunks];
-        self.particles
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(i, p)| {
-                let mut net_force = Vec3::ZERO;
-                let mut pe_i = 0.0f32;
-                for scratch in chunk_scratch {
-                    net_force += scratch.forces[i];
-                    pe_i += scratch.pe[i];
-                }
-                let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
-                let (f, pe) = params.finalize_force(pos_i, net_force, pe_i);
-                p.force_pot = [f.x, f.y, f.z, pe];
-            });
+        let mut scratch_slices: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] =
+            std::array::from_fn(|_| &mut [][..]);
+        for (slot, scratch) in scratch_slices
+            .iter_mut()
+            .zip(self.chunk_scratch[..worker_count].iter_mut())
+        {
+            *slot = &mut scratch.force_pot[..n];
+        }
+        let min_block = if worker_count <= 1 {
+            n
+        } else {
+            (n / (worker_count * 4)).clamp(64, 512)
+        };
+        reduce_and_zero_blocks(
+            &mut self.particles,
+            &mut scratch_slices[..worker_count],
+            params,
+            min_block,
+        );
+        for scratch in &mut self.chunk_scratch[..worker_count] {
+            scratch.dirty = false;
+        }
 
         if total_virial.is_finite() {
             total_virial as f32
@@ -594,5 +606,56 @@ impl CpuSimulation {
     }
 }
 
+/// Recursively splits `particles` and each worker's `force_pot` slice into aligned mutable blocks
+/// without heap allocations, summing worker contributions and zeroing each read slot in place.
+fn reduce_and_zero_blocks(
+    particles: &mut [ParticleGpu],
+    scratches: &mut [&mut [Vec4]],
+    params: ForceEvalParams,
+    min_block: usize,
+) {
+    let len = particles.len();
+    if len <= min_block {
+        if let [buf] = scratches {
+            for (p, slot) in particles.iter_mut().zip(buf.iter_mut()) {
+                let acc = *slot;
+                *slot = Vec4::ZERO;
+                let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
+                let (f, pe) = params.finalize_force(pos_i, acc.truncate(), acc.w);
+                p.force_pot = [f.x, f.y, f.z, pe];
+            }
+            return;
+        }
+
+        for (i, p) in particles.iter_mut().enumerate() {
+            let mut acc = Vec4::ZERO;
+            for buf in scratches.iter_mut() {
+                acc += buf[i];
+                buf[i] = Vec4::ZERO;
+            }
+            let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
+            let (f, pe) = params.finalize_force(pos_i, acc.truncate(), acc.w);
+            p.force_pot = [f.x, f.y, f.z, pe];
+        }
+        return;
+    }
+
+    let mid = len / 2;
+    let (p_left, p_right) = particles.split_at_mut(mid);
+    let mut left_bufs: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] = std::array::from_fn(|_| &mut [][..]);
+    let mut right_bufs: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] = std::array::from_fn(|_| &mut [][..]);
+    let count = scratches.len();
+    for (idx, slice) in scratches.iter_mut().enumerate() {
+        let full = std::mem::take(slice);
+        let (l, r) = full.split_at_mut(mid);
+        left_bufs[idx] = l;
+        right_bufs[idx] = r;
+    }
+
+    rayon::join(
+        || reduce_and_zero_blocks(p_left, &mut left_bufs[..count], params, min_block),
+        || reduce_and_zero_blocks(p_right, &mut right_bufs[..count], params, min_block),
+    );
+}
 #[cfg(test)]
 mod tests;

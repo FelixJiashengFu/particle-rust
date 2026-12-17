@@ -18,6 +18,7 @@ pub const TERSOFF_BZ_MIN: f32 = 1e-12;
 pub const SW_S_MIN: f32 = 1e-4;
 pub const SW_DENOM_EPS: f32 = -1e-3;
 pub const SOFT_WALL_CLAMP_EPS: f32 = 1e-4;
+pub const BUCKINGHAM_R6_MIN: f32 = 1e-18;
 
 /// Derives the 32-bit simulation RNG seed shared between CPU and GPU backends.
 #[inline]
@@ -292,7 +293,7 @@ pub fn buckingham(r: f32, a: f32, b: f32, c: f32, r_min: f32) -> (f32, f32) {
     let r_safe = r.max(1e-4);
     if r_min > 0.0 && r_safe < r_min {
         let e_min = (-b * r_min).clamp(-60.0, 30.0).exp();
-        let inv6_min = 1.0 / r_min.powi(6);
+        let inv6_min = 1.0 / r_min.powi(6).max(BUCKINGHAM_R6_MIN);
         let v_min = a * e_min - c * inv6_min;
         let f_min = a * b * e_min - 6.0 * c * inv6_min / r_min;
         let f_wall = f_min.max(10.0) + 500.0 * (r_min - r_safe);
@@ -300,7 +301,7 @@ pub fn buckingham(r: f32, a: f32, b: f32, c: f32, r_min: f32) -> (f32, f32) {
         return (v_wall, f_wall);
     }
     let e = (-b * r_safe).clamp(-60.0, 30.0).exp();
-    let inv6 = 1.0 / r_safe.powi(6);
+    let inv6 = 1.0 / r_safe.powi(6).max(BUCKINGHAM_R6_MIN);
     let v = a * e - c * inv6;
     let f = a * b * e - 6.0 * c * inv6 / r_safe;
     (v, f)
@@ -1144,4 +1145,5 @@ pub fn eval_soft_wall_forces(
 }
 
 #[cfg(test)]
+#[path = "potentials_tests.rs"]
 mod tests;

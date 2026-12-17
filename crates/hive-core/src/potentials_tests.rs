@@ -187,6 +187,42 @@ fn buckingham_short_range_wall_is_repulsive_and_consistent_with_energy() {
 }
 
 #[test]
+fn buckingham_small_r_min_and_large_c_clamps_sixth_power_denominator() {
+    let (a, b, r_min, r) = (120.0f32, 2.2f32, 0.0005f32, 0.0003f32);
+    assert!(r_min.powi(6) < BUCKINGHAM_R6_MIN);
+
+    // Large C where raw r_min^6 = 1.5625e-20 would overflow f32::MAX (3.4e38) to -inf,
+    // while clamping r^6 at BUCKINGHAM_R6_MIN (1e-18) keeps energy and wall force finite.
+    let large_c = 1.0e20f32;
+    let (v_large, f_large) = buckingham(r, a, b, large_c, r_min);
+    assert!(
+        v_large.is_finite() && f_large.is_finite(),
+        "expected finite energy/force for large C with r_min={r_min}, got v={v_large}, f={f_large}"
+    );
+    let expected_inv6 = 1.0 / BUCKINGHAM_R6_MIN;
+    let expected_v_large = a * (-b * r_min).exp() - large_c * expected_inv6;
+    assert!(
+        (v_large - expected_v_large).abs() <= 1e-5 * expected_v_large.abs(),
+        "wall branch should clamp r_min^6 to 1e-18: got {v_large}, expected {expected_v_large}"
+    );
+
+    // Wall-bypass branch (r_min = 0) at r < 0.001 also clamps r_safe^6 at BUCKINGHAM_R6_MIN.
+    let c = 15.0f32;
+    let (v_raw, f_raw) = buckingham(r, a, b, c, 0.0);
+    let expected_v_raw = a * (-b * r).exp() - c * expected_inv6;
+    let expected_f_raw = a * b * (-b * r).exp() - 6.0 * c * expected_inv6 / r;
+    assert!(v_raw.is_finite() && f_raw.is_finite());
+    assert!(
+        (v_raw - expected_v_raw).abs() <= 1e-5 * expected_v_raw.abs(),
+        "raw branch V should clamp r_safe^6 to 1e-18: got {v_raw}, expected {expected_v_raw}"
+    );
+    assert!(
+        (f_raw - expected_f_raw).abs() <= 1e-5 * expected_f_raw.abs(),
+        "raw branch F should clamp r_safe^6 to 1e-18: got {f_raw}, expected {expected_f_raw}"
+    );
+}
+
+#[test]
 fn mie_degenerate_exponents_fall_back_to_lj_12_6() {
     let (r, sigma, epsilon) = (2.6, 2.4, 1.3);
     let expected = mie(r, sigma, epsilon, 12.0, 6.0);

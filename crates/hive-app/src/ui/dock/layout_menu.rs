@@ -16,8 +16,12 @@ pub(super) fn layout_menu(ui: &mut Ui, chrome: &mut UiChromeState, action: &mut 
     let lang = chrome.lang;
     let resp = glass::icon_button(ui, 32.0, false, lang.tr(Msg::LayoutMenu), |p, r, c| {
         icons::paint(p, Icon::Layout, r, c)
-    })
-    .on_hover_text(lang.tr(Msg::LayoutDragAPanelByItsGripToDockItTo));
+    });
+    glass::accessible_popover_text_no_ring(
+        ui,
+        &resp,
+        lang.tr(Msg::LayoutDragAPanelByItsGripToDockItTo),
+    );
     egui::Popup::menu(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {

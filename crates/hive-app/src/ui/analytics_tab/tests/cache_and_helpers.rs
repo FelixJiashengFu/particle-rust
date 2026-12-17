@@ -277,3 +277,55 @@ fn analytics_cache_hits_and_invalidates_msd_and_order() {
     assert!(cache.cached_thermo_summary.is_none());
     assert!(cache.cached_diffusion_fit.is_none());
 }
+
+#[test]
+fn active_thermo_and_msd_track_active_sim_time_and_fallback_to_latest() {
+    let mut cache = AnalyticsCache::new();
+    assert!(cache.active_thermo().is_none());
+    assert!(cache.active_msd().is_none());
+
+    for i in 0..5 {
+        cache.push_thermo(sample_thermo_point(i, false));
+    }
+    for i in 0..5 {
+        let t = i as f64 * 0.5;
+        cache.push_msd_sample(MsdPoint {
+            time: t,
+            msd: t as f32 * 2.0,
+            diffusion_coeff: 0.5 + i as f32 * 0.1,
+            per_species_msd: Vec::new(),
+            per_species_diffusion: Vec::new(),
+        });
+    }
+
+    // Without active_sim_time, both helpers fall back to latest().
+    cache.active_sim_time = None;
+    assert_eq!(cache.active_thermo().map(|p| p.step), Some(4));
+    assert_eq!(cache.active_msd().map(|p| p.time), Some(2.0));
+
+    // Exact replay timestamp selects the matching sample.
+    cache.active_sim_time = Some(0.2);
+    assert_eq!(cache.active_thermo().map(|p| p.step), Some(2));
+    assert_eq!(cache.active_msd().map(|p| p.time), Some(0.0));
+
+    // Intermediate timestamp selects the nearest sample in each series.
+    cache.active_sim_time = Some(0.26);
+    assert_eq!(cache.active_thermo().map(|p| p.step), Some(3));
+    assert_eq!(cache.active_msd().map(|p| p.time), Some(0.5));
+
+    // Out-of-range timestamps clamp to first / last retained sample.
+    cache.active_sim_time = Some(-5.0);
+    assert_eq!(cache.active_thermo().map(|p| p.step), Some(0));
+    assert_eq!(cache.active_msd().map(|p| p.time), Some(0.0));
+
+    cache.active_sim_time = Some(100.0);
+    assert_eq!(cache.active_thermo().map(|p| p.step), Some(4));
+    assert_eq!(cache.active_msd().map(|p| p.time), Some(2.0));
+
+    // Non-finite active_sim_time falls back to latest().
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        cache.active_sim_time = Some(bad);
+        assert_eq!(cache.active_thermo().map(|p| p.step), Some(4));
+        assert_eq!(cache.active_msd().map(|p| p.time), Some(2.0));
+    }
+}
