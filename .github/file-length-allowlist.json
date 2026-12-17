@@ -27,7 +27,6 @@
     "crates/hive-app/src/lab/view/mod.rs": 520,
     "crates/hive-app/src/lab/view/results.rs": 653,
     "crates/hive-app/src/lab/view/tests/workflow.rs": 635,
-    "crates/hive-app/src/paired_sweep.rs": 956,
     "crates/hive-app/src/studio/analytics_controller.rs": 2330,
     "crates/hive-app/src/studio/input.rs": 2253,
     "crates/hive-app/src/studio/io_worker.rs": 1138,
