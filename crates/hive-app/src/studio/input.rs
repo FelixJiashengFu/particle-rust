@@ -830,15 +830,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
                 session.help_focus.on_open(ctx);
             }
         }
-        StudioAction::OpenLab => {
-            session.state.tool.clear_brush_actuation();
-            if session.state.runtime.is_recording() {
-                session.io.stop_recording(&mut session.state);
-            }
-            let runtime = &mut session.state.runtime;
-            runtime.lab_open = true;
-            ctx.request_repaint();
-        }
+        StudioAction::OpenLab => session.open_lab(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);
@@ -1008,6 +1000,12 @@ pub fn apply_panel_events<B: SimulationBackend>(
         session
             .io
             .open_dialog(DialogKind::SaveYaml, ctx, session.state.chrome.lang);
+    }
+    if events.open_lab {
+        session.open_lab(ctx);
+    }
+    if events.open_zao {
+        session.open_zao(ctx);
     }
     if events.color_mode_changed {
         session
