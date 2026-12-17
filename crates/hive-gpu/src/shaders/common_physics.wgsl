@@ -12,6 +12,7 @@ const TERSOFF_BZ_MIN: f32 = 1e-12;
 const SW_S_MIN: f32 = 1e-4;
 const SW_DENOM_EPS: f32 = -1e-3;
 const SOFT_WALL_CLAMP_EPS: f32 = 1e-4;
+const BUCKINGHAM_R6_MIN: f32 = 1e-18;
 
 fn pcg_hash(input: u32) -> u32 {
     var state = input * 747796405u + 2891336453u;

@@ -13,7 +13,7 @@ pub const TRAIL_UPDATE_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
     bgl_label: "bgl_trail_update",
     pl_label: "pl_trail_update",
     bg_label: "bg_trail_update",
-    entry_points: &["cs_main"],
+    entry_points: &["cs_main", "sync_styles"],
     bindings: &[
         BindingSpec::uniform(
             0,
@@ -24,6 +24,9 @@ pub const TRAIL_UPDATE_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
         BindingSpec::storage(1, "particles", true),
         BindingSpec::storage(2, "trail_meta", false),
         BindingSpec::storage(3, "trail_positions", false),
+        BindingSpec::uniform(4, "visual", false, VIS_UNIFORM_SIZE),
+        BindingSpec::storage(5, "particle_colors", true),
+        BindingSpec::storage(6, "trail_style", false),
     ],
 };
 

@@ -10,6 +10,7 @@ use crate::config::{
 };
 
 use super::anchor_guard::reject_yaml_anchors_and_aliases;
+use super::force_suggestions::resolve_layout_b_entries;
 use super::param_tags::{extract_tags_and_strip, preprocess_param_tags, value_as_f32};
 use super::serializer::canonicalize_param_path;
 use super::MAX_YAML_BYTES;
@@ -106,13 +107,17 @@ fn push_force_rule(
     }
 
     if kind.is_pairwise() {
-        if let Some((a, b)) = split_pair_name(scope, species_names) {
-            out.pairwise.push(PairwiseForceRule {
-                pair: [a, b],
-                kind,
-                params,
-            });
-        }
+        let Some((a, b)) = split_pair_name(scope, species_names) else {
+            anyhow::bail!(
+                "Invalid pairwise interaction scope `{scope}` for `{}` (expected `A-B` pair format).",
+                kind.canonical_name()
+            );
+        };
+        out.pairwise.push(PairwiseForceRule {
+            pair: [a, b],
+            kind,
+            params,
+        });
     } else if kind.is_three_body() {
         let triplet = match parse_three_body_scope(scope, species_names) {
             Some(ThreeBodyScopeMatch::Global) => None,
@@ -151,42 +156,38 @@ fn parse_interactions(
 ) -> Result<ParsedInteractions> {
     let mut out = ParsedInteractions::default();
     let Some(top_map) = raw_interactions.as_mapping() else {
-        return Ok(out);
+        anyhow::bail!("`interactions` must be a YAML mapping");
     };
 
     for (k_val, v_val) in top_map {
         let Some(top_key) = k_val.as_str() else {
-            continue;
+            anyhow::bail!("Top-level key in `interactions` must be a string");
         };
         // Layout A: interactions -> force_name -> scope_name -> { params }
         // (Or for individual forces: interactions -> gravity -> { force: -0.05 } globally)
         if let Some(kind) = ForceKind::from_yaml_name(top_key) {
-            if let Some(sub_map) = v_val.as_mapping() {
-                let looks_like_direct_params = sub_map.values().all(|sv| {
-                    matches!(sv, Value::Number(_) | Value::Sequence(_) | Value::String(_))
-                });
-                if kind.is_individual() && looks_like_direct_params && !sub_map.is_empty() {
-                    push_force_rule(kind, "global", top_key, v_val, species_names, &mut out)?;
-                } else {
-                    for (sk, sv) in sub_map {
-                        if let Some(scope) = sk.as_str() {
-                            push_force_rule(kind, scope, top_key, sv, species_names, &mut out)?;
-                        }
-                    }
+            let Some(sub_map) = v_val.as_mapping() else {
+                anyhow::bail!("Interaction `{top_key}` must map to a YAML mapping.");
+            };
+            let looks_like_direct_params = sub_map
+                .values()
+                .all(|sv| matches!(sv, Value::Number(_) | Value::Sequence(_) | Value::String(_)));
+            if kind.is_individual() && looks_like_direct_params && !sub_map.is_empty() {
+                push_force_rule(kind, "global", top_key, v_val, species_names, &mut out)?;
+            } else {
+                for (sk, sv) in sub_map {
+                    let Some(scope) = sk.as_str() else {
+                        anyhow::bail!("Interaction scope key under `{top_key}` must be a string.");
+                    };
+                    push_force_rule(kind, scope, top_key, sv, species_names, &mut out)?;
                 }
             }
             continue;
         }
 
         // Layout B: interactions -> pair_or_species -> force_name -> { params }
-        if let Some(sub_map) = v_val.as_mapping() {
-            for (fk, fv) in sub_map {
-                if let Some(force_name) = fk.as_str() {
-                    if let Some(kind) = ForceKind::from_yaml_name(force_name) {
-                        push_force_rule(kind, top_key, force_name, fv, species_names, &mut out)?;
-                    }
-                }
-            }
+        for (kind, force_name, fv) in resolve_layout_b_entries(top_key, v_val, species_names)? {
+            push_force_rule(kind, top_key, force_name, fv, species_names, &mut out)?;
         }
     }
 
@@ -361,5 +362,105 @@ interactions:
         assert_eq!(cfg.pairwise[0].kind, ForceKind::Yukawa);
         assert_eq!(cfg.pairwise[0].params.get("kappa"), Some(&0.0));
         assert_eq!(cfg.pairwise[0].params.get("strength"), Some(&2.5));
+    }
+
+    fn base_si_o_yaml(interactions_block: &str) -> String {
+        format!(
+            "simulation:\n  count: 8\nparticles:\n  Si: {{ mass: 1.0, distribution: 1.0 }}\n  O: {{ mass: 1.0, distribution: 1.0 }}\n{interactions_block}\n"
+        )
+    }
+
+    #[test]
+    fn rejects_unknown_forces_in_layout_a_and_b_with_suggestions() {
+        let cases = [
+            (
+                "layout_a_typo",
+                "interactions:\n  lenard_jones:\n    Si-O: { sigma: 1.0, epsilon: 1.0 }",
+                &["lenard_jones", "lennardJones"][..],
+            ),
+            (
+                "layout_a_hyphenated_typo",
+                "interactions:\n  lenard-jones:\n    Si-O: { sigma: 1.0, epsilon: 1.0 }",
+                &["lenard-jones", "lennardJones"],
+            ),
+            (
+                "layout_b_typo",
+                "interactions:\n  Si-O:\n    buckinham: { A: 100.0, rho: 0.3, C: 10.0 }",
+                &["buckinham", "Si-O", "buckingham"],
+            ),
+            (
+                "layout_a_no_suggestion",
+                "interactions:\n  foo_bar:\n    baz_qux: { a: 1.0 }",
+                &["foo_bar", "baz_qux"],
+            ),
+        ];
+        for (name, block, expected) in cases {
+            let err =
+                parse_yaml_config(&base_si_o_yaml(block)).expect_err(&format!("{name} must fail"));
+            let msg = err.to_string();
+            for needle in expected {
+                assert!(
+                    msg.contains(needle),
+                    "{name}: expected `{needle}` in `{msg}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_pairwise_scopes() {
+        for (block, scope) in [
+            (
+                "interactions:\n  lennard_jones:\n    Si: { sigma: 1.0, epsilon: 1.0 }",
+                "Si",
+            ),
+            (
+                "interactions:\n  lennard_jones:\n    Si-O-Si: { sigma: 1.0, epsilon: 1.0 }",
+                "Si-O-Si",
+            ),
+            (
+                "interactions:\n  Si:\n    lennard_jones: { sigma: 1.0, epsilon: 1.0 }",
+                "Si",
+            ),
+        ] {
+            let err = parse_yaml_config(&base_si_o_yaml(block))
+                .expect_err(&format!("scope `{scope}` must fail"));
+            let msg = err.to_string();
+            for needle in [scope, "lennardJones", "A-B"] {
+                assert!(msg.contains(needle), "expected `{needle}` in `{msg}`");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_non_mapping_interactions_and_non_string_keys() {
+        for (name, block) in [
+            (
+                "non_mapping_interactions",
+                "interactions:\n  - lennard_jones",
+            ),
+            (
+                "non_string_top_key",
+                "interactions:\n  123: { Si-O: { sigma: 1.0 } }",
+            ),
+            (
+                "non_mapping_layout_a",
+                "interactions:\n  lennard_jones: 123",
+            ),
+            (
+                "non_string_layout_a_scope",
+                "interactions:\n  lennard_jones:\n    123: { sigma: 1.0 }",
+            ),
+            ("non_mapping_layout_b", "interactions:\n  Si-O: 123"),
+            (
+                "non_string_layout_b_force",
+                "interactions:\n  Si-O:\n    123: { sigma: 1.0 }",
+            ),
+        ] {
+            assert!(
+                parse_yaml_config(&base_si_o_yaml(block)).is_err(),
+                "{name} must fail"
+            );
+        }
     }
 }
