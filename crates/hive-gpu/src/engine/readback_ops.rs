@@ -3,7 +3,7 @@ use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot};
 
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectedParticle,
-    RawSnapshotReadback, SnapshotReadbackRequest,
+    RawSnapshotReadback, SnapshotReadbackRequest, SyncSnapshotReadbackRequest,
 };
 use crate::types::{
     ColorMode, DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions, VisualUniformsGpu,
@@ -209,12 +209,14 @@ impl GpuSimulation {
         let (raw_p, raw_a, stats) = self.sync_staging.readback_sync(
             &self.device,
             &self.queue,
-            &self.buffers.particles_a,
-            &self.buffers.aux_a,
-            &self.buffers.stats_out,
-            self.buffers.particle_cap,
-            self.particle_count,
-            self.buffer_generation,
+            SyncSnapshotReadbackRequest {
+                particles_src: &self.buffers.particles_a,
+                aux_src: &self.buffers.aux_a,
+                stats_src: &self.buffers.stats_out,
+                particle_cap: self.buffers.particle_cap,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+            },
         )?;
         let snap = build_particle_snapshot(
             raw_p,

@@ -55,12 +55,12 @@
     "crates/hive-core/src/cpu_sim/forces.rs": 900,
     "crates/hive-core/src/potentials.rs": 1287,
     "crates/hive-core/src/yaml_compat/validation.rs": 789,
-    "crates/hive-gpu/src/compute/buffers.rs": 913,
+    "crates/hive-gpu/src/compute/buffers.rs": 860,
     "crates/hive-gpu/src/compute/descriptors.rs": 674,
     "crates/hive-gpu/src/engine/lifecycle.rs": 535,
     "crates/hive-gpu/src/glass.rs": 756,
-    "crates/hive-gpu/src/limits.rs": 818,
-    "crates/hive-gpu/src/readback.rs": 1149,
+    "crates/hive-gpu/src/limits.rs": 815,
+    "crates/hive-gpu/src/readback.rs": 1144,
     "crates/hive-gpu/src/types.rs": 1041
   }
 }
