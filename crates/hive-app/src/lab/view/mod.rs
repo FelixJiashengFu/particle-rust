@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{
     reading::Metric,
-    study::{defaults, Observation, Plan, Study},
+    study::{defaults, Observation, Plan, Study, SweepAxis},
     worker::{self, Job, Output},
 };
 use crate::ui::{
@@ -20,8 +20,10 @@ use crate::ui::{
 mod cache;
 mod controls;
 mod plots;
+mod replay_cache;
 mod results;
 mod ruler;
+mod viewport;
 
 pub enum Action {
     Stay,
@@ -42,6 +44,7 @@ enum Work {
     Preview,
     Capture,
     Study,
+    Replay(replay_cache::ReplayKey),
     Save,
 }
 
@@ -62,7 +65,7 @@ pub struct Laboratory {
     mode: Paint,
     ruler: ruler::Ruler,
     scan: bool,
-    variable: Option<usize>,
+    sweep_axis: Option<SweepAxis>,
     range: [f32; 2],
     points: usize,
     seeds: String,
@@ -70,10 +73,16 @@ pub struct Laboratory {
     frame: Option<Box<Observation>>,
     pub last: Option<Arc<Study>>,
     case: usize,
+    selected_seed: Option<u64>,
+    selected_sample: Option<usize>,
+    study_gen: u64,
+    replay_cache: replay_cache::ObservationCache,
+    map_viewport: viewport::Viewport2D,
+    diff_viewport: viewport::Viewport2D,
     show_example: bool,
     job: Option<(Work, Job)>,
     dialogs: AsyncDialogRunner<LabDialog>,
-    pending_study_export: Option<Arc<Study>>,
+    pending_study_export: Option<(Arc<Study>, super::export::ExportTarget)>,
     pending_yaml_save: Option<String>,
     model_changed: bool,
     analysis_changed: bool,
@@ -93,7 +102,10 @@ impl Laboratory {
     ) -> Self {
         let plan = Plan::new(&cfg);
         let metric = defaults(&cfg).1;
-        let variable = (!cfg.live_params.is_empty()).then_some(0);
+        let sweep_axis = cfg
+            .live_params
+            .first()
+            .map(|p| SweepAxis::LiveParam(p.path.clone()));
         let range = cfg.live_params.first().map_or([0., 1.], |p| [p.min, p.max]);
         Self {
             cfg,
@@ -103,7 +115,7 @@ impl Laboratory {
             plan,
             metric,
             range,
-            variable,
+            sweep_axis,
             edit: CrystalEdit {
                 seed,
                 ..Default::default()
@@ -117,6 +129,12 @@ impl Laboratory {
             frame: None,
             last: None,
             case: 0,
+            selected_seed: None,
+            selected_sample: None,
+            study_gen: 0,
+            replay_cache: replay_cache::ObservationCache::default(),
+            map_viewport: viewport::Viewport2D::default(),
+            diff_viewport: viewport::Viewport2D::default(),
             show_example: false,
             job: None,
             dialogs: AsyncDialogRunner::new(),
@@ -157,38 +175,6 @@ impl Laboratory {
         edit.apply(&self.cfg)
     }
 
-    fn scan_plan_localized(&self, lang: UiLang) -> Result<Plan> {
-        let mut plan = self.plan.clone();
-        plan.seeds = self
-            .seeds
-            .replace('，', ",")
-            .split(',')
-            .map(|s| s.trim().parse::<u64>())
-            .collect::<Result<_, _>>()
-            .map_err(|_| anyhow::anyhow!("{}", lang.tr(Msg::LabBadSeeds)))?;
-        crate::config_io::validate_unique_seeds(&plan.seeds, 16, "seeds")
-            .map_err(|e| anyhow::anyhow!("{} ({e})", lang.tr(Msg::LabBadSeeds)))?;
-        if let Some(i) = self.variable {
-            plan.parameter = Some(self.cfg.live_params[i].path.clone());
-            let [a, b] = self.range;
-            ensure!(
-                a.is_finite() && b.is_finite() && (a - b).abs() > f32::EPSILON,
-                "{}",
-                lang.tr(Msg::LabScanRangeError)
-            );
-            plan.values = (0..self.points)
-                .map(|j| {
-                    if j + 1 == self.points {
-                        b
-                    } else {
-                        a + (b - a) * (j as f32 / (self.points - 1) as f32)
-                    }
-                })
-                .collect();
-        }
-        Ok(plan)
-    }
-
     #[cfg(test)]
     fn scan_plan(&self) -> Result<Plan> {
         self.scan_plan_localized(UiLang::En)
@@ -210,8 +196,13 @@ impl Laboratory {
                 })?
             }
             Work::Study => {
-                let cfg = self.prepared()?;
                 let plan = self.scan_plan_localized(lang)?;
+                let cfg = if plan.effective_axis().is_some_and(|a| a.is_crystal()) {
+                    self.cfg.clone()
+                } else {
+                    self.prepared()?
+                };
+                plan.validate(&cfg)?;
                 let provenance = super::provenance::ProvenanceInput {
                     origin: "studio".to_owned(),
                     cli_args: None,
@@ -223,7 +214,7 @@ impl Laboratory {
                     worker::experiment(&cfg, plan, provenance, progress)
                 })?
             }
-            Work::Save => anyhow::bail!("Use the export dialog"),
+            Work::Replay(_) | Work::Save => anyhow::bail!("Use dedicated job launcher"),
         };
         self.job = Some((what, job));
         self.status.clear();
@@ -245,19 +236,29 @@ impl Laboratory {
             return;
         };
         match result {
-            Ok(Output::Frame(observation)) => {
-                self.frame = Some(observation);
-                self.obs_version = self.obs_version.wrapping_add(1);
-                self.captured = *kind == Work::Capture;
-                self.ruler.0.clear();
-                self.show_example = false;
-                self.model_changed = false;
-                self.analysis_changed = false;
-            }
+            Ok(Output::Frame(observation)) => match *kind {
+                Work::Replay(key) => {
+                    self.replay_cache.insert(key, Arc::from(*observation));
+                    self.obs_version = self.obs_version.wrapping_add(1);
+                }
+                _ => {
+                    self.frame = Some(observation);
+                    self.obs_version = self.obs_version.wrapping_add(1);
+                    self.captured = *kind == Work::Capture;
+                    self.ruler.0.clear();
+                    self.show_example = false;
+                    self.model_changed = false;
+                    self.analysis_changed = false;
+                }
+            },
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
+                self.study_gen = self.study_gen.wrapping_add(1);
+                self.replay_cache.clear();
                 self.obs_version = self.obs_version.wrapping_add(1);
                 self.case = 0;
+                self.selected_seed = None;
+                self.selected_sample = None;
                 self.show_example = true;
                 self.ruler.0.clear();
                 self.model_changed = false;
@@ -277,18 +278,7 @@ impl Laboratory {
     }
 }
 
-fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) if !x.is_finite() => "—".to_owned(),
-        Some(0.) => "0".to_owned(),
-        Some(x) if x.abs() < 0.001 || x.abs() >= 1e5 => format!("{x:.3e}"),
-        Some(x) => format!("{x:.5}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
-        None => "—".to_owned(),
-    }
-}
+use replay_cache::num;
 
 pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
     crate::ui::themes::color32(p.panel_tint)
@@ -308,7 +298,7 @@ impl Laboratory {
                     key: LabDialog::ExportStudy,
                     path,
                 } => {
-                    let Some(study) = self.pending_study_export.take() else {
+                    let Some((study, target)) = self.pending_study_export.take() else {
                         continue;
                     };
                     self.spawn_save_job(ctx, move |_| {
@@ -316,7 +306,7 @@ impl Laboratory {
                             .duration_since(std::time::UNIX_EPOCH)?
                             .as_millis();
                         let dir = path.join(format!("Particle-Dance-lab-{now}"));
-                        super::export::write_study(&study, &dir)?;
+                        super::export::write_study_with_target(&study, &dir, target)?;
                         Ok(Output::Saved(Some(dir)))
                     });
                 }

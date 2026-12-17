@@ -66,3 +66,38 @@ fn model_for_output_handles_prepared_and_missing_example_states() {
     let (_, seed) = lab.model_for_output().unwrap();
     assert_eq!(seed, 77);
 }
+
+#[test]
+fn crystal_sweep_axes_build_valid_strain_and_defect_plans_in_ui() {
+    let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+    let mut lab = Laboratory::new(cfg.clone(), Some("21_graphene".into()), None, 42);
+    let ctx = egui::Context::default();
+    lab.scan = true;
+    lab.points = 3;
+
+    // Strain X sweep produces valid plan and passes validation.
+    lab.sweep_axis = Some(SweepAxis::StrainAxis(0));
+    lab.range = [-2.0, 2.0];
+    assert!(matches!(run_controls(&ctx, &mut lab, false), Action::Stay));
+    let strain_plan = lab.scan_plan().unwrap();
+    assert_eq!(strain_plan.sweep_axis, Some(SweepAxis::StrainAxis(0)));
+    assert_eq!(strain_plan.values, vec![-2.0, 0.0, 2.0]);
+    assert!(strain_plan.base_edit.is_some());
+    strain_plan.validate(&cfg).unwrap();
+
+    // DefectCount sweep rounds values to integers and initializes base_edit.from.
+    lab.sweep_axis = Some(SweepAxis::DefectCount);
+    lab.range = [0.0, 2.0];
+    assert!(matches!(run_controls(&ctx, &mut lab, false), Action::Stay));
+    let defect_plan = lab.scan_plan().unwrap();
+    assert_eq!(defect_plan.sweep_axis, Some(SweepAxis::DefectCount));
+    assert_eq!(defect_plan.values, vec![0.0, 1.0, 2.0]);
+    assert_eq!(
+        defect_plan
+            .base_edit
+            .as_ref()
+            .and_then(|e| e.from.as_deref()),
+        Some("C")
+    );
+    defect_plan.validate(&cfg).unwrap();
+}

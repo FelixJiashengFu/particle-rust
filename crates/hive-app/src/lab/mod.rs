@@ -5,5 +5,6 @@ mod provenance;
 mod reading;
 mod report;
 mod study;
+mod sweep;
 pub mod view;
 mod worker;

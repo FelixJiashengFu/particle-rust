@@ -54,9 +54,60 @@ impl PlotTheme {
 }
 
 fn grid(ui: &mut Ui, height: f32, theme: &PlotTheme) -> (egui::Response, egui::Painter) {
-    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+    let (resp, p) =
+        ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
     p.rect_filled(resp.rect, 10, theme.canvas);
     (resp, p)
+}
+
+pub(super) fn wavevector_metrics(h: i32, k: i32, spacing: [f64; 2]) -> (f64, Option<f64>) {
+    let k_mag = (f64::from(h) * spacing[0]).hypot(f64::from(k) * spacing[1]);
+    let d_spacing = (k_mag > 0.0 && k_mag.is_finite()).then(|| std::f64::consts::TAU / k_mag);
+    (k_mag, d_spacing)
+}
+
+pub(super) fn format_diffraction_readout(
+    h: i32,
+    k: i32,
+    intensity: f64,
+    spacing: [f64; 2],
+) -> String {
+    let (k_mag, d_spacing) = wavevector_metrics(h, k, spacing);
+    format!(
+        "({h}, {k})  S={}  |k|={}  d={}",
+        num(Some(intensity)),
+        num(Some(k_mag)),
+        num(d_spacing)
+    )
+}
+
+pub(super) fn top_three_peaks(
+    points: &[hive_analytics::scattering::ReciprocalPoint],
+) -> ([hive_analytics::scattering::ReciprocalPoint; 3], usize) {
+    let dummy = hive_analytics::scattering::ReciprocalPoint {
+        index: [0, 0],
+        intensity: f64::NEG_INFINITY,
+    };
+    let mut top = [dummy; 3];
+    let mut len = 0usize;
+    for &pt in points {
+        let mut insert_at = len;
+        for (i, existing) in top.iter().enumerate().take(len) {
+            if pt.intensity.total_cmp(&existing.intensity).is_gt() {
+                insert_at = i;
+                break;
+            }
+        }
+        if insert_at < 3 {
+            let new_len = (len + 1).min(3);
+            for j in (insert_at + 1..new_len).rev() {
+                top[j] = top[j - 1];
+            }
+            top[insert_at] = pt;
+            len = new_len;
+        }
+    }
+    (top, len)
 }
 
 pub(super) fn aspect(rect: Rect, ratio: f32) -> Rect {
@@ -131,16 +182,22 @@ pub(super) struct MapView<'a> {
     pub ruler: &'a mut ruler::Ruler,
     pub cache: &'a mut cache::ViewCache,
     pub obs_key: cache::ObsKey,
+    pub viewport: &'a mut viewport::Viewport2D,
 }
 
 impl MapView<'_> {
     pub fn draw(&mut self, ui: &mut Ui, height: f32) {
         let theme = PlotTheme::from_palette(&pal());
-        let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+        let (resp, p) =
+            ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
         if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
             return;
         }
         let map = self.map;
+        let projection_ratio = MapProjection::new(map, self.axes).ratio;
+        let base_rect = aspect(resp.rect.shrink(23.), projection_ratio);
+        let clicked = self.viewport.handle_input(ui, &resp, base_rect);
+        let view_rect = self.viewport.transform_rect(base_rect);
         let (geom, paint, tex) = self.cache.ensure_map(
             ui.ctx(),
             self.obs_key,
@@ -149,32 +206,34 @@ impl MapView<'_> {
             self.colors,
             self.mode,
             resp.rect,
+            *self.viewport,
         );
         p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
 
-        let rect = aspect(resp.rect.shrink(23.), geom.ratio);
         let project_idx = |idx: usize| {
             let [nx, ny] = geom.norm_pos[idx];
             pos2(
-                rect.left() + nx * rect.width(),
-                rect.bottom() - ny * rect.height(),
+                view_rect.left() + nx * view_rect.width(),
+                view_rect.bottom() - ny * view_rect.height(),
             )
         };
         let max = paint.max;
-        let radius = ((rect.area() / map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
+        let radius =
+            ((view_rect.area() / map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
 
-        let closest = geom.closest(rect, resp.hover_pos());
-        if resp.clicked() {
+        let closest = geom.closest(view_rect, resp.hover_pos());
+        if clicked {
             self.ruler.pick(closest);
         }
+        let clipped = p.with_clip_rect(resp.rect);
         let highlight = closest.or(self.ruler.0.last().copied());
         for (j, &index) in self.ruler.0.iter().enumerate() {
             if index >= geom.norm_pos.len() {
                 continue;
             }
             let pos = project_idx(index);
-            p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
-            p.text(
+            clipped.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
+            clipped.text(
                 pos + vec2(radius + 5., -radius - 2.),
                 Align2::LEFT_BOTTOM,
                 ["A", "B", "C"][j],
@@ -185,9 +244,13 @@ impl MapView<'_> {
         if let Some(idx) = highlight {
             if let Some(s) = map.sites.get(idx) {
                 for &j in s.neighbors.iter().flatten() {
-                    p.circle_stroke(project_idx(j), radius + 2., Stroke::new(1.4, theme.primary));
+                    clipped.circle_stroke(
+                        project_idx(j),
+                        radius + 2.,
+                        Stroke::new(1.4, theme.primary),
+                    );
                 }
-                p.circle_stroke(
+                clipped.circle_stroke(
                     project_idx(idx),
                     radius + 4.,
                     Stroke::new(2., theme.highlight),
@@ -233,23 +296,28 @@ pub(super) fn diffraction(
     height: f32,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
+    viewport: &mut viewport::Viewport2D,
 ) {
     let theme = PlotTheme::from_palette(&pal());
-    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
+    let (resp, p) =
+        ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
     if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
         return;
     }
-    let (data, tex) = cache.ensure_diffraction(ui.ctx(), obs_key, section, resp.rect);
+    let [sx, sy] = section.spacing.map(|s| s as f32);
+    let base_rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
+    let _ = viewport.handle_input(ui, &resp, base_rect);
+    let view_rect = viewport.transform_rect(base_rect);
+    let (data, tex) = cache.ensure_diffraction(ui.ctx(), obs_key, section, resp.rect, *viewport);
     p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
 
-    let [sx, sy] = section.spacing.map(|s| s as f32);
-    let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
     let info = resp
         .hover_pos()
-        .and_then(|mouse| data.hit_test(section, rect, mouse));
+        .and_then(|mouse| data.hit_test(section, view_rect, mouse));
+    let clipped = p.with_clip_rect(resp.rect);
     let text = if let Some((pos, h, k, v)) = info {
-        p.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
-        format!("({h}, {k})   S = {}", num(Some(v)))
+        clipped.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
+        format_diffraction_readout(h, k, v, section.spacing)
     } else {
         "log(1 + S)    ±k".to_owned()
     };
