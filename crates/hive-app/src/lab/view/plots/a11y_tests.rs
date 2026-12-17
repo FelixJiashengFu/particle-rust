@@ -171,7 +171,7 @@ fn keyboard_map_navigation_picking_backspace_and_escape_without_returning() {
                 ..Default::default()
             },
             |ui| {
-                action = lab.show(ui, &mut lang, false);
+                action = lab.show(ui, &mut lang, false, false);
             },
         );
         out.textures_delta.clear();

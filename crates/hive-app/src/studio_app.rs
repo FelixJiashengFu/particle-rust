@@ -11,13 +11,6 @@ use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
-use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::automation::{apply_startup_overrides, AutomationController};
-use crate::studio::camera_controller::{CameraController, FollowSources};
-use crate::studio::input::{
-    apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
-    sync_overrides_to_gpu,
-};
 use crate::studio::io_worker::IoWorker;
 use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
@@ -26,13 +19,24 @@ use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::startup;
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
+use crate::studio::{
+    analytics_controller::AnalyticsController,
+    automation::{apply_startup_overrides, AutomationController},
+    camera_controller::{CameraController, FollowSources},
+    input::{
+        apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
+        sync_overrides_to_gpu,
+    },
+};
 use crate::ui::glass;
 use crate::ui::i18n::studio_window_title;
 #[cfg(test)]
 use crate::ui::i18n::UiLang;
-use crate::ui::palette::{ModalFocusState, PaletteState};
-use crate::ui::theme::{apply_palette, install_fonts};
-use crate::ui::themes::Palette;
+use crate::ui::{
+    palette::{ModalFocusState, PaletteState},
+    theme::{apply_palette, install_fonts},
+    themes::Palette,
+};
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
@@ -52,6 +56,7 @@ fn load_app_icon() -> Result<egui::IconData> {
 pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
+    lab_focus: ModalFocusState,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
@@ -221,6 +226,7 @@ impl StudioApp {
                 help_focus,
             },
             laboratory: None,
+            lab_focus: ModalFocusState::default(),
             zao: gui_args.zao.then(|| {
                 crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
             }),
@@ -236,6 +242,9 @@ impl StudioApp {
     fn show_laboratory(&mut self, ui: &mut egui::Ui) {
         use crate::lab::view::Action;
         let ctx = ui.ctx().clone();
+        if self.laboratory.is_none() {
+            self.lab_focus.on_open(&ctx);
+        }
         let lab = ensure_laboratory(
             &mut self.laboratory,
             &mut self.session,
@@ -247,6 +256,7 @@ impl StudioApp {
             ui,
             &mut self.session.state.chrome.lang,
             self.session.state.yaml.is_dirty(),
+            self.lab_focus.take_pending(),
         );
         if self.session.state.chrome.lang != old_lang {
             ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -283,6 +293,7 @@ impl StudioApp {
             self.session.state.runtime.lab_open = false;
             self.session.state.timing.reset_frame_timer();
             self.laboratory = None;
+            self.lab_focus.on_close(&ctx);
             ctx.request_repaint();
         }
     }

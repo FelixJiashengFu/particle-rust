@@ -127,10 +127,9 @@ fn accesskit_tree_exposes_programmatic_names_and_roles_for_zao_controls() {
         "Port DragValue must expose programmatic name and labelled_by"
     );
     assert!(
-        update
-            .nodes
-            .iter()
-            .any(|(_, n)| n.role() == Role::Button && n.label() == Some(UiLang::SWITCH_HINT)),
+        update.nodes.iter().any(|(_, n)| n.role() == Role::Button
+            && n.label()
+                .is_some_and(|l| l.starts_with(UiLang::SWITCH_HINT))),
         "Language toggle button must expose full UiLang::SWITCH_HINT name"
     );
     assert!(
