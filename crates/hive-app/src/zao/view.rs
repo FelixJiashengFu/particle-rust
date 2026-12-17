@@ -17,6 +17,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const WORKBENCH_APP: &str = "/Applications/ZAO Workbench.app";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ZaoDialog {
     ExportBundle,
@@ -26,6 +28,7 @@ pub(super) enum Output {
     Geometry(Study),
     Vector(Vec<f32>),
     Exported(PathBuf),
+    Launched,
 }
 
 pub(crate) struct Panel {
@@ -34,6 +37,7 @@ pub(crate) struct Panel {
     example: bool,
     active: usize,
     scene: scene::Scene,
+    pub(super) workbench_installed: bool,
     pub(super) job: Option<Receiver<Result<Output>>>,
     pub(super) dialogs: AsyncDialogRunner<ZaoDialog>,
     pub(super) error: Option<String>,
@@ -56,12 +60,15 @@ impl Panel {
         if let Some(s) = smiles {
             input.smiles = s.to_owned();
         }
+        let workbench_installed =
+            cfg!(target_os = "macos") && std::path::Path::new(WORKBENCH_APP).is_dir();
         let mut panel = Self {
             input,
             result,
             example: true,
             active: 0,
             scene: scene::Scene::default(),
+            workbench_installed,
             job: None,
             dialogs: AsyncDialogRunner::new(),
             error: None,
@@ -74,11 +81,12 @@ impl Panel {
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.dialogs.has_active()
     }
 
     fn spawn_job(
         &mut self,
+        thread_name: &'static str,
         ctx: Option<egui::Context>,
         work: impl FnOnce() -> Result<Output> + Send + 'static,
     ) {
@@ -89,7 +97,7 @@ impl Panel {
         self.message.clear();
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
-            .name("zao-local".into())
+            .name(thread_name.into())
             .spawn(move || {
                 let _ = tx.send(work());
                 if let Some(wake) = ctx {
@@ -107,7 +115,7 @@ impl Panel {
         } else {
             self.input.clone()
         };
-        self.spawn_job(ctx, move || {
+        self.spawn_job("zao-local", ctx, move || {
             if encode {
                 Workbench::connect(q.port)
                     .and_then(|api| api.encode(&q))
@@ -120,9 +128,24 @@ impl Panel {
 
     fn start_export(&mut self, out: PathBuf, ctx: &egui::Context) {
         let study = Arc::clone(&self.result);
-        self.spawn_job(Some(ctx.clone()), move || {
+        self.spawn_job("zao-export", Some(ctx.clone()), move || {
             study.export(&out)?;
             Ok(Output::Exported(out))
+        });
+    }
+
+    pub(super) fn run_launcher(program: &str, args: &[&str]) -> Result<Output> {
+        let status = std::process::Command::new(program).args(args).status()?;
+        if status.success() {
+            Ok(Output::Launched)
+        } else {
+            anyhow::bail!("ZAO Workbench · {status}")
+        }
+    }
+
+    fn start_launch(&mut self, ctx: &egui::Context) {
+        self.spawn_job("zao-launch", Some(ctx.clone()), || {
+            Self::run_launcher("/usr/bin/open", &[WORKBENCH_APP])
         });
     }
 
@@ -164,6 +187,9 @@ impl Panel {
             Ok(Ok(Output::Exported(out))) => {
                 self.error = None;
                 self.message = format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
+            }
+            Ok(Ok(Output::Launched)) => {
+                self.error = None;
             }
         }
         self.job = None;
@@ -245,17 +271,8 @@ impl Panel {
             ui.set_width(ui.available_width());
             ui.heading(l.tr(Msg::ZaoInput));
             ui.weak(l.tr(Msg::ZaoLocal));
-            if cfg!(target_os = "macos") {
-                let app = "/Applications/ZAO Workbench.app";
-                if !busy
-                    && std::path::Path::new(app).is_dir()
-                    && ui.button(l.tr(Msg::ZaoLaunch)).clicked()
-                {
-                    match std::process::Command::new("/usr/bin/open").arg(app).spawn() {
-                        Ok(_child) => self.error = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
+            if self.workbench_installed && !busy && ui.button(l.tr(Msg::ZaoLaunch)).clicked() {
+                self.start_launch(ui.ctx());
             }
             ui.add_space(8.);
             ui.add_enabled_ui(!busy, |ui| {
@@ -396,10 +413,7 @@ impl Panel {
                 self.message = l.tr(Msg::ZaoCopied).to_string();
             }
             if ui
-                .add_enabled(
-                    !self.busy() && !self.dialogs.has_active(),
-                    Button::new(l.tr(Msg::ZaoExport)),
-                )
+                .add_enabled(!self.busy(), Button::new(l.tr(Msg::ZaoExport)))
                 .clicked()
             {
                 self.dialogs.open(

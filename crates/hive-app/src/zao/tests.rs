@@ -334,6 +334,7 @@ fn export_poll_handles_success_cancel_failure_and_disconnect() {
     // Dialog cancellation clears active dialog without spawning job or setting an error.
     let mut panel = view::Panel::new(None, None);
     panel.dialogs.mark_active(view::ZaoDialog::ExportBundle);
+    assert!(panel.busy());
     panel
         .dialogs
         .inject_result(DialogResult::Cancelled(view::ZaoDialog::ExportBundle));
@@ -361,6 +362,42 @@ fn export_poll_handles_success_cancel_failure_and_disconnect() {
     assert!(!panel.busy());
     assert_eq!(panel.error.as_deref(), Some("ZAO worker stopped"));
     assert!(panel.message.is_empty());
+}
+
+#[test]
+fn launcher_offload_handles_success_and_nonzero_exit() {
+    use crate::ui::i18n::UiLang;
+    use std::sync::mpsc;
+
+    let ctx = egui::Context::default();
+    let mut panel = view::Panel::new(None, None);
+    if !cfg!(target_os = "macos") {
+        assert!(!panel.workbench_installed);
+    }
+
+    // Successful launcher completion clears stale error and busy state.
+    let (tx, rx) = mpsc::channel();
+    panel.error = Some("stale error".into());
+    panel.job = Some(rx);
+    tx.send(Ok(view::Output::Launched)).unwrap();
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.busy());
+    assert!(panel.error.is_none());
+
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            view::Panel::run_launcher("/bin/sh", &["-c", "exit 0"]),
+            Ok(view::Output::Launched)
+        ));
+        let err = view::Panel::run_launcher("/bin/sh", &["-c", "exit 7"])
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string().starts_with("ZAO Workbench · "),
+            "unexpected launcher error: {err}"
+        );
+    }
 }
 
 #[test]
