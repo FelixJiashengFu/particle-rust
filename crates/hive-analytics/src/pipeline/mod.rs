@@ -3,6 +3,7 @@
 mod bundle;
 mod compute;
 mod config;
+mod guard;
 mod markdown;
 mod summary;
 
@@ -95,8 +96,8 @@ mod tests {
         let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -149,8 +150,8 @@ mod tests {
         let stale_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -173,8 +174,8 @@ mod tests {
         let stale_material_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -212,8 +213,8 @@ mod tests {
         let alt_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -243,8 +244,8 @@ mod tests {
         let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -293,8 +294,8 @@ mod tests {
         let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -328,8 +329,8 @@ mod tests {
         let bad_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -360,8 +361,8 @@ mod tests {
         let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &snap,
-            thermo_history: &history,
-            virial,
+            thermo_history: Some(&history),
+            virial: Some(virial),
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -381,5 +382,89 @@ mod tests {
             .write_summary_json(&path)
             .expect_err("NaN wall_seconds must fail validation");
         assert!(err.to_string().contains("wall_seconds"));
+    }
+
+    #[test]
+    fn subset_scope_isolates_full_system_histories_virial_and_records_caveats() {
+        let (cfg, snap, history, _virial) = make_test_fixture();
+        let subset_snap = snap.filter_by_indices(&[0, 1, 2, 3, 4, 5]);
+        let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+        let mut provenance = make_provenance(&cfg, &export_cfg.params);
+        provenance.selection = Some(SelectionProvenance {
+            scope: "active_selection".to_string(),
+            matched_particles: subset_snap.len(),
+            total_particles: snap.len(),
+            visible_species: None,
+            scalar_filter: None,
+            hide_cluster_noise: None,
+            isolate_cluster_id: None,
+            slab_slices: None,
+            plot_brush: None,
+        });
+
+        let msd_pts: Vec<crate::msd::MsdPoint> = (0..6)
+            .map(|i| crate::msd::MsdPoint {
+                time: i as f64 * 0.1,
+                msd: i as f32 * 0.25,
+                diffusion_coeff: 0.1,
+                per_species_msd: vec![i as f32 * 0.25],
+                per_species_diffusion: vec![0.1],
+            })
+            .collect();
+        let order_hist: Vec<[f64; 2]> = (0..6).map(|i| [i as f64 * 0.1, 0.8]).collect();
+
+        // Even if full-system histories and a large virial are accidentally supplied,
+        // subset scope must isolate them and record caveats.
+        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: &cfg,
+            snapshot: &subset_snap,
+            thermo_history: Some(&history),
+            virial: Some(500.0),
+            msd_history: Some(&msd_pts),
+            msd_origin_time: Some(0.0),
+            order_history: Some(&order_hist),
+            wall_secs: None,
+            export_config: export_cfg,
+            provenance,
+            cached: CachedObservables::default(),
+            force_recompute: false,
+        });
+
+        let expected_thermo = compute_thermo(&subset_snap, &cfg, 0.0);
+        assert_eq!(bundle.thermo_history.len(), 1);
+        assert_eq!(bundle.thermo_history.latest(), Some(&expected_thermo));
+        assert!(bundle.thermo_stats.is_none());
+        assert!(bundle.msd_history.is_empty());
+        assert!(bundle.diffusion.is_none());
+        assert!(bundle.per_species_diffusion.is_empty());
+        assert!(bundle.order_history.len() <= 1);
+        assert!(bundle.summary_json["order_history"]["stats"].is_null());
+        assert_eq!(
+            bundle.provenance.kinetic_only_pressure_through_step,
+            Some(subset_snap.step)
+        );
+        for omitted in [
+            "thermo_stats",
+            "diffusion",
+            "per_species_diffusion",
+            "order_stats",
+        ] {
+            assert!(
+                bundle
+                    .caveats
+                    .omitted_observables
+                    .iter()
+                    .any(|o| o == omitted),
+                "expected {omitted} in caveats.omitted_observables: {:?}",
+                bundle.caveats.omitted_observables
+            );
+        }
+        let reason = bundle
+            .caveats
+            .omitted_reason
+            .as_deref()
+            .expect("subset omitted_reason");
+        assert!(reason.contains("subset"));
+        assert!(reason.contains("kinetic-only"));
     }
 }

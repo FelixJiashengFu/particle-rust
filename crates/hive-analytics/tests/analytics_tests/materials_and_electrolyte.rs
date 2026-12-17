@@ -218,8 +218,8 @@ fn catalytic_reaction_exports_species_counts_and_conversion_deltas() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,
@@ -303,8 +303,8 @@ fn electrolyte_exports_species_msd_pair_shells_bonds_and_multi_pair_materials() 
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: sim.stats().sum_virial,
+        thermo_history: Some(&history),
+        virial: Some(sim.stats().sum_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: Some(msd.origin_time()),
         order_history: None,
@@ -513,8 +513,8 @@ fn non_finite_per_species_msd_rejected_by_summary_and_csv() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &snap,
-        thermo_history: &history,
-        virial: 0.0,
+        thermo_history: Some(&history),
+        virial: Some(0.0),
         msd_history: Some(&bad_msd),
         msd_origin_time: Some(0.0),
         order_history: None,

@@ -682,8 +682,8 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &snap,
-        thermo_history: &history,
-        virial: sim.stats().sum_virial,
+        thermo_history: Some(&history),
+        virial: Some(sim.stats().sum_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: None,
         order_history: None,

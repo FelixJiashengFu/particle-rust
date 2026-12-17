@@ -31,8 +31,8 @@ fn build_test_pipeline_bundle(
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: cfg,
         snapshot: snap,
-        thermo_history: history,
-        virial: 0.0,
+        thermo_history: Some(history),
+        virial: Some(0.0),
         msd_history: msd,
         msd_origin_time: None,
         order_history: None,
@@ -170,8 +170,8 @@ fn gui_and_headless_export_builders_produce_identical_stats_and_curves() {
     let headless_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: Some(msd.origin_time()),
         order_history: Some(&order_history),

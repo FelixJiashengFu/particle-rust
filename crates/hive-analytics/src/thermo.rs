@@ -209,6 +209,15 @@ pub fn compute_thermo(
     }
 }
 
+/// Computes an instantaneous [`ThermoPoint`] directly from `snapshot` using kinetic-only pressure
+/// (excluding any full-system interaction virial), suitable for active-selection particle subsets.
+pub fn compute_thermo_kinetic_only(
+    snapshot: &ParticleSnapshot,
+    config: &SimulationConfig,
+) -> ThermoPoint {
+    compute_thermo(snapshot, config, 0.0)
+}
+
 /// Computes a [`ThermoPoint`] directly from the 16-byte GPU/CPU reduction summary
 /// [`GpuStatsOut`] without requiring a full particle snapshot.
 ///
