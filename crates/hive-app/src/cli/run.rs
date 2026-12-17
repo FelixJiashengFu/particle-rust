@@ -62,6 +62,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_materials: Option<PathBuf>,
 
+    /// Export contact mixing pairs CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_mixing: Option<PathBuf>,
+
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
@@ -170,6 +174,10 @@ pub struct AnalyzeArgs {
     /// Export material morphology slab table CSV path
     #[arg(long, value_name = "PATH")]
     pub out_materials: Option<PathBuf>,
+
+    /// Export contact mixing pairs CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_mixing: Option<PathBuf>,
 
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]

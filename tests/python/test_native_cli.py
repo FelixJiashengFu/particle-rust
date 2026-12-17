@@ -120,12 +120,15 @@ class NativeCliTests(unittest.TestCase):
             metric = "statistics.thermo.potential.mean"
             cmd = [BIN, "paired-sweep", folder, "--baseline", "0", "--candidate", "1", "--metric", metric]
             actual = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(actual["schema_version"], 2)
+            self.assertEqual(actual["comparison_count"], 1)
+            comp = actual["comparisons"][0]
             expected = compare(Path(folder), 0, 1, metric)
-            for a, b in zip(actual["pairs"], expected["pairs"], strict=True):
+            for a, b in zip(comp["pairs"], expected["pairs"], strict=True):
                 self.assertEqual(a["seed"], b["seed"])
                 self.assertAlmostEqual(a["delta"], b["delta"], places=8)
             for key, value in expected["summary"].items():
-                self.assertAlmostEqual(actual["summary"][key], value, places=8)
+                self.assertAlmostEqual(comp["summary"][key], value, places=8)
             run = Path(folder) / "run_c001_s17.json"
             data = json.loads(run.read_text())
             data["provenance"]["seed"] = 88

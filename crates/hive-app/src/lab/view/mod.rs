@@ -23,6 +23,7 @@ mod plots;
 mod results;
 mod ruler;
 mod session;
+use plots::num;
 pub(crate) use session::open_or_sync_from_studio;
 
 pub enum Action {
@@ -70,6 +71,9 @@ pub struct Laboratory {
     preview_steps: u32,
     mode: Paint,
     ruler: ruler::Ruler,
+    map_cursor: Option<usize>,
+    peak_cursor: Option<usize>,
+    cursor_obs_version: u64,
     scan: bool,
     variable: Option<usize>,
     range: [f32; 2],
@@ -125,6 +129,9 @@ impl Laboratory {
             preview_steps: 0,
             mode: Paint::Species,
             ruler: ruler::Ruler::default(),
+            map_cursor: None,
+            peak_cursor: None,
+            cursor_obs_version: 0,
             scan: false,
             points: 3,
             seeds: "17,42,73".into(),
@@ -254,6 +261,28 @@ impl Laboratory {
         }
     }
 
+    pub(super) fn clear_selection(&mut self) {
+        self.ruler.clear();
+        self.map_cursor = None;
+        self.peak_cursor = None;
+    }
+
+    pub(super) fn sync_cursors(&mut self) {
+        if self.cursor_obs_version != self.obs_version {
+            self.map_cursor = None;
+            self.peak_cursor = None;
+            self.cursor_obs_version = self.obs_version;
+        }
+    }
+
+    fn reset_obs_view(&mut self) {
+        self.obs_version = self.obs_version.wrapping_add(1);
+        self.clear_selection();
+        self.cursor_obs_version = self.obs_version;
+        self.model_changed = false;
+        self.analysis_changed = false;
+    }
+
     fn poll(&mut self, lang: UiLang) {
         let Some((kind, job)) = &self.job else {
             return;
@@ -264,21 +293,15 @@ impl Laboratory {
         match result {
             Ok(Output::Frame(observation)) => {
                 self.frame = Some(observation);
-                self.obs_version = self.obs_version.wrapping_add(1);
                 self.captured = *kind == Work::Capture;
-                self.ruler.0.clear();
                 self.show_example = false;
-                self.model_changed = false;
-                self.analysis_changed = false;
+                self.reset_obs_view();
             }
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
-                self.obs_version = self.obs_version.wrapping_add(1);
                 self.case = 0;
                 self.show_example = true;
-                self.ruler.0.clear();
-                self.model_changed = false;
-                self.analysis_changed = false;
+                self.reset_obs_view();
             }
             Ok(Output::Saved(path)) => {
                 self.status = path
@@ -307,26 +330,7 @@ impl Laboratory {
         }
         self.job = None;
     }
-}
 
-fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) if !x.is_finite() => "—".to_owned(),
-        Some(0.) => "0".to_owned(),
-        Some(x) if x.abs() < 0.001 || x.abs() >= 1e5 => format!("{x:.3e}"),
-        Some(x) => format!("{x:.5}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
-        None => "—".to_owned(),
-    }
-}
-
-pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
-    crate::ui::themes::color32(p.panel_tint)
-}
-
-impl Laboratory {
     pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
         self.poll_dialogs(ui.ctx());
         self.poll(*l);
@@ -461,9 +465,7 @@ impl Laboratory {
         });
         action
     }
-}
 
-impl Laboratory {
     pub fn prepare(&mut self, ctx: &egui::Context, lang: UiLang, demo: bool) {
         self.scan = demo;
         if demo {
@@ -481,14 +483,21 @@ impl Laboratory {
             self.error = Some(e.to_string());
         }
     }
-
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
-
+    pub fn cancel_active_job(&mut self) {
+        if let Some((_, job)) = self.job.take() {
+            job.cancel();
+        }
+    }
     pub fn load_failed(&mut self, lang: UiLang) {
         self.error = Some(lang.tr(Msg::FailedToLoadYaml).to_owned());
     }
+}
+
+pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
+    crate::ui::themes::color32(p.panel_tint)
 }
 
 #[cfg(test)]

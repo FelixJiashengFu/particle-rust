@@ -1,12 +1,19 @@
 //! Equal-axis projections. Periodic links crossing a boundary are omitted, not
 //! drawn through the box. Their contacts still count in all measurements.
 use super::*;
-use crate::ui::themes::{color32, pal, Palette};
-use egui::{pos2, vec2, Align2, FontId, Pos2, Rect, Sense, Stroke};
+use crate::ui::{
+    glass,
+    themes::{color32, pal, Palette},
+};
+use egui::{pos2, vec2, Align2, EventFilter, FontId, Key, Modifiers, Rect, Role, Sense, Stroke};
 use hive_analytics::{
     local::{LocalMap, Site},
     scattering::ReciprocalPlane,
 };
+
+mod projection;
+pub(super) use projection::{aspect, num, spot, MapProjection};
+use projection::{paint_response_series, step_cursor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlotTheme {
@@ -38,7 +45,7 @@ impl PlotTheme {
             primary: p.emerald,
             alert: p.rose,
             heat_low: p.accent,
-            peak_low: canvas.lerp_to_gamma(p.accent, 0.35),
+            peak_low: canvas.lerp_to_gamma(p.accent, 0.70),
             peak_high: p.amber,
         }
     }
@@ -53,356 +60,418 @@ impl PlotTheme {
     }
 }
 
-fn grid(ui: &mut Ui, height: f32, theme: &PlotTheme) -> (egui::Response, egui::Painter) {
-    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
-    p.rect_filled(resp.rect, 10, theme.canvas);
-    (resp, p)
-}
-
-pub(super) fn aspect(rect: Rect, ratio: f32) -> Rect {
-    let w = rect.width().min(rect.height() * ratio);
-    Rect::from_center_size(rect.center(), vec2(w, w / ratio))
-}
-
-pub(super) fn spot(mode: Paint, p: &Site, target: Option<u32>) -> Option<f64> {
-    match mode {
-        Paint::Species => None,
-        Paint::Coordination => p
-            .neighbors
-            .as_ref()
-            .map(|n| target.map_or(n.len() as f64, |t| n.len().abs_diff(t as usize) as f64)),
-        Paint::Displacement => p.shift,
-        Paint::Nonaffinity => p.d2_min,
-    }
-}
-
-pub(super) struct MapProjection {
-    axes: [usize; 2],
-    lo: [f32; 3],
-    hi: [f32; 3],
-    pub(super) ratio: f32,
-    periodic: bool,
-}
-
-impl MapProjection {
-    pub(super) fn new(map: &LocalMap, axes: [usize; 2]) -> Self {
-        let [a, b] = axes;
-        let (mut lo, mut hi) = ([0.; 3], map.lengths);
-        if !map.periodic {
-            for site in &map.sites {
-                for ax in [a, b] {
-                    lo[ax] = f32::min(lo[ax], site.position[ax]);
-                    hi[ax] = f32::max(hi[ax], site.position[ax]);
-                }
-            }
+fn accessible_plot_canvas(
+    ui: &mut Ui,
+    id_salt: &str,
+    height: f32,
+    label: &str,
+    paint: impl FnOnce(&egui::Response, &egui::Painter) -> Option<String>,
+) -> egui::Response {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
+    if resp.has_focus() {
+        if resp.gained_focus() {
+            ui.ctx().request_repaint();
         }
-        let ratio = (hi[a] - lo[a]) / (hi[b] - lo[b]);
-
-        Self {
-            axes,
-            lo,
-            hi,
-            ratio: ratio.clamp(1e-5, 1e5),
-            periodic: map.periodic,
-        }
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                EventFilter {
+                    tab: false,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
     }
+    glass::a11y_label(&resp, Role::Canvas, label);
+    let painter = ui.painter_at(rect);
+    let live_message = paint(&resp, &painter);
+    let ring_painter = ui.painter_at(rect.expand(4.0));
+    glass::paint_focus_ring_rect(&ring_painter, &resp, rect, 10.0);
+    glass::a11y_live_status(
+        ui,
+        resp.id.with("live_status"),
+        live_message.as_deref().unwrap_or(""),
+    );
+    resp
+}
 
-    pub(super) fn normalize(&self, position: [f32; 3]) -> [f32; 2] {
-        let [a, b] = self.axes;
-        let frac = |ax: usize| {
-            let t = (position[ax] - self.lo[ax]) / (self.hi[ax] - self.lo[ax]);
-            if self.periodic {
-                t.rem_euclid(1.)
-            } else {
-                t
-            }
-        };
-        [frac(a), frac(b)]
-    }
+fn grid(
+    ui: &mut Ui,
+    id_salt: &str,
+    height: f32,
+    label: &str,
+    theme: &PlotTheme,
+    paint: impl FnOnce(&egui::Response, &egui::Painter) -> Option<String>,
+) -> egui::Response {
+    accessible_plot_canvas(ui, id_salt, height, label, |resp, p| {
+        p.rect_filled(resp.rect, 10, theme.canvas);
+        paint(resp, p)
+    })
 }
 
 const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
-pub(super) fn has_paint_data(map: &LocalMap, mode: Paint) -> bool {
-    mode == Paint::Species
-        || map
-            .sites
-            .iter()
-            .any(|s| spot(mode, s, map.probe.target).is_some())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_map_view(
-    ui: &mut Ui,
-    map: &LocalMap,
-    axes: [usize; 2],
-    colors: &[Color32],
-    mode: Paint,
-    lang: UiLang,
-    ruler: &mut ruler::Ruler,
-    cache: &mut cache::ViewCache,
-    obs_key: cache::ObsKey,
-    height: f32,
-) -> bool {
-    MapView {
-        map,
-        axes,
-        colors,
-        mode,
-        lang,
-        ruler,
-        cache,
-        obs_key,
-    }
-    .draw(ui, height);
-    !matches!(mode, Paint::Displacement | Paint::Nonaffinity) || has_paint_data(map, mode)
-}
-
 pub(super) struct MapView<'a> {
+    pub lang: UiLang,
     pub map: &'a LocalMap,
     pub axes: [usize; 2],
     pub colors: &'a [Color32],
     pub mode: Paint,
-    pub lang: UiLang,
     pub ruler: &'a mut ruler::Ruler,
+    pub cursor: &'a mut Option<usize>,
     pub cache: &'a mut cache::ViewCache,
     pub obs_key: cache::ObsKey,
+}
+
+fn handle_map_input(
+    ctx: &egui::Context,
+    resp: &egui::Response,
+    len: usize,
+    closest: Option<usize>,
+    ruler: &mut ruler::Ruler,
+    cursor: &mut Option<usize>,
+) {
+    if cursor.is_some_and(|i| i >= len) {
+        *cursor = None;
+    }
+    if resp.gained_focus() && cursor.is_none() && len > 0 {
+        *cursor = Some(0);
+    }
+    if resp.has_focus() {
+        step_cursor(ctx, cursor, len, 10);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
+            ruler.pop();
+        }
+    }
+    if (resp.has_focus() || resp.lost_focus())
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        let had_state = !ruler.0.is_empty() || cursor.is_some();
+        if !ruler.0.is_empty() {
+            ruler.clear();
+        } else {
+            *cursor = None;
+        }
+        if had_state {
+            resp.request_focus();
+        }
+    }
+    let kb_activate = resp.has_focus()
+        && ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Space)
+        });
+    if resp.clicked() && resp.hover_pos().is_some() {
+        if let Some(i) = closest {
+            *cursor = Some(i);
+            ruler.pick(Some(i));
+        } else {
+            ruler.clear();
+        }
+    } else if kb_activate || (resp.clicked() && resp.hover_pos().is_none()) {
+        if cursor.is_none() && len > 0 {
+            *cursor = Some(0);
+        }
+        ruler.pick(*cursor);
+    }
+}
+
+fn paint_heat_legend(
+    p: &egui::Painter,
+    rect: Rect,
+    theme: &PlotTheme,
+    max: f64,
+    missing_ref: Option<&str>,
+) {
+    let o = rect.left_bottom() + vec2(12., -13.);
+    if let Some(hint) = missing_ref {
+        p.text(
+            o,
+            Align2::LEFT_CENTER,
+            hint,
+            FontId::proportional(11.),
+            theme.peak_high,
+        );
+        return;
+    }
+    for i in 0..64 {
+        p.line_segment(
+            [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
+            Stroke::new(1.2, theme.heat(i as f32 / 63.)),
+        );
+    }
+    p.text(
+        o + vec2(72., 0.),
+        Align2::LEFT_CENTER,
+        format!("0 – {}", num(Some(max))),
+        FontId::monospace(10.),
+        theme.label,
+    );
 }
 
 impl MapView<'_> {
     pub fn draw(&mut self, ui: &mut Ui, height: f32) {
         let theme = PlotTheme::from_palette(&pal());
-        let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
-        if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
-            return;
-        }
-        let map = self.map;
-        let (geom, paint, tex) = self.cache.ensure_map(
-            ui.ctx(),
-            self.obs_key,
-            map,
-            self.axes,
-            self.colors,
-            self.mode,
-            resp.rect,
-        );
-        p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
-
-        let rect = aspect(resp.rect.shrink(23.), geom.ratio);
-        let project_idx = |idx: usize| {
-            let [nx, ny] = geom.norm_pos[idx];
-            pos2(
-                rect.left() + nx * rect.width(),
-                rect.bottom() - ny * rect.height(),
-            )
-        };
-        let max = paint.max;
-        let radius = ((rect.area() / map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
-
-        let closest = geom.closest(rect, resp.hover_pos());
-        if resp.clicked() {
-            self.ruler.pick(closest);
-        }
-        let highlight = closest.or(self.ruler.0.last().copied());
-        for (j, &index) in self.ruler.0.iter().enumerate() {
-            if index >= geom.norm_pos.len() {
-                continue;
+        let label = self.lang.tr(Msg::LabReal);
+        let ctx = ui.ctx().clone();
+        let mut missing_ref = None;
+        accessible_plot_canvas(ui, "lab-map-canvas", height, label, |resp, p| {
+            if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
+                return None;
             }
-            let pos = project_idx(index);
-            p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
-            p.text(
-                pos + vec2(radius + 5., -radius - 2.),
-                Align2::LEFT_BOTTOM,
-                ["A", "B", "C"][j],
-                FontId::monospace(13.),
-                theme.highlight,
+            let (geom, paint, tex) = self.cache.ensure_map(
+                &ctx,
+                self.obs_key,
+                self.map,
+                self.axes,
+                self.colors,
+                self.mode,
+                resp.rect,
             );
-        }
-        if let Some(idx) = highlight {
-            if let Some(s) = map.sites.get(idx) {
-                for &j in s.neighbors.iter().flatten() {
-                    p.circle_stroke(project_idx(j), radius + 2., Stroke::new(1.4, theme.primary));
+            p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
+            let rect = aspect(resp.rect.shrink(23.), geom.ratio);
+            let max = paint.max;
+            let radius =
+                ((rect.area() / self.map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
+            let closest = geom.closest(rect, resp.hover_pos());
+            handle_map_input(
+                &ctx,
+                resp,
+                self.map.sites.len(),
+                closest,
+                self.ruler,
+                self.cursor,
+            );
+
+            let project_idx = |idx: usize| {
+                let [nx, ny] = geom.norm_pos[idx];
+                pos2(
+                    rect.left() + nx * rect.width(),
+                    rect.bottom() - ny * rect.height(),
+                )
+            };
+            let highlight = closest.or(*self.cursor).or(self.ruler.0.last().copied());
+            for (j, &index) in self.ruler.0.iter().enumerate() {
+                if index >= geom.norm_pos.len() {
+                    continue;
                 }
-                p.circle_stroke(
-                    project_idx(idx),
-                    radius + 4.,
-                    Stroke::new(2., theme.highlight),
-                );
+                let pos = project_idx(index);
+                p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
                 p.text(
-                    resp.rect.min + vec2(10., 8.),
-                    Align2::LEFT_TOP,
-                    format!(
-                        "#{}  {}  z={}",
-                        s.id,
-                        map.species[s.kind as usize],
-                        s.neighbors
-                            .as_ref()
-                            .map_or("—".into(), |q| q.len().to_string())
-                    ),
-                    FontId::monospace(12.),
+                    pos + vec2(radius + 5., -radius - 2.),
+                    Align2::LEFT_BOTTOM,
+                    ["A", "B", "C"][j],
+                    FontId::monospace(13.),
                     theme.highlight,
                 );
             }
-        }
-        if self.mode != Paint::Species {
-            let o = resp.rect.left_bottom() + vec2(12., -13.);
-            if matches!(self.mode, Paint::Displacement | Paint::Nonaffinity) && !paint.has_data {
-                p.text(
-                    o,
-                    Align2::LEFT_CENTER,
-                    self.lang.tr(Msg::LabNoReference),
-                    FontId::proportional(11.),
-                    theme.peak_high,
-                );
-            } else {
-                for i in 0..64 {
-                    p.line_segment(
-                        [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
-                        Stroke::new(1.2, theme.heat(i as f32 / 63.)),
+            let mut status = None;
+            if let Some(idx) = highlight {
+                if let Some(s) = self.map.sites.get(idx) {
+                    for &j in s.neighbors.iter().flatten() {
+                        p.circle_stroke(
+                            project_idx(j),
+                            radius + 2.,
+                            Stroke::new(1.4, theme.primary),
+                        );
+                    }
+                    p.circle_stroke(
+                        project_idx(idx),
+                        radius + 4.,
+                        Stroke::new(2., theme.highlight),
                     );
+                    let site_text = format!(
+                        "#{}  {}  z={}",
+                        s.id,
+                        self.map.species[s.kind as usize],
+                        s.neighbors
+                            .as_ref()
+                            .map_or("—".into(), |q| q.len().to_string())
+                    );
+                    p.text(
+                        resp.rect.min + vec2(10., 8.),
+                        Align2::LEFT_TOP,
+                        &site_text,
+                        FontId::monospace(12.),
+                        theme.highlight,
+                    );
+                    status = Some(match self.ruler.summary(self.map) {
+                        Some(ruler_text) => format!("{site_text} · {ruler_text}"),
+                        None => site_text,
+                    });
                 }
-                p.text(
-                    o + vec2(72., 0.),
-                    Align2::LEFT_CENTER,
-                    format!("0 – {}", num(Some(max))),
-                    FontId::monospace(10.),
-                    theme.label,
-                );
             }
+            if self.mode != Paint::Species {
+                missing_ref = missing_reference_hint(self.mode, paint.has_data, self.lang);
+                paint_heat_legend(p, resp.rect, &theme, max, missing_ref);
+            }
+            status
+        });
+        if let Some(hint) = missing_ref {
+            ui.colored_label(amber(), hint);
         }
     }
+}
+
+fn missing_reference_hint(mode: Paint, has_data: bool, lang: UiLang) -> Option<&'static str> {
+    (matches!(mode, Paint::Displacement | Paint::Nonaffinity) && !has_data)
+        .then(|| lang.tr(Msg::LabNoReference))
 }
 
 pub(super) fn diffraction(
     ui: &mut Ui,
+    lang: UiLang,
     section: &ReciprocalPlane,
     height: f32,
+    cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
 ) {
     let theme = PlotTheme::from_palette(&pal());
-    let (resp, p) = ui.allocate_painter(vec2(ui.available_width(), height), Sense::click());
-    if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
-        return;
-    }
-    let (data, tex) = cache.ensure_diffraction(ui.ctx(), obs_key, section, resp.rect);
-    p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
-
-    let [sx, sy] = section.spacing.map(|s| s as f32);
-    let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
-    let info = resp
-        .hover_pos()
-        .and_then(|mouse| data.hit_test(section, rect, mouse));
-    let text = if let Some((pos, h, k, v)) = info {
-        p.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
-        format!("({h}, {k})   S = {}", num(Some(v)))
-    } else {
-        "log(1 + S)    ±k".to_owned()
-    };
-    p.text(
-        resp.rect.left_bottom() + vec2(11., -7.),
-        Align2::LEFT_BOTTOM,
-        text,
-        FontId::monospace(11.),
-        theme.label,
-    );
-    p.text(
-        resp.rect.right_bottom() + vec2(-11., -7.),
-        Align2::RIGHT_BOTTOM,
-        format!("N = {}", section.particles),
-        FontId::monospace(11.),
-        theme.label,
-    );
-}
-
-pub(super) fn response(ui: &mut Ui, study: &Study, metric: Metric, case: &mut usize) {
-    let theme = PlotTheme::from_palette(&pal());
-    let (resp, p) = grid(ui, 214., &theme);
-    let rect = resp.rect.shrink2(vec2(20., 24.));
-    let stats: Vec<_> = study.conditions.iter().map(|c| c.stats(metric)).collect();
-    let min = stats
-        .iter()
-        .flatten()
-        .map(|s| s.mean - s.sem.unwrap_or_default())
-        .fold(f64::INFINITY, f64::min);
-    let max = stats
-        .iter()
-        .flatten()
-        .map(|s| s.mean + s.sem.unwrap_or_default())
-        .fold(f64::NEG_INFINITY, f64::max);
-    if !min.is_finite() {
-        p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            "—",
-            FontId::proportional(24.),
-            theme.label,
-        );
-        return;
-    }
-    let pad = ((max - min) * 0.12).max(min.abs() * 0.001).max(1e-8);
-    let (low, high) = (min - pad, max + pad);
-    let y = |v: f64| rect.bottom() - ((v - low) / (high - low)) as f32 * rect.height();
-    let x =
-        |i: usize| rect.left() + 68. + (i as f32 + 0.5) * (rect.width() - 68.) / stats.len() as f32;
-    for row in 0..=4 {
-        let f = row as f64 / 4.;
-        let v = low + f * (high - low);
-        p.hline(
-            rect.left() + 62.0..=rect.right(),
-            y(v),
-            Stroke::new(1., theme.grid),
-        );
-        p.text(
-            pos2(rect.left() + 55., y(v)),
-            Align2::RIGHT_CENTER,
-            num(Some(v)),
-            FontId::monospace(10.5),
-            theme.label,
-        );
-    }
-    if let Some(m) = resp.interact_pointer_pos() {
-        *case = (0..stats.len())
-            .min_by(|&i, &j| (m.x - x(i)).abs().total_cmp(&(m.x - x(j)).abs()))
-            .unwrap_or(0);
-    }
-    let mut prev: Option<Pos2> = None;
-    for (i, s) in stats.iter().enumerate() {
-        let c = if i == *case {
-            theme.primary
-        } else {
-            theme.label
-        };
-        let v = study.conditions[i].value.map(|v| v as f64);
-        p.text(
-            pos2(x(i), rect.bottom() + 12.),
-            Align2::CENTER_CENTER,
-            num(v),
-            FontId::monospace(11.),
-            c,
-        );
-        let Some(s) = s else {
-            prev = None;
-            continue;
-        };
-        let point = pos2(x(i), y(s.mean));
-        if let Some(q) = prev {
-            p.line_segment([q, point], Stroke::new(1.6, theme.primary));
-        }
-        if let Some(sem) = s.sem {
-            let bounds = [y(s.mean + sem), y(s.mean - sem)];
-            p.vline(x(i), bounds[0]..=bounds[1], Stroke::new(1.5, theme.label));
-            for b in bounds {
-                p.hline(x(i) - 5.0..=x(i) + 5., b, Stroke::new(1.5, theme.label));
+    let ctx = ui.ctx().clone();
+    accessible_plot_canvas(
+        ui,
+        "lab-diffraction-canvas",
+        height,
+        lang.tr(Msg::LabDiffraction),
+        |resp, p| {
+            if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
+                return None;
             }
-        }
-        if i == *case {
-            p.circle_stroke(point, 9., Stroke::new(1.5, c));
-        }
-        p.circle_filled(point, 4.5, c);
-        prev = Some(point);
-    }
+            let (data, tex) = cache.ensure_diffraction(&ctx, obs_key, section, resp.rect);
+            p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
+            if let Some(i) = *cursor {
+                if i >= section.points.len() {
+                    *cursor = None;
+                }
+            }
+            if resp.gained_focus() && cursor.is_none() && !section.points.is_empty() {
+                *cursor = Some(0);
+            }
+            if resp.has_focus() {
+                step_cursor(&ctx, cursor, section.points.len(), 10);
+            }
+            if (resp.has_focus() || resp.lost_focus())
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                let had_state = cursor.is_some();
+                *cursor = None;
+                if had_state {
+                    resp.request_focus();
+                }
+            }
+
+            let [sx, sy] = section.spacing.map(|s| s as f32);
+            let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
+            let hover_info = resp
+                .hover_pos()
+                .and_then(|mouse| data.hit_test(section, rect, mouse));
+            let cursor_info = cursor.and_then(|idx| {
+                let pt = section.points.get(idx)?;
+                if section.order <= 0 {
+                    return None;
+                }
+                let scale = rect.size() / (2.0 * section.order as f32);
+                let pos = rect.center() + vec2(pt.index[0] as f32, -pt.index[1] as f32) * scale;
+                Some((pos, pt.index[0], pt.index[1], pt.intensity))
+            });
+            let info = hover_info.or(cursor_info);
+            let (text, status) = if let Some((pos, h, k, v)) = info {
+                p.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
+                let readout = format!("({h}, {k})   S = {}", num(Some(v)));
+                (readout.clone(), Some(readout))
+            } else {
+                ("log(1 + S)    ±k".to_owned(), None)
+            };
+            p.text(
+                resp.rect.left_bottom() + vec2(11., -7.),
+                Align2::LEFT_BOTTOM,
+                text,
+                FontId::monospace(11.),
+                theme.label,
+            );
+            p.text(
+                resp.rect.right_bottom() + vec2(-11., -7.),
+                Align2::RIGHT_BOTTOM,
+                format!("N = {}", section.particles),
+                FontId::monospace(11.),
+                theme.label,
+            );
+            status
+        },
+    );
 }
 
+pub(super) fn response(ui: &mut Ui, lang: UiLang, study: &Study, metric: Metric, case: &mut usize) {
+    let theme = PlotTheme::from_palette(&pal());
+    let ctx = ui.ctx().clone();
+    grid(
+        ui,
+        "lab-response-canvas",
+        214.,
+        lang.tr(Msg::LabCurve),
+        &theme,
+        |resp, p| {
+            let rect = resp.rect.shrink2(vec2(20., 24.));
+            let stats: Vec<_> = study.conditions.iter().map(|c| c.stats(metric)).collect();
+            if resp.has_focus() && !stats.is_empty() {
+                let mut cur = Some((*case).min(stats.len() - 1));
+                if step_cursor(&ctx, &mut cur, stats.len(), 5) {
+                    if let Some(next) = cur {
+                        *case = next;
+                    }
+                }
+            }
+            if resp.has_focus() || resp.lost_focus() {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            }
+            let min = stats
+                .iter()
+                .flatten()
+                .map(|s| s.mean - s.sem.unwrap_or_default())
+                .fold(f64::INFINITY, f64::min);
+            let max = stats
+                .iter()
+                .flatten()
+                .map(|s| s.mean + s.sem.unwrap_or_default())
+                .fold(f64::NEG_INFINITY, f64::max);
+            if !min.is_finite() {
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "—",
+                    FontId::proportional(24.),
+                    theme.label,
+                );
+                return None;
+            }
+            let x = |i: usize| {
+                rect.left() + 68. + (i as f32 + 0.5) * (rect.width() - 68.) / stats.len() as f32
+            };
+            if let Some(m) = resp.interact_pointer_pos() {
+                *case = (0..stats.len())
+                    .min_by(|&i, &j| (m.x - x(i)).abs().total_cmp(&(m.x - x(j)).abs()))
+                    .unwrap_or(0);
+            }
+            let pad = ((max - min) * 0.12).max(min.abs() * 0.001).max(1e-8);
+            paint_response_series(p, rect, &theme, study, &stats, *case, min - pad, max + pad);
+            study.conditions.get(*case).map(|cond| {
+                let cond_label = cond.value.map_or_else(
+                    || lang.tr(Msg::LabSingle).to_owned(),
+                    |v| num(Some(v as f64)),
+                );
+                let mean = stats.get(*case).and_then(|s| s.map(|e| e.mean));
+                format!("{cond_label}: {}", num(mean))
+            })
+        },
+    );
+}
+
+#[cfg(test)]
+mod a11y_tests;
 #[cfg(test)]
 mod tests;
