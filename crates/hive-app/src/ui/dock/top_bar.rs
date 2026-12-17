@@ -293,6 +293,13 @@ fn export_scope_controls(
         ExportScope::ActiveSelection,
         sel_label,
     );
+    if filters.export_scope == ExportScope::ActiveSelection {
+        ui.label(
+            RichText::new(lang.tr(Msg::ExportScopeHistoryNotice))
+                .size(10.5)
+                .color(text_muted()),
+        );
+    }
     if filters.export_uses_active_selection(is_3d, n_species, has_brush)
         && selection.total > 0
         && selection.selected == 0

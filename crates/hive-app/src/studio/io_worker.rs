@@ -1,3 +1,5 @@
+mod analytics_csv;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -8,11 +10,7 @@ use hive_core::{serialize_yaml_config, SimulationConfig};
 
 use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChromeState};
 use crate::config_io::read_yaml_file_bounded;
-use crate::export_helpers::{
-    build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
-    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
-    save_trajectory_xyz, save_velocity_csv, save_xyz, selection,
-};
+use crate::export_helpers::{build_studio_export_bundle, save_trajectory_xyz, save_xyz, selection};
 use crate::png_worker::{PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::input::reload_simulation_from_yaml;
@@ -680,48 +678,19 @@ fn apply_analytics_export<B: SimulationBackend>(
     lang: UiLang,
 ) {
     match kind {
-        DialogKind::ExportCsv => {
-            let species_names = session.state.sim.effective_config().species_names();
-            match save_thermo_csv(
-                &path,
-                &session.analytics.cache.thermo_history,
-                &species_names,
-            ) {
-                Ok(()) => session.state.notify(
-                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                    ToastKind::Success,
-                ),
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true),
-            }
-        }
         DialogKind::ExportJson | DialogKind::ExportBundle => {
             apply_summary_or_bundle_export(kind, path, session, lang);
         }
-        DialogKind::ExportClustersCsv => {
-            let Some(cl) = &session.analytics.cache.clusters else {
-                session.state.notify(
-                    format!(
-                        "{}: {}",
-                        lang.tr(Msg::ClustersCsvFailed),
-                        lang.tr(Msg::NoData)
-                    ),
-                    ToastKind::Info,
-                );
-                return;
-            };
-            match save_clusters_csv(&path, cl) {
-                Ok(()) => session.state.notify(
-                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                    ToastKind::Success,
-                ),
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true),
-            }
+        DialogKind::ExportMsdCsv | DialogKind::ExportOrderHistoryCsv => {
+            analytics_csv::apply_history_csv_export(kind, path, session, lang);
         }
-        _ => apply_analytics_csv_export(kind, path, session, lang),
+        DialogKind::ExportMixingCsv => {
+            analytics_csv::apply_full_system_csv_export(kind, path, session, lang);
+        }
+        _ if session.state.export_uses_active_selection() => {
+            analytics_csv::apply_active_selection_snapshot_csv(kind, path, session, lang);
+        }
+        _ => analytics_csv::apply_full_system_csv_export(kind, path, session, lang),
     }
 }
 
@@ -779,87 +748,6 @@ fn apply_summary_or_bundle_export<B: SimulationBackend>(
             ),
             Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::BundleExportFailed)), true),
         }
-    }
-}
-
-fn apply_analytics_csv_export<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    let is_3d = session
-        .state
-        .sim
-        .effective_config()
-        .simulation
-        .three_dimensions;
-    let cache = &session.analytics.cache;
-    let (result, failed) = match kind {
-        DialogKind::ExportSpeedsCsv => (
-            cache
-                .velocity_hist
-                .as_ref()
-                .map(|vh| save_velocity_csv(&path, vh)),
-            lang.tr(Msg::SpeedsCsvFailed),
-        ),
-        DialogKind::ExportRdfCsv => (
-            cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
-            lang.tr(Msg::RdfCsvFailed),
-        ),
-        DialogKind::ExportMsdCsv => (
-            Some(save_msd_csv(
-                &path,
-                cache.msd_tracker.history(),
-                &session.state.sim.effective_config().species_names(),
-            )),
-            lang.tr(Msg::MsdCsvFailed),
-        ),
-        DialogKind::ExportOrderHistoryCsv => (
-            Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
-            lang.tr(Msg::OrderHistoryCsvFailed),
-        ),
-        DialogKind::ExportStructureFactorCsv => (
-            cache
-                .structure
-                .as_ref()
-                .map(|sq| save_structure_factor_csv(&path, sq)),
-            lang.tr(Msg::SQCsvFailed),
-        ),
-        DialogKind::ExportMaterialsCsv => (
-            session
-                .io
-                .materials_to_export
-                .take()
-                .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
-            lang.tr(Msg::MaterialsCsvFailed),
-        ),
-        DialogKind::ExportMixingCsv => (
-            session
-                .io
-                .mixing_to_export
-                .take()
-                .map(|m| m.write_csv(&path)),
-            lang.tr(Msg::MixingCsvFailed),
-        ),
-        _ => (
-            cache
-                .density
-                .as_ref()
-                .map(|profile| save_density_profile_csv(&path, profile)),
-            lang.tr(Msg::DensityCsvFailed),
-        ),
-    };
-    match result {
-        Some(Ok(())) => session.state.notify(
-            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-            ToastKind::Success,
-        ),
-        Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
-        None => session.state.notify(
-            format!("{failed}: {}", lang.tr(Msg::NoData)),
-            ToastKind::Info,
-        ),
     }
 }
 

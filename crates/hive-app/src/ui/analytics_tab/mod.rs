@@ -391,6 +391,12 @@ pub fn show_analytics_tab(
         }
     });
     ui.add_space(2.0);
+    ui.label(
+        RichText::new(lang.tr(Msg::AnalyticsAllParticlesNotice))
+            .size(10.5)
+            .color(text_muted()),
+    );
+    ui.add_space(2.0);
     if matches!(
         analytics_sim.active_brush,
         Some(ActivePlotBrush::Density { axis, .. })
