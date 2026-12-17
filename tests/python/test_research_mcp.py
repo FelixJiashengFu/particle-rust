@@ -588,6 +588,7 @@ class ResearchMCPTests(unittest.TestCase):
                             "thermo_curve",
                             "seed_summary",
                             "order_summary",
+                            "qm_results",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
@@ -758,6 +759,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                             "order_summary",
                             "study_conditions",
                             "paired_comparison",
+                            "qm_results",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))

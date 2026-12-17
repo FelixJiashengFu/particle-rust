@@ -4,14 +4,40 @@ import argparse
 import csv
 import json
 import math
+import os
 import re
 from functools import lru_cache
 from html import escape
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from bundle_contract import is_safe_flat_filename
 
 COLORS = ("#006f68", "#a64710", "#5549ad", "#126099", "#9e2866", "#52671b")
 SUPPORTED_LOCALES = ("en", "zh", "uk", "fr", "de")
 _LOCALES_DIR = Path(__file__).resolve().parents[1] / "crates" / "hive-app" / "locales"
+_QM_UI: dict[str, dict[str, str]] = {
+    "en": {
+        "title": "Quantum chemistry checks",
+        "note": "Attached hive-qm/1 records sealed in this study bundle with input hashes and solver provenance.",
+    },
+    "zh": {
+        "title": "量子化学核验",
+        "note": "已封存于本研究包中的 hive-qm/1 量子化学记录，包含输入哈希与求解器溯源。",
+    },
+    "uk": {
+        "title": "Квантово-хімічні перевірки",
+        "note": "Прикріплені записи hive-qm/1, запечатані в цьому пакеті дослідження з хешами вхідних даних.",
+    },
+    "fr": {
+        "title": "Vérifications de chimie quantique",
+        "note": "Enregistrements hive-qm/1 joints et scellés dans ce lot d’étude avec empreintes d’entrée et provenance.",
+    },
+    "de": {
+        "title": "Quantenchemische Prüfungen",
+        "note": "Angehängte hive-qm/1-Datensätze, versiegelt in diesem Studienpaket mit Eingabe-Hashes und Solver-Herkunft.",
+    },
+}
 
 
 @lru_cache(maxsize=1)
@@ -238,7 +264,77 @@ def _check(path, seed, ui: dict[str, str]):
     )
 
 
-def write_report(directory, *, lang: str = "en"):
+def _qm_card(entry: dict, ui: dict[str, str]) -> str:
+    fname = entry.get("file")
+    if not is_safe_flat_filename(fname):
+        raise ValueError(f"unsafe QM artifact filename: {fname!r}")
+    tool = escape(str(entry.get("tool") or "qm"))
+    method = str(entry.get("method") or "")
+    basis = entry.get("basis")
+    level = f"{method} / {basis}" if basis else method
+    tags = []
+    if entry.get("seed") is not None:
+        tags.append(f"{escape(ui['seed'])} {int(entry['seed'])}")
+    if entry.get("label"):
+        tags.append(escape(str(entry["label"])))
+    header = " · ".join([tool, *tags]) if tags else tool
+    lines = []
+    if level:
+        lines.append(escape(level))
+    summary = entry.get("summary")
+    if isinstance(summary, dict):
+        for key, value in list(summary.items())[:5]:
+            if value is None:
+                continue
+            formatted = str(value).lower() if type(value) is bool else _fmt(value)
+            lines.append(f"{escape(str(key))} = {escape(formatted)}")
+    body = "<br>".join([*lines, _links([fname])])
+    return f"<li><b>{header}</b>{body}</li>"
+
+
+def _qm_section(directory: Path, ui: dict[str, str], lang: str) -> str:
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return ""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    qm_entries = manifest.get("qm_results")
+    if not isinstance(qm_entries, list) or not qm_entries:
+        return ""
+    cards = "".join(_qm_card(entry, ui) for entry in qm_entries if isinstance(entry, dict))
+    if not cards:
+        return ""
+    qm_ui = _QM_UI[lang]
+    return (
+        f"\n<article><h2>{escape(qm_ui['title'])}</h2>\n"
+        f'<p class="note">{escape(qm_ui["note"])}</p>\n'
+        f'<ul class="checks">{cards}</ul></article>'
+    )
+
+
+def _write_html(directory: Path, html: str, *, overwrite: bool) -> Path:
+    output = directory / "index.html"
+    if not overwrite:
+        with output.open("x", encoding="utf-8") as f:
+            f.write(html)
+        return output
+    if output.is_symlink():
+        raise ValueError("refusing to overwrite symlink index.html")
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            "w", encoding="utf-8", dir=directory, prefix=".index-", suffix=".html", delete=False
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(html)
+        os.replace(tmp_path, output)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return output
+
+
+def write_report(directory, *, lang: str = "en", overwrite: bool = False):
     """Read only generated CSV names and write a new index.html. Return its path."""
     ui, _, _ = _load_locale(lang)
     directory = Path(directory)
@@ -369,6 +465,7 @@ def write_report(directory, *, lang: str = "en"):
     common = _links(
         ["config.yml", "diagnostics.json", "manifest.json", "ro-crate-metadata.json", "SHA256SUMS.txt"]
     )
+    qm_section = _qm_section(directory, ui, lang)
     tokens_css = _report_tokens_css()
     html = f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -386,14 +483,11 @@ def write_report(directory, *, lang: str = "en"):
 <div class="legend">{"".join(legend)}</div><section aria-label="{escape(ui["observables_aria"], quote=True)}">{"".join(figures)}</section>
 <article><h2>{escape(ui["openmm_title"])}</h2>
 <p class="note">{escape(ui["openmm_note"])}</p>
-<ul class="checks">{"".join(checks)}</ul></article>
+<ul class="checks">{"".join(checks)}</ul></article>{qm_section}
 <article><h2>{escape(ui["provenance_title"])}</h2>
 <p>{escape(ui["provenance_note"])}</p>
 <nav aria-label="{escape(ui["experiment_files_aria"], quote=True)}">{common}</nav>{"".join(links)}</article></main></body></html>"""
-    output = directory / "index.html"
-    with output.open("x", encoding="utf-8") as f:
-        f.write(html)
-    return output
+    return _write_html(directory, html, overwrite=overwrite)
 
 
 def main() -> None:

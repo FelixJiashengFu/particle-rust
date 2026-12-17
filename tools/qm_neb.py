@@ -101,6 +101,8 @@ def calculate(args):  # noqa: C901 - legacy function predating C901 gate
         backend=engine.info,
         method=args.method,
         basis=args.basis,
+        conv_tol=1e-10,
+        dft_grid_level=3 if args.method != "hf" else None,
         charge=args.charge,
         multiplicity=args.multiplicity,
         ids=ids,

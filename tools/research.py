@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -120,7 +121,7 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     schema = manifest.get("schema")
     if schema == SCHEMA_V1:
         # Isolated legacy read-only verification path for archived hive-research/1 bundles.
-        required = required_legacy_v1_files()
+        required = required_legacy_v1_files(manifest)
     elif schema == SCHEMA_V2:
         meta, _ = validate_manifest_v2(manifest)
         required = required_v2_files(meta["study_kind"], manifest)
@@ -307,6 +308,125 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
     )
     verify(directory)
     return diagnostics_doc
+
+
+def _detect_report_lang(directory: Path) -> str:
+    index_path = directory / "index.html"
+    if index_path.is_file() and not index_path.is_symlink():
+        head = index_path.read_text(encoding="utf-8")[:256]
+        match = re.search(r'<html\s+lang="([a-z]{2})">', head)
+        if match and match.group(1) in ("en", "zh", "uk", "fr", "de"):
+            return match.group(1)
+    return "en"
+
+
+def _validate_qm_target(
+    directory: Path,
+    tool: str,
+    *,
+    seed: int | None = None,
+    label: str | None = None,
+) -> tuple[dict, str]:
+    from qm_envelope import qm_artifact_filename
+
+    directory = Path(directory)
+    verify(directory)
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    schema = manifest.get("schema")
+    if schema not in (SCHEMA_V1, SCHEMA_V2):
+        raise ValueError(f"unsupported manifest schema: {schema!r}")
+    seeds = manifest.get("seeds")
+    if not isinstance(seeds, list) or not seeds:
+        raise ValueError("manifest missing seeds")
+    if seed is not None and seed not in seeds:
+        raise ValueError(f"seed {seed} is not present in bundle seeds {seeds}")
+    filename = qm_artifact_filename(tool, seed=seed, label=label)
+    if not is_safe_flat_filename(filename):
+        raise ValueError(f"unsafe QM artifact filename: {filename!r}")
+    target = directory / filename
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"QM artifact already exists in bundle: {filename}")
+    existing_qm = manifest.get("qm_results") or []
+    if any(isinstance(entry, dict) and entry.get("file") == filename for entry in existing_qm):
+        raise ValueError(f"QM artifact already registered in manifest: {filename}")
+    artifacts = manifest.get("artifacts")
+    if isinstance(artifacts, dict) and filename in artifacts.values():
+        raise ValueError(f"QM artifact already registered in artifacts: {filename}")
+    return manifest, filename
+
+
+def preflight_qm_attachment(directory, tool, *, seed=None, label=None):
+    """Verify bundle integrity and ensure the target QM artifact filename is available."""
+    manifest, _ = _validate_qm_target(Path(directory), tool, seed=seed, label=label)
+    return manifest["schema"]
+
+
+def attach_qm_result(directory, envelope, *, seed=None, label=None):
+    """Attach a hive-qm/1 JSON artifact to a verified study bundle, refresh HTML, and reseal."""
+    from qm_envelope import QM_SCHEMA
+
+    if not isinstance(envelope, dict) or envelope.get("schema") != QM_SCHEMA:
+        raise ValueError(f"expected a {QM_SCHEMA} envelope")
+    tool = envelope.get("tool")
+    if not isinstance(tool, str):
+        raise ValueError("QM envelope missing tool name")
+    directory = Path(directory)
+    manifest, filename = _validate_qm_target(directory, tool, seed=seed, label=label)
+
+    record = dict(envelope)
+    input_block = dict(record.get("input") or {})
+    input_block["study_schema"] = manifest["schema"]
+    if seed is not None:
+        input_block["seed"] = seed
+    record["input"] = input_block
+
+    target = directory / filename
+    _json(target, record, overwrite=False)
+    digest = sha256(target)
+
+    raw_solver = record.get("solver")
+    solver: dict = raw_solver if isinstance(raw_solver, dict) else {}
+    raw_summary = record.get("summary")
+    summary: dict = raw_summary if isinstance(raw_summary, dict) else {}
+    descriptor = {
+        "file": filename,
+        "schema": QM_SCHEMA,
+        "tool": tool,
+        "method": str(solver.get("method") or "unknown"),
+        "basis": solver.get("basis"),
+        "seed": seed,
+        "label": label,
+        "sha256": digest,
+        "summary": dict(summary),
+    }
+
+    qm_list = list(manifest.get("qm_results") or [])
+    qm_list.append(descriptor)
+    manifest["qm_results"] = qm_list
+
+    artifacts = manifest.setdefault("artifacts", {})
+    if not isinstance(artifacts, dict):
+        raise ValueError("invalid artifact mapping")
+    artifact_key = filename.removesuffix(".json")
+    if artifact_key in artifacts:
+        raise ValueError(f"artifact key already exists in manifest: {artifact_key}")
+    artifacts[artifact_key] = filename
+    _json(directory / "manifest.json", manifest, overwrite=True)
+
+    is_research = manifest["schema"] == SCHEMA_V1 or manifest.get("study_kind") == "research"
+    if is_research and (directory / "index.html").is_file() and (directory / "diagnostics.json").is_file():
+        from research_report import write_report
+
+        write_report(directory, lang=_detect_report_lang(directory), overwrite=True)
+
+    _seal(
+        directory,
+        name=manifest.get("name") or "Particle/Dance ensemble",
+        description="Reduced-unit trajectory, sampling diagnostics, structure analysis and QM checks.",
+        overwrite=True,
+    )
+    verify(directory)
+    return target
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
