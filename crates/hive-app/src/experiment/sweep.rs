@@ -121,8 +121,8 @@ fn execute_sweep_job_with_gpu(
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &run.final_snap,
-        thermo_history: &run.history,
-        virial: run.final_virial,
+        thermo_history: Some(&run.history),
+        virial: Some(run.final_virial),
         msd_history: Some(run.msd.history()),
         msd_origin_time: Some(run.msd.origin_time()),
         order_history: Some(&run.order_history),

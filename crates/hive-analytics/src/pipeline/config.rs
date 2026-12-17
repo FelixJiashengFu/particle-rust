@@ -444,8 +444,10 @@ pub struct CachedObservables<'a> {
 pub struct AnalyticsExportInput<'a> {
     pub config: &'a SimulationConfig,
     pub snapshot: &'a ParticleSnapshot,
-    pub thermo_history: &'a ThermoHistory,
-    pub virial: f32,
+    /// Full-system thermodynamic time series, or `None` when exporting a particle subset.
+    pub thermo_history: Option<&'a ThermoHistory>,
+    /// Full-system instantaneous virial, or `None` when exporting a particle subset (kinetic-only pressure).
+    pub virial: Option<f32>,
     pub msd_history: Option<&'a [MsdPoint]>,
     /// Simulation time of the MSD origin (keeps the anomalous exponent correct once the MSD ring buffer wrapped).
     pub msd_origin_time: Option<f64>,
@@ -456,6 +458,13 @@ pub struct AnalyticsExportInput<'a> {
     pub cached: CachedObservables<'a>,
     /// If true, always recompute snapshot observables regardless of `cached` (still guarded by `max_heavy_particles`).
     pub force_recompute: bool,
+}
+
+impl AnalyticsExportInput<'_> {
+    /// Returns true when this export targets an active particle selection subset rather than the full system.
+    pub fn is_subset_export(&self) -> bool {
+        self.provenance.selection.is_some()
+    }
 }
 
 /// Entry describing a single file written by [`super::AnalyticsExportBundle::write_bundle_dir`].
