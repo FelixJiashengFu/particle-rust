@@ -6,11 +6,18 @@ use rayon::prelude::*;
 use crate::config::{BoundaryMode, SimulationConfig, MAX_GRID_CELLS};
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
 
+mod radix;
+use radix::{
+    build_cell_bounds_parallel, prefix_sum_radix_hist, scatter_radix_pass, RADIX_BITS,
+    RADIX_BUCKETS, RADIX_MASK,
+};
+
 /// Minimum particle count to enable parallel spatial grid hashing, counting, and scatter.
 /// Below this threshold, serial counting sort avoids thread synchronization overhead.
 const PARALLEL_GRID_THRESHOLD: usize = 2048;
 
-/// Upper bound on histogram chunks so `chunk_offsets` stays bounded even at `MAX_GRID_CELLS` (262,144).
+/// Upper bound on histogram chunks so `radix_hist` stays capped at 64 KiB (`32 * 512 * 4` bytes)
+/// and force chunk scratch stays bounded.
 pub(super) const MAX_HISTOGRAM_CHUNKS: usize = 32;
 
 #[inline]
@@ -96,47 +103,6 @@ pub(super) fn min_image_vec(
     d
 }
 
-/// Wrapper for a raw mutable pointer into a pre-allocated slice that is written at
-/// strictly disjoint indices across Rayon worker threads.
-#[derive(Copy, Clone)]
-struct SendPtr<T> {
-    ptr: *mut T,
-    #[cfg(debug_assertions)]
-    len: usize,
-}
-
-// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
-unsafe impl<T: Send> Send for SendPtr<T> {}
-// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
-unsafe impl<T: Send> Sync for SendPtr<T> {}
-
-impl<T> SendPtr<T> {
-    #[inline]
-    fn from_mut_slice(slice: &mut [T]) -> Self {
-        Self {
-            ptr: slice.as_mut_ptr(),
-            #[cfg(debug_assertions)]
-            len: slice.len(),
-        }
-    }
-
-    /// # Safety
-    /// Caller must ensure `idx < len` and no other thread concurrently reads or writes `idx`.
-    #[inline]
-    unsafe fn write(&self, idx: usize, val: T) {
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            idx < self.len,
-            "SendPtr::write out of bounds: {idx} >= {}",
-            self.len
-        );
-        // SAFETY: Disjointness and bounds are guaranteed by caller.
-        unsafe {
-            self.ptr.add(idx).write(val);
-        }
-    }
-}
-
 /// Persistent spatial grid workspace partitioning sorted particle buffers by grid cell.
 pub(super) struct SpatialGrid {
     box_size: [f32; 3],
@@ -148,8 +114,11 @@ pub(super) struct SpatialGrid {
     keys: Vec<u32>,
     /// Per-cell counts / write cursors reused on the serial path.
     counts: Vec<u32>,
-    /// Flattened per-chunk histograms / disjoint write offsets (`actual_chunks * total_cells`).
-    chunk_offsets: Vec<u32>,
+    /// Packed `(cid << 32) | orig_idx` ping-pong buffers for 2-pass 9-bit parallel LSD radix sort.
+    radix_buf_a: Vec<u64>,
+    radix_buf_b: Vec<u64>,
+    /// Flattened per-chunk 512-bucket histograms (`actual_chunks * 512`, capped at 64 KiB).
+    radix_hist: Vec<u32>,
     /// Reusable double buffer for sorted `ParticleGpu` records.
     scratch_particles: Vec<ParticleGpu>,
     /// Reusable double buffer for sorted `AuxParticleGpu` records.
@@ -177,7 +146,9 @@ impl SpatialGrid {
             cell_ends: Vec::new(),
             keys: Vec::new(),
             counts: Vec::new(),
-            chunk_offsets: Vec::new(),
+            radix_buf_a: Vec::new(),
+            radix_buf_b: Vec::new(),
+            radix_hist: Vec::new(),
             scratch_particles: Vec::new(),
             scratch_aux: Vec::new(),
         }
@@ -295,69 +266,99 @@ impl SpatialGrid {
         is_pbc: bool,
     ) {
         let n = particles.len();
+        assert!(n <= u32::MAX as usize, "particle count exceeds u32 index");
         let box_size = self.box_size;
         let cell_size = self.cell_size;
         let cells = self.cells;
 
-        // Parallel deterministic counting sort across Rayon chunks.
+        // Stable 2-pass 9-bit parallel LSD radix sort over packed `(cid << 32) | orig_idx`.
+        // Histogram memory is capped at `MAX_HISTOGRAM_CHUNKS * 512 * 4 = 64 KiB`.
         let num_chunks = num_threads.clamp(2, MAX_HISTOGRAM_CHUNKS).min(n);
         let chunk_size = n.div_ceil(num_chunks);
         let actual_chunks = n.div_ceil(chunk_size);
-        let hist_len = actual_chunks * total_cells;
-        if self.chunk_offsets.len() != hist_len {
-            self.chunk_offsets.resize(hist_len, 0);
+        let hist_len = actual_chunks * RADIX_BUCKETS;
+        if self.radix_buf_a.len() != n {
+            self.radix_buf_a.resize(n, 0);
+        }
+        if self.radix_buf_b.len() != n {
+            self.radix_buf_b.resize(n, 0);
+        }
+        if self.radix_hist.len() != hist_len {
+            self.radix_hist.resize(hist_len, 0);
         }
 
-        // Phase A: Hash particles to cell keys and build per-chunk histograms in parallel.
+        // Pass 1A: Hash particles in parallel, pack `(cid << 32) | i` into `radix_buf_a`,
+        // and accumulate per-chunk histograms on the low 9-bit digit (`cid & 0x1FF`).
         particles
             .par_chunks(chunk_size)
-            .zip(self.keys.par_chunks_mut(chunk_size))
-            .zip(self.chunk_offsets.par_chunks_mut(total_cells))
-            .for_each(|((p_chunk, key_chunk), hist)| {
+            .enumerate()
+            .zip(self.radix_buf_a.par_chunks_mut(chunk_size))
+            .zip(self.radix_hist.par_chunks_mut(RADIX_BUCKETS))
+            .for_each(|(((chunk_idx, p_chunk), buf_chunk), hist)| {
                 hist.fill(0);
-                for (p, key) in p_chunk.iter().zip(key_chunk.iter_mut()) {
+                let base = chunk_idx * chunk_size;
+                for (local_i, (p, slot)) in p_chunk.iter().zip(buf_chunk.iter_mut()).enumerate() {
                     let cid =
                         pos_to_cell_id(p.pos_radius, box_size, cell_size, cells, is_3d, is_pbc);
-                    *key = cid as u32;
-                    hist[cid] += 1;
+                    *slot = ((cid as u64) << 32) | ((base + local_i) as u64);
+                    hist[cid & RADIX_MASK] += 1;
                 }
             });
 
-        // Phase B: Prefix sum across cells and chunks in chunk-index order,
-        // preserving the exact deterministic particle order of serial counting sort.
-        let mut offset = 0u32;
-        for c in 0..total_cells {
-            self.cell_starts[c] = offset;
-            for chunk in 0..actual_chunks {
-                let idx = chunk * total_cells + c;
-                let cnt = self.chunk_offsets[idx];
-                self.chunk_offsets[idx] = offset;
-                offset += cnt;
-            }
-            self.cell_ends[c] = offset;
-        }
+        // Pass 1B & 1C: Exclusive prefix sum and stable scatter `radix_buf_a -> radix_buf_b`.
+        prefix_sum_radix_hist(&mut self.radix_hist, actual_chunks);
+        scatter_radix_pass(
+            &self.radix_buf_a,
+            &mut self.radix_buf_b,
+            &mut self.radix_hist,
+            chunk_size,
+            32,
+        );
 
-        // Phase C: Scatter particles and aux records into disjoint destination slots in parallel.
-        let dst_particles = SendPtr::from_mut_slice(&mut self.scratch_particles);
-        let dst_aux = SendPtr::from_mut_slice(&mut self.scratch_aux);
-        particles
-            .par_chunks(chunk_size)
-            .zip(aux.par_chunks(chunk_size))
-            .zip(self.keys.par_chunks(chunk_size))
-            .zip(self.chunk_offsets.par_chunks_mut(total_cells))
-            .for_each(|(((p_chunk, a_chunk), key_chunk), offsets)| {
-                for ((p, a), &key) in p_chunk.iter().zip(a_chunk.iter()).zip(key_chunk.iter()) {
-                    let c = key as usize;
-                    let dst = offsets[c] as usize;
-                    offsets[c] += 1;
-                    // SAFETY: Phase B assigns each (chunk, cell) a strictly disjoint range
-                    // in `0..n` whose length equals the exact count of `key == c` in this chunk.
-                    unsafe {
-                        dst_particles.write(dst, *p);
-                        dst_aux.write(dst, *a);
+        // Pass 2: High 9-bit digit (`(cid >> 9) & 0x1FF`), skipped when 9 bits cover all cells.
+        let sorted: &[u64] = if total_cells <= RADIX_BUCKETS {
+            &self.radix_buf_b
+        } else {
+            let high_shift = 32 + RADIX_BITS;
+            self.radix_buf_b
+                .par_chunks(chunk_size)
+                .zip(self.radix_hist.par_chunks_mut(RADIX_BUCKETS))
+                .for_each(|(src_chunk, hist)| {
+                    hist.fill(0);
+                    for &entry in src_chunk {
+                        let bucket = ((entry >> high_shift) as usize) & RADIX_MASK;
+                        hist[bucket] += 1;
                     }
-                }
+                });
+            prefix_sum_radix_hist(&mut self.radix_hist, actual_chunks);
+            scatter_radix_pass(
+                &self.radix_buf_b,
+                &mut self.radix_buf_a,
+                &mut self.radix_hist,
+                chunk_size,
+                high_shift,
+            );
+            &self.radix_buf_a
+        };
+
+        // Gather particles and aux in parallel using the sorted original indices.
+        self.scratch_particles
+            .par_iter_mut()
+            .zip(self.scratch_aux.par_iter_mut())
+            .zip(sorted.par_iter())
+            .for_each(|((dst_p, dst_a), &entry)| {
+                let src_idx = (entry as u32) as usize;
+                *dst_p = particles[src_idx];
+                *dst_a = aux[src_idx];
             });
+
+        // Populate `cell_starts` and `cell_ends` in one parallel pass over cell boundaries.
+        build_cell_bounds_parallel(
+            sorted,
+            &mut self.cell_starts,
+            &mut self.cell_ends,
+            total_cells,
+        );
     }
 
     #[inline]

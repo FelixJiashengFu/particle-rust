@@ -264,11 +264,9 @@ fn show_brush_reticle_controls(
                 .selected(latched)
                 .corner_radius(CornerRadius::same(8))
                 .min_size(min);
-            if ui
-                .add(hold_btn)
-                .on_hover_text(lang.tr(Msg::HoldBrushTooltip))
-                .clicked()
-            {
+            let hold_resp = ui.add(hold_btn);
+            glass::accessible_popover_text(ui, &hold_resp, lang.tr(Msg::HoldBrushTooltip));
+            if hold_resp.clicked() {
                 *action = StudioAction::ToggleBrushLatch;
             }
         }

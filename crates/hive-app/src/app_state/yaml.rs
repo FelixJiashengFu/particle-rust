@@ -121,4 +121,44 @@ mod tests {
         assert!(yaml.can_apply());
         assert!(yaml.parse_error().is_none());
     }
+
+    #[test]
+    fn yaml_editor_blocks_apply_on_unknown_force_and_malformed_pair_scope() {
+        let preset = &builtin_presets()[0];
+        let cfg = parse_yaml_config(preset.yaml).unwrap();
+        let mut yaml = YamlEditorState::new(preset.yaml.to_string(), &cfg);
+
+        yaml.text = r#"
+simulation:
+  count: 8
+particles:
+  Si: { mass: 1.0, distribution: 1.0 }
+  O: { mass: 1.0, distribution: 1.0 }
+interactions:
+  lenard_jones:
+    Si-O: { sigma: 1.0, epsilon: 1.0 }
+"#
+        .to_string();
+        yaml.revalidate();
+        assert!(!yaml.can_apply());
+        let err = yaml.parse_error().expect("misspelled force must fail");
+        assert!(err.contains("lenard_jones"), "unexpected error: {err}");
+        assert!(err.contains("lennardJones"), "unexpected error: {err}");
+
+        yaml.text = r#"
+simulation:
+  count: 8
+particles:
+  Si: { mass: 1.0, distribution: 1.0 }
+interactions:
+  lennard_jones:
+    Si: { sigma: 1.0, epsilon: 1.0 }
+"#
+        .to_string();
+        yaml.revalidate();
+        assert!(!yaml.can_apply());
+        let err = yaml.parse_error().expect("malformed pair scope must fail");
+        assert!(err.contains("Si"), "unexpected error: {err}");
+        assert!(err.contains("A-B"), "unexpected error: {err}");
+    }
 }

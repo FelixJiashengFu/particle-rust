@@ -20,6 +20,7 @@ pub(super) struct RenderPipelineBundle {
     pub(super) bond_pipeline: wgpu::RenderPipeline,
     pub(super) lines_pipeline: wgpu::RenderPipeline,
     pub(super) trail_update_pipeline: wgpu::ComputePipeline,
+    pub(super) trail_style_pipeline: wgpu::ComputePipeline,
     pub(super) trail_render_pipeline: wgpu::RenderPipeline,
     pub(super) blit_pipeline: wgpu::RenderPipeline,
     pub(super) background_pipeline: wgpu::RenderPipeline,
@@ -43,7 +44,8 @@ impl RenderPipelineBundle {
         let (bgl_sphere, sphere_pipeline) = create_sphere_pipeline(device);
         let (bgl_bonds, bond_pipeline) = create_bond_pipeline(device);
         let (lines_pipeline, bg_lines) = create_lines_pipeline(device, camera_buf);
-        let (bgl_trail_update, trail_update_pipeline) = create_trail_update_pipeline(device);
+        let (bgl_trail_update, trail_update_pipeline, trail_style_pipeline) =
+            create_trail_update_pipelines(device);
         let (bgl_trail_render, trail_render_pipeline) = create_trail_render_pipeline(device);
         let (background_pipeline, bg_background) =
             create_background_pipeline(device, background_buf);
@@ -60,6 +62,7 @@ impl RenderPipelineBundle {
             bond_pipeline,
             lines_pipeline,
             trail_update_pipeline,
+            trail_style_pipeline,
             trail_render_pipeline,
             blit_pipeline,
             background_pipeline,
@@ -257,14 +260,25 @@ fn create_lines_pipeline(
     (pipeline, bg)
 }
 
-fn create_trail_update_pipeline(
+fn create_trail_update_pipelines(
     device: &wgpu::Device,
-) -> (wgpu::BindGroupLayout, wgpu::ComputePipeline) {
+) -> (
+    wgpu::BindGroupLayout,
+    wgpu::ComputePipeline,
+    wgpu::ComputePipeline,
+) {
     let (module, bgl, pl) =
         TRAIL_UPDATE_STAGE.create_shader_and_layout(device, crate::shaders::TRAIL_UPDATE);
-    let pipeline =
+    let update =
         TRAIL_UPDATE_STAGE.make_pipeline(device, "trail_update_pipeline", &pl, &module, "cs_main");
-    (bgl, pipeline)
+    let style = TRAIL_UPDATE_STAGE.make_pipeline(
+        device,
+        "trail_style_pipeline",
+        &pl,
+        &module,
+        "sync_styles",
+    );
+    (bgl, update, style)
 }
 
 fn create_trail_render_pipeline(
