@@ -21,3 +21,26 @@ pub struct StudioSession<B: SimulationBackend> {
     pub palette: PaletteState,
     pub help_focus: ModalFocusState,
 }
+
+impl<B: SimulationBackend> StudioSession<B> {
+    /// Stops any active recording and switches into the Materials Lab workspace.
+    pub fn open_lab(&mut self, ctx: &egui::Context) {
+        self.enter_modal_workspace(ctx, true);
+    }
+
+    /// Stops any active recording and switches into the ZAO workspace.
+    pub fn open_zao(&mut self, ctx: &egui::Context) {
+        self.enter_modal_workspace(ctx, false);
+    }
+
+    fn enter_modal_workspace(&mut self, ctx: &egui::Context, lab: bool) {
+        self.state.tool.clear_brush_actuation();
+        self.io.stop_recording(&mut self.state);
+        if lab {
+            self.state.runtime.lab_open = true;
+        } else {
+            self.state.runtime.zao_open = true;
+        }
+        ctx.request_repaint();
+    }
+}

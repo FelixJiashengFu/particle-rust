@@ -220,6 +220,16 @@ impl IoWorker {
         self.dialogs.is_active(kind)
     }
 
+    #[cfg(test)]
+    pub(crate) fn inject_dialog_result(&mut self, result: DialogResult<DialogKind>) {
+        self.dialogs.inject_result(result);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_recording_worker(&self) -> bool {
+        self.recording_worker.is_some()
+    }
+
     /// Opens a non-blocking native dialog on a background thread via the shared dialog runner.
     /// Prevents duplicate concurrent dialogs of the same kind.
     pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context, lang: UiLang) -> bool {
@@ -811,6 +821,9 @@ fn apply_recording_dir<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     lang: UiLang,
 ) {
+    if session.state.runtime.lab_open || session.state.runtime.zao_open {
+        return;
+    }
     match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
         Ok(worker) => {
             session.io.recording_worker = Some(worker);
@@ -971,6 +984,7 @@ fn build_and_sync_export_bundle(
 #[cfg(test)]
 mod tests {
     mod selection;
+    mod workspace_guard;
     use super::*;
     use crate::studio::camera_controller::CameraController;
     use crate::studio::panel_controller::PanelController;
