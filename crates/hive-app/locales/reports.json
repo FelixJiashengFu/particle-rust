@@ -509,11 +509,144 @@
       "de": "Schnitt im reziproken Raum"
     },
     "hover": {
-      "en": "Hover for intensity. Origin excluded. ±k shown symmetrically.",
-      "zh": "移动指针读取峰值。已排除零模，±k 镜像显示。",
-      "uk": "Наведіть вказівник, щоб переглянути інтенсивність. Початок координат виключено, ±k показано симетрично.",
-      "fr": "Survolez un pic pour lire son intensité. L’origine est exclue et ±k sont affichés symétriquement.",
-      "de": "Bewegen Sie den Mauszeiger über ein Maximum, um die Intensität abzulesen. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."
+      "en": "Hover, click, or focus and use arrow keys, Page Up/Down, Home/End, or Escape to inspect peaks (or use the peak selector). Origin excluded. ±k shown symmetrically.",
+      "zh": "移动指针、点击，或聚焦后使用方向键、Page Up/Down、Home/End、Escape 或上方峰选择器查看峰值。已排除零模，±k 镜像显示。",
+      "uk": "Наведіть вказівник, натисніть або сфокусуйтеся та скористайтеся стрілками, Page Up/Down, Home/End, Escape чи списком піків. Початок координат виключено, ±k показано симетрично.",
+      "fr": "Survolez, cliquez, ou utilisez les flèches, Page préc./suiv., Début/Fin, Échap ou le sélecteur de pics. L’origine est exclue et ±k sont affichés symétriquement.",
+      "de": "Bewegen Sie den Zeiger, klicken Sie oder nutzen Sie nach Fokussierung Pfeiltasten, Bild auf/ab, Pos1/Ende, Escape oder die Maximum-Auswahl. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."
+    },
+    "navLabel": {
+      "en": "Study conditions",
+      "zh": "实验条件",
+      "uk": "Умови дослідження",
+      "fr": "Conditions de l’étude",
+      "de": "Studienbedingungen"
+    },
+    "switchLang": {
+      "en": "Switch language",
+      "zh": "切换语言",
+      "uk": "Змінити мову",
+      "fr": "Changer de langue",
+      "de": "Sprache wechseln"
+    },
+    "summaryCaption": {
+      "en": "Condition summary for {metric}",
+      "zh": "{metric} 的各条件汇总表",
+      "uk": "Зведення умов для величини «{metric}»",
+      "fr": "Résumé des conditions pour {metric}",
+      "de": "Bedingungsübersicht für {metric}"
+    },
+    "colorBy": {
+      "en": "Color by",
+      "zh": "着色方式",
+      "uk": "Колір за",
+      "fr": "Colorer par",
+      "de": "Färbung nach"
+    },
+    "siteLabel": {
+      "en": "Site",
+      "zh": "粒子",
+      "uk": "Частинка",
+      "fr": "Site",
+      "de": "Platz"
+    },
+    "peakLabel": {
+      "en": "Top peaks",
+      "zh": "主要峰",
+      "uk": "Головні піки",
+      "fr": "Pics principaux",
+      "de": "Stärkste Maxima"
+    },
+    "siteControls": {
+      "en": "Site selection",
+      "zh": "粒子选择",
+      "uk": "Вибір частинки",
+      "fr": "Sélection du site",
+      "de": "Platzauswahl"
+    },
+    "peakControls": {
+      "en": "Reciprocal peak selection",
+      "zh": "倒空间峰选择",
+      "uk": "Вибір піка в оберненому просторі",
+      "fr": "Sélection du pic réciproque",
+      "de": "Auswahl des reziproken Maximums"
+    },
+    "none": {
+      "en": "None",
+      "zh": "无",
+      "uk": "Немає",
+      "fr": "Aucun",
+      "de": "Keiner"
+    },
+    "prev": {
+      "en": "Previous",
+      "zh": "上一个",
+      "uk": "Попередній",
+      "fr": "Précédent",
+      "de": "Zurück"
+    },
+    "next": {
+      "en": "Next",
+      "zh": "下一个",
+      "uk": "Наступний",
+      "fr": "Suivant",
+      "de": "Weiter"
+    },
+    "spaceHelp": {
+      "en": "Click a site, use the site selector, or focus the map and press arrow keys, Page Up/Down, Home/End, or Escape.",
+      "zh": "点击粒子、使用上方粒子选择器，或聚焦实空间图后按方向键、Page Up/Down、Home/End 或 Escape 键查看近邻与局部形变。",
+      "uk": "Натисніть на частинку, скористайтеся списком частинок або сфокусуйте карту та натискайте стрілки, Page Up/Down, Home/End чи Escape.",
+      "fr": "Cliquez sur un site, utilisez le sélecteur ou focalisez la carte avec les flèches, Page préc./suiv., Début/Fin ou Échap.",
+      "de": "Klicken Sie auf einen Platz, nutzen Sie die Auswahl oder fokussieren Sie die Karte und drücken Sie Pfeiltasten, Bild auf/ab, Pos1/Ende oder Escape."
+    },
+    "selectPeak": {
+      "en": "No peak selected. Choose a peak or press Home for the strongest Bragg peak.",
+      "zh": "未选择峰。请选择倒空间峰，或按 Home 键定位最强布拉格峰。",
+      "uk": "Пік не вибрано. Оберіть пік або натисніть Home для найсильнішого бреггівського піка.",
+      "fr": "Aucun pic sélectionné. Choisissez un pic ou appuyez sur Début pour le pic de Bragg le plus intense.",
+      "de": "Kein Maximum ausgewählt. Wählen Sie ein Maximum oder drücken Sie Pos1 für das stärkste Bragg-Maximum."
+    },
+    "scalarCues": {
+      "en": "Larger ringed markers = higher values · hollow dashed = missing",
+      "zh": "较大带内环标记 = 较高值 · 空心虚线 = 缺失值",
+      "uk": "Більші маркери з кільцем = вищі значення · порожні пунктирні = пропуски",
+      "fr": "Marqueurs plus grands cerclés = valeurs élevées · contour pointillé vide = valeur manquante",
+      "de": "Größere beringte Marker = höhere Werte · hohl gestrichelt = fehlend"
+    },
+    "plotSummary": {
+      "en": "Parameter response chart for {metric} across {count} conditions; active condition {active} mean {mean}.",
+      "zh": "{metric} 跨 {count} 组条件的参数响应图；当前条件 {active} 均值为 {mean}。",
+      "uk": "Графік відгуку величини «{metric}» для {count} умов; активна умова {active}, середнє {mean}.",
+      "fr": "Graphique de réponse pour {metric} sur {count} conditions ; condition active {active}, moyenne {mean}.",
+      "de": "Parameterantwort-Diagramm für {metric} über {count} Bedingungen; aktive Bedingung {active}, Mittelwert {mean}."
+    },
+    "spaceSummary": {
+      "en": "Real-space map of {count} sites colored by {mode}. {detail}",
+      "zh": "包含 {count} 个粒子的实空间图，按{mode}着色。{detail}",
+      "uk": "Карта реального простору з {count} частинок, забарвлених за «{mode}». {detail}",
+      "fr": "Carte en espace réel de {count} sites colorés selon {mode}. {detail}",
+      "de": "Realraumkarte mit {count} Plätzen, gefärbt nach {mode}. {detail}"
+    },
+    "fourierSummary": {
+      "en": "Reciprocal section ({axes}, ±{order}, {count} symmetry-reduced peaks, {scale} scale). {detail}",
+      "zh": "倒空间截面（{axes}，±{order}，{count} 个对称约化峰，{scale}刻度）。{detail}",
+      "uk": "Переріз оберненого простору ({axes}, ±{order}, {count} симетрично зведених піків, шкала: {scale}). {detail}",
+      "fr": "Coupe de l’espace réciproque ({axes}, ±{order}, {count} pics réduits par symétrie, échelle {scale}). {detail}",
+      "de": "Schnitt im reziproken Raum ({axes}, ±{order}, {count} symmetriereduzierte Maxima, Skala: {scale}). {detail}"
+    },
+    "scaleLog": {
+      "en": "logarithmic",
+      "zh": "对数",
+      "uk": "логарифмічна",
+      "fr": "logarithmique",
+      "de": "logarithmisch"
+    },
+    "scaleLinear": {
+      "en": "linear",
+      "zh": "线性",
+      "uk": "лінійна",
+      "fr": "linéaire",
+      "de": "linear"
     },
     "interpret": {
       "en": "Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.",
