@@ -266,6 +266,9 @@ def _validate_v2_artifacts(
 
     if check_file is not None:
         _check_v2_kind_files(artifacts, kind, seeds, conditions, check_file)
+        report_html = artifacts.get("report_html")
+        if report_html is not None:
+            check_file(report_html, MAX_STUDY_JSON)
         ro_crate = artifacts.get("ro_crate")
         if ro_crate is not None:
             check_file(ro_crate, MAX_JSON)

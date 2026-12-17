@@ -964,5 +964,428 @@
       "fr": "Fichiers de l’expérience",
       "de": "Experimentdateien"
     }
+  },
+  "sweep": {
+    "title": {
+      "en": "Parameter sweep",
+      "zh": "参数扫描",
+      "uk": "Параметричне сканування",
+      "fr": "Balayage paramétrique",
+      "de": "Parameterstudie"
+    },
+    "protocol": {
+      "en": "{conditions} conditions × {seeds} seeds = {runs} runs · {backend} · {steps} steps · {wall}s",
+      "zh": "{conditions} 组条件 × {seeds} 个种子 = {runs} 次运行 · {backend} · {steps} 步 · {wall}s",
+      "uk": "Умови: {conditions} × початкові значення: {seeds} = {runs} запусків · {backend} · {steps} кроків · {wall} с",
+      "fr": "{conditions} conditions × {seeds} graines = {runs} exécutions · {backend} · {steps} pas · {wall} s",
+      "de": "{conditions} Bedingungen × {seeds} Startwerte = {runs} Läufe · {backend} · {steps} Schritte · {wall} s"
+    },
+    "conditions": {
+      "en": "Conditions",
+      "zh": "条件数",
+      "uk": "Умови",
+      "fr": "Conditions",
+      "de": "Bedingungen"
+    },
+    "runs": {
+      "en": "Total runs",
+      "zh": "总运行次数",
+      "uk": "Усього запусків",
+      "fr": "Total des exécutions",
+      "de": "Läufe gesamt"
+    },
+    "selectedMean": {
+      "en": "Selected mean ± SEM",
+      "zh": "所选均值 ± SEM",
+      "uk": "Вибране середнє ± SEM",
+      "fr": "Moyenne sélectionnée ± SEM",
+      "de": "Gewählter Mittelwert ± SEM"
+    },
+    "observableRange": {
+      "en": "Observable range",
+      "zh": "观测量范围",
+      "uk": "Діапазон величини",
+      "fr": "Plage de la grandeur",
+      "de": "Wertebereich"
+    },
+    "caveats": {
+      "en": "Caveats",
+      "zh": "注意事项",
+      "uk": "Застереження",
+      "fr": "Avertissements",
+      "de": "Hinweise"
+    },
+    "canonicalOk": {
+      "en": "Canonical fluctuations",
+      "zh": "正则涨落正常",
+      "uk": "Канонічні флуктуації",
+      "fr": "Fluctuations canoniques",
+      "de": "Kanonische Fluktuationen"
+    },
+    "nonCanonical": {
+      "en": "Non-canonical ({count}/{total})",
+      "zh": "非正则运行（{count}/{total}）",
+      "uk": "Неканонічні ({count}/{total})",
+      "fr": "Non canoniques ({count}/{total})",
+      "de": "Nicht-kanonisch ({count}/{total})"
+    },
+    "noDrift": {
+      "en": "No significant drift",
+      "zh": "无显著漂移",
+      "uk": "Значного дрейфу немає",
+      "fr": "Aucune dérive significative",
+      "de": "Keine signifikante Drift"
+    },
+    "driftDetected": {
+      "en": "Drift in {count}/{total} runs",
+      "zh": "{count}/{total} 次运行存在漂移",
+      "uk": "Дрейф у {count}/{total} запусках",
+      "fr": "Dérive dans {count}/{total} exécutions",
+      "de": "Drift in {count}/{total} Läufen"
+    },
+    "omitted": {
+      "en": "Omitted: {list}",
+      "zh": "已省略：{list}",
+      "uk": "Пропущено: {list}",
+      "fr": "Omis : {list}",
+      "de": "Ausgelassen: {list}"
+    },
+    "chartTitle": {
+      "en": "Parameter response",
+      "zh": "参数响应",
+      "uk": "Відгук на зміну параметра",
+      "fr": "Réponse au paramètre",
+      "de": "Parameterverlauf"
+    },
+    "observable": {
+      "en": "Observable",
+      "zh": "观测量",
+      "uk": "Спостережувана величина",
+      "fr": "Grandeur observée",
+      "de": "Messgröße"
+    },
+    "viewMode": {
+      "en": "View",
+      "zh": "视图",
+      "uk": "Вигляд",
+      "fr": "Vue",
+      "de": "Ansicht"
+    },
+    "mode1d": {
+      "en": "1D curve",
+      "zh": "一维曲线",
+      "uk": "1D крива",
+      "fr": "Courbe 1D",
+      "de": "1D-Kurve"
+    },
+    "mode2d": {
+      "en": "2D heatmap",
+      "zh": "二维热图",
+      "uk": "2D теплова карта",
+      "fr": "Carte thermique 2D",
+      "de": "2D-Heatmap"
+    },
+    "xAxis": {
+      "en": "X axis",
+      "zh": "X 轴",
+      "uk": "Вісь X",
+      "fr": "Axe X",
+      "de": "X-Achse"
+    },
+    "yAxis": {
+      "en": "Y axis",
+      "zh": "Y 轴",
+      "uk": "Вісь Y",
+      "fr": "Axe Y",
+      "de": "Y-Achse"
+    },
+    "sliceLabel": {
+      "en": "Slice",
+      "zh": "切片",
+      "uk": "Зріз",
+      "fr": "Tranche",
+      "de": "Schnitt"
+    },
+    "singleCondition": {
+      "en": "Single condition (no swept axes)",
+      "zh": "单条件（无扫描轴）",
+      "uk": "Одна умова (без осей сканування)",
+      "fr": "Condition unique (aucun axe balayé)",
+      "de": "Einzelbedingung (keine variierten Achsen)"
+    },
+    "noObservables": {
+      "en": "No numeric observables available",
+      "zh": "没有可用的数值观测量",
+      "uk": "Немає доступних числових величин",
+      "fr": "Aucune grandeur numérique disponible",
+      "de": "Keine numerischen Messgrößen verfügbar"
+    },
+    "noSliceMatch": {
+      "en": "No conditions match the selected slice",
+      "zh": "没有符合当前切片的条件",
+      "uk": "Жодна умова не відповідає вибраному зрізу",
+      "fr": "Aucune condition ne correspond à la tranche sélectionnée",
+      "de": "Keine Bedingung entspricht dem gewählten Schnitt"
+    },
+    "errorsNote": {
+      "en": "Error bars show SEM across independent seeds (n ≥ 2). Amber rings mark conditions with drift or non-canonical caveats.",
+      "zh": "误差线为独立种子间的标准误（n ≥ 2）。琥珀色外圈标出存在漂移或非正则警示的条件。",
+      "uk": "Смуги похибок показують SEM за незалежними запусками (n ≥ 2). Бурштинові кільця позначають умови з дрейфом або неканонічними застереженнями.",
+      "fr": "Les barres d’erreur indiquent la SEM entre graines indépendantes (n ≥ 2). Les anneaux ambre signalent une dérive ou un régime non canonique.",
+      "de": "Fehlerbalken zeigen den SEM über unabhängige Startwerte (n ≥ 2). Bernsteinfarbene Ringe markieren Bedingungen mit Drift- oder Nicht-Kanonisch-Hinweisen."
+    },
+    "heatmapNote": {
+      "en": "Cells show condition mean; amber dots mark conditions with caveats. Click any cell to inspect condition details.",
+      "zh": "色块显示条件均值，琥珀色圆点标出存在警示的条件。点击任意色块查看条件详情。",
+      "uk": "Клітинки показують середнє для умови; бурштинові крапки позначають умови із застереженнями. Натисніть клітинку для деталей.",
+      "fr": "Les cellules affichent la moyenne par condition ; les points ambre signalent des avertissements. Cliquez sur une cellule pour voir les détails.",
+      "de": "Zellen zeigen den Bedingungsmittelwert; bernsteinfarbene Punkte markieren Hinweise. Klicken Sie auf eine Zelle für Details."
+    },
+    "tableTitle": {
+      "en": "Condition summary",
+      "zh": "条件汇总",
+      "uk": "Зведення за умовами",
+      "fr": "Synthèse des conditions",
+      "de": "Bedingungsübersicht"
+    },
+    "sortHint": {
+      "en": "Click any column header to sort.",
+      "zh": "点击任意列标题排序。",
+      "uk": "Натисніть заголовок стовпця для сортування.",
+      "fr": "Cliquez sur un en-tête de colonne pour trier.",
+      "de": "Zum Sortieren auf eine Spaltenüberschrift klicken."
+    },
+    "colCondition": {
+      "en": "Condition",
+      "zh": "条件",
+      "uk": "Умова",
+      "fr": "Condition",
+      "de": "Bedingung"
+    },
+    "colSeeds": {
+      "en": "Seeds",
+      "zh": "种子数",
+      "uk": "Запуски",
+      "fr": "Graines",
+      "de": "Startwerte"
+    },
+    "colMean": {
+      "en": "Mean",
+      "zh": "均值",
+      "uk": "Середнє",
+      "fr": "Moyenne",
+      "de": "Mittelwert"
+    },
+    "colStd": {
+      "en": "Std",
+      "zh": "标准差",
+      "uk": "СКВ",
+      "fr": "Écart-type",
+      "de": "Std.-Abw."
+    },
+    "colSem": {
+      "en": "SEM",
+      "zh": "标准误",
+      "uk": "SEM",
+      "fr": "SEM",
+      "de": "SEM"
+    },
+    "colMin": {
+      "en": "Min",
+      "zh": "最小值",
+      "uk": "Мін.",
+      "fr": "Min.",
+      "de": "Min."
+    },
+    "colMax": {
+      "en": "Max",
+      "zh": "最大值",
+      "uk": "Макс.",
+      "fr": "Max.",
+      "de": "Max."
+    },
+    "colCaveats": {
+      "en": "Caveats",
+      "zh": "警示",
+      "uk": "Застереження",
+      "fr": "Avertissements",
+      "de": "Hinweise"
+    },
+    "statusOk": {
+      "en": "OK",
+      "zh": "正常",
+      "uk": "Гаразд",
+      "fr": "Conforme",
+      "de": "In Ordnung"
+    },
+    "statusDrift": {
+      "en": "Drift",
+      "zh": "漂移",
+      "uk": "Дрейф",
+      "fr": "Dérive",
+      "de": "Drift-Hinweis"
+    },
+    "statusNonCanonical": {
+      "en": "Non-canonical",
+      "zh": "非正则",
+      "uk": "Неканонічно",
+      "fr": "Non canonique",
+      "de": "Nicht-kanonisch"
+    },
+    "detailTitle": {
+      "en": "Selected condition",
+      "zh": "已选条件",
+      "uk": "Вибрана умова",
+      "fr": "Condition sélectionnée",
+      "de": "Gewählte Bedingung"
+    },
+    "conditionLabel": {
+      "en": "Condition #{index}",
+      "zh": "条件 #{index}",
+      "uk": "Умова №{index}",
+      "fr": "Condition nº {index}",
+      "de": "Bedingung Nr. {index}"
+    },
+    "runFiles": {
+      "en": "Per-run files",
+      "zh": "单次运行文件",
+      "uk": "Файли запусків",
+      "fr": "Fichiers par exécution",
+      "de": "Einzellauf-Dateien"
+    },
+    "seed": "@studio:lab_seed",
+    "summaryFile": {
+      "en": "Summary JSON",
+      "zh": "汇总 JSON",
+      "uk": "Зведення JSON",
+      "fr": "Résumé JSON",
+      "de": "JSON-Zusammenfassung"
+    },
+    "thermoFile": {
+      "en": "Thermo CSV",
+      "zh": "热力学 CSV",
+      "uk": "Термодинаміка CSV",
+      "fr": "Thermo CSV",
+      "de": "Thermo-CSV"
+    },
+    "bundleDir": {
+      "en": "Bundle",
+      "zh": "数据包",
+      "uk": "Пакет",
+      "fr": "Dossier",
+      "de": "Paket"
+    },
+    "wallTime": {
+      "en": "Wall time",
+      "zh": "耗时",
+      "uk": "Час виконання",
+      "fr": "Durée",
+      "de": "Laufzeit"
+    },
+    "bundleFiles": {
+      "en": "Bundle files",
+      "zh": "扫描数据包文件",
+      "uk": "Файли пакета",
+      "fr": "Fichiers du lot",
+      "de": "Paketdateien"
+    },
+    "provenance": {
+      "en": "Execution provenance",
+      "zh": "运行溯源",
+      "uk": "Відомості про запуск",
+      "fr": "Détails de l’exécution",
+      "de": "Angaben zum Programmlauf"
+    },
+    "schema": {
+      "en": "Schema",
+      "zh": "模式版本",
+      "uk": "Схема",
+      "fr": "Schéma",
+      "de": "Schema"
+    },
+    "binary": {
+      "en": "App version",
+      "zh": "程序版本",
+      "uk": "Версія програми",
+      "fr": "Version du programme",
+      "de": "Programmversion"
+    },
+    "backend": {
+      "en": "Backend",
+      "zh": "计算后端",
+      "uk": "Бекенд",
+      "fr": "Moteur",
+      "de": "Rechen-Backend"
+    },
+    "source": {
+      "en": "Preset / config",
+      "zh": "预设 / 配置",
+      "uk": "Пресет / конфіг",
+      "fr": "Préréglage / config",
+      "de": "Vorlage / Konfig"
+    },
+    "dt": {
+      "en": "Timestep dt",
+      "zh": "时间步长 dt",
+      "uk": "Крок часу dt",
+      "fr": "Pas de temps dt",
+      "de": "Zeitschritt dt"
+    },
+    "dtVaries": {
+      "en": "varies across conditions",
+      "zh": "随条件变化",
+      "uk": "змінюється між умовами",
+      "fr": "varie selon les conditions",
+      "de": "variiert je Bedingung"
+    },
+    "annealing": {
+      "en": "Annealing",
+      "zh": "退火",
+      "uk": "Відпал",
+      "fr": "Recuit",
+      "de": "Tempern"
+    },
+    "yes": {
+      "en": "Yes",
+      "zh": "是",
+      "uk": "Так",
+      "fr": "Oui",
+      "de": "Ja"
+    },
+    "no": {
+      "en": "No",
+      "zh": "否",
+      "uk": "Ні",
+      "fr": "Non",
+      "de": "Nein"
+    },
+    "fixedOverrides": {
+      "en": "Fixed overrides",
+      "zh": "固定覆盖参数",
+      "uk": "Фіксовані перевизначення",
+      "fr": "Paramètres fixés",
+      "de": "Feste Überschreibungen"
+    },
+    "none": {
+      "en": "None",
+      "zh": "无",
+      "uk": "Немає",
+      "fr": "Aucun",
+      "de": "Keine"
+    },
+    "seedsList": {
+      "en": "Seeds",
+      "zh": "随机种子",
+      "uk": "Початкові значення",
+      "fr": "Graines",
+      "de": "Startwerte"
+    },
+    "about": {
+      "en": "Reduced units. Generated directly from native hive sweep ensemble statistics; works completely offline.",
+      "zh": "数据使用约化单位。由原生 hive sweep 系综统计直接生成，可完全离线查看。",
+      "uk": "Зведені одиниці. Згенеровано безпосередньо з ансамблевої статистики hive sweep; працює повністю офлайн.",
+      "fr": "Unités réduites. Généré directement à partir des statistiques d’ensemble natives de hive sweep ; fonctionne entièrement hors ligne.",
+      "de": "Reduzierte Einheiten. Direkt aus den nativen hive-sweep-Ensemblestatistiken erzeugt; vollständig offline nutzbar."
+    }
   }
 }
