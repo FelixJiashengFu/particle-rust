@@ -9,7 +9,7 @@ mod visual_cache;
 mod visual_cache_tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use hive_core::{
@@ -70,7 +70,7 @@ pub struct GpuSimulation {
     /// CPU staging for the per-pass uniform ring, reused across `step` calls.
     pub(super) ring_staging: Vec<u8>,
     pub(super) snapshot_ring: SnapshotReadbackRing,
-    pub(super) sync_staging: SyncSnapshotStaging,
+    pub(super) sync_staging: Mutex<SyncSnapshotStaging>,
     pub(super) inspect_ring: InspectReadbackRing,
 
     pub(super) particle_count: u32,
@@ -216,7 +216,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
-            sync_staging: SyncSnapshotStaging::new(),
+            sync_staging: Mutex::new(SyncSnapshotStaging::new()),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: state.next_orig_id,
