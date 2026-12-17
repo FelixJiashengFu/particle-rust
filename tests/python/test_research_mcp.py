@@ -63,15 +63,164 @@ def make_v1_bundle(root, name):
     return folder
 
 
-def make_sweep_bundle(root, name, *, with_diagnostics=False):
+def _make_seed_summary_doc(seed, *, step=40, backend="gpu", params=None, potential_mean=-1.0):
+    series_stats = dict(
+        n=16,
+        mean=0.8,
+        std=0.05,
+        sem=0.01,
+        inefficiency=1.2,
+        drift=0.0001,
+        drift_err=0.001,
+        span=0.2,
+        min=0.7,
+        max=0.9,
+    )
+    pot_stats = dict(series_stats, mean=potential_mean)
+    return dict(
+        schema_version="2",
+        name="secret-name",
+        backend=backend,
+        step=step,
+        sim_time=0.2,
+        particle_count=32,
+        is_3d=True,
+        box_size=[6.0, 6.0, 6.0],
+        boundary="Periodic",
+        integrator="Langevin",
+        thermostat="None",
+        unexpected_key="must-not-leak",
+        provenance=dict(
+            schema_version="2",
+            app_version="0.12.1",
+            seed=seed,
+            dt=0.002,
+            backend=backend,
+            annealing=False,
+            config_path="/secret/path/config.yml",
+            overrides=dict(params=params or {}),
+        ),
+        caveats=dict(
+            canonical_fluctuations=True,
+            non_canonical_reason=None,
+            drift_significant=dict(
+                temperature=False, kinetic=False, potential=False, total=False, pressure=False
+            ),
+            omitted_reason=None,
+            omitted_observables=[],
+        ),
+        thermodynamics=dict(
+            kinetic_energy=1.25,
+            potential_energy=potential_mean,
+            total_energy=1.25 + potential_mean,
+            temperature=0.83,
+            msqv=2.5,
+            pressure=0.52,
+            samples_recorded=20,
+        ),
+        statistics=dict(
+            equilibration_discard=0.2,
+            number_density=0.148,
+            ensemble="Nvt",
+            canonical_fluctuations=True,
+            thermo=dict(
+                temperature=series_stats,
+                kinetic=series_stats,
+                potential=pot_stats,
+                total=series_stats,
+                pressure=series_stats,
+                ensemble="Nvt",
+                cv_per_particle=1.5,
+            ),
+        ),
+    )
+
+
+def make_v2_research_bundle(root, name):
+    folder = root / name
+    folder.mkdir()
+    seeds = [7]
+    (folder / "config.yml").write_text("simulation:\n  steps: 100\n", encoding="utf-8")
+    (folder / "index.html").write_text("<html></html>", encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
+    diagnostics = dict(
+        column="temperature",
+        detect=True,
+        replicas=None,
+        runs=[
+            dict(
+                file="seed-7.csv",
+                n=51,
+                retained=32,
+                t0_step=38,
+                mean=1,
+                g=2,
+                n_eff=16,
+                sem=0.02,
+                naive_sem=0.014,
+                warnings=["low_effective_count"],
+            )
+        ],
+    )
+    (folder / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
+    (folder / "seed-7.csv").write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
+    (folder / "seed-7-order.csv").write_text(
+        "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+        "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6\n"
+        "0,0,2,10,1.25,3,0,0,0.8,,\n10,0.1,2,10,1.25,3,10,1,4,0.82,0.41\n",
+        encoding="utf-8",
+    )
+    (folder / "seed-7-sk.csv").write_text(
+        "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,11,10,2,1.42\n",
+        encoding="utf-8",
+    )
+    (folder / "seed-7.json").write_text(
+        json.dumps(_make_seed_summary_doc(7, step=100, backend="cpu", potential_mean=-2.5)),
+        encoding="utf-8",
+    )
+    manifest = dict(
+        schema="hive-study/2",
+        study_kind="research",
+        name="V2 Research",
+        backend="cpu",
+        seeds=seeds,
+        steps=100,
+        units="reduced",
+        binary_version="0.12.1",
+        parameter_axes=[],
+        conditions=[
+            dict(
+                condition_index=0,
+                params={},
+                run_files=["seed-7.json"],
+                thermo_files=["seed-7.csv"],
+                config_file="config.yml",
+            )
+        ],
+        artifacts=dict(
+            diagnostics="diagnostics.json",
+            report_html="index.html",
+            ro_crate="ro-crate-metadata.json",
+        ),
+        diagnostics=dict(status="available", file="diagnostics.json", column="temperature"),
+        openmm_passed=None,
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return folder
+
+
+def make_sweep_bundle(root, name, *, with_diagnostics=False, single_condition=False):
     folder = root / name
     folder.mkdir()
     seeds = [17, 42, 73]
-    cond_vals = [
+    all_cond_vals = [
         (0, 1.0, [10.0, 20.0, 30.0]),
         (1, 2.0, [11.0, 22.0, 33.0]),
         (2, 3.0, [15.0, 25.0, 35.0]),
     ]
+    cond_vals = all_cond_vals[:1] if single_condition else all_cond_vals
     conditions_summary = []
     conditions_manifest = []
     runs = []
@@ -85,13 +234,21 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
             run_files.append(rfile)
             thermo_files.append(tfile)
             runs.append(dict(condition_index=idx, seed=seed, file=rfile, wall_seconds=0.1))
-            run_doc = dict(
+            run_doc = _make_seed_summary_doc(
+                seed,
                 step=40,
-                provenance=dict(seed=seed, overrides=dict(params={"simulation.count": 32, **params})),
-                statistics=dict(thermo=dict(potential=dict(mean=metric_val))),
+                backend="gpu",
+                params={"simulation.count": 32, **params},
+                potential_mean=metric_val,
             )
             (folder / rfile).write_text(json.dumps(run_doc), encoding="utf-8")
-            (folder / tfile).write_text("step,time,potential_energy\n0,0,-1.0\n", encoding="utf-8")
+            (folder / tfile).write_text(
+                f"step,time,potential_energy,temperature\n"
+                f"0,0.0,{-1.0 - idx},{0.8 + 0.1 * idx}\n"
+                f"10,0.1,{-1.5 - idx},{0.85 + 0.1 * idx}\n"
+                f"20,0.2,{-2.0 - idx},{0.9 + 0.1 * idx}\n",
+                encoding="utf-8",
+            )
         mean_val = sum(metrics) / len(metrics)
         conditions_summary.append(
             dict(
@@ -111,20 +268,22 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
             )
         )
 
+    axis_values = [v for _, v, _ in cond_vals]
     sweep_summary = dict(
         name="Sweep Study",
         backend="gpu",
         steps=40,
         seeds=seeds,
         fixed_overrides={"simulation.count": 32},
-        axes=[dict(path="simulation.targetVelocity", values=[1.0, 2.0, 3.0])],
+        axes=[dict(path="simulation.targetVelocity", values=axis_values)],
         total_runs=len(runs),
         wall_seconds=1.2,
         conditions=conditions_summary,
         runs=runs,
     )
     (folder / "sweep_summary.json").write_text(json.dumps(sweep_summary), encoding="utf-8")
-    (folder / "sweep_table.csv").write_text("condition_index,n_seeds\n0,3\n1,3\n2,3\n", encoding="utf-8")
+    table_rows = "\n".join(f"{idx},3" for idx, _, _ in cond_vals)
+    (folder / "sweep_table.csv").write_text(f"condition_index,n_seeds\n{table_rows}\n", encoding="utf-8")
     (folder / "ro-crate-metadata.json").write_text(
         json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
     )
@@ -184,7 +343,7 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
         steps=40,
         units="reduced",
         binary_version="0.10.0",
-        parameter_axes=[dict(path="simulation.targetVelocity", values=[1.0, 2.0, 3.0])],
+        parameter_axes=[dict(path="simulation.targetVelocity", values=axis_values)],
         conditions=conditions_manifest,
         artifacts=dict(
             sweep_summary="sweep_summary.json",
@@ -200,35 +359,65 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
     return folder
 
 
-def make_lab_bundle(root, name):
+def make_lab_bundle(root, name, *, single_condition=False):
     folder = root / name
     folder.mkdir()
     seeds = [17, 42, 73]
     (folder / "study.json").write_text(
         json.dumps({"version": "0.10.0", "name": "Graphene"}), encoding="utf-8"
     )
-    (folder / "summary.csv").write_text(
-        "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem\n"
-        "0,4,angle_rms_deg,3,6.0,0.2,,\n"
-        "1,65,angle_rms_deg,3,2.0,0.1,-4.0,0.1\n",
-        encoding="utf-8",
-    )
-    (folder / "samples.csv").write_text(
-        "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
-        "0,4,17,10,0.1,10,10,5.0,-1.0\n"
-        "0,4,17,20,0.2,10,10,7.0,-1.0\n"
-        "0,4,42,10,0.1,10,10,5.5,-1.1\n"
-        "0,4,42,20,0.2,10,10,6.5,-1.1\n"
-        "0,4,73,10,0.1,10,10,6.0,-1.2\n"
-        "0,4,73,20,0.2,10,10,6.0,-1.2\n"
-        "1,65,17,10,0.1,10,10,1.5,-1.5\n"
-        "1,65,17,20,0.2,10,10,2.5,-1.5\n"
-        "1,65,42,10,0.1,10,10,1.5,-1.6\n"
-        "1,65,42,20,0.2,10,10,2.5,-1.6\n"
-        "1,65,73,10,0.1,10,10,2.0,-1.7\n"
-        "1,65,73,20,0.2,10,10,2.0,-1.7\n",
-        encoding="utf-8",
-    )
+    if single_condition:
+        (folder / "summary.csv").write_text(
+            "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem\n"
+            "0,,angle_rms_deg,3,6.0,0.2,,\n",
+            encoding="utf-8",
+        )
+        (folder / "samples.csv").write_text(
+            "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
+            "0,,17,10,0.1,10,10,5.0,-1.0\n"
+            "0,,17,20,0.2,10,10,,-1.1\n"
+            "0,,42,10,0.1,10,10,5.5,-1.1\n"
+            "0,,73,10,0.1,10,10,6.0,-1.2\n",
+            encoding="utf-8",
+        )
+        axes = []
+        conditions = [dict(condition_index=0, params={}, config_file="condition-00.yml")]
+    else:
+        (folder / "summary.csv").write_text(
+            "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem\n"
+            "0,4,angle_rms_deg,3,6.0,0.2,,\n"
+            "1,65,angle_rms_deg,3,2.0,0.1,-4.0,0.1\n",
+            encoding="utf-8",
+        )
+        (folder / "samples.csv").write_text(
+            "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
+            "0,4,17,10,0.1,10,10,5.0,-1.0\n"
+            "0,4,17,20,0.2,10,10,7.0,-1.0\n"
+            "0,4,42,10,0.1,10,10,5.5,-1.1\n"
+            "0,4,42,20,0.2,10,10,6.5,-1.1\n"
+            "0,4,73,10,0.1,10,10,6.0,-1.2\n"
+            "0,4,73,20,0.2,10,10,6.0,-1.2\n"
+            "1,65,17,10,0.1,10,10,1.5,-1.5\n"
+            "1,65,17,20,0.2,10,10,2.5,-1.5\n"
+            "1,65,42,10,0.1,10,10,1.5,-1.6\n"
+            "1,65,42,20,0.2,10,10,2.5,-1.6\n"
+            "1,65,73,10,0.1,10,10,2.0,-1.7\n"
+            "1,65,73,20,0.2,10,10,2.0,-1.7\n",
+            encoding="utf-8",
+        )
+        axes = [dict(path="interactions.stillinger_weber.lambda", values=[4.0, 65.0])]
+        conditions = [
+            dict(
+                condition_index=0,
+                params={"interactions.stillinger_weber.lambda": 4.0},
+                config_file="condition-00.yml",
+            ),
+            dict(
+                condition_index=1,
+                params={"interactions.stillinger_weber.lambda": 65.0},
+                config_file="condition-01.yml",
+            ),
+        ]
     (folder / "ro-crate-metadata.json").write_text(
         json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
     )
@@ -241,19 +430,8 @@ def make_lab_bundle(root, name):
         steps=20,
         units="reduced",
         binary_version="0.10.0",
-        parameter_axes=[dict(path="interactions.stillinger_weber.lambda", values=[4.0, 65.0])],
-        conditions=[
-            dict(
-                condition_index=0,
-                params={"interactions.stillinger_weber.lambda": 4.0},
-                config_file="condition-00.yml",
-            ),
-            dict(
-                condition_index=1,
-                params={"interactions.stillinger_weber.lambda": 65.0},
-                config_file="condition-01.yml",
-            ),
-        ],
+        parameter_axes=axes,
+        conditions=conditions,
         artifacts=dict(
             study_json="study.json",
             summary_csv="summary.csv",
@@ -404,6 +582,144 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(avail["conditions"][0]["replicas"]["rhat"], 1.005)
             self.assertEqual(avail["conditions"][0]["runs"][0]["warnings"], ["low_effective_count"])
 
+    def test_drill_down_tools_across_all_study_kinds(self):
+        from research_mcp import (
+            _curve,
+            _directory,
+            _thermo_curve,
+            order_summary_data,
+            seed_summary_data,
+        )
+
+        make_v2_research_bundle(self.root, "f-research-v2")
+        make_sweep_bundle(self.root, "g-sweep-single", single_condition=True)
+        make_lab_bundle(self.root, "h-lab-single", single_condition=True)
+
+        with _directory(self.root) as root_fd:
+            # hive-study/2 research bundle works without condition with identical keys to v1
+            r_thermo = _thermo_curve(root_fd, "f-research-v2", 7, 0, 10)
+            self.assertEqual(set(r_thermo), {"study", "seed", "offset", "rows", "next_offset"})
+            self.assertEqual(r_thermo["rows"][0]["temperature"], 1)
+            r_summary = seed_summary_data(root_fd, "f-research-v2", 7)
+            self.assertEqual(r_summary["study"], "f-research-v2")
+            self.assertEqual(r_summary["seed"], 7)
+            self.assertNotIn("condition", r_summary)
+            self.assertNotIn("unexpected_key", r_summary)
+            self.assertNotIn("config_path", r_summary["provenance"])
+            self.assertIsNone(r_summary["openmm"])
+            r_order_sum = order_summary_data(root_fd, "f-research-v2")
+            self.assertEqual(r_order_sum, dict(study="f-research-v2", dimensions=None, observables=None))
+            r_order = _curve(root_fd, "f-research-v2", 7, "order", 0, 10)
+            self.assertEqual(len(r_order["rows"]), 2)
+            r_sk = _curve(root_fd, "f-research-v2", 7, "sk", 0, 10)
+            self.assertEqual(r_sk["rows"][0]["s_k"], 1.42)
+            # Explicit condition=0 on research succeeds; condition=1 fails
+            self.assertEqual(
+                _thermo_curve(root_fd, "f-research-v2", 7, 0, 10, condition=0)["rows"][0]["step"], 0
+            )
+            with self.assertRaises(ValueError):
+                _thermo_curve(root_fd, "f-research-v2", 7, 0, 10, condition=1)
+            with self.assertRaises(ValueError):
+                seed_summary_data(root_fd, "f-research-v2", 7, condition=1)
+
+            # Sweep thermo_curve pagination + condition selection
+            sw_p1 = _thermo_curve(root_fd, "b-sweep", 17, 0, 2, condition=1)
+            self.assertEqual(sw_p1["study_kind"], "sweep")
+            self.assertEqual(sw_p1["condition"], 1)
+            self.assertEqual(sw_p1["seed"], 17)
+            self.assertEqual([r["step"] for r in sw_p1["rows"]], [0, 10])
+            self.assertEqual(sw_p1["rows"][0]["potential_energy"], -2.0)
+            self.assertEqual(sw_p1["next_offset"], 2)
+            sw_p2 = _thermo_curve(root_fd, "b-sweep", 17, 2, 2, condition=1)
+            self.assertEqual([r["step"] for r in sw_p2["rows"]], [20])
+            self.assertIsNone(sw_p2["next_offset"])
+
+            # Sweep seed_summary allowlisting + condition selection
+            sw_sum = seed_summary_data(root_fd, "b-sweep", 42, condition=2)
+            self.assertEqual(sw_sum["study_kind"], "sweep")
+            self.assertEqual(sw_sum["condition"], 2)
+            self.assertEqual(sw_sum["seed"], 42)
+            self.assertEqual(sw_sum["statistics"]["thermo"]["potential"]["mean"], 25.0)
+            self.assertTrue(sw_sum["caveats"]["canonical_fluctuations"])
+            self.assertIsNone(sw_sum["openmm"])
+            self.assertNotIn("unexpected_key", sw_sum)
+            self.assertNotIn("config_path", sw_sum["provenance"])
+
+            # Multi-condition sweep requires explicit condition; single-condition defaults to 0
+            with self.assertRaisesRegex(ValueError, "condition is required"):
+                _thermo_curve(root_fd, "b-sweep", 17, 0, 10)
+            with self.assertRaisesRegex(ValueError, "condition is required"):
+                seed_summary_data(root_fd, "b-sweep", 17)
+            sw_single_t = _thermo_curve(root_fd, "g-sweep-single", 17, 0, 10)
+            self.assertEqual(sw_single_t["condition"], 0)
+            self.assertEqual(len(sw_single_t["rows"]), 3)
+            sw_single_s = seed_summary_data(root_fd, "g-sweep-single", 17)
+            self.assertEqual(sw_single_s["condition"], 0)
+            self.assertEqual(sw_single_s["statistics"]["thermo"]["potential"]["mean"], 10.0)
+
+            # Lab thermo_curve filters samples.csv by (condition, seed) with pagination
+            lab_p1 = _thermo_curve(root_fd, "d-lab", 17, 0, 1, condition=1)
+            self.assertEqual(lab_p1["study_kind"], "lab")
+            self.assertEqual(lab_p1["condition"], 1)
+            self.assertEqual(lab_p1["next_offset"], 1)
+            self.assertEqual(lab_p1["rows"][0]["step"], 10)
+            self.assertEqual(lab_p1["rows"][0]["angle_rms_deg"], 1.5)
+            lab_p2 = _thermo_curve(root_fd, "d-lab", 17, 1, 1, condition=1)
+            self.assertIsNone(lab_p2["next_offset"])
+            self.assertEqual(lab_p2["rows"][0]["step"], 20)
+            self.assertEqual(lab_p2["rows"][0]["angle_rms_deg"], 2.5)
+
+            # Multi-condition lab requires explicit condition; single-condition defaults to 0 + handles empty cells
+            with self.assertRaisesRegex(ValueError, "condition is required"):
+                _thermo_curve(root_fd, "d-lab", 17, 0, 10)
+            lab_single = _thermo_curve(root_fd, "h-lab-single", 17, 0, 10)
+            self.assertEqual(lab_single["condition"], 0)
+            self.assertEqual(len(lab_single["rows"]), 2)
+            self.assertIsNone(lab_single["rows"][0]["value"])
+            self.assertIsNone(lab_single["rows"][1]["angle_rms_deg"])
+
+            # Invalid condition values rejected
+            for bad_cond in (-1, True, "0", 99):
+                with self.assertRaises(ValueError):
+                    _thermo_curve(root_fd, "b-sweep", 17, 0, 10, condition=bad_cond)
+                with self.assertRaises(ValueError):
+                    seed_summary_data(root_fd, "b-sweep", 17, condition=bad_cond)
+
+            # Structured status="unavailable" responses for inapplicable study_kind combinations
+            for study_name, expected_kind in (
+                ("b-sweep", "sweep"),
+                ("c-sweep-diag", "sweep"),
+                ("d-lab", "lab"),
+                ("e-zao", "zao"),
+            ):
+                for tool_name, resp in (
+                    ("order_summary", order_summary_data(root_fd, study_name)),
+                    ("order_curve", _curve(root_fd, study_name, 17, "order", 0, 10)),
+                    ("structure_factor", _curve(root_fd, study_name, 17, "sk", 0, 10)),
+                ):
+                    self.assertEqual(resp["status"], "unavailable", (study_name, tool_name))
+                    self.assertEqual(resp["study_kind"], expected_kind)
+                    self.assertEqual(resp["tool"], tool_name)
+                    self.assertEqual(resp["reason"], "unsupported_study_kind")
+                    self.assertIsInstance(resp["message"], str)
+                    self.assertTrue(resp["supported_tools"])
+
+            for study_name, expected_kind in (("d-lab", "lab"), ("e-zao", "zao")):
+                resp = seed_summary_data(root_fd, study_name, 17)
+                self.assertEqual(resp["status"], "unavailable")
+                self.assertEqual(resp["study_kind"], expected_kind)
+                self.assertEqual(resp["tool"], "seed_summary")
+                self.assertEqual(resp["reason"], "unsupported_study_kind")
+
+            zao_thermo = _thermo_curve(root_fd, "e-zao", 42, 0, 10)
+            self.assertEqual(zao_thermo["status"], "unavailable")
+            self.assertEqual(zao_thermo["study_kind"], "zao")
+            self.assertEqual(zao_thermo["tool"], "thermo_curve")
+            self.assertEqual(zao_thermo["reason"], "unsupported_study_kind")
+            self.assertEqual(
+                zao_thermo["supported_tools"], ["list_studies", "study_conditions", "sampling_diagnostics"]
+            )
+
     def test_security_rejects_symlinks_hardlinks_and_malformed_v2(self):
         from research_mcp import _bundle, _directory, paired_comparison_data
 
@@ -452,6 +768,42 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
                 paired_comparison_data(root_fd, "d-lab", 0, 1, "seed")
             with self.assertRaises(ValueError):
                 paired_comparison_data(root_fd, "b-sweep", 0, 0, "statistics.thermo.potential.mean")
+
+            # Symlink, hardlink, and FIFO rejection on sweep thermo_files
+            from research_mcp import _thermo_curve
+
+            thermo_file = self.sweep / "run_c000_s17_thermo.csv"
+            outside_thermo = self.root.parent / "outside_thermo.csv"
+            thermo_file.rename(outside_thermo)
+            for action in (thermo_file.symlink_to, thermo_file.hardlink_to):
+                action(outside_thermo)
+                with self.assertRaises(ValueError):
+                    _thermo_curve(root_fd, "b-sweep", 17, 0, 10, condition=0)
+                thermo_file.unlink()
+            os.mkfifo(thermo_file)
+            with self.assertRaises(ValueError):
+                _thermo_curve(root_fd, "b-sweep", 17, 0, 10, condition=0)
+            thermo_file.unlink()
+            outside_thermo.rename(thermo_file)
+
+            # Symlink and hardlink rejection on lab samples.csv
+            samples_file = self.lab / "samples.csv"
+            outside_samples = self.root.parent / "outside_samples.csv"
+            samples_file.rename(outside_samples)
+            for action in (samples_file.symlink_to, samples_file.hardlink_to):
+                action(outside_samples)
+                with self.assertRaises(ValueError):
+                    _thermo_curve(root_fd, "d-lab", 17, 0, 10, condition=0)
+                samples_file.unlink()
+            outside_samples.rename(samples_file)
+
+            # Unsafe filename in sweep manifest thermo_files rejected
+            bad_thermo_dir = make_sweep_bundle(self.root, "bad-thermo-manifest")
+            bad_manifest = json.loads((bad_thermo_dir / "manifest.json").read_text(encoding="utf-8"))
+            bad_manifest["conditions"][0]["thermo_files"][0] = "../escape.csv"
+            (bad_thermo_dir / "manifest.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                _thermo_curve(root_fd, "bad-thermo-manifest", 17, 0, 10, condition=0)
 
     def test_thermo_curve_species_headers_and_validation(self):
         from research_mcp import _directory, _thermo_curve
@@ -562,6 +914,7 @@ class ResearchMCPTests(unittest.TestCase):
         make_v1_bundle(self.root, "film-02")
         make_sweep_bundle(self.root, "sweep-01")
         make_lab_bundle(self.root, "lab-01")
+        make_zao_bundle(self.root, "zao-01")
         (self.root / "unrelated").mkdir()
         (self.root / "alias").symlink_to(self.study)
         (make_v1_bundle(self.root, "incomplete") / "seed-7-order.csv").unlink()
@@ -608,7 +961,7 @@ class ResearchMCPTests(unittest.TestCase):
                     all_studies = await call("list_studies", limit=10)
                     self.assertEqual(
                         [s["study"] for s in all_studies["studies"]],
-                        ["film-01", "film-02", "lab-01", "sweep-01"],
+                        ["film-01", "film-02", "lab-01", "sweep-01", "zao-01"],
                     )
                     diagnostics = await call("sampling_diagnostics", study=name)
                     self.assertEqual(diagnostics["runs"][0]["warnings"], ["low_effective_count"])
@@ -624,6 +977,23 @@ class ResearchMCPTests(unittest.TestCase):
                         metric="statistics.thermo.potential.mean",
                     )
                     self.assertEqual(paired["summary"]["mean_delta"], 2.0)
+                    sweep_thermo = await call("thermo_curve", study="sweep-01", seed=17, condition=1, limit=2)
+                    self.assertEqual(sweep_thermo["next_offset"], 2)
+                    self.assertEqual(sweep_thermo["rows"][0]["potential_energy"], -2.0)
+                    sweep_seed = await call("seed_summary", study="sweep-01", seed=17, condition=1)
+                    self.assertEqual(sweep_seed["condition"], 1)
+                    self.assertEqual(sweep_seed["statistics"]["thermo"]["potential"]["mean"], 11.0)
+                    lab_thermo = await call("thermo_curve", study="lab-01", seed=17, condition=1, limit=1)
+                    self.assertEqual(lab_thermo["next_offset"], 1)
+                    self.assertEqual(lab_thermo["rows"][0]["angle_rms_deg"], 1.5)
+                    lab_seed = await call("seed_summary", study="lab-01", seed=17, condition=1)
+                    self.assertEqual(lab_seed["status"], "unavailable")
+                    zao_thermo = await call("thermo_curve", study="zao-01", seed=42)
+                    self.assertEqual(zao_thermo["status"], "unavailable")
+                    sweep_order = await call("order_summary", study="sweep-01")
+                    self.assertEqual(sweep_order["status"], "unavailable")
+                    sweep_sk = await call("structure_factor", study="sweep-01", seed=17)
+                    self.assertEqual(sweep_sk["status"], "unavailable")
                     spectrum = await call("structure_factor", study=name, seed=7)
                     self.assertEqual(spectrum["rows"][0]["s_k"], 1.42)
                     order = await call("order_curve", study=name, seed=7, limit=1)

@@ -59,15 +59,86 @@ ORDER_OBSERVABLES = ("mean_abs_psi6", "global_psi6", "mean_q6", "global_q6")
 DRIFT_FIELDS = ("temperature", "kinetic", "potential", "total", "pressure")
 SERIES_STATS_FIELDS = ("n", "mean", "std", "sem", "inefficiency", "drift", "drift_err", "span", "min", "max")
 LAB_META_COLS = frozenset({"condition", "value", "seed", "step", "time", "centers", "fitted"})
+LAB_INT_COLS = frozenset({"condition", "seed", "step", "centers", "fitted"})
+SUPPORTED_TOOLS_BY_KIND: dict[str, tuple[str, ...]] = {
+    "research": (
+        "list_studies",
+        "study_conditions",
+        "sampling_diagnostics",
+        "thermo_curve",
+        "seed_summary",
+        "order_summary",
+        "order_curve",
+        "structure_factor",
+    ),
+    "sweep": (
+        "list_studies",
+        "study_conditions",
+        "paired_comparison",
+        "sampling_diagnostics",
+        "thermo_curve",
+        "seed_summary",
+    ),
+    "lab": (
+        "list_studies",
+        "study_conditions",
+        "paired_comparison",
+        "sampling_diagnostics",
+        "thermo_curve",
+    ),
+    "zao": (
+        "list_studies",
+        "study_conditions",
+        "sampling_diagnostics",
+    ),
+}
 STUDY_NAME_RE = re.compile(r"[\w-][\w .-]{0,127}")
 METRIC_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
 
+class _UserInputError(ValueError):
+    """Static validation error safe to surface to MCP clients."""
+
+
 def _require(condition):
     if not condition:
         raise ValueError("invalid or incomplete research bundle")
+
+
+def _unavailable_tool(study, study_kind, tool, reason, message):
+    return dict(
+        study=study,
+        study_kind=study_kind,
+        tool=tool,
+        status="unavailable",
+        reason=reason,
+        message=message,
+        supported_tools=list(SUPPORTED_TOOLS_BY_KIND[study_kind]),
+    )
+
+
+def _validate_condition_arg(condition):
+    if condition is not None and (type(condition) is not int or not 0 <= condition < 1_000_000):
+        raise ValueError("condition must be a nonnegative integer")
+
+
+def _load_v2_conditions(directory):
+    raw_manifest = _json(directory, "manifest.json")
+    _, conditions = _validate_v2(directory, raw_manifest)
+    return conditions
+
+
+def _resolve_condition_entry(conditions, condition):
+    if condition is None:
+        if len(conditions) == 1:
+            condition = 0
+        else:
+            raise _UserInputError("condition is required for multi-condition studies")
+    matches = [c for c in conditions if c["condition_index"] == condition]
+    _require(len(matches) == 1)
+    return matches[0]
 
 
 @contextmanager
@@ -135,6 +206,8 @@ def _bundle(root, study):
                 yield directory, meta
             else:
                 raise ValueError("unsupported manifest schema")
+    except _UserInputError:
+        raise
     except (
         OSError,
         ValueError,
@@ -347,35 +420,234 @@ def _project_openmm(raw):
     )
 
 
-def _thermo_curve(root, study, seed, offset, limit):
+def _read_thermo_csv(directory, filename, offset, limit):
+    with _read(directory, filename, MAX_CSV) as src:
+        records = csv.reader((line for line in src if not line.startswith("#")), strict=True)
+        keys = tuple(next(records, ()))
+        _require(len(keys) >= 2 and len(set(keys)) == len(keys) and {"step", "time"}.issubset(keys))
+        _require(all(k in THERMO or THERMO_SPECIES_COL_RE.fullmatch(k) for k in keys))
+        rows = []
+        for record in islice(records, offset, offset + limit + 1):
+            row: dict[str, int | float] = {}
+            for key, value in zip(keys, record, strict=True):
+                _require(len(value) <= 64)
+                if key.endswith("_count"):
+                    _require(value.isascii() and value.isdigit())
+                    x: int | float = int(value)
+                else:
+                    x = int(value) if value.isascii() and value.isdigit() else float(value)
+                    _require(_numeric(x))
+                row[key] = x
+            rows.append(row)
+        return rows[:limit], (offset + limit if len(rows) > limit else None)
+
+
+def _parse_lab_cell(key, value):
+    _require(len(value) <= 64)
+    if key in LAB_INT_COLS:
+        _require(value.isascii() and value.isdigit())
+        return int(value)
+    if value == "":
+        return None
+    x: int | float = int(value) if value.isascii() and value.isdigit() else float(value)
+    _require(_numeric(x))
+    return x
+
+
+def _read_lab_samples_csv(directory, cond_idx, seed, offset, limit):
+    with _read(directory, "samples.csv", MAX_CSV) as src:
+        records = csv.reader(src, strict=True)
+        keys = tuple(next(records, ()))
+        _require(
+            len(keys) >= 4
+            and len(set(keys)) == len(keys)
+            and {"condition", "seed", "step", "time"}.issubset(keys)
+            and all(COLUMN_RE.fullmatch(k) for k in keys)
+        )
+        cond_col = keys.index("condition")
+        seed_col = keys.index("seed")
+
+        def _matching():
+            for record in records:
+                _require(len(record) == len(keys))
+                raw_cond = record[cond_col]
+                raw_seed = record[seed_col]
+                _require(raw_cond.isascii() and raw_cond.isdigit())
+                _require(raw_seed.isascii() and raw_seed.isdigit())
+                if int(raw_cond) == cond_idx and int(raw_seed) == seed:
+                    yield record
+
+        rows = []
+        for record in islice(_matching(), offset, offset + limit + 1):
+            rows.append({key: _parse_lab_cell(key, val) for key, val in zip(keys, record, strict=True)})
+        return rows[:limit], (offset + limit if len(rows) > limit else None)
+
+
+def _thermo_curve(root, study, seed, offset, limit, condition=None):
     _page(offset, limit)
+    _validate_condition_arg(condition)
     with _bundle(root, study) as (directory, meta):
-        _require(seed in meta["seeds"])
-        with _read(directory, f"seed-{seed}.csv", MAX_CSV) as src:
-            records = csv.reader((line for line in src if not line.startswith("#")), strict=True)
-            keys = tuple(next(records, ()))
-            _require(len(keys) >= 2 and len(set(keys)) == len(keys) and {"step", "time"}.issubset(keys))
-            _require(all(k in THERMO or THERMO_SPECIES_COL_RE.fullmatch(k) for k in keys))
-            rows = []
-            for record in islice(records, offset, offset + limit + 1):
-                row: dict[str, int | float] = {}
-                for key, value in zip(keys, record, strict=True):
-                    _require(len(value) <= 64)
-                    if key.endswith("_count"):
-                        _require(value.isascii() and value.isdigit())
-                        x: int | float = int(value)
-                    else:
-                        x = int(value) if value.isascii() and value.isdigit() else float(value)
-                        _require(_numeric(x))
-                    row[key] = x
-                rows.append(row)
+        kind = meta["study_kind"]
+        if kind == "zao":
+            return _unavailable_tool(
+                study,
+                kind,
+                "thermo_curve",
+                "unsupported_study_kind",
+                "thermo_curve is not available for zao conformer bundles; use list_studies or study_conditions.",
+            )
+        if kind == "research":
+            _require(condition in (None, 0))
+            _require(seed in meta["seeds"])
+            rows, next_offset = _read_thermo_csv(directory, f"seed-{seed}.csv", offset, limit)
+            return dict(study=study, seed=seed, offset=offset, rows=rows, next_offset=next_offset)
+        if kind == "sweep":
+            cond = _resolve_condition_entry(_load_v2_conditions(directory), condition)
+            _require(seed in meta["seeds"])
+            seed_idx = meta["seeds"].index(seed)
+            cond_idx = cond["condition_index"]
+            thermo_files = cond["thermo_files"]
+            _require(thermo_files is not None)
+            thermo_file = thermo_files[seed_idx]
+            _require(thermo_file == f"run_c{cond_idx:03}_s{seed}_thermo.csv")
+            rows, next_offset = _read_thermo_csv(directory, thermo_file, offset, limit)
             return dict(
                 study=study,
+                study_kind=kind,
+                condition=cond_idx,
                 seed=seed,
                 offset=offset,
-                rows=rows[:limit],
-                next_offset=offset + limit if len(rows) > limit else None,
+                rows=rows,
+                next_offset=next_offset,
             )
+        if kind == "lab":
+            cond = _resolve_condition_entry(_load_v2_conditions(directory), condition)
+            _require(seed in meta["seeds"])
+            cond_idx = cond["condition_index"]
+            rows, next_offset = _read_lab_samples_csv(directory, cond_idx, seed, offset, limit)
+            return dict(
+                study=study,
+                study_kind=kind,
+                condition=cond_idx,
+                seed=seed,
+                offset=offset,
+                rows=rows,
+                next_offset=next_offset,
+            )
+        raise ValueError("unsupported study_kind")
+
+
+def seed_summary_data(root, study, seed, condition=None):
+    _validate_condition_arg(condition)
+    with _bundle(root, study) as (directory, meta):
+        kind = meta["study_kind"]
+        if kind in ("lab", "zao"):
+            return _unavailable_tool(
+                study,
+                kind,
+                "seed_summary",
+                "unsupported_study_kind",
+                f"seed_summary is only available for research and sweep bundles; study_kind '{kind}' does not store per-seed run summary JSON files.",
+            )
+        if kind == "research":
+            _require(condition in (None, 0))
+            _require(seed in meta["seeds"])
+            summary = _project_seed_summary(_json(directory, f"seed-{seed}.json"), seed)
+            openmm_name = f"seed-{seed}-openmm.json"
+            try:
+                os.stat(openmm_name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                openmm = None
+            else:
+                openmm = _project_openmm(_json(directory, openmm_name))
+            return dict(study=study, seed=seed, **summary, openmm=openmm)
+        if kind == "sweep":
+            cond = _resolve_condition_entry(_load_v2_conditions(directory), condition)
+            _require(seed in meta["seeds"])
+            seed_idx = meta["seeds"].index(seed)
+            cond_idx = cond["condition_index"]
+            run_files = cond["run_files"]
+            _require(run_files is not None)
+            run_file = run_files[seed_idx]
+            _require(run_file == f"run_c{cond_idx:03}_s{seed}.json")
+            summary = _project_seed_summary(_json(directory, run_file), seed)
+            return dict(study=study, study_kind=kind, condition=cond_idx, seed=seed, **summary, openmm=None)
+        raise ValueError("unsupported study_kind")
+
+
+def _parse_order_summary_entry(col, obs, seeds):
+    _require(isinstance(obs, dict))
+    parsed = _parse_observable_diag(obs, seeds, "-order.csv")
+    dim = obs.get("dimensions")
+    _require(dim in (2, 3))
+    ens_mean = obs.get("ensemble_mean")
+    ens_sem = obs.get("ensemble_sem")
+    qf_min = obs.get("qualified_fraction_min")
+    qf_max = obs.get("qualified_fraction_max")
+    _require(ens_mean is None or _numeric(ens_mean))
+    _require(ens_sem is None or _numeric(ens_sem))
+    _require(qf_min is None or (_numeric(qf_min) and 0 <= qf_min <= 1))
+    _require(qf_max is None or (_numeric(qf_max) and 0 <= qf_max <= 1))
+    if qf_min is not None and qf_max is not None:
+        _require(qf_min <= qf_max)
+    warnings = []
+    for src in [*parsed["runs"], *([parsed["replicas"]] if parsed["replicas"] else [])]:
+        for w in src["warnings"]:
+            if w not in warnings:
+                warnings.append(w)
+    rep = parsed["replicas"]
+    entry = dict(
+        column=col,
+        ensemble_mean=ens_mean,
+        ensemble_sem=ens_sem,
+        rhat=rep["rhat"] if rep is not None else None,
+        common_start_step=(rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]),
+        qualified_fraction=dict(min=qf_min, max=qf_max),
+        warnings=warnings,
+        runs=parsed["runs"],
+        replicas=rep,
+    )
+    return dim, entry
+
+
+def order_summary_data(root, study):
+    with _bundle(root, study) as (directory, meta):
+        kind = meta["study_kind"]
+        if kind != "research":
+            return _unavailable_tool(
+                study,
+                kind,
+                "order_summary",
+                "unsupported_study_kind",
+                f"order_summary is only available for research bundles; study_kind '{kind}' does not include bond-order diagnostics.",
+            )
+        if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
+            return _unavailable_tool(
+                study,
+                kind,
+                "order_summary",
+                "diagnostics_not_run",
+                "Run `python tools/research.py diagnose <study_dir>` to attach diagnostics.",
+            )
+        data = _json(directory, "diagnostics.json")
+        raw_obs = data.get("observables")
+        if raw_obs is None:
+            return dict(study=study, dimensions=None, observables=None)
+        _require(isinstance(raw_obs, dict))
+        order_obs = {}
+        dimensions = None
+        for col in ORDER_OBSERVABLES:
+            if col not in raw_obs:
+                continue
+            dim, entry = _parse_order_summary_entry(col, raw_obs[col], meta["seeds"])
+            if dimensions is None:
+                dimensions = dim
+            else:
+                _require(dim == dimensions)
+            order_obs[col] = entry
+        if not order_obs:
+            return dict(study=study, dimensions=None, observables=None)
+        return dict(study=study, dimensions=dimensions, observables=order_obs)
 
 
 def _sign_test(positive, negative):
@@ -414,7 +686,17 @@ def _paired_summary(pairs):
 def _curve(root, study, seed, suffix, offset, limit):
     _page(offset, limit)
     with _bundle(root, study) as (directory, meta):
-        _require(meta["study_kind"] == "research")
+        kind = meta["study_kind"]
+        if kind != "research":
+            tool = "order_curve" if suffix == "order" else "structure_factor"
+            artifact = "bond-order curves" if suffix == "order" else "structure-factor S(k) curves"
+            return _unavailable_tool(
+                study,
+                kind,
+                tool,
+                "unsupported_study_kind",
+                f"{tool} is only available for research bundles; study_kind '{kind}' does not include {artifact}.",
+            )
         _require(seed in meta["seeds"])
         with _read(directory, f"seed-{seed}-{suffix}.csv", MAX_CSV) as src:
             records = csv.reader(src, strict=True)
@@ -797,7 +1079,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def list_studies(offset: int = 0, limit: int = 10) -> dict[str, object]:
-        """List research, sweep, and lab studies with seeds, kind, and OpenMM status. Limit 1..50."""
+        """List research, sweep, lab, and zao studies with seeds, kind, and OpenMM status. Limit 1..50."""
         return list_studies_data(root, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
@@ -816,89 +1098,34 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
         return paired_comparison_data(root, study, baseline, candidate, metric)
 
     @mcp.tool(annotations=read_only)
-    def thermo_curve(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Read thermodynamic time-series rows from seed-{seed}.csv. Limit 1..50."""
-        return _thermo_curve(root, study, seed, offset, limit)
+    def thermo_curve(
+        study: str,
+        seed: int,
+        condition: int | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> dict[str, object]:
+        """Read paginated thermodynamic/sample rows for research, sweep, or lab bundles (unavailable for zao). Limit 1..50."""
+        return _thermo_curve(root, study, seed, offset, limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
-    def seed_summary(study: str, seed: int) -> dict[str, object]:
-        """Read allowlisted provenance, summary stats, caveats, and OpenMM error magnitudes for one seed."""
-        with _bundle(root, study) as (directory, meta):
-            _require(seed in meta["seeds"])
-            summary = _project_seed_summary(_json(directory, f"seed-{seed}.json"), seed)
-            openmm_name = f"seed-{seed}-openmm.json"
-            try:
-                os.stat(openmm_name, dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                openmm = None
-            else:
-                openmm = _project_openmm(_json(directory, openmm_name))
-            return dict(study=study, seed=seed, **summary, openmm=openmm)
+    def seed_summary(study: str, seed: int, condition: int | None = None) -> dict[str, object]:
+        """Read allowlisted provenance, summary stats, caveats, and OpenMM errors for research or sweep bundles (unavailable for lab/zao)."""
+        return seed_summary_data(root, study, seed, condition=condition)
 
     @mcp.tool(annotations=read_only)
     def order_summary(study: str) -> dict[str, object]:
-        """Read post-t0 bond-order ensemble summary, R-hat, warnings, and qualified_fraction range from diagnostics.json."""
-        with _bundle(root, study) as (directory, meta):
-            data = _json(directory, "diagnostics.json")
-            raw_obs = data.get("observables")
-            if raw_obs is None:
-                return dict(study=study, dimensions=None, observables=None)
-            _require(isinstance(raw_obs, dict))
-            order_obs = {}
-            dimensions = None
-            for col in ORDER_OBSERVABLES:
-                if col not in raw_obs:
-                    continue
-                obs = raw_obs[col]
-                _require(isinstance(obs, dict))
-                parsed = _parse_observable_diag(obs, meta["seeds"], "-order.csv")
-                dim = obs.get("dimensions")
-                _require(dim in (2, 3))
-                if dimensions is None:
-                    dimensions = dim
-                else:
-                    _require(dim == dimensions)
-                ens_mean = obs.get("ensemble_mean")
-                ens_sem = obs.get("ensemble_sem")
-                qf_min = obs.get("qualified_fraction_min")
-                qf_max = obs.get("qualified_fraction_max")
-                _require(ens_mean is None or _numeric(ens_mean))
-                _require(ens_sem is None or _numeric(ens_sem))
-                _require(qf_min is None or (_numeric(qf_min) and 0 <= qf_min <= 1))
-                _require(qf_max is None or (_numeric(qf_max) and 0 <= qf_max <= 1))
-                if qf_min is not None and qf_max is not None:
-                    _require(qf_min <= qf_max)
-                warnings = []
-                for src in [*parsed["runs"], *([parsed["replicas"]] if parsed["replicas"] else [])]:
-                    for w in src["warnings"]:
-                        if w not in warnings:
-                            warnings.append(w)
-                rep = parsed["replicas"]
-                order_obs[col] = dict(
-                    column=col,
-                    ensemble_mean=ens_mean,
-                    ensemble_sem=ens_sem,
-                    rhat=rep["rhat"] if rep is not None else None,
-                    common_start_step=(
-                        rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]
-                    ),
-                    qualified_fraction=dict(min=qf_min, max=qf_max),
-                    warnings=warnings,
-                    runs=parsed["runs"],
-                    replicas=rep,
-                )
-            if not order_obs:
-                return dict(study=study, dimensions=None, observables=None)
-            return dict(study=study, dimensions=dimensions, observables=order_obs)
+        """Read post-t0 bond-order ensemble summary for research bundles (unavailable for sweep/lab/zao)."""
+        return order_summary_data(root, study)
 
     @mcp.tool(annotations=read_only)
     def order_curve(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Read local and global bond order versus step. Check qualified_fraction. Limit 1..50."""
+        """Read local and global bond order versus step for research bundles (unavailable for sweep/lab/zao). Limit 1..50."""
         return _curve(root, study, seed, "order", offset, limit)
 
     @mcp.tool(annotations=read_only)
     def structure_factor(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Read S(k) shells and mode counts. k is inverse simulation length. Limit 1..50."""
+        """Read S(k) shells and mode counts for research bundles (unavailable for sweep/lab/zao). Limit 1..50."""
         return _curve(root, study, seed, "sk", offset, limit)
 
     return mcp
