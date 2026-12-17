@@ -193,6 +193,7 @@
   "export_empty_selection_warning": "Aktive Auswahl umfasst 0 Teilchen; leerer Datensatz wird exportiert.",
   "export_extended_xyz_current_frame": "Extended XYZ exportieren (aktuelles Bild)",
   "export_scope": "Exportbereich",
+  "export_selection_limit": "Ordnungs- und Clusterfilter unterstützen bis zu {limit} Teilchen pro Bild. Deaktivieren Sie diese Filter oder exportieren Sie alle Teilchen.",
   "export_summary_json": "Zusammenfassung als JSON exportieren",
   "export_thermodynamics_csv": "Thermodynamik als CSV exportieren",
   "export_trajectory_extended_xyz": "Trajektorie als Extended XYZ exportieren",

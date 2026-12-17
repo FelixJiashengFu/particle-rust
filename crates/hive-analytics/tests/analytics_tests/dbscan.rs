@@ -93,6 +93,7 @@ fn reference_dbscan_clusters(
     if n == 0 || options.radius <= 0.0 || !options.radius.is_finite() {
         return hive_analytics::ClusterResult {
             assignments_by_orig_id,
+            sparse_assignments: None,
             sizes: Vec::new(),
             num_clusters: 0,
             noise_count: 0,
@@ -124,6 +125,7 @@ fn reference_dbscan_clusters(
     if m == 0 {
         return hive_analytics::ClusterResult {
             assignments_by_orig_id,
+            sparse_assignments: None,
             sizes: Vec::new(),
             num_clusters: 0,
             noise_count: 0,
@@ -273,6 +275,7 @@ fn reference_dbscan_clusters(
 
     hive_analytics::ClusterResult {
         assignments_by_orig_id,
+        sparse_assignments: None,
         sizes,
         num_clusters,
         noise_count,
@@ -617,4 +620,35 @@ fn test_default_cluster_radius_and_gravity_density_axis_inference() {
     let grav_params = AnalyticsParams::for_config(&grav);
     assert_eq!(grav_params.density_axis, 1);
     assert_eq!(grav_params.dbscan_radius, default_cluster_radius(&grav));
+}
+
+#[test]
+fn sparse_clusters_csv_preserves_real_ids_noise_and_unselected_species() {
+    let mut snap = make_snapshot_from_positions(
+        vec![[6., 20., 0.], [5., 20., 0.], [35., 20., 0.], [6., 21., 0.]],
+        false,
+        BoundaryMode::Periodic,
+        [40., 40., 0.],
+    );
+    snap.types = vec![0, 0, 0, 1];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clusters.csv");
+    for id in [20, u32::MAX] {
+        snap.orig_ids = vec![id, 10, 42, 7];
+        let clusters = dbscan_clusters(
+            &snap,
+            &ClusterOptions {
+                radius: 2.,
+                min_points: 2,
+                species_filter: Some(vec![0]),
+            },
+        );
+        write_clusters_csv(&path, &clusters).unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(csv.lines().count(), 5);
+        assert!(csv.lines().any(|s| s == format!("{id},0,2")));
+        assert!(csv.contains("10,0,2\n"));
+        assert!(csv.contains("42,-1,0\n"));
+        assert!(csv.contains("7,-1,0\n"));
+    }
 }

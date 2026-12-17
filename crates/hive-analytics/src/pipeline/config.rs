@@ -258,7 +258,7 @@ pub struct SelectionProvenance {
 /// Full run provenance recorded in `summary.json`, `manifest.json`, and copied Markdown tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenance {
-    /// Last retained imported XYZ step whose pressure excludes the interaction virial.
+    /// Last retained step whose pressure excludes the interaction virial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinetic_only_pressure_through_step: Option<u64>,
     /// Active filter/slab/brush subset provenance when exported with "Active selection" scope.

@@ -542,21 +542,7 @@ pub fn selection_indices_for_snapshot(
         .collect()
 }
 
-/// Filters per-particle order arrays in `order` to stay aligned with a filtered snapshot.
-pub fn filter_order_metrics_by_indices(order: &OrderMetrics, indices: &[usize]) -> OrderMetrics {
-    let gather = |src: &[f32]| -> Vec<f32> {
-        indices
-            .iter()
-            .filter_map(|&i| src.get(i).copied())
-            .collect()
-    };
-    let mut filtered = order.clone();
-    filtered.per_particle_psi4 = gather(&order.per_particle_psi4);
-    filtered.per_particle_psi6 = gather(&order.per_particle_psi6);
-    filtered.per_particle_q4 = gather(&order.per_particle_q4);
-    filtered.per_particle_q6 = gather(&order.per_particle_q6);
-    filtered
-}
+pub mod selection;
 
 /// Captures active filter, slab slice, and linked plot-brush criteria for subset export provenance.
 pub fn selection_provenance_from_studio(
@@ -673,32 +659,10 @@ pub fn build_studio_export_bundle(
         cache.kinetic_only_pressure_through_step,
     );
     if state.export_uses_active_selection() {
-        let within_guard = snapshot.len() <= DEFAULT_MAX_HEAVY_PARTICLES;
-        let need_order = state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
-            && state.filters.scalar_filter_metric == ColorModeChoice::Order;
-        let fresh_order = (need_order && within_guard)
-            .then(|| hive_analytics::compute_order_metrics(snapshot, None));
-        let order_ref = fresh_order.as_ref().or(cache.order.as_ref());
-        let need_clusters = state.filters.hide_cluster_noise
-            || state.filters.isolate_cluster_id.is_some()
-            || matches!(
-                state.analytics_sim.active_brush,
-                Some(ActivePlotBrush::ClusterSize { .. })
-            );
-        let fresh_clusters =
-            (need_clusters && cache.clusters.is_none() && within_guard).then(|| {
-                hive_analytics::dbscan_clusters(
-                    snapshot,
-                    &hive_analytics::ClusterOptions {
-                        species_filter: state.analytics_sim.dbscan_species.map(|s| vec![s as u32]),
-                        radius: state.analytics_sim.dbscan_radius,
-                        min_points: state.analytics_sim.dbscan_min_points,
-                    },
-                )
-            });
-        let clusters_ref = fresh_clusters.as_ref().or(cache.clusters.as_ref());
-        let indices = selection_indices_for_snapshot(state, snapshot, order_ref, clusters_ref);
-        let filtered_snap = snapshot.filter_by_indices(&indices);
+        let filtered_snap = selection::filtered_snapshot(state, snapshot);
+        // The cached series and interaction virial describe the entire system.
+        // A changing selection has no corresponding fixed-particle MSD history.
+        provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
         provenance.selection = Some(selection_provenance_from_studio(
             state,
             filtered_snap.len(),
@@ -707,11 +671,11 @@ pub fn build_studio_export_bundle(
         return AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: state.sim.effective_config(),
             snapshot: &filtered_snap,
-            thermo_history: &cache.thermo_history,
-            virial,
-            msd_history: Some(cache.msd_tracker.history()),
-            msd_origin_time: Some(cache.msd_tracker.origin_time()),
-            order_history: Some(&cache.order_history),
+            thermo_history: &ThermoHistory::new(1),
+            virial: 0.0,
+            msd_history: None,
+            msd_origin_time: None,
+            order_history: None,
             wall_secs: None,
             export_config,
             provenance,
@@ -719,6 +683,30 @@ pub fn build_studio_export_bundle(
             force_recompute: true,
         });
     }
+    // Export through the displayed frame, without altering the replay timeline.
+    let mut thermo = cache.thermo_history.clone();
+    thermo.truncate_after_step(snapshot.step);
+    if !thermo
+        .latest()
+        .is_some_and(|p| p.step == snapshot.step && p.time == snapshot.sim_time)
+    {
+        let frame_virial = if state.sim.is_live() {
+            virial
+        } else {
+            provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
+            0.0
+        };
+        thermo.push(hive_analytics::compute_thermo(
+            snapshot,
+            state.sim.effective_config(),
+            frame_virial,
+        ));
+    }
+    provenance.kinetic_only_pressure_through_step = provenance
+        .kinetic_only_pressure_through_step
+        .map(|step| step.min(snapshot.step));
+    let msd = cache.msd_tracker.history();
+    let order = &cache.order_history;
     let cached = CachedObservables {
         step: cache.last_heavy_step,
         velocity_hist: cache.velocity_hist.as_ref(),
@@ -733,11 +721,11 @@ pub fn build_studio_export_bundle(
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: state.sim.effective_config(),
         snapshot,
-        thermo_history: &cache.thermo_history,
+        thermo_history: &thermo,
         virial,
-        msd_history: Some(cache.msd_tracker.history()),
+        msd_history: Some(&msd[..msd.partition_point(|pt| pt.time <= snapshot.sim_time)]),
         msd_origin_time: Some(cache.msd_tracker.origin_time()),
-        order_history: Some(&cache.order_history),
+        order_history: Some(&order[..order.partition_point(|pt| pt[0] <= snapshot.sim_time)]),
         wall_secs: None,
         export_config,
         provenance,

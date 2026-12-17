@@ -506,7 +506,7 @@ pub fn write_clusters_csv_with_header(
 ) -> Result<()> {
     write_csv_file(path, comment_header, |w| {
         writeln!(w, "orig_id,cluster_id,cluster_size")?;
-        for (orig_id, &cluster_id) in result.assignments_by_orig_id.iter().enumerate() {
+        for (orig_id, cluster_id) in result.assignments() {
             let size = if cluster_id >= 0 {
                 result.sizes.get(cluster_id as usize).copied().unwrap_or(0)
             } else {

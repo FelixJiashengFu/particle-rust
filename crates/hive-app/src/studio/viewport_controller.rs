@@ -950,8 +950,8 @@ mod tests {
         use hive_gpu::PlotBrushMode;
 
         let cl = hive_analytics::ClusterResult {
+            sparse_assignments: None,
             assignments_by_orig_id: vec![],
-            // Descending order as guaranteed by dbscan_clusters
             sizes: vec![50, 50, 20, 12, 12, 5, 3],
             num_clusters: 7,
             noise_count: 0,

@@ -185,7 +185,7 @@ impl AnalyticsExportBundle {
                 dataset: "clusters".to_string(),
                 path: "clusters.csv".to_string(),
                 format: "csv".to_string(),
-                rows: Some(clusters.assignments_by_orig_id.len()),
+                rows: Some(clusters.assignments().len()),
             });
         }
 

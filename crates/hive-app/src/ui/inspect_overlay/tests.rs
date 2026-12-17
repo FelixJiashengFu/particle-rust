@@ -87,6 +87,7 @@ fn clicking_cluster_isolate_button_returns_isolate_action() {
         0,
     );
     let clusters = ClusterResult {
+        sparse_assignments: None,
         assignments_by_orig_id: vec![2, 0, -1, 1],
         sizes: vec![1, 1, 1],
         num_clusters: 3,

@@ -479,49 +479,13 @@ pub fn trajectory_frames_for_export(
         frames.push(Arc::new(tip));
     }
     if state.export_uses_active_selection() {
-        let need_order = state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
-            && state.filters.scalar_filter_metric == crate::choices::ColorModeChoice::Order;
-        let need_clusters = state.filters.hide_cluster_noise
-            || state.filters.isolate_cluster_id.is_some()
-            || matches!(
-                state.analytics_sim.active_brush,
-                Some(crate::app_state::ActivePlotBrush::ClusterSize { .. })
-            );
+        use crate::export_helpers::selection;
+        if !selection::can_export(state, frames.iter().map(|f| f.len()).max().unwrap_or(0)) {
+            return None;
+        }
         frames = frames
             .into_iter()
-            .map(|frame| {
-                let within_guard = frame.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
-                let order = (need_order && within_guard)
-                    .then(|| hive_analytics::compute_order_metrics(&frame, None));
-                let clusters =
-                    (need_clusters && frame.cluster_ids.is_none() && within_guard).then(|| {
-                        hive_analytics::dbscan_clusters(
-                            &frame,
-                            &hive_analytics::ClusterOptions {
-                                species_filter: state
-                                    .analytics_sim
-                                    .dbscan_species
-                                    .map(|s| vec![s as u32]),
-                                radius: state.analytics_sim.dbscan_radius,
-                                min_points: state.analytics_sim.dbscan_min_points,
-                            },
-                        )
-                    });
-                let clusters_ref = clusters.as_ref().or_else(|| {
-                    analytics
-                        .cache
-                        .clusters
-                        .as_ref()
-                        .filter(|_| analytics.cache.last_heavy_step == Some(frame.step))
-                });
-                let indices = crate::export_helpers::selection_indices_for_snapshot(
-                    state,
-                    &frame,
-                    order.as_ref(),
-                    clusters_ref,
-                );
-                Arc::new(frame.filter_by_indices(&indices))
-            })
+            .map(|frame| Arc::new(selection::filtered_snapshot(state, &frame)))
             .collect();
     }
     Some(frames)

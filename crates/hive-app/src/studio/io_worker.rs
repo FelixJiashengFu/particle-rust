@@ -10,7 +10,7 @@ use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
     save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
-    save_trajectory_xyz, save_velocity_csv, save_xyz,
+    save_trajectory_xyz, save_velocity_csv, save_xyz, selection,
 };
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
@@ -583,54 +583,31 @@ fn apply_trajectory_export<B: SimulationBackend>(
     let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) else {
         return;
     };
-    // A native dialog may stay open while the simulation advances. Compute
-    // optional per-particle annotations on the exact snapshot being written.
+    if !selection::can_export(state, snap.len()) {
+        return;
+    }
     let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
     let use_selection = state.export_uses_active_selection();
-    let need_order_for_filter = use_selection
-        && state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
-        && state.filters.scalar_filter_metric == crate::choices::ColorModeChoice::Order;
-    let need_clusters_for_filter = use_selection
-        && (state.filters.hide_cluster_noise
-            || state.filters.isolate_cluster_id.is_some()
-            || matches!(
-                state.analytics_sim.active_brush,
-                Some(crate::app_state::ActivePlotBrush::ClusterSize { .. })
-            ));
-    let order = (within_guard && (analytics.cache.order.is_some() || need_order_for_filter))
-        .then(|| hive_analytics::compute_order_metrics(&snap, None));
-    let clusters = (within_guard
-        && (analytics.cache.clusters.is_some() || need_clusters_for_filter))
-        .then(|| {
-            hive_analytics::dbscan_clusters(
-                &snap,
-                &hive_analytics::ClusterOptions {
-                    species_filter: state.analytics_sim.dbscan_species.map(|s| vec![s as u32]),
-                    radius: state.analytics_sim.dbscan_radius,
-                    min_points: state.analytics_sim.dbscan_min_points,
-                },
-            )
-        });
-    let (export_snap, export_order) = if use_selection {
-        let indices = crate::export_helpers::selection_indices_for_snapshot(
-            state,
-            &snap,
-            order.as_ref(),
-            clusters.as_ref(),
-        );
-        if indices.is_empty() {
+    let export_snap = if use_selection {
+        let filtered = selection::filtered_snapshot(state, &snap);
+        if filtered.is_empty() {
             state.notify(
                 lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
                 ToastKind::Info,
             );
         }
-        let filtered_order = order
-            .as_ref()
-            .map(|o| crate::export_helpers::filter_order_metrics_by_indices(o, &indices));
-        (snap.filter_by_indices(&indices), filtered_order)
+        filtered
     } else {
-        (snap, order)
+        snap
     };
+    // Both the scalar header and per-particle columns describe the saved coordinates.
+    let export_order = (within_guard
+        && (analytics.cache.order.is_some() || (use_selection && selection::needs_order(state))))
+    .then(|| hive_analytics::compute_order_metrics(&export_snap, None));
+    let clusters = (within_guard
+        && (analytics.cache.clusters.is_some()
+            || (use_selection && selection::needs_clusters(state))))
+    .then(|| selection::clusters(state, &export_snap));
     match save_xyz(
         &path,
         &export_snap,
@@ -715,6 +692,9 @@ fn apply_summary_or_bundle_export<B: SimulationBackend>(
     };
     if let Some(stats) = stats {
         analytics.last_stats = stats;
+    }
+    if !selection::can_export(state, snap.len()) {
+        return;
     }
     let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
     if bundle
@@ -962,8 +942,8 @@ fn build_and_sync_export_bundle(
         "gpu",
         include_curves,
     );
-    // Do not overwrite live full-system Analytics tab caches with subset-filtered observables.
-    if state.export_uses_active_selection() {
+    // Replay must retain future history. Subsets must never replace live observables.
+    if !state.sim.is_live() || state.export_uses_active_selection() {
         return bundle;
     }
     let cache = &mut analytics.cache;
@@ -990,6 +970,7 @@ fn build_and_sync_export_bundle(
 
 #[cfg(test)]
 mod tests {
+    mod selection;
     use super::*;
     use crate::studio::camera_controller::CameraController;
     use crate::studio::panel_controller::PanelController;

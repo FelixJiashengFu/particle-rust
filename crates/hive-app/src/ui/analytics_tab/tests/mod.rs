@@ -86,6 +86,7 @@ pub(super) fn populated_analytics_cache() -> AnalyticsCache {
     cache.set_order(ord.clone(), &snap0);
     cache.set_order_precomputed(ord, snap0.orig_ids.clone(), 1.0, snap0.is_3d, true);
     cache.set_clusters(Some(ClusterResult {
+        sparse_assignments: None,
         assignments_by_orig_id: vec![0, 0, 1, -1],
         num_clusters: 2,
         noise_count: 1,

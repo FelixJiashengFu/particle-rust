@@ -193,6 +193,7 @@
   "export_empty_selection_warning": "La sélection active correspond à 0 particule ; export d'un jeu vide.",
   "export_extended_xyz_current_frame": "Exporter l’image actuelle en Extended XYZ",
   "export_scope": "Portée d'export",
+  "export_selection_limit": "Les filtres d’ordre et de groupes acceptent au plus {limit} particules par image. Désactivez ces filtres ou exportez toutes les particules.",
   "export_summary_json": "Exporter le résumé en JSON",
   "export_thermodynamics_csv": "Exporter les données thermodynamiques en CSV",
   "export_trajectory_extended_xyz": "Exporter la trajectoire en Extended XYZ",

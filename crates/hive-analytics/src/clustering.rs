@@ -41,6 +41,10 @@ impl Default for ClusterOptions {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClusterResult {
     pub assignments_by_orig_id: Vec<i32>,
+    /// Sorted (original ID, label) rows for non-contiguous IDs. Dense GPU lookup
+    /// slots cannot distinguish an absent ID from a real noise particle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse_assignments: Option<Vec<(u32, i32)>>,
     pub sizes: Vec<usize>,
     pub num_clusters: usize,
     pub noise_count: usize,
@@ -49,19 +53,55 @@ pub struct ClusterResult {
     pub largest_cluster: usize,
 }
 
+impl ClusterResult {
+    /// Iterate over actual particles, including noise and species outside the DBSCAN filter.
+    pub fn assignments(&self) -> impl ExactSizeIterator<Item = (u32, i32)> + '_ {
+        let len = self
+            .sparse_assignments
+            .as_ref()
+            .map_or(self.assignments_by_orig_id.len(), Vec::len);
+        (0..len).map(|i| match &self.sparse_assignments {
+            Some(rows) => rows[i],
+            None => (i as u32, self.assignments_by_orig_id[i]),
+        })
+    }
+
+    pub fn assignment_for_id(&self, id: u32) -> Option<i32> {
+        if let Some(rows) = &self.sparse_assignments {
+            let index = rows.binary_search_by_key(&id, |row| row.0).ok()?;
+            Some(rows[index].1)
+        } else {
+            self.assignments_by_orig_id.get(id as usize).copied()
+        }
+    }
+}
+
+fn sparse_rows(snapshot: &ParticleSnapshot) -> Option<Vec<(u32, i32)>> {
+    let n = snapshot.len();
+    snapshot
+        .orig_ids
+        .iter()
+        .any(|&id| id as usize >= n)
+        .then(|| {
+            (0..n)
+                .map(|i| (snapshot.orig_ids.get(i).copied().unwrap_or(i as u32), -1))
+                .collect()
+        })
+}
+
 /// Runs MIC-aware, spatial-grid accelerated DBSCAN over `snapshot`.
 pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) -> ClusterResult {
     let n = snapshot.len();
     let assignments_by_orig_id = vec![-1i32; bounded_orig_id_len(snapshot)];
 
     if n == 0 || options.radius <= 0.0 || !options.radius.is_finite() {
-        return empty_cluster_result(assignments_by_orig_id);
+        return finalize_cluster_result(snapshot, &[], &[], &[], assignments_by_orig_id);
     }
 
     let selected = select_sorted_indices(snapshot, options.species_filter.as_deref());
     let m = selected.len();
     if m == 0 {
-        return empty_cluster_result(assignments_by_orig_id);
+        return finalize_cluster_result(snapshot, &[], &[], &[], assignments_by_orig_id);
     }
 
     let mut snap_to_sel = vec![usize::MAX; n];
@@ -112,18 +152,6 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         &raw_sizes,
         assignments_by_orig_id,
     )
-}
-
-fn empty_cluster_result(assignments_by_orig_id: Vec<i32>) -> ClusterResult {
-    ClusterResult {
-        assignments_by_orig_id,
-        sizes: Vec::new(),
-        num_clusters: 0,
-        noise_count: 0,
-        size_histogram: Vec::new(),
-        mean_size: 0.0,
-        largest_cluster: 0,
-    }
 }
 
 fn select_sorted_indices(
@@ -285,6 +313,7 @@ fn finalize_cluster_result(
     }
 
     let sizes: Vec<usize> = order.iter().map(|&old_id| raw_sizes[old_id].0).collect();
+    let mut sparse_assignments = sparse_rows(snapshot);
     let mut noise_count = 0usize;
     for (sel_idx, &snap_idx) in selected.iter().enumerate() {
         let oid = snapshot
@@ -294,6 +323,9 @@ fn finalize_cluster_result(
             .unwrap_or(snap_idx as u32) as usize;
         let lbl = labels[sel_idx];
         if lbl >= 0 {
+            if let Some(rows) = &mut sparse_assignments {
+                rows[snap_idx].1 = remap[lbl as usize];
+            }
             if oid < assignments_by_orig_id.len() {
                 assignments_by_orig_id[oid] = remap[lbl as usize];
             }
@@ -316,7 +348,11 @@ fn finalize_cluster_result(
     }
     let size_histogram = hist_map.into_iter().collect();
 
+    if let Some(rows) = &mut sparse_assignments {
+        rows.sort_unstable_by_key(|row| row.0);
+    }
     ClusterResult {
+        sparse_assignments,
         assignments_by_orig_id,
         sizes,
         num_clusters,

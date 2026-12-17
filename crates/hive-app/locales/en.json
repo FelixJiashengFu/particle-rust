@@ -193,6 +193,7 @@
   "export_empty_selection_warning": "Active selection matches 0 particles; exporting empty dataset.",
   "export_extended_xyz_current_frame": "Export Extended XYZ (current frame)",
   "export_scope": "Export scope",
+  "export_selection_limit": "Order and cluster filters support up to {limit} particles per frame. Disable these filters or export all particles.",
   "export_summary_json": "Export summary JSON",
   "export_thermodynamics_csv": "Export thermodynamics CSV",
   "export_trajectory_extended_xyz": "Export Trajectory Extended XYZ",

@@ -276,10 +276,7 @@ struct RowWriteCtx<'a> {
 
 fn resolve_cluster_id(ctx: &RowWriteCtx<'_>, i: usize, oid: u32) -> i32 {
     if let Some(cl) = ctx.clusters {
-        cl.assignments_by_orig_id
-            .get(oid as usize)
-            .copied()
-            .unwrap_or(-1)
+        cl.assignment_for_id(oid).unwrap_or(-1)
     } else if let Some(cids) = &ctx.snapshot.cluster_ids {
         let raw = cids[i];
         if raw == u32::MAX {
