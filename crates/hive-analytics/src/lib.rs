@@ -96,7 +96,7 @@ pub use stats::{
     split_rhat, strict_ensemble_stats, structure_factor, student_t_two_sided_p_value,
     t_critical_95, thermo_summary, welch_satterthwaite_df, DensityProfile, DiffusionFit, Ensemble,
     EnsembleStats, RdfShells, SeriesStats, SplitRhat, StrictEnsembleStats, StructureFactor,
-    ThermoSummary,
+    ThermoSummary, MIN_RHAT_SAMPLES,
 };
 pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, VelocityHistogram};

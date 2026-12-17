@@ -166,4 +166,40 @@ mod tests {
         assert!(report.contains("#6b7d99"));
         assert!(report.contains("46+norm*45"));
     }
+
+    #[test]
+    fn report_embeds_three_state_equilibration_status_and_localized_badges() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut p = Plan::new(&cfg);
+        p.steps = 20;
+        p.discard = 8;
+        p.samples = 4;
+        p.order = 5;
+        p.seeds = vec![17];
+        let study = run(&cfg, p, |_, _| true).unwrap();
+        let report = render(&study).unwrap();
+
+        assert!(report.contains("\"status\":\"inconclusive\""));
+        assert!(report.contains("\"equilibrated\":false"));
+        assert!(report.contains("\"single_seed\""));
+        assert!(report.contains("function eqBadge("));
+        assert!(report.contains(".badge.fail"));
+
+        let catalog: serde_json::Value =
+            serde_json::from_str(crate::report::LAB_TRANSLATIONS_JSON).unwrap();
+        for key in [
+            "equilibrated",
+            "inconclusive",
+            "notEquilibrated",
+            "single_seed",
+        ] {
+            let entries = catalog[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing translation array for `{key}`"));
+            assert_eq!(entries.len(), 5, "expected 5 locales for `{key}`");
+            assert!(entries
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+        }
+    }
 }

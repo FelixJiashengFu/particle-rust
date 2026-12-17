@@ -69,6 +69,8 @@ pub struct StudyArtifacts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub samples_csv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermo_trace_csv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_csv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes_csv: Option<String>,

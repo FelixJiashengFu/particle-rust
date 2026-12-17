@@ -352,6 +352,7 @@ const REPORT_LOCALES: &[&str] = &["en", "zh", "uk", "fr", "de"];
 
 const REQUIRED_WARNING_KEYS: &[&str] = &[
     "insufficient_samples",
+    "single_seed",
     "significant_drift",
     "low_effective_samples",
     "check_replica_agreement",
@@ -381,6 +382,8 @@ const REQUIRED_LAB_KEYS: &[&str] = &[
     "step",
     "change",
     "equilibrated",
+    "inconclusive",
+    "notEquilibrated",
     "drift",
     "perSeed",
     "lowPower",
