@@ -267,6 +267,106 @@ class ResearchReportTests(unittest.TestCase):
         self.assertEqual(page.count('role="img"'), 4)
         self.assertIn("Seed 17", page)
 
+    def test_table_aria_roles_captions_scope_and_data_labels(self):
+        self.add_run(17, dim=3)
+        self.add_run(42, dim=3)
+        self.diagnostics["observables"] = {
+            "potential_energy": dict(
+                column="potential_energy",
+                source="thermo",
+                detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=dict(rhat=1.01, common_start_step=0, common_n=8, warnings=["short_tail"]),
+            ),
+            "mean_q6": dict(
+                column="mean_q6",
+                source="order",
+                dimensions=3,
+                detect=True,
+                runs=[
+                    dict(
+                        file="seed-17-order.csv",
+                        t0_step=0,
+                        n=3,
+                        retained=3,
+                        mean=0.9,
+                        g=None,
+                        n_eff=None,
+                        sem=None,
+                        warnings=[],
+                    )
+                ],
+                replicas=None,
+            ),
+        }
+        page = self.render(lang="en")
+        self.assertEqual(page.count('<table role="table">'), 2)
+        self.assertIn("<caption>Sampling diagnostics</caption>", page)
+        self.assertIn("<caption>Multi-observable summary</caption>", page)
+        self.assertEqual(page.count('<thead role="rowgroup">'), 2)
+        self.assertEqual(page.count('<tbody role="rowgroup">'), 2)
+        self.assertEqual(page.count('<th scope="col" role="columnheader">'), 16)
+        self.assertIn('<th scope="row" role="rowheader" data-label="Seed">17</th>', page)
+        self.assertIn('<th scope="row" role="rowheader" data-label="Observable">potential_energy</th>', page)
+        self.assertIn('<td role="cell" data-label="Notes" class="warn">', page)
+        self.assertIn('<td role="cell" data-label="Notes" class="">—</td>', page)
+        self.assertIn('tbody th[data-label]::before{content:attr(data-label) "  ";font-weight:600}', page)
+
+    def test_fieldset_grouping_top_level_header_and_focus_styles(self):
+        self.add_run(17)
+        self.add_run(42)
+        page = self.render(lang="en")
+        self.assertNotIn('<div class="legend">', page)
+        self.assertIn('<fieldset class="legend"><legend>Observables</legend>', page)
+        self.assertIn("</fieldset>", page)
+        self.assertIn('<body data-theme="light"><header>', page)
+        self.assertIn("</header>\n<main>", page)
+        self.assertIn("a:focus-visible,.scroll:focus-visible,.legend input:focus-visible{", page)
+
+    def test_lang_en_tags_for_non_english_locales_and_plain_attributes(self):
+        self.add_run(17, dim=3)
+        self.diagnostics["sk_start_step"] = 100
+        self.diagnostics["observables"] = {
+            "<script>bad</script>": dict(
+                column="<script>bad</script>",
+                source="thermo",
+                detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=None,
+            )
+        }
+        (self.directory / "seed-17-openmm.json").write_text(
+            json.dumps(dict(max_abs_force_error=0.001, max_abs_energy_error=0.002, passed=True)),
+            encoding="utf-8",
+        )
+        zh_page = self.render(lang="zh")
+        self.assertIn('<html lang="zh">', zh_page)
+        self.assertIn('<span lang="en">Particle/Dance</span>', zh_page)
+        self.assertIn('<span lang="en">rad / model length</span>', zh_page)
+        self.assertIn('<span lang="en">step</span> ≥ 100', zh_page)
+        self.assertIn('<h2><span lang="en">OpenMM</span> 单点对照</h2>', zh_page)
+        self.assertIn('<span lang="en">max</span> |ΔFᵢ|', zh_page)
+        self.assertIn(
+            '<th scope="row" role="rowheader" data-label="观测量"><span lang="en">&lt;script&gt;bad&lt;/script&gt;</span></th>',
+            zh_page,
+        )
+        self.assertIn('<td role="cell" data-label="提示" class="warn">', zh_page)
+        self.assertNotIn("<script>bad</script>", zh_page)
+        # Ensure aria-label, data-label, and SVG <title> contain plain text without embedded <span>.
+        for attr_val in re.findall(r'(?:aria-label|data-label)="([^"]*)"', zh_page):
+            self.assertNotIn("<span", attr_val)
+        for svg_title in re.findall(r"<svg[^>]*><title>([^<]*)</title>", zh_page):
+            self.assertNotIn("<span", svg_title)
+
+        # English reports should not emit redundant <span lang="en"> wrappers.
+        td = TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.directory = Path(td.name)
+        self.diagnostics = dict(column="potential_energy", detect=True, runs=[], replicas=None)
+        self.add_run(17)
+        en_page = self.render(lang="en")
+        self.assertNotIn('<span lang="en">', en_page)
+
 
 if __name__ == "__main__":
     unittest.main()
