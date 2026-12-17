@@ -3,6 +3,7 @@
 mod bundle;
 mod compute;
 mod config;
+mod heavy;
 mod markdown;
 mod summary;
 

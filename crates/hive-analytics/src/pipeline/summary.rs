@@ -319,19 +319,10 @@ fn summarize_curves<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryCurves<'a> {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "legacy function predating workspace too_many_lines gate"
-)]
-pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryReport<'a> {
-    let snap = ctx.snapshot;
-    let cfg = ctx.config;
-    let sq_peak = ctx.structure_factor.and_then(|s| s.peak);
-    let order_metric_name = if snap.is_3d { "q6" } else { "psi6" };
-
+fn summarize_thermodynamics<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryThermodynamics<'a> {
     let latest_thermo = ctx.latest_thermo;
     let thermo_history = ctx.thermo_history;
-    let species_names = cfg.species_names();
+    let species_names = ctx.config.species_names();
     let first_thermo = thermo_history.points().first().unwrap_or(latest_thermo);
     let count_len = latest_thermo
         .per_species_counts
@@ -358,6 +349,47 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
         species_count_deltas.insert(name, delta);
     }
 
+    SummaryThermodynamics {
+        kinetic_energy: latest_thermo.kinetic_energy,
+        potential_energy: latest_thermo.potential_energy,
+        total_energy: latest_thermo.total_energy,
+        temperature: latest_thermo.temperature,
+        msqv: latest_thermo.msqv,
+        pressure: latest_thermo.pressure,
+        per_species_msqv: &latest_thermo.per_species_msqv,
+        per_species_counts: &latest_thermo.per_species_counts,
+        per_species_count_deltas,
+        species_counts,
+        species_count_deltas,
+        samples_recorded: thermo_history.len(),
+    }
+}
+
+fn summarize_statistics<'a>(
+    ctx: &SummaryReportInputs<'a>,
+    sq_peak: Option<(f64, f64)>,
+) -> SummaryStatistics<'a> {
+    SummaryStatistics {
+        equilibration_discard: ctx.params.stats_discard,
+        msd_fit_skip: ctx.params.msd_fit_skip,
+        number_density: ctx.rho,
+        ensemble: ctx.ensemble,
+        canonical_fluctuations: ctx.canonical,
+        thermo: ctx.thermo_stats,
+        diffusion: ctx.diffusion,
+        per_species_diffusion: ctx.per_species_diffusion,
+        rdf_shells: ctx.shells,
+        pair_rdf_shells: ctx.pair_rdf_shells,
+        structure_factor_peak: sq_peak.map(|(q, s)| SummaryPeak { q, s }),
+    }
+}
+
+pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryReport<'a> {
+    let snap = ctx.snapshot;
+    let cfg = ctx.config;
+    let sq_peak = ctx.structure_factor.and_then(|s| s.peak);
+    let order_metric_name = if snap.is_3d { "q6" } else { "psi6" };
+
     SummaryReport {
         schema_version: ANALYTICS_SCHEMA_VERSION,
         name: &cfg.name,
@@ -373,20 +405,7 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
         wall_seconds: ctx.wall_secs,
         provenance: ctx.provenance,
         caveats: ctx.caveats,
-        thermodynamics: SummaryThermodynamics {
-            kinetic_energy: ctx.latest_thermo.kinetic_energy,
-            potential_energy: ctx.latest_thermo.potential_energy,
-            total_energy: ctx.latest_thermo.total_energy,
-            temperature: ctx.latest_thermo.temperature,
-            msqv: ctx.latest_thermo.msqv,
-            pressure: ctx.latest_thermo.pressure,
-            per_species_msqv: &ctx.latest_thermo.per_species_msqv,
-            per_species_counts: &latest_thermo.per_species_counts,
-            per_species_count_deltas,
-            species_counts,
-            species_count_deltas,
-            samples_recorded: ctx.thermo_history.len(),
-        },
+        thermodynamics: summarize_thermodynamics(ctx),
         velocity_histogram: SummaryVelocityHistogram {
             mean_speed: ctx.velocity_hist.mean_speed,
             rms_speed: ctx.velocity_hist.rms_speed,
@@ -425,19 +444,7 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
             segregation: d.segregation,
             species_count: d.per_species.len(),
         }),
-        statistics: SummaryStatistics {
-            equilibration_discard: ctx.params.stats_discard,
-            msd_fit_skip: ctx.params.msd_fit_skip,
-            number_density: ctx.rho,
-            ensemble: ctx.ensemble,
-            canonical_fluctuations: ctx.canonical,
-            thermo: ctx.thermo_stats,
-            diffusion: ctx.diffusion,
-            per_species_diffusion: ctx.per_species_diffusion,
-            rdf_shells: ctx.shells,
-            pair_rdf_shells: ctx.pair_rdf_shells,
-            structure_factor_peak: sq_peak.map(|(q, s)| SummaryPeak { q, s }),
-        },
+        statistics: summarize_statistics(ctx, sq_peak),
         clusters: ctx.clusters.map(|c| SummaryClusters {
             num_clusters: c.num_clusters,
             noise_count: c.noise_count,

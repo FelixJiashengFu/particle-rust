@@ -67,139 +67,30 @@ impl AnalyticsExportBundle {
         write_finite_json_pretty(path, &self.summary_json)
     }
 
-    /// Writes a self-contained export directory containing `manifest.json`, `summary.json`,
-    /// and tabular CSV files for all available observables.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "legacy function predating workspace too_many_lines gate"
-    )]
-    pub fn write_bundle_dir(&self, dir: &Path) -> Result<BundleManifest> {
-        fs::create_dir_all(dir)
-            .with_context(|| format!("failed to create export directory {}", dir.display()))?;
-
-        let comment = self
-            .export_config
-            .csv_comment_headers
-            .then(|| self.provenance.compact_summary());
-        let comment_ref = comment.as_deref();
-
-        let mut files = Vec::new();
-
-        let summary_path = dir.join("summary.json");
-        self.write_summary_json(&summary_path)?;
+    fn write_csv_dataset(
+        files: &mut Vec<ManifestFileEntry>,
+        dir: &Path,
+        dataset: &str,
+        filename: &str,
+        rows: usize,
+        write: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        write(&dir.join(filename))?;
         files.push(ManifestFileEntry {
-            dataset: "summary".to_string(),
-            path: "summary.json".to_string(),
-            format: "json".to_string(),
-            rows: None,
-        });
-
-        let thermo_path = dir.join("thermodynamics.csv");
-        write_thermo_csv_with_header(
-            &thermo_path,
-            &self.thermo_history,
-            &self.species_names,
-            comment_ref,
-        )?;
-        files.push(ManifestFileEntry {
-            dataset: "thermodynamics".to_string(),
-            path: "thermodynamics.csv".to_string(),
+            dataset: dataset.to_string(),
+            path: filename.to_string(),
             format: "csv".to_string(),
-            rows: Some(self.thermo_history.len()),
+            rows: Some(rows),
         });
+        Ok(())
+    }
 
-        let vel_path = dir.join("velocity_histogram.csv");
-        write_velocity_histogram_csv_with_header(&vel_path, &self.velocity_hist, comment_ref)?;
-        files.push(ManifestFileEntry {
-            dataset: "velocity_histogram".to_string(),
-            path: "velocity_histogram.csv".to_string(),
-            format: "csv".to_string(),
-            rows: Some(self.velocity_hist.bin_centers.len()),
-        });
-
-        if let Some(ref rdf) = self.rdf {
-            let rdf_path = dir.join("rdf.csv");
-            write_rdf_csv_with_header(&rdf_path, rdf, comment_ref)?;
-            files.push(ManifestFileEntry {
-                dataset: "rdf".to_string(),
-                path: "rdf.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(rdf.r_bins.len()),
-            });
-        }
-
-        if let Some(ref sq) = self.structure_factor {
-            let sq_path = dir.join("structure_factor.csv");
-            write_structure_factor_csv_with_header(&sq_path, sq, comment_ref)?;
-            files.push(ManifestFileEntry {
-                dataset: "structure_factor".to_string(),
-                path: "structure_factor.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(sq.q.len()),
-            });
-        }
-
-        let msd_path = dir.join("msd.csv");
-        write_msd_csv_with_header(
-            &msd_path,
-            &self.msd_history,
-            &self.species_names,
-            comment_ref,
-        )?;
-        files.push(ManifestFileEntry {
-            dataset: "msd".to_string(),
-            path: "msd.csv".to_string(),
-            format: "csv".to_string(),
-            rows: Some(self.msd_history.len()),
-        });
-
-        let order_path = dir.join("order_history.csv");
-        write_order_history_csv_with_header(
-            &order_path,
-            &self.order_history,
-            self.is_3d,
-            comment_ref,
-        )?;
-        files.push(ManifestFileEntry {
-            dataset: "order_history".to_string(),
-            path: "order_history.csv".to_string(),
-            format: "csv".to_string(),
-            rows: Some(self.order_history.len()),
-        });
-
-        if let Some(ref density) = self.density_profile {
-            let density_path = dir.join("density_profile.csv");
-            write_density_profile_csv_with_header(&density_path, density, comment_ref)?;
-            files.push(ManifestFileEntry {
-                dataset: "density_profile".to_string(),
-                path: "density_profile.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(density.centers.len()),
-            });
-        }
-
-        if let Some(ref clusters) = self.clusters {
-            let clusters_path = dir.join("clusters.csv");
-            write_clusters_csv_with_header(&clusters_path, clusters, comment_ref)?;
-            files.push(ManifestFileEntry {
-                dataset: "clusters".to_string(),
-                path: "clusters.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(clusters.assignments().len()),
-            });
-        }
-
-        if let Some(ref bonds) = self.bonds {
-            let bonds_path = dir.join("bonds.csv");
-            write_bonds_csv_with_header(&bonds_path, bonds, comment_ref)?;
-            files.push(ManifestFileEntry {
-                dataset: "bonds".to_string(),
-                path: "bonds.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(bonds.bonds.len()),
-            });
-        }
-
+    fn write_materials_bundle_csv(
+        &self,
+        dir: &Path,
+        comment_ref: Option<&str>,
+        files: &mut Vec<ManifestFileEntry>,
+    ) -> Result<()> {
         let mut all_materials: Vec<MaterialMorphology> = Vec::new();
         if let Some(ref materials) = self.materials {
             all_materials.push(materials.clone());
@@ -210,19 +101,139 @@ impl AnalyticsExportBundle {
             }
         }
         if !all_materials.is_empty() {
-            let materials_path = dir.join("materials.csv");
-            write_materials_pairs_csv_with_header(&materials_path, &all_materials, comment_ref)?;
             let total_rows: usize = all_materials
                 .iter()
                 .map(|m| m.bins_a.len().min(m.bins_b.len()))
                 .sum();
-            files.push(ManifestFileEntry {
-                dataset: "materials".to_string(),
-                path: "materials.csv".to_string(),
-                format: "csv".to_string(),
-                rows: Some(total_rows),
-            });
+            Self::write_csv_dataset(files, dir, "materials", "materials.csv", total_rows, |p| {
+                write_materials_pairs_csv_with_header(p, &all_materials, comment_ref)
+            })?;
         }
+        Ok(())
+    }
+
+    fn write_structure_bundle_csvs(
+        &self,
+        dir: &Path,
+        comment_ref: Option<&str>,
+        files: &mut Vec<ManifestFileEntry>,
+    ) -> Result<()> {
+        if let Some(ref rdf) = self.rdf {
+            Self::write_csv_dataset(files, dir, "rdf", "rdf.csv", rdf.r_bins.len(), |p| {
+                write_rdf_csv_with_header(p, rdf, comment_ref)
+            })?;
+        }
+        if let Some(ref sq) = self.structure_factor {
+            Self::write_csv_dataset(
+                files,
+                dir,
+                "structure_factor",
+                "structure_factor.csv",
+                sq.q.len(),
+                |p| write_structure_factor_csv_with_header(p, sq, comment_ref),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_optional_bundle_csvs(
+        &self,
+        dir: &Path,
+        comment_ref: Option<&str>,
+        files: &mut Vec<ManifestFileEntry>,
+    ) -> Result<()> {
+        if let Some(ref density) = self.density_profile {
+            Self::write_csv_dataset(
+                files,
+                dir,
+                "density_profile",
+                "density_profile.csv",
+                density.centers.len(),
+                |p| write_density_profile_csv_with_header(p, density, comment_ref),
+            )?;
+        }
+        if let Some(ref clusters) = self.clusters {
+            Self::write_csv_dataset(
+                files,
+                dir,
+                "clusters",
+                "clusters.csv",
+                clusters.assignments().len(),
+                |p| write_clusters_csv_with_header(p, clusters, comment_ref),
+            )?;
+        }
+        if let Some(ref bonds) = self.bonds {
+            Self::write_csv_dataset(files, dir, "bonds", "bonds.csv", bonds.bonds.len(), |p| {
+                write_bonds_csv_with_header(p, bonds, comment_ref)
+            })?;
+        }
+        self.write_materials_bundle_csv(dir, comment_ref, files)
+    }
+
+    /// Writes a self-contained export directory containing `manifest.json`, `summary.json`,
+    /// and tabular CSV files for all available observables.
+    pub fn write_bundle_dir(&self, dir: &Path) -> Result<BundleManifest> {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("failed to create export directory {}", dir.display()))?;
+
+        let comment = self
+            .export_config
+            .csv_comment_headers
+            .then(|| self.provenance.compact_summary());
+        let comment_ref = comment.as_deref();
+        let mut files = Vec::new();
+
+        self.write_summary_json(&dir.join("summary.json"))?;
+        files.push(ManifestFileEntry {
+            dataset: "summary".to_string(),
+            path: "summary.json".to_string(),
+            format: "json".to_string(),
+            rows: None,
+        });
+
+        Self::write_csv_dataset(
+            &mut files,
+            dir,
+            "thermodynamics",
+            "thermodynamics.csv",
+            self.thermo_history.len(),
+            |p| {
+                write_thermo_csv_with_header(
+                    p,
+                    &self.thermo_history,
+                    &self.species_names,
+                    comment_ref,
+                )
+            },
+        )?;
+        Self::write_csv_dataset(
+            &mut files,
+            dir,
+            "velocity_histogram",
+            "velocity_histogram.csv",
+            self.velocity_hist.bin_centers.len(),
+            |p| write_velocity_histogram_csv_with_header(p, &self.velocity_hist, comment_ref),
+        )?;
+        self.write_structure_bundle_csvs(dir, comment_ref, &mut files)?;
+        Self::write_csv_dataset(
+            &mut files,
+            dir,
+            "msd",
+            "msd.csv",
+            self.msd_history.len(),
+            |p| write_msd_csv_with_header(p, &self.msd_history, &self.species_names, comment_ref),
+        )?;
+        Self::write_csv_dataset(
+            &mut files,
+            dir,
+            "order_history",
+            "order_history.csv",
+            self.order_history.len(),
+            |p| {
+                write_order_history_csv_with_header(p, &self.order_history, self.is_3d, comment_ref)
+            },
+        )?;
+        self.write_optional_bundle_csvs(dir, comment_ref, &mut files)?;
 
         let manifest = BundleManifest {
             schema_version: ANALYTICS_SCHEMA_VERSION.to_string(),

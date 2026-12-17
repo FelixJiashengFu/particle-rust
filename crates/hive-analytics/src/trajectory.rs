@@ -130,6 +130,103 @@ pub fn minimum_image(dr: DVec3, cell: DVec3) -> DVec3 {
     dr - cell * (dr / cell).map(f64::round_ties_even)
 }
 
+struct ParsedTrajectoryHeader {
+    step: u64,
+    time: f64,
+    dim: usize,
+    cell: DVec3,
+    columns: Columns,
+}
+
+fn parse_trajectory_header(header: &str, fields: Fields) -> Result<ParsedTrajectoryHeader> {
+    let mut metadata = HashMap::new();
+    for (key, value) in parse_extxyz_header_kv(header) {
+        ensure!(
+            metadata.insert(key, value).is_none(),
+            "duplicate header field"
+        );
+    }
+    let field = |key: &str| metadata.get(key).with_context(|| format!("missing {key}"));
+    let step: u64 = field("Step")?.parse()?;
+    let time: f64 = field("Time")?.parse()?;
+    ensure!(time.is_finite(), "non-finite time at step {step}");
+    let (dim, cell) = cell_geometry(field("Lattice")?, field("pbc")?)?;
+    let columns = Columns::parse(field("Properties")?, fields)?;
+    Ok(ParsedTrajectoryHeader {
+        step,
+        time,
+        dim,
+        cell,
+        columns,
+    })
+}
+
+struct ParsedFrameRows {
+    identities: Vec<(u64, String)>,
+    positions: Vec<DVec3>,
+    velocities: Vec<DVec3>,
+}
+
+fn read_frame_rows<I>(
+    lines: &mut I,
+    count: usize,
+    step: u64,
+    dim: usize,
+    columns: &Columns,
+) -> Result<ParsedFrameRows>
+where
+    I: Iterator<Item = std::io::Result<String>>,
+{
+    let mut rows = Vec::with_capacity(count);
+    for _ in 0..count {
+        let line = lines.next().context("truncated frame")??;
+        let tokens: Vec<_> = line.split_whitespace().take(columns.width + 1).collect();
+        ensure!(
+            tokens.len() == columns.width,
+            "wrong row width at step {step}"
+        );
+        let vector = |i: usize| -> Result<DVec3> {
+            let v = DVec3::new(
+                tokens[i].parse()?,
+                tokens[i + 1].parse()?,
+                tokens[i + 2].parse()?,
+            );
+            ensure!(
+                v.is_finite() && (dim == 3 || v.z == 0.0),
+                "invalid vector at step {step}"
+            );
+            Ok(v)
+        };
+        let id: u64 = tokens[columns.id].parse()?;
+        rows.push((
+            id,
+            tokens[columns.species].to_owned(),
+            vector(columns.position)?,
+            columns.velocity.map(vector).transpose()?,
+        ));
+    }
+    rows.sort_unstable_by_key(|row| row.0);
+    ensure!(
+        rows.windows(2).all(|w| w[0].0 != w[1].0),
+        "duplicate particle ID"
+    );
+    let mut identities = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut velocities = Vec::new();
+    for (id, name, position, velocity) in rows {
+        identities.push((id, name));
+        positions.push(position);
+        if let Some(v) = velocity {
+            velocities.push(v);
+        }
+    }
+    Ok(ParsedFrameRows {
+        identities,
+        positions,
+        velocities,
+    })
+}
+
 impl Trajectory {
     pub(crate) fn validate_frames(&self, require_velocity: bool) -> Result<()> {
         ensure!(
@@ -161,10 +258,6 @@ impl Trajectory {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "legacy function predating workspace too_many_lines gate"
-    )]
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
@@ -182,87 +275,37 @@ impl Trajectory {
                 (1..=MAX_PARTICLE_COUNT as usize).contains(&count),
                 "invalid particle count"
             );
-            let header = lines.next().context("missing frame header")??;
-            let mut metadata = HashMap::new();
-            for (key, value) in parse_extxyz_header_kv(&header) {
-                ensure!(
-                    metadata.insert(key, value).is_none(),
-                    "duplicate header field"
-                );
-            }
-            let field = |key: &str| metadata.get(key).with_context(|| format!("missing {key}"));
-            let step: u64 = field("Step")?.parse()?;
-            let time: f64 = field("Time")?.parse()?;
-            ensure!(time.is_finite(), "non-finite time at step {step}");
-            let (dim, cell) = cell_geometry(field("Lattice")?, field("pbc")?)?;
+            let header_line = lines.next().context("missing frame header")??;
+            let header = parse_trajectory_header(&header_line, fields)?;
             if let Some((s, t)) = previous {
-                ensure!(step > s && time > t, "non-increasing step or time");
                 ensure!(
-                    dim == trajectory.dimensions && cell == trajectory.cell,
+                    header.step > s && header.time > t,
+                    "non-increasing step or time"
+                );
+                ensure!(
+                    header.dim == trajectory.dimensions && header.cell == trajectory.cell,
                     "cell changed"
                 );
             }
-            let columns = Columns::parse(field("Properties")?, fields)?;
-            let mut rows = Vec::new();
-            for _ in 0..count {
-                let line = lines.next().context("truncated frame")??;
-                let tokens: Vec<_> = line.split_whitespace().take(columns.width + 1).collect();
-                ensure!(
-                    tokens.len() == columns.width,
-                    "wrong row width at step {step}"
-                );
-                let vector = |i: usize| -> Result<DVec3> {
-                    let v = DVec3::new(
-                        tokens[i].parse()?,
-                        tokens[i + 1].parse()?,
-                        tokens[i + 2].parse()?,
-                    );
-                    ensure!(
-                        v.is_finite() && (dim == 3 || v.z == 0.0),
-                        "invalid vector at step {step}"
-                    );
-                    Ok(v)
-                };
-                let id: u64 = tokens[columns.id].parse()?;
-                rows.push((
-                    id,
-                    tokens[columns.species].to_owned(),
-                    vector(columns.position)?,
-                    columns.velocity.map(vector).transpose()?,
-                ));
-            }
-            rows.sort_unstable_by_key(|row| row.0);
-            ensure!(
-                rows.windows(2).all(|w| w[0].0 != w[1].0),
-                "duplicate particle ID"
-            );
-            let mut identities = Vec::with_capacity(count);
-            let mut positions = Vec::with_capacity(count);
-            let mut velocities = Vec::new();
-            for (id, name, position, velocity) in rows {
-                identities.push((id, name));
-                positions.push(position);
-                if let Some(v) = velocity {
-                    velocities.push(v);
-                }
-            }
+            let rows =
+                read_frame_rows(&mut lines, count, header.step, header.dim, &header.columns)?;
             if previous.is_none() {
-                trajectory.identities = identities;
-                trajectory.cell = cell;
-                trajectory.dimensions = dim;
+                trajectory.identities = rows.identities;
+                trajectory.cell = header.cell;
+                trajectory.dimensions = header.dim;
             } else {
                 ensure!(
-                    identities == trajectory.identities,
+                    rows.identities == trajectory.identities,
                     "particle IDs or species changed"
                 );
             }
-            previous = Some((step, time));
-            if step >= start && stop.is_none_or(|end| step <= end) {
+            previous = Some((header.step, header.time));
+            if header.step >= start && stop.is_none_or(|end| header.step <= end) {
                 trajectory.frames.push(Frame {
-                    step,
-                    time,
-                    positions,
-                    velocities,
+                    step: header.step,
+                    time: header.time,
+                    positions: rows.positions,
+                    velocities: rows.velocities,
                 });
             }
         }
