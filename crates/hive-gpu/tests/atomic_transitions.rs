@@ -76,9 +76,8 @@ simulation:
 particles:
   A: {{ color: "38bdf8", radius: 0.8, mass: 1.0, distribution: 1 }}
 interactions:
-  pairwise:
+  lennard_jones:
     A-A:
-      type: lennard_jones
       epsilon: 1.0
       sigma: 1.0
       cutoff: 2.5

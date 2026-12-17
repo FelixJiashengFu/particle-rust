@@ -28,10 +28,10 @@ fn stat_tile(ui: &mut Ui, label: &str, value: String, color: Color32) {
         .inner_margin(11)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.add(
+            let resp = ui.add(
                 egui::Label::new(RichText::new(label).size(12.).color(text_secondary())).truncate(),
-            )
-            .on_hover_text(label);
+            );
+            crate::ui::glass::accessible_popover_text(ui, &resp, label);
             ui.label(RichText::new(value).strong().size(19.).color(color));
         });
 }
@@ -83,11 +83,13 @@ fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn structure_diffraction(
     ui: &mut Ui,
     l: UiLang,
     plane: Option<&ReciprocalPlane>,
     height: f32,
+    peak_cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
     viewport: &mut viewport::Viewport2D,
@@ -101,7 +103,7 @@ fn structure_diffraction(
         }
     });
     if let Some(plane) = plane {
-        plots::diffraction(ui, plane, height, cache, obs_key, viewport);
+        plots::diffraction(ui, l, plane, height, peak_cursor, cache, obs_key, viewport);
         let peaks = cache.ensure_diffraction_data(obs_key, plane).top_peaks();
         ui.horizontal_wrapped(|ui| {
             ui.small(l.tr(Msg::LabPeaks));
@@ -128,6 +130,7 @@ impl Laboratory {
         if self.show_example {
             self.ensure_selected_replayed(ui.ctx());
         }
+        self.sync_cursors();
         let replay_key = self
             .last
             .as_ref()
@@ -188,6 +191,7 @@ impl Laboratory {
                 height,
                 &mut self.mode,
                 &mut self.ruler,
+                &mut self.map_cursor,
                 &mut self.cache,
                 obs_key,
                 &mut self.map_viewport,
@@ -197,6 +201,7 @@ impl Laboratory {
                 l,
                 obs.plane.as_ref(),
                 height,
+                &mut self.peak_cursor,
                 &mut self.cache,
                 obs_key,
                 &mut self.diff_viewport,
@@ -264,6 +269,7 @@ fn structure_real_space(
     height: f32,
     mode: &mut Paint,
     ruler: &mut ruler::Ruler,
+    cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
     viewport: &mut viewport::Viewport2D,
@@ -298,11 +304,13 @@ fn structure_real_space(
         }
     });
     plots::MapView {
+        lang: l,
         map: m,
         axes,
         colors,
         mode: *mode,
         ruler,
+        cursor,
         cache,
         obs_key,
         viewport,
@@ -382,11 +390,11 @@ impl Laboratory {
         self.results_header(ui, l, &study);
         ui.add_space(5.);
         let prev = self.case;
-        plots::response(ui, &study, self.metric, &mut self.case);
+        plots::response(ui, l, &study, self.metric, &mut self.case);
         ui.add_space(8.);
         self.results_summary_table(ui, l, &study);
         if self.case != prev {
-            self.ruler.0.clear();
+            self.clear_selection();
         }
         ui.add_space(12.);
         let c = &study.conditions[self.case];

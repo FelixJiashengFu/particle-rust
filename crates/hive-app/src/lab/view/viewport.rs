@@ -1,5 +1,5 @@
 //! Independent 2D pan and cursor-centered zoom viewport for Materials Lab plots.
-use egui::{vec2, Pos2, Rect, Response, Ui, Vec2};
+use egui::{vec2, Context, Pos2, Rect, Response, Vec2};
 
 pub(super) const DRAG_THRESHOLD_PX: f32 = 4.0;
 pub(super) const MIN_ZOOM: f32 = 1.0;
@@ -111,11 +111,9 @@ impl Viewport2D {
 
     /// Processes scroll-zoom and thresholded drag-pan on `resp`.
     /// Returns `true` if a genuine single click occurred (below drag threshold).
-    pub fn handle_input(&mut self, ui: &Ui, resp: &Response, base_rect: Rect) -> bool {
+    pub fn handle_input(&mut self, ctx: &Context, resp: &Response, base_rect: Rect) -> bool {
         if resp.hovered() {
-            let (scroll_y, pinch) = ui
-                .ctx()
-                .input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let (scroll_y, pinch) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let factor = if (pinch - 1.0).abs() > 1e-4 {
                 pinch
             } else if scroll_y.abs() > 1e-4 {

@@ -24,6 +24,7 @@ mod replay_cache;
 mod results;
 mod ruler;
 mod viewport;
+use plots::num;
 
 pub enum Action {
     Stay,
@@ -64,6 +65,9 @@ pub struct Laboratory {
     preview_steps: u32,
     mode: Paint,
     ruler: ruler::Ruler,
+    map_cursor: Option<usize>,
+    peak_cursor: Option<usize>,
+    cursor_obs_version: u64,
     scan: bool,
     sweep_axis: Option<SweepAxis>,
     range: [f32; 2],
@@ -123,6 +127,9 @@ impl Laboratory {
             preview_steps: 0,
             mode: Paint::Species,
             ruler: ruler::Ruler::default(),
+            map_cursor: None,
+            peak_cursor: None,
+            cursor_obs_version: 0,
             scan: false,
             points: 3,
             seeds: "17,42,73".into(),
@@ -175,11 +182,6 @@ impl Laboratory {
         edit.apply(&self.cfg)
     }
 
-    #[cfg(test)]
-    fn scan_plan(&self) -> Result<Plan> {
-        self.scan_plan_localized(UiLang::En)
-    }
-
     fn start(&mut self, ctx: &egui::Context, what: Work, lang: UiLang) -> Result<()> {
         ensure!(self.job.is_none(), "A job is already active");
         let plan = self.plan.clone();
@@ -228,6 +230,28 @@ impl Laboratory {
         }
     }
 
+    pub(super) fn clear_selection(&mut self) {
+        self.ruler.clear();
+        self.map_cursor = None;
+        self.peak_cursor = None;
+    }
+
+    pub(super) fn sync_cursors(&mut self) {
+        if self.cursor_obs_version != self.obs_version {
+            self.map_cursor = None;
+            self.peak_cursor = None;
+            self.cursor_obs_version = self.obs_version;
+        }
+    }
+
+    fn reset_obs_view(&mut self) {
+        self.obs_version = self.obs_version.wrapping_add(1);
+        self.clear_selection();
+        self.cursor_obs_version = self.obs_version;
+        self.model_changed = false;
+        self.analysis_changed = false;
+    }
+
     fn poll(&mut self, lang: UiLang) {
         let Some((kind, job)) = &self.job else {
             return;
@@ -243,26 +267,20 @@ impl Laboratory {
                 }
                 _ => {
                     self.frame = Some(observation);
-                    self.obs_version = self.obs_version.wrapping_add(1);
                     self.captured = *kind == Work::Capture;
-                    self.ruler.0.clear();
                     self.show_example = false;
-                    self.model_changed = false;
-                    self.analysis_changed = false;
+                    self.reset_obs_view();
                 }
             },
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
                 self.study_gen = self.study_gen.wrapping_add(1);
                 self.replay_cache.clear();
-                self.obs_version = self.obs_version.wrapping_add(1);
                 self.case = 0;
                 self.selected_seed = None;
                 self.selected_sample = None;
                 self.show_example = true;
-                self.ruler.0.clear();
-                self.model_changed = false;
-                self.analysis_changed = false;
+                self.reset_obs_view();
             }
             Ok(Output::Saved(path)) => {
                 self.status = path
@@ -276,24 +294,12 @@ impl Laboratory {
         }
         self.job = None;
     }
-}
 
-use replay_cache::num;
-
-pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
-    crate::ui::themes::color32(p.panel_tint)
-}
-
-impl Laboratory {
     fn poll_dialogs(&mut self, ctx: &egui::Context) {
         for result in self.dialogs.poll() {
             match result {
-                DialogResult::Cancelled(LabDialog::ExportStudy) => {
-                    self.pending_study_export = None;
-                }
-                DialogResult::Cancelled(LabDialog::SaveYaml) => {
-                    self.pending_yaml_save = None;
-                }
+                DialogResult::Cancelled(LabDialog::ExportStudy) => self.pending_study_export = None,
+                DialogResult::Cancelled(LabDialog::SaveYaml) => self.pending_yaml_save = None,
                 DialogResult::Selected {
                     key: LabDialog::ExportStudy,
                     path,
@@ -476,9 +482,7 @@ impl Laboratory {
         });
         action
     }
-}
 
-impl Laboratory {
     pub fn prepare(&mut self, ctx: &egui::Context, lang: UiLang, demo: bool) {
         self.scan = demo;
         if demo {
@@ -496,14 +500,16 @@ impl Laboratory {
             self.error = Some(e.to_string());
         }
     }
-
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
-
     pub fn load_failed(&mut self, lang: UiLang) {
         self.error = Some(lang.tr(Msg::FailedToLoadYaml).to_owned());
     }
+}
+
+pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
+    crate::ui::themes::color32(p.panel_tint)
 }
 
 #[cfg(test)]

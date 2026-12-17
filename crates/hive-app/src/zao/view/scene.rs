@@ -1,15 +1,20 @@
 use super::{Msg, UiLang};
+use crate::ui::glass;
 use crate::ui::theme::{
     brush_fg, cpk_element_color, cpk_label_ink, molecule_atom_outline, molecule_bond_color,
     molecule_canvas_bg, molecule_canvas_grid, strong, text_secondary,
 };
 use crate::zao::molecule::Molecule;
-use egui::{vec2, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{vec2, Align2, FontId, Key, Modifiers, Painter, Pos2, Rect, Role, Sense, Stroke, Ui};
 use glam::{Quat, Vec3};
 
-pub(super) struct Scene {
-    rotation: Quat,
+const KEY_ROTATE_STEP: f32 = 0.15;
+const KEY_ROTATE_FINE_STEP: f32 = 0.03;
+
+pub(in crate::zao) struct Scene {
+    pub(in crate::zao) rotation: Quat,
     pub labels: bool,
+    pub(in crate::zao) inspected: Option<usize>,
 }
 
 impl Default for Scene {
@@ -17,6 +22,7 @@ impl Default for Scene {
         Self {
             rotation: Quat::from_rotation_x(0.35) * Quat::from_rotation_y(-0.18),
             labels: true,
+            inspected: None,
         }
     }
 }
@@ -24,6 +30,7 @@ impl Default for Scene {
 impl Scene {
     pub fn reset(&mut self) {
         self.rotation = Self::default().rotation;
+        self.inspected = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, mol: &Molecule, l: UiLang) {
@@ -32,7 +39,21 @@ impl Scene {
                 ui.available_width(),
                 (ui.available_height() - 108.).max(200.),
             ),
-            Sense::drag(),
+            Sense::click_and_drag(),
+        );
+        if response.clicked() {
+            response.request_focus();
+        }
+        glass::a11y_label(
+            &response,
+            Role::Canvas,
+            format!(
+                "{} — {} ({} {})",
+                l.tr(Msg::ZaoOpen),
+                l.tr(Msg::ZaoView),
+                mol.elements.len(),
+                l.tr(Msg::ZaoAtoms)
+            ),
         );
         let paint = ui.painter_at(r);
         paint_canvas_background(&paint, r);
@@ -43,6 +64,22 @@ impl Scene {
                 * Quat::from_rotation_x(d.y * 0.01)
                 * self.rotation)
                 .normalize();
+        }
+        if self.inspected.is_some_and(|i| i >= mol.elements.len()) {
+            self.inspected = None;
+        }
+        if response.has_focus() {
+            ui.ctx().memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            self.handle_keyboard(ui.ctx(), mol.elements.len());
         }
 
         let center = mol.positions.iter().copied().sum::<Vec3>() / (mol.positions.len() as f32);
@@ -65,8 +102,74 @@ impl Scene {
             scale,
             response.hover_pos(),
         );
-        paint_overlay_hud(&paint, r, mol, &pts, extent, scale, hover, l);
+        let active_atom = hover.or(self.inspected);
+        paint_overlay_hud(&paint, r, mol, &pts, extent, scale, active_atom, l);
+        glass::paint_focus_ring_rect(&paint, &response, r.shrink(2.0), 14.0);
+        let live_readout = active_atom
+            .map(|i| format_atom_readout(mol, i))
+            .unwrap_or_default();
+        glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id("zao-scene-atom-status"),
+            &live_readout,
+        );
         self.show_legend_bar(ui, mol, l);
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context, atom_count: usize) {
+        let mut dyaw = 0.0_f32;
+        let mut dpitch = 0.0_f32;
+        let mut reset = false;
+        let mut prev_atom = false;
+        let mut next_atom = false;
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
+                dyaw -= KEY_ROTATE_FINE_STEP;
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                dyaw -= KEY_ROTATE_STEP;
+            }
+            if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
+                dyaw += KEY_ROTATE_FINE_STEP;
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                dyaw += KEY_ROTATE_STEP;
+            }
+            if i.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+                dpitch -= KEY_ROTATE_FINE_STEP;
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                dpitch -= KEY_ROTATE_STEP;
+            }
+            if i.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+                dpitch += KEY_ROTATE_FINE_STEP;
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                dpitch += KEY_ROTATE_STEP;
+            }
+            reset =
+                i.consume_key(Modifiers::NONE, Key::R) || i.consume_key(Modifiers::NONE, Key::Home);
+            prev_atom = i.consume_key(Modifiers::NONE, Key::OpenBracket);
+            next_atom = i.consume_key(Modifiers::NONE, Key::CloseBracket);
+        });
+        if reset {
+            self.reset();
+            return;
+        }
+        if dyaw != 0.0 || dpitch != 0.0 {
+            self.rotation =
+                (Quat::from_rotation_y(dyaw) * Quat::from_rotation_x(dpitch) * self.rotation)
+                    .normalize();
+        }
+        if atom_count > 0 {
+            if next_atom {
+                self.inspected = Some(match self.inspected {
+                    Some(idx) => (idx + 1) % atom_count,
+                    None => 0,
+                });
+            } else if prev_atom {
+                self.inspected = Some(match self.inspected {
+                    Some(idx) => (idx + atom_count - 1) % atom_count,
+                    None => atom_count - 1,
+                });
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -182,6 +285,18 @@ fn paint_canvas_background(paint: &Painter, r: Rect) {
     }
 }
 
+fn format_atom_readout(mol: &Molecule, i: usize) -> String {
+    let xyz = mol.positions[i];
+    format!(
+        "{}{}    ({:.4}, {:.4}, {:.4}) Å",
+        mol.elements[i],
+        i + 1,
+        xyz.x,
+        xyz.y,
+        xyz.z
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_overlay_hud(
     paint: &Painter,
@@ -201,17 +316,9 @@ fn paint_overlay_hud(
             atom_radius(mol, pts, extent, scale, i) + 3.,
             Stroke::new(1.6, strong()),
         );
-        let xyz = mol.positions[i];
-        format!(
-            "{}{}    ({:.4}, {:.4}, {:.4}) Å",
-            mol.elements[i],
-            i + 1,
-            xyz.x,
-            xyz.y,
-            xyz.z
-        )
+        format_atom_readout(mol, i)
     } else {
-        l.tr(Msg::ZaoView).to_owned()
+        format!("{} · ←↑↓→ · R · [ ]", l.tr(Msg::ZaoView))
     };
     paint.text(
         r.left_bottom() + vec2(18., -14.),

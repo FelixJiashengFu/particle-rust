@@ -11,19 +11,6 @@ use std::sync::Arc;
 
 pub(super) const REPLAY_CACHE_CAPACITY: usize = 16;
 
-pub(super) fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) if !x.is_finite() => "—".to_owned(),
-        Some(0.) => "0".to_owned(),
-        Some(x) if x.abs() < 0.001 || x.abs() >= 1e5 => format!("{x:.3e}"),
-        Some(x) => format!("{x:.5}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
-        None => "—".to_owned(),
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReplayKey {
     pub study_gen: u64,
@@ -86,6 +73,11 @@ impl ObservationCache {
 }
 
 impl Laboratory {
+    #[cfg(test)]
+    pub(super) fn scan_plan(&self) -> anyhow::Result<crate::lab::study::Plan> {
+        self.scan_plan_localized(crate::ui::i18n::UiLang::En)
+    }
+
     pub(super) fn scan_plan_localized(
         &self,
         lang: crate::ui::i18n::UiLang,
@@ -226,7 +218,7 @@ impl Laboratory {
         self.model_changed = false;
         self.analysis_changed = false;
         self.scan = false;
-        self.ruler.0.clear();
+        self.clear_selection();
         self.obs_version = self.obs_version.wrapping_add(1);
         self.ensure_selected_replayed(ctx);
     }
