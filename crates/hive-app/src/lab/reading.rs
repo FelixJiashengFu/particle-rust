@@ -1,4 +1,5 @@
 //! A measurement is absent when its denominator or local fit is missing.
+use super::equilibration::ThermoSample;
 use hive_analytics::local::ShellStats;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -75,12 +76,18 @@ pub struct Reading {
 pub struct Trial {
     pub seed: u64,
     pub readings: Vec<Reading>,
+    pub thermo_trace: Vec<ThermoSample>,
     pub total_frames: usize,
     pub valid_frames: BTreeMap<String, usize>,
 }
 
 impl Trial {
+    #[cfg(test)]
     pub fn new(seed: u64, readings: Vec<Reading>) -> Self {
+        Self::with_trace(seed, readings, Vec::new())
+    }
+
+    pub fn with_trace(seed: u64, readings: Vec<Reading>, thermo_trace: Vec<ThermoSample>) -> Self {
         let total_frames = readings.len();
         let mut valid_frames = BTreeMap::new();
         for m in Metric::ALL {
@@ -93,6 +100,7 @@ impl Trial {
         Self {
             seed,
             readings,
+            thermo_trace,
             total_frames,
             valid_frames,
         }

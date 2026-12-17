@@ -15,7 +15,7 @@ fn field(n: Option<f64>) -> String {
 }
 
 fn format_summary_csv(study: &Study) -> Result<String> {
-    let mut summary = "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem,baseline_condition,valid_seeds,total_seeds,valid_frames,total_frames,paired_ci95_low,paired_ci95_high,sign_test_p,holm_p,equilibrated,equilibration_warnings\n".to_owned();
+    let mut summary = "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem,baseline_condition,valid_seeds,total_seeds,valid_frames,total_frames,paired_ci95_low,paired_ci95_high,sign_test_p,holm_p,equilibrated,equilibration_warnings,equilibration_status\n".to_owned();
     let baseline = study.baseline_condition();
     let baseline_idx = study.plan.baseline;
     for (index, c) in study.conditions.iter().enumerate() {
@@ -38,7 +38,7 @@ fn format_summary_csv(study: &Study) -> Result<String> {
             let holm_p = ms.and_then(|m| m.paired.holm_p);
             writeln!(
                 summary,
-                "{index},{value},{},{},{},{},{},{},{baseline_idx},{valid_seeds},{total_seeds},{valid_frames},{total_frames},{},{},{},{},{},{eq_warnings}",
+                "{index},{value},{},{},{},{},{},{},{baseline_idx},{valid_seeds},{total_seeds},{valid_frames},{total_frames},{},{},{},{},{},{eq_warnings},{}",
                 metric.key(),
                 c.trials.len(),
                 field(s.map(|s| s.mean)),
@@ -50,6 +50,7 @@ fn format_summary_csv(study: &Study) -> Result<String> {
                 field(sign_p),
                 field(holm_p),
                 c.equilibration.equilibrated,
+                c.equilibration.status.as_str(),
             )?;
         }
     }
@@ -79,6 +80,23 @@ fn format_samples_csv(study: &Study) -> Result<String> {
         }
     }
     Ok(frames)
+}
+
+fn format_thermo_trace_csv(study: &Study) -> Result<String> {
+    let mut trace = "condition,value,seed,step,time,temperature,potential_per_site\n".to_owned();
+    for (index, c) in study.conditions.iter().enumerate() {
+        let value = c.value.map(|x| x.to_string()).unwrap_or_default();
+        for trial in &c.trials {
+            for s in &trial.thermo_trace {
+                writeln!(
+                    trace,
+                    "{index},{value},{},{},{},{},{}",
+                    trial.seed, s.step, s.time, s.temperature, s.potential_per_site
+                )?;
+            }
+        }
+    }
+    Ok(trace)
 }
 
 fn format_sites_csv(study: &Study) -> Result<String> {
@@ -151,11 +169,13 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     }
     let summary = format_summary_csv(study)?;
     let frames = format_samples_csv(study)?;
+    let thermo_trace = format_thermo_trace_csv(study)?;
     let sites = format_sites_csv(study)?;
     let modes = format_modes_csv(study)?;
     for (name, content) in [
         ("summary.csv", summary),
         ("samples.csv", frames),
+        ("thermo_trace.csv", thermo_trace),
         ("sites.csv", sites),
         ("modes.csv", modes),
     ] {
@@ -208,6 +228,7 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
             study_json: Some("study.json".to_string()),
             summary_csv: Some("summary.csv".to_string()),
             samples_csv: Some("samples.csv".to_string()),
+            thermo_trace_csv: Some("thermo_trace.csv".to_string()),
             sites_csv: Some("sites.csv".to_string()),
             modes_csv: Some("modes.csv".to_string()),
             report_html: Some("index.html".to_string()),
@@ -275,6 +296,7 @@ mod tests {
             "sites.csv",
             "study.json",
             "summary.csv",
+            "thermo_trace.csv",
         ] {
             assert!(
                 listed.iter().any(|n| n == expected),
@@ -286,11 +308,9 @@ mod tests {
         let header = csv.lines().next().unwrap();
         assert!(header
             .starts_with("condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem,"));
-        assert!(header.contains("baseline_condition"));
-        assert!(header.contains("valid_frames"));
-        assert!(header.contains("sign_test_p"));
-        assert!(header.contains("holm_p"));
-        assert!(header.contains("equilibrated"));
+        assert!(header.ends_with(",equilibrated,equilibration_warnings,equilibration_status"));
+        let first_row = csv.lines().nth(1).unwrap();
+        assert!(first_row.ends_with(",inconclusive") || first_row.ends_with(",not_equilibrated"));
     }
     use crate::study_bundle::sha256_file;
     use hive_core::{find_preset, parse_yaml_config};
@@ -321,6 +341,10 @@ mod tests {
         assert_eq!(manifest.seeds, vec![17, 42]);
         assert_eq!(manifest.steps, 8);
         assert_eq!(manifest.conditions.len(), 2);
+        assert_eq!(
+            manifest.artifacts.thermo_trace_csv.as_deref(),
+            Some("thermo_trace.csv")
+        );
         assert_eq!(manifest.diagnostics.status, "unavailable");
         assert!(out.join("ro-crate-metadata.json").is_file());
 
@@ -367,6 +391,20 @@ mod tests {
             1 + study.conditions.len() * study.plan.seeds.len() * (study.plan.samples as usize)
         );
 
+        let thermo_trace = format_thermo_trace_csv(&study).expect("thermo trace csv");
+        let trace_lines: Vec<&str> = thermo_trace.lines().collect();
+        assert_eq!(
+            trace_lines[0],
+            "condition,value,seed,step,time,temperature,potential_per_site"
+        );
+        let expected_trace_rows: usize = study
+            .conditions
+            .iter()
+            .flat_map(|c| &c.trials)
+            .map(|t| t.thermo_trace.len())
+            .sum();
+        assert_eq!(trace_lines.len(), 1 + expected_trace_rows);
+
         let sites = format_sites_csv(&study).expect("sites csv");
         let site_lines: Vec<&str> = sites.lines().collect();
         assert_eq!(
@@ -403,6 +441,7 @@ mod tests {
         for file in [
             "summary.csv",
             "samples.csv",
+            "thermo_trace.csv",
             "sites.csv",
             "modes.csv",
             "condition-00.yml",

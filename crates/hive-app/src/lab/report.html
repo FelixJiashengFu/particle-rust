@@ -22,6 +22,7 @@ section{padding:18px;background:var(--hive-surface);border:1px solid var(--hive-
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.02em}
 .badge.ok{background:var(--hive-accent-soft);color:var(--hive-accent);border:1px solid rgba(104,223,211,.45)}
 .badge.warn{background:var(--hive-warn-bg);color:var(--hive-warn);border:1px solid rgba(255,190,130,.45)}
+.badge.fail{background:rgba(255,120,139,.16);color:#ff8ea0;border:1px solid rgba(255,120,139,.5)}
 .badge.info{background:rgba(189,172,255,.15);color:var(--hive-accent-alt);border:1px solid rgba(189,172,255,.45)}
 .diag-meta{font-size:13px;color:var(--hive-muted);overflow-wrap:anywhere}
 .notice{margin-top:10px;padding:10px 14px;border-radius:10px;font-size:13px;background:var(--hive-warn-bg);border:1px solid rgba(255,190,130,.35);color:var(--hive-warn-fg)}
@@ -102,6 +103,17 @@ function button(i){
 function warnText(code){
  return Object.hasOwn(translations,code)?t(code):code;
 }
+function eqBadge(eq){
+ const hasWarnings=Array.isArray(eq?.warnings)&&eq.warnings.length>0;
+ const status=eq?.status||(eq?.equilibrated&&!hasWarnings?'equilibrated':'inconclusive');
+ if(status==='equilibrated'&&eq?.equilibrated&&!hasWarnings){
+  return badge('ok',t('equilibrated'));
+ }
+ if(status==='not_equilibrated'){
+  return badge('fail',t('notEquilibrated'));
+ }
+ return badge('warn',t('inconclusive'));
+}
 function table(){
  const root=$('summary');root.replaceChildren();
  const h=root.createTHead().insertRow();
@@ -114,7 +126,7 @@ function table(){
   const cov=s.validFrames+'/'+s.totalFrames+' ('+s.validSeeds+'/'+s.totalSeeds+')';
   [amount(s.stats),amount(s.paired),fmtCi(s.ci95),fmtP(s.signTestP),fmtP(s.holmP),cov].forEach(t=>row.insertCell().textContent=t);
   const eqCell=row.insertCell();
-  eqCell.append(badge(c.equilibration?.equilibrated?'ok':'warn',c.equilibration?.equilibrated?t('equilibrated'):t('check')));
+  eqCell.append(eqBadge(c.equilibration));
   s.means.map(fmt).forEach(t=>row.insertCell().textContent=t);
  });
 }
@@ -248,7 +260,7 @@ function renderEquilibration(c){
  const box=$('equilibration');box.replaceChildren();
  const eq=c.equilibration;
  if(!eq)return;
- box.append(badge(eq.equilibrated?'ok':'warn',eq.equilibrated?t('equilibrated'):t('checkEquilibration')));
+ box.append(eqBadge(eq));
  const obsSummary=(lbl,o)=>{
   if(!o)return '';
   const parts=[lbl+': g='+fmt(o.mean_g),'n_eff='+fmt(o.min_n_eff),'R̂='+fmt(o.rhat)];

@@ -56,6 +56,8 @@ pub struct StudyArtifacts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub samples_csv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermo_trace_csv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_csv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes_csv: Option<String>,
@@ -472,15 +474,18 @@ impl Sha256 {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
+fn encode_hex(digest: [u8; 32]) -> String {
     let mut hex = String::with_capacity(64);
     for b in digest {
         let _ = write!(hex, "{b:02x}");
     }
     hex
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    encode_hex(hasher.finalize())
 }
 
 pub fn sha256_file(path: &Path) -> Result<String> {
@@ -495,12 +500,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(hex, "{b:02x}");
-    }
-    Ok(hex)
+    Ok(encode_hex(hasher.finalize()))
 }
 
 #[cfg(test)]

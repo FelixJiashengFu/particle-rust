@@ -1062,7 +1062,7 @@ pub struct SplitRhat {
     pub warnings: Vec<String>,
 }
 
-const MIN_RHAT_SAMPLES: usize = 8;
+pub const MIN_RHAT_SAMPLES: usize = 8;
 
 /// Split-chain scale ratio after Blom normal scores with average ranks for ties.
 fn rank_rhat(halves: &[Vec<f64>]) -> Option<f64> {
