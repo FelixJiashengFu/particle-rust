@@ -3,21 +3,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use anyhow::{Context, Result};
-use hive_core::serialize_yaml_config;
 
 use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChromeState};
 use crate::config_io::read_yaml_file_bounded;
-use crate::export_helpers::{
-    build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
-    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
-    save_trajectory_xyz, save_velocity_csv, save_xyz, selection,
-};
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::export_worker::ExportWorker;
 use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
-use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
+use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::BG_OBSIDIAN;
@@ -83,7 +78,7 @@ struct TrajectoryLoadRequest {
 }
 
 /// Owns non-blocking file dialog dispatch, background trajectory loading, pending screenshot
-/// capture, file exports, and recording.
+/// capture, background file exports, and recording.
 pub struct IoWorker {
     dialogs: AsyncDialogRunner<DialogKind>,
     trajectory_req_tx: Option<mpsc::Sender<TrajectoryLoadRequest>>,
@@ -94,6 +89,7 @@ pub struct IoWorker {
     studio_shot: PendingShot,
     recording_worker: Option<PngEncodeWorker>,
     recording_dir: Option<PathBuf>,
+    pub(crate) exports: ExportWorker,
     /// Freeze the displayed measurement while its native save dialog is open.
     pub(super) materials_to_export: Option<hive_analytics::MaterialMorphology>,
 }
@@ -117,6 +113,7 @@ impl IoWorker {
             studio_shot: Arc::new(Mutex::new(None)),
             recording_worker: None,
             recording_dir: None,
+            exports: ExportWorker::new(),
             materials_to_export: None,
         }
     }
@@ -125,6 +122,16 @@ impl IoWorker {
     #[cfg(test)]
     pub fn load_generation(&self) -> u64 {
         self.load_generation
+    }
+
+    #[cfg(test)]
+    pub fn has_staged_snapshot_exports(&self) -> bool {
+        self.exports.has_staged_snapshot_exports()
+    }
+
+    /// Drains any pending background export jobs cleanly before application shutdown.
+    pub fn shutdown(&mut self) {
+        self.exports.shutdown();
     }
 
     /// Bumps the load generation so any in-flight or completed background trajectory load from
@@ -333,18 +340,18 @@ impl IoWorker {
         }
     }
 
-    /// Applies a single completed dialog outcome on the UI thread.
+    /// Applies a single completed dialog outcome on the UI thread, delegating all save and
+    /// export operations to the background [`ExportWorker`].
     pub fn apply_dialog_outcome<B: SimulationBackend>(
         outcome: DialogOutcome,
         ctx: &egui::Context,
         session: &mut StudioSession<B>,
-        render_png: impl FnOnce(
+        render_rgba: impl FnOnce(
             &StudioState,
             &B,
             Option<&hive_analytics::ClusterResult>,
-            &Path,
             [u32; 2],
-        ) -> Result<()>,
+        ) -> Result<Vec<u8>>,
     ) {
         let DialogOutcome::Selected { kind, path } = outcome else {
             if outcome.kind() == DialogKind::ExportMaterialsCsv {
@@ -357,14 +364,15 @@ impl IoWorker {
             DialogKind::OpenTrajectory | DialogKind::OpenYaml => {
                 apply_open_dialog(kind, path, ctx, session, lang);
             }
-            DialogKind::SaveYaml => apply_save_yaml(path, session, lang),
-            DialogKind::SavePng | DialogKind::SaveStudioScreenshot => {
-                apply_image_capture(kind, path, ctx, session, lang, render_png);
+            DialogKind::SaveStudioScreenshot => {
+                session.io.request_studio_screenshot(ctx, path);
             }
-            DialogKind::ExportXyz | DialogKind::ExportTrajectoryXyz => {
-                apply_trajectory_export(kind, path, session, lang);
-            }
-            DialogKind::ExportCsv
+            DialogKind::PickRecordingDir => apply_recording_dir(path, session, lang),
+            DialogKind::SaveYaml
+            | DialogKind::SavePng
+            | DialogKind::ExportXyz
+            | DialogKind::ExportTrajectoryXyz
+            | DialogKind::ExportCsv
             | DialogKind::ExportJson
             | DialogKind::ExportBundle
             | DialogKind::ExportClustersCsv
@@ -375,9 +383,8 @@ impl IoWorker {
             | DialogKind::ExportStructureFactorCsv
             | DialogKind::ExportDensityProfileCsv
             | DialogKind::ExportMaterialsCsv => {
-                apply_analytics_export(kind, path, session, lang);
+                ExportWorker::dispatch_dialog_export(kind, path, ctx, session, render_rgba);
             }
-            DialogKind::PickRecordingDir => apply_recording_dir(path, session, lang),
         }
     }
 
@@ -480,329 +487,6 @@ fn apply_open_dialog<B: SimulationBackend>(
         Err(e) => session
             .state
             .set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
-    }
-}
-
-fn apply_save_yaml<B: SimulationBackend>(
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    let text = if session.state.yaml.is_dirty() {
-        session.state.yaml.text.clone()
-    } else {
-        serialize_yaml_config(session.state.sim.effective_config())
-            .unwrap_or_else(|_| session.state.yaml.text.clone())
-    };
-    match std::fs::write(&path, text) {
-        Ok(()) => {
-            session.state.sim.active_file_path = Some(path.clone());
-            session.state.notify(
-                format!("{}: {}", lang.tr(Msg::Saved), path.display()),
-                ToastKind::Success,
-            );
-        }
-        Err(e) => session
-            .state
-            .set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
-    }
-}
-
-fn apply_image_capture<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    ctx: &egui::Context,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-    render_png: impl FnOnce(
-        &StudioState,
-        &B,
-        Option<&hive_analytics::ClusterResult>,
-        &Path,
-        [u32; 2],
-    ) -> Result<()>,
-) {
-    if kind == DialogKind::SaveStudioScreenshot {
-        session.io.request_studio_screenshot(ctx, path);
-        return;
-    }
-    match render_png(
-        &session.state,
-        &session.sim,
-        session.analytics.cache.clusters.as_ref(),
-        &path,
-        [1920, 1080],
-    ) {
-        Ok(()) => session.state.notify(
-            format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
-            ToastKind::Success,
-        ),
-        Err(e) => session
-            .state
-            .set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
-    }
-}
-
-fn apply_trajectory_export<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    let state = &mut session.state;
-    let sim = &session.sim;
-    let analytics = &session.analytics;
-    if kind == DialogKind::ExportTrajectoryXyz {
-        let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics) else {
-            return;
-        };
-        if state.export_uses_active_selection() && frames.iter().all(|f| f.is_empty()) {
-            state.notify(
-                lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
-                ToastKind::Info,
-            );
-        }
-        match save_trajectory_xyz(&path, &frames, state.sim.effective_config()) {
-            Ok(()) => state.notify(
-                format!(
-                    "{}: {} ({} {})",
-                    lang.tr(Msg::ExportedTrajectory),
-                    path.display(),
-                    frames.len(),
-                    lang.tr(Msg::Frames)
-                ),
-                ToastKind::Success,
-            ),
-            Err(e) => state.set_status(
-                format!("{}: {e}", lang.tr(Msg::TrajectoryExportFailed)),
-                true,
-            ),
-        }
-        return;
-    }
-    let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) else {
-        return;
-    };
-    if !selection::can_export(state, snap.len()) {
-        return;
-    }
-    let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
-    let use_selection = state.export_uses_active_selection();
-    let export_snap = if use_selection {
-        let filtered = selection::filtered_snapshot(state, &snap);
-        if filtered.is_empty() {
-            state.notify(
-                lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
-                ToastKind::Info,
-            );
-        }
-        filtered
-    } else {
-        snap
-    };
-    // Both the scalar header and per-particle columns describe the saved coordinates.
-    let export_order = (within_guard
-        && (analytics.cache.order.is_some() || (use_selection && selection::needs_order(state))))
-    .then(|| hive_analytics::compute_order_metrics(&export_snap, None));
-    let clusters = (within_guard
-        && (analytics.cache.clusters.is_some()
-            || (use_selection && selection::needs_clusters(state))))
-    .then(|| selection::clusters(state, &export_snap));
-    match save_xyz(
-        &path,
-        &export_snap,
-        state.sim.effective_config(),
-        export_order.as_ref(),
-        clusters.as_ref(),
-        false,
-    ) {
-        Ok(()) => state.notify(
-            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-            ToastKind::Success,
-        ),
-        Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::XyzExportFailed)), true),
-    }
-}
-
-fn apply_analytics_export<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    match kind {
-        DialogKind::ExportCsv => {
-            let species_names = session.state.sim.effective_config().species_names();
-            match save_thermo_csv(
-                &path,
-                &session.analytics.cache.thermo_history,
-                &species_names,
-            ) {
-                Ok(()) => session.state.notify(
-                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                    ToastKind::Success,
-                ),
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true),
-            }
-        }
-        DialogKind::ExportJson | DialogKind::ExportBundle => {
-            apply_summary_or_bundle_export(kind, path, session, lang);
-        }
-        DialogKind::ExportClustersCsv => {
-            let Some(cl) = &session.analytics.cache.clusters else {
-                session.state.notify(
-                    format!(
-                        "{}: {}",
-                        lang.tr(Msg::ClustersCsvFailed),
-                        lang.tr(Msg::NoData)
-                    ),
-                    ToastKind::Info,
-                );
-                return;
-            };
-            match save_clusters_csv(&path, cl) {
-                Ok(()) => session.state.notify(
-                    format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                    ToastKind::Success,
-                ),
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true),
-            }
-        }
-        _ => apply_analytics_csv_export(kind, path, session, lang),
-    }
-}
-
-fn apply_summary_or_bundle_export<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    let state = &mut session.state;
-    let sim = &session.sim;
-    let analytics = &mut session.analytics;
-    let Some((snap, stats)) =
-        readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
-    else {
-        return;
-    };
-    if let Some(stats) = stats {
-        analytics.last_stats = stats;
-    }
-    if !selection::can_export(state, snap.len()) {
-        return;
-    }
-    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
-    if bundle
-        .provenance
-        .selection
-        .as_ref()
-        .is_some_and(|s| s.matched_particles == 0)
-    {
-        state.notify(
-            lang.tr(Msg::ExportEmptySelectionWarning).to_string(),
-            ToastKind::Info,
-        );
-    }
-    if kind == DialogKind::ExportJson {
-        match bundle.write_summary_json(&path) {
-            Ok(()) => state.notify(
-                format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-                ToastKind::Success,
-            ),
-            Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::JsonExportFailed)), true),
-        }
-    } else {
-        match bundle.write_bundle_dir(&path) {
-            Ok(manifest) => state.notify(
-                format!(
-                    "{} ({} {}): {}",
-                    lang.tr(Msg::ExportedAnalyticsBundle),
-                    manifest.files.len(),
-                    lang.tr(Msg::Files),
-                    path.display()
-                ),
-                ToastKind::Success,
-            ),
-            Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::BundleExportFailed)), true),
-        }
-    }
-}
-
-fn apply_analytics_csv_export<B: SimulationBackend>(
-    kind: DialogKind,
-    path: PathBuf,
-    session: &mut StudioSession<B>,
-    lang: UiLang,
-) {
-    let is_3d = session
-        .state
-        .sim
-        .effective_config()
-        .simulation
-        .three_dimensions;
-    let cache = &session.analytics.cache;
-    let (result, failed) = match kind {
-        DialogKind::ExportSpeedsCsv => (
-            cache
-                .velocity_hist
-                .as_ref()
-                .map(|vh| save_velocity_csv(&path, vh)),
-            lang.tr(Msg::SpeedsCsvFailed),
-        ),
-        DialogKind::ExportRdfCsv => (
-            cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
-            lang.tr(Msg::RdfCsvFailed),
-        ),
-        DialogKind::ExportMsdCsv => (
-            Some(save_msd_csv(
-                &path,
-                cache.msd_tracker.history(),
-                &session.state.sim.effective_config().species_names(),
-            )),
-            lang.tr(Msg::MsdCsvFailed),
-        ),
-        DialogKind::ExportOrderHistoryCsv => (
-            Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
-            lang.tr(Msg::OrderHistoryCsvFailed),
-        ),
-        DialogKind::ExportStructureFactorCsv => (
-            cache
-                .structure
-                .as_ref()
-                .map(|sq| save_structure_factor_csv(&path, sq)),
-            lang.tr(Msg::SQCsvFailed),
-        ),
-        DialogKind::ExportMaterialsCsv => (
-            session
-                .io
-                .materials_to_export
-                .take()
-                .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
-            lang.tr(Msg::MaterialsCsvFailed),
-        ),
-        _ => (
-            cache
-                .density
-                .as_ref()
-                .map(|profile| save_density_profile_csv(&path, profile)),
-            lang.tr(Msg::DensityCsvFailed),
-        ),
-    };
-    match result {
-        Some(Ok(())) => session.state.notify(
-            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
-            ToastKind::Success,
-        ),
-        Some(Err(e)) => session.state.set_status(format!("{failed}: {e}"), true),
-        None => session.state.notify(
-            format!("{failed}: {}", lang.tr(Msg::NoData)),
-            ToastKind::Info,
-        ),
     }
 }
 
@@ -926,48 +610,6 @@ pub fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     Ok(())
 }
 
-/// Builds the export bundle from the interactive state and syncs refreshed observables
-/// back into the cache so the UI matches what was exported.
-fn build_and_sync_export_bundle(
-    state: &StudioState,
-    analytics: &mut AnalyticsController,
-    snap: &hive_core::ParticleSnapshot,
-    include_curves: bool,
-) -> hive_analytics::AnalyticsExportBundle {
-    let bundle = build_studio_export_bundle(
-        state,
-        &analytics.cache,
-        snap,
-        analytics.last_stats.sum_virial,
-        "gpu",
-        include_curves,
-    );
-    // Replay must retain future history. Subsets must never replace live observables.
-    if !state.sim.is_live() || state.export_uses_active_selection() {
-        return bundle;
-    }
-    let cache = &mut analytics.cache;
-    cache.set_velocity_hist(Some(bundle.velocity_hist.clone()));
-    if let Some(rdf) = &bundle.rdf {
-        cache.set_rdf(rdf.clone(), snap);
-    }
-    if let Some(density) = &bundle.density_profile {
-        cache.set_density_profile(Some(density.clone()));
-    }
-    if let Some(ord) = &bundle.order {
-        cache.set_order(ord.clone(), snap);
-    }
-    if let Some(cl) = &bundle.clusters {
-        cache.set_clusters(Some(cl.clone()));
-    }
-    if let Some(mat) = &bundle.materials {
-        cache.materials = Some(mat.clone());
-        cache.materials_error = None;
-    }
-    cache.last_heavy_step = Some(snap.step);
-    bundle
-}
-
 #[cfg(test)]
 mod tests {
     mod selection;
@@ -978,6 +620,7 @@ mod tests {
     use crate::ui::palette::{ModalFocusState, PaletteState};
     use hive_core::builtin_presets;
     use hive_gpu::GpuStatsOut;
+    use std::time::{Duration, Instant};
 
     fn make_session(
         state: StudioState,
@@ -998,6 +641,23 @@ mod tests {
         }
     }
 
+    pub(super) fn wait_for_exports(
+        session: &mut StudioSession<MockSimBackend>,
+        ctx: &egui::Context,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && session.io.exports.has_pending_exports() {
+            ExportWorker::poll_background_exports(session, ctx);
+            if session.io.exports.has_pending_exports() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            !session.io.exports.has_pending_exports(),
+            "background export timed out"
+        );
+    }
+
     #[test]
     fn dialog_deduplication_and_outcome_handling() {
         let preset = &builtin_presets()[0];
@@ -1015,7 +675,7 @@ mod tests {
             .io
             .open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
 
-        // Sending an outcome clears the active flag and executes the save.
+        // Sending an outcome clears the active flag and enqueues the save asynchronously.
         let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
         let tmp = _tmp_dir_1.path().join("hive_io_worker_save_test.yml");
         session.io.dialogs.inject_result(DialogResult::Selected {
@@ -1030,8 +690,9 @@ mod tests {
             outcomes.into_iter().next().unwrap(),
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
+        wait_for_exports(&mut session, &ctx);
         assert!(tmp.exists());
         assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
 
@@ -1046,7 +707,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
         assert!(!session.state.sim.paused);
         assert_eq!(
@@ -1073,6 +734,7 @@ mod tests {
         stale_clusters.assignments_by_orig_id.fill(12345);
         analytics.cache.set_clusters(Some(stale_clusters));
         let mut session = make_session(state, sim, analytics);
+        let ctx = egui::Context::default();
         let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
         let path = _tmp_dir_3.path().join(format!(
             "hive_xyz_annotation_test_{}.xyz",
@@ -1083,10 +745,14 @@ mod tests {
                 kind: DialogKind::ExportXyz,
                 path: path.clone(),
             },
-            &egui::Context::default(),
+            &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
+        assert_eq!(session.sim.sync_snapshot_readbacks(), 0);
+        crate::studio::export_worker::tests::complete_async_snapshot_readback(&session.sim);
+        wait_for_exports(&mut session, &ctx);
+        assert_eq!(session.sim.sync_snapshot_readbacks(), 0);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Step=10"));
         assert!(text.contains("psi6:R:1"));

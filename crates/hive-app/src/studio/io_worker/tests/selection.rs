@@ -18,12 +18,19 @@ fn selection_xyz_order_is_computed_on_the_saved_particles() {
     let mut session = make_session(state, sim, analytics);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("single.xyz");
-    apply_trajectory_export(
-        DialogKind::ExportXyz,
-        path.clone(),
+    let ctx = egui::Context::default();
+    IoWorker::apply_dialog_outcome(
+        DialogOutcome::Selected {
+            kind: DialogKind::ExportXyz,
+            path: path.clone(),
+        },
+        &ctx,
         &mut session,
-        UiLang::En,
+        |_, _, _, _| Ok(Vec::new()),
     );
+    assert_eq!(session.sim.sync_snapshot_readbacks(), 0);
+    crate::studio::export_worker::tests::complete_async_snapshot_readback(&session.sim);
+    wait_for_exports(&mut session, &ctx);
     let frames = hive_analytics::read_extended_xyz_frames(&path).unwrap();
     assert_eq!(frames[0].snapshot.len(), 1);
     let metric = frames[0].order.as_ref().unwrap();

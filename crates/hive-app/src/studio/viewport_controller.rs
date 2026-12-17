@@ -670,7 +670,7 @@ impl ViewportController {
 }
 
 /// Maps the UI's active 2D plot brush selection to GPU shader uniform parameters.
-fn resolve_plot_brush(
+pub(crate) fn resolve_plot_brush(
     brush: Option<crate::app_state::ActivePlotBrush>,
     clusters: Option<&hive_analytics::ClusterResult>,
 ) -> (hive_gpu::PlotBrushMode, f32, f32) {

@@ -32,6 +32,7 @@ struct MockSimInner {
     sim_epoch: u64,
     pending_async_snapshot: Option<RawSnapshotReadback>,
     snapshot_requests: usize,
+    sync_snapshot_readbacks: usize,
     particle_requests: Vec<u32>,
     log: MockCallLog,
 }
@@ -53,6 +54,7 @@ impl MockSimBackend {
                 sim_epoch: 0,
                 pending_async_snapshot: None,
                 snapshot_requests: 0,
+                sync_snapshot_readbacks: 0,
                 particle_requests: Vec::new(),
                 log: MockCallLog::default(),
             }),
@@ -184,6 +186,15 @@ impl MockSimBackend {
 
     pub fn enqueue_async_snapshot(&self, raw: RawSnapshotReadback) {
         self.inner.lock().unwrap().pending_async_snapshot = Some(raw);
+    }
+
+    pub fn sync_snapshot_readbacks(&self) -> usize {
+        self.inner.lock().unwrap().sync_snapshot_readbacks
+    }
+
+    pub fn snapshot_and_stats(&self) -> (ParticleSnapshot, GpuStatsOut, u64) {
+        let g = self.inner.lock().unwrap();
+        (g.snapshot.clone(), g.stats, g.buffer_generation)
     }
 }
 
@@ -373,25 +384,17 @@ impl SimulationBackend for MockSimBackend {
     }
 
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError> {
-        let g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap();
         if g.poisoned {
             return Err(SimLockError {
                 context: "readback_snapshot",
             });
         }
+        g.sync_snapshot_readbacks += 1;
         if g.readback_fails {
             return Ok(Err(anyhow::anyhow!("mock GPU readback failure")));
         }
         Ok(Ok(g.snapshot.clone()))
-    }
-
-    fn readback_snapshot_with_stats(
-        &self,
-        include_stats: bool,
-    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError> {
-        let snap = self.readback_snapshot()?;
-        let stats = include_stats.then(|| self.inner.lock().unwrap().stats);
-        Ok(snap.map(|snap| (snap, stats)))
     }
 
     fn sim_epoch(&self) -> Result<u64, SimLockError> {

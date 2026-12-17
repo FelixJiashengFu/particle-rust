@@ -20,6 +20,7 @@ use crate::app_state::{
 };
 use crate::choices::ColorModeChoice;
 use crate::cli::{AnalyzeArgs, RunArgs};
+#[cfg(test)]
 use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::AnalyticsCache;
 
@@ -519,6 +520,7 @@ pub fn provenance_from_studio(
 }
 
 /// Collects snapshot indices matching the active visual filters, slab slices, and plot brush.
+#[cfg(test)]
 pub fn selection_indices_for_snapshot(
     state: &StudioState,
     snapshot: &ParticleSnapshot,
@@ -542,101 +544,17 @@ pub fn selection_indices_for_snapshot(
         .collect()
 }
 
+pub mod bundle_snapshot;
 pub mod selection;
 
-/// Captures active filter, slab slice, and linked plot-brush criteria for subset export provenance.
-pub fn selection_provenance_from_studio(
-    state: &StudioState,
-    matched_particles: usize,
-    total_particles: usize,
-) -> SelectionProvenance {
-    let is_3d = state.sim.effective_config().simulation.three_dimensions;
-    let species = &state.sim.effective_config().particles;
-    let visible_species = state.filters.any_species_hidden(species.len()).then(|| {
-        species
-            .iter()
-            .enumerate()
-            .filter(|&(idx, _)| state.filters.is_species_visible(idx))
-            .map(|(_, sp)| sp.name.clone())
-            .collect()
-    });
-    let scalar_filter =
-        (state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off).then(|| {
-            ScalarFilterProvenance {
-                mode: match state.filters.scalar_filter_mode {
-                    hive_gpu::ScalarFilterMode::Off => "off",
-                    hive_gpu::ScalarFilterMode::Hide => "hide",
-                    hive_gpu::ScalarFilterMode::Dim => "dim",
-                }
-                .to_string(),
-                metric: match state.filters.scalar_filter_metric {
-                    ColorModeChoice::Type => "species",
-                    ColorModeChoice::Speed => "speed",
-                    ColorModeChoice::Force => "force",
-                    ColorModeChoice::Energy => "potential_energy",
-                    ColorModeChoice::Neighbors => "neighbors",
-                    ColorModeChoice::Cluster => "cluster",
-                    ColorModeChoice::Order => "order_param",
-                }
-                .to_string(),
-                min: state.filters.scalar_filter_min,
-                max: state.filters.scalar_filter_max,
-            }
-        });
-    let slab_mask = state.filters.slab_axis_mask(is_3d);
-    let slab_slices = (slab_mask != 0).then(|| {
-        let axis_names = ["X", "Y", "Z"];
-        (0..if is_3d { 3 } else { 2 })
-            .filter(|&axis| (slab_mask & (1u32 << axis)) != 0)
-            .map(|axis| SlabSliceProvenance {
-                axis: axis_names[axis].to_string(),
-                min: state.filters.slab_min[axis],
-                max: state.filters.slab_max[axis],
-            })
-            .collect()
-    });
-    let plot_brush = state.analytics_sim.active_brush.map(|b| match b {
-        ActivePlotBrush::Velocity { min, max } => PlotBrushProvenance {
-            kind: "velocity".to_string(),
-            axis: None,
-            min: min.min(max),
-            max: min.max(max),
-        },
-        ActivePlotBrush::ClusterSize { min_size, max_size } => PlotBrushProvenance {
-            kind: "cluster_size".to_string(),
-            axis: None,
-            min: min_size.min(max_size),
-            max: min_size.max(max_size),
-        },
-        ActivePlotBrush::Density { axis, min, max } => PlotBrushProvenance {
-            kind: "density".to_string(),
-            axis: Some(
-                match axis {
-                    0 => "X",
-                    1 => "Y",
-                    _ => "Z",
-                }
-                .to_string(),
-            ),
-            min: min.min(max),
-            max: min.max(max),
-        },
-    });
-    SelectionProvenance {
-        scope: "active_selection".to_string(),
-        matched_particles,
-        total_particles,
-        visible_species,
-        scalar_filter,
-        hide_cluster_noise: state.filters.hide_cluster_noise.then_some(true),
-        isolate_cluster_id: state.filters.isolate_cluster_id,
-        slab_slices,
-        plot_brush,
-    }
-}
+pub use bundle_snapshot::{build_studio_export_bundle_from_snapshot, StudioBundleSnapshot};
+#[cfg(test)]
+pub use selection::SelectionRequirements;
+pub use selection::{requirements as selection_requirements, SelectionSnapshot};
 
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
 /// missing or stale observables on demand (even when the Analytics tab is closed).
+#[cfg(test)]
 pub fn build_studio_export_bundle(
     state: &StudioState,
     cache: &AnalyticsCache,
@@ -645,93 +563,8 @@ pub fn build_studio_export_bundle(
     backend: &str,
     include_curves: bool,
 ) -> AnalyticsExportBundle {
-    let mut export_config =
-        export_config_from_ui(&state.analytics, &state.analytics_sim, include_curves);
-    export_config.params.materials_pairs = AnalyticsParams::default_materials_pairs(
-        state.sim.effective_config(),
-        state.analytics_sim.materials,
-    );
-    export_config.params = export_config.params.sanitized();
-    let mut provenance = provenance_from_studio(
-        &state.sim,
-        &export_config,
-        backend,
-        cache.kinetic_only_pressure_through_step,
-    );
-    if state.export_uses_active_selection() {
-        let filtered_snap = selection::filtered_snapshot(state, snapshot);
-        // The cached series and interaction virial describe the entire system.
-        // A changing selection has no corresponding fixed-particle MSD history.
-        provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
-        provenance.selection = Some(selection_provenance_from_studio(
-            state,
-            filtered_snap.len(),
-            snapshot.len(),
-        ));
-        return AnalyticsExportPipeline::build(&AnalyticsExportInput {
-            config: state.sim.effective_config(),
-            snapshot: &filtered_snap,
-            thermo_history: &ThermoHistory::new(1),
-            virial: 0.0,
-            msd_history: None,
-            msd_origin_time: None,
-            order_history: None,
-            wall_secs: None,
-            export_config,
-            provenance,
-            cached: CachedObservables::default(),
-            force_recompute: true,
-        });
-    }
-    // Export through the displayed frame, without altering the replay timeline.
-    let mut thermo = cache.thermo_history.clone();
-    thermo.truncate_after_step(snapshot.step);
-    if !thermo
-        .latest()
-        .is_some_and(|p| p.step == snapshot.step && p.time == snapshot.sim_time)
-    {
-        let frame_virial = if state.sim.is_live() {
-            virial
-        } else {
-            provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
-            0.0
-        };
-        thermo.push(hive_analytics::compute_thermo(
-            snapshot,
-            state.sim.effective_config(),
-            frame_virial,
-        ));
-    }
-    provenance.kinetic_only_pressure_through_step = provenance
-        .kinetic_only_pressure_through_step
-        .map(|step| step.min(snapshot.step));
-    let msd = cache.msd_tracker.history();
-    let order = &cache.order_history;
-    let cached = CachedObservables {
-        step: cache.last_heavy_step,
-        velocity_hist: cache.velocity_hist.as_ref(),
-        rdf: cache.rdf.as_ref(),
-        structure_factor: cache.structure.as_ref(),
-        density_profile: cache.density.as_ref(),
-        order: cache.order.as_ref(),
-        clusters: cache.clusters.as_ref(),
-        materials: cache.materials.as_ref().filter(|m| m.step == snapshot.step),
-        bonds: None,
-    };
-    AnalyticsExportPipeline::build(&AnalyticsExportInput {
-        config: state.sim.effective_config(),
-        snapshot,
-        thermo_history: &thermo,
-        virial,
-        msd_history: Some(&msd[..msd.partition_point(|pt| pt.time <= snapshot.sim_time)]),
-        msd_origin_time: Some(cache.msd_tracker.origin_time()),
-        order_history: Some(&order[..order.partition_point(|pt| pt[0] <= snapshot.sim_time)]),
-        wall_secs: None,
-        export_config,
-        provenance,
-        cached,
-        force_recompute: false,
-    })
+    let input = StudioBundleSnapshot::capture(state, cache);
+    build_studio_export_bundle_from_snapshot(&input, snapshot, virial, backend, include_curves)
 }
 
 pub fn save_xyz(

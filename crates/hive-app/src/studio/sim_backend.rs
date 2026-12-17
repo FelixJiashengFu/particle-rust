@@ -190,11 +190,6 @@ pub trait SimulationBackend {
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError>;
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError>;
-    /// Snapshot plus, only when `include_stats` is set, the GPU stats readback.
-    fn readback_snapshot_with_stats(
-        &self,
-        include_stats: bool,
-    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError>;
     /// Bumps only on full simulation resets/reloads or snapshot uploads; stale analytics
     /// worker jobs and MSD histories from older epochs are discarded, while buffer growth
     /// during interactive particle spawning keeps the same epoch.
@@ -322,17 +317,6 @@ impl SimulationBackend for GpuSimHandle {
 
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError> {
         self.with_sim("readback_snapshot", |sim| sim.readback_snapshot())
-    }
-
-    fn readback_snapshot_with_stats(
-        &self,
-        include_stats: bool,
-    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError> {
-        self.with_sim("readback_snapshot_with_stats", |sim| {
-            let snap = sim.readback_snapshot()?;
-            let stats = include_stats.then(|| sim.readback_stats()).transpose()?;
-            Ok((snap, stats))
-        })
     }
 
     fn sim_epoch(&self) -> Result<u64, SimLockError> {
