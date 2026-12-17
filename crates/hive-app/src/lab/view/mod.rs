@@ -1,11 +1,3 @@
-use anyhow::{ensure, Context, Result};
-use egui::{Color32, RichText, Ui};
-use hive_core::{
-    builtin_presets, crystal::CrystalEdit, parse_yaml_config, serialize_yaml_config, BoundaryMode,
-    ParticleSnapshot, SimulationConfig,
-};
-use std::sync::Arc;
-
 use super::{
     reading::Metric,
     study::{defaults, Observation, Plan, Study},
@@ -17,9 +9,17 @@ use crate::ui::{
     theme::*,
     workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
 };
+use anyhow::{ensure, Context, Result};
+use egui::{Color32, RichText, Ui};
+use hive_core::{
+    builtin_presets, crystal::CrystalEdit, parse_yaml_config, serialize_yaml_config, BoundaryMode,
+    ParticleSnapshot, SimulationConfig,
+};
+use std::sync::Arc;
 mod cache;
 mod controls;
 mod plots;
+mod raster;
 mod results;
 mod ruler;
 

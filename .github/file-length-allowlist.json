@@ -22,8 +22,6 @@
     "crates/hive-app/src/export_helpers.rs": 830,
     "crates/hive-app/src/headless/tests/analyze_and_render.rs": 1088,
     "crates/hive-app/src/headless/tests/order_and_clusters.rs": 538,
-    "crates/hive-app/src/lab/study.rs": 1437,
-    "crates/hive-app/src/lab/view/cache.rs": 961,
     "crates/hive-app/src/lab/view/mod.rs": 520,
     "crates/hive-app/src/lab/view/results.rs": 653,
     "crates/hive-app/src/lab/view/tests/workflow.rs": 635,

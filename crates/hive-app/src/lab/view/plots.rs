@@ -143,12 +143,14 @@ impl MapView<'_> {
         let map = self.map;
         let (geom, paint, tex) = self.cache.ensure_map(
             ui.ctx(),
-            self.obs_key,
-            map,
-            self.axes,
-            self.colors,
-            self.mode,
-            resp.rect,
+            cache::MapCacheRequest {
+                obs_key: self.obs_key,
+                map,
+                axes: self.axes,
+                colors: self.colors,
+                mode: self.mode,
+                outer_rect: resp.rect,
+            },
         );
         p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
 

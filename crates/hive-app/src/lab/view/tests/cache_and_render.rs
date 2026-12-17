@@ -427,16 +427,16 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let mut view_cache = cache::ViewCache::default();
+        let req = |outer_rect| cache::MapCacheRequest {
+            obs_key: key,
+            map: &obs.map,
+            axes: [0, 1],
+            colors: &colors,
+            mode: Paint::Species,
+            outer_rect,
+        };
         let mut out = ctx.run_ui(input, |ui| {
-            let _ = view_cache.ensure_map(
-                ui.ctx(),
-                key,
-                &obs.map,
-                [0, 1],
-                &colors,
-                Paint::Species,
-                outer,
-            );
+            let _ = view_cache.ensure_map(ui.ctx(), req(outer));
             let _ = view_cache.ensure_diffraction(ui.ctx(), key, plane, outer);
         });
         out.textures_delta.clear();
@@ -444,8 +444,7 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
             (outer.width() * ppp).round() as usize,
             (outer.height() * ppp).round() as usize,
         ];
-        let (geom, paint, _) =
-            view_cache.ensure_map(&ctx, key, &obs.map, [0, 1], &colors, Paint::Species, outer);
+        let (geom, paint, _) = view_cache.ensure_map(&ctx, req(outer));
         let map_img = cache::rasterize_map(geom, paint, outer, px, ppp);
         assert_eq!(map_img.resolution(), px);
         // Corner pixel is masked transparent by rounded corners.
