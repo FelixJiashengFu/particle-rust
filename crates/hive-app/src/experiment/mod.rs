@@ -49,10 +49,10 @@ use hive_analytics::{
     comparison::{classify_observable_tier, ObservableTier},
     ComparisonStats, SemSource,
 };
-mod caveats;
+pub(crate) mod caveats;
 mod compare;
 mod grid;
-mod manifest;
+pub(crate) mod manifest;
 mod sweep;
 use caveats::*;
 pub use compare::cmd_compare;
