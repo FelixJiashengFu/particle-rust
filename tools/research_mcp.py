@@ -570,12 +570,16 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             if checks is not None:
                 checks = _diagnostic(checks, rep_fields)
             conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
+        engine = data.get("engine")
+        if engine is not None:
+            _require(engine in ("native", "pymbar"))
         return dict(
             study=study,
             study_kind=meta["study_kind"],
             status="available",
             column=data["column"],
             detect=data["detect"],
+            engine=engine,
             conditions=conditions,
         )
 

@@ -92,3 +92,175 @@ fn study_kind_zao_and_artifacts_serialize_as_hive_study_v2() {
     assert_eq!(val["artifacts"]["embedding_csv"], "embedding.csv");
     assert!(val["artifacts"].get("sweep_summary").is_none());
 }
+
+#[test]
+fn native_diagnostics_computes_stats_and_rhat_for_multi_seed_condition() {
+    let steps: Vec<u64> = (0..32).map(|i| i * 4).collect();
+    let times: Vec<f64> = (0..32).map(|i| i as f64 * 0.01).collect();
+    let s1: Vec<f64> = (0..32)
+        .map(|i| -1.0 + 0.05 * ((i as f64 * 0.7).sin()))
+        .collect();
+    let s2: Vec<f64> = (0..32)
+        .map(|i| -1.0 + 0.05 * ((i as f64 * 0.7 + 1.1).sin()))
+        .collect();
+
+    let cond = ConditionDiagnosticInput {
+        condition_index: 0,
+        params: BTreeMap::from([("simulation.targetVelocity".to_string(), 1.5)]),
+        series: vec![
+            DiagnosticSeriesInput {
+                seed: 17,
+                file: "run_c000_s17_thermo.csv".to_string(),
+                steps: steps.clone(),
+                times: times.clone(),
+                values: s1,
+                discard: 0.25,
+            },
+            DiagnosticSeriesInput {
+                seed: 42,
+                file: "run_c000_s42_thermo.csv".to_string(),
+                steps,
+                times,
+                values: s2,
+                discard: 0.25,
+            },
+        ],
+    };
+
+    let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &[cond]);
+    assert_eq!(doc.schema, DIAGNOSTICS_SCHEMA_V2);
+    assert_eq!(doc.study_kind, StudyKind::Sweep);
+    assert_eq!(doc.column, "potential_energy");
+    assert!(!doc.detect);
+    assert_eq!(doc.engine, DIAGNOSTICS_ENGINE_NATIVE);
+    assert_eq!(doc.pymbar_version, None);
+    assert_eq!(doc.conditions.len(), 1);
+
+    let c0 = &doc.conditions[0];
+    assert_eq!(c0.runs.len(), 2);
+    for run in &c0.runs {
+        assert_eq!(run.n, 32);
+        assert_eq!(run.t0_index, 8);
+        assert_eq!(run.t0_step, Some(32));
+        assert_eq!(run.retained, 24);
+        assert!(run.mean.is_some());
+        assert!(run.g.is_some_and(|g| g >= 1.0));
+        assert!(run.n_eff.is_some_and(|ne| ne > 0.0));
+        assert!(run.sem.is_some_and(|s| s > 0.0));
+        assert!(run.naive_sem.is_some_and(|s| s > 0.0));
+    }
+
+    let rep = c0.replicas.as_ref().expect("multi-seed replicas");
+    assert_eq!(rep.count, 2);
+    assert_eq!(rep.common_start_step, Some(32));
+    assert_eq!(rep.common_n, 24);
+    assert!(rep.rhat_bulk.is_some());
+    assert!(rep.rhat_folded.is_some());
+    assert!(rep.rhat.is_some());
+
+    let tmp = tempfile::tempdir().unwrap();
+    write_diagnostics_json(tmp.path(), &doc).unwrap();
+    let parsed: DiagnosticsDocumentV2 =
+        serde_json::from_slice(&fs::read(tmp.path().join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    assert_eq!(parsed.engine, DIAGNOSTICS_ENGINE_NATIVE);
+    assert_eq!(parsed.conditions.len(), 1);
+}
+
+#[test]
+fn native_diagnostics_emits_short_tail_and_constant_warnings_without_failing() {
+    let short_cond = ConditionDiagnosticInput {
+        condition_index: 0,
+        params: BTreeMap::new(),
+        series: vec![
+            DiagnosticSeriesInput {
+                seed: 17,
+                file: "samples.csv".to_string(),
+                steps: vec![10, 20, 30, 40],
+                times: vec![0.1, 0.2, 0.3, 0.4],
+                values: vec![-1.0, -1.1, -0.9, -1.05],
+                discard: 0.0,
+            },
+            DiagnosticSeriesInput {
+                seed: 42,
+                file: "samples.csv".to_string(),
+                steps: vec![10, 20, 30, 40],
+                times: vec![0.1, 0.2, 0.3, 0.4],
+                values: vec![-2.0, -2.0, -2.0, -2.0],
+                discard: 0.0,
+            },
+        ],
+    };
+    let single_const = ConditionDiagnosticInput {
+        condition_index: 1,
+        params: BTreeMap::new(),
+        series: vec![DiagnosticSeriesInput {
+            seed: 17,
+            file: "samples.csv".to_string(),
+            steps: (0..10).map(|i| i * 10).collect(),
+            times: (0..10).map(|i| i as f64 * 0.1).collect(),
+            values: vec![5.0; 10],
+            discard: 0.0,
+        }],
+    };
+
+    let doc = build_native_diagnostics(
+        StudyKind::Lab,
+        "potential_per_site",
+        &[short_cond, single_const],
+    );
+    let c0 = &doc.conditions[0];
+    assert!(c0.runs[0].warnings.contains(&"short_tail".to_string()));
+    assert!(c0.runs[0].g.is_none());
+    assert!(c0.runs[1].warnings.contains(&"short_tail".to_string()));
+    assert!(c0.runs[1].warnings.contains(&"constant".to_string()));
+    let rep = c0.replicas.as_ref().unwrap();
+    assert!(rep.warnings.contains(&"short_tail".to_string()));
+    assert!(rep.rhat.is_none());
+
+    let c1 = &doc.conditions[1];
+    assert!(c1.replicas.is_none());
+    assert!(c1.runs[0].warnings.contains(&"constant".to_string()));
+    assert_eq!(c1.runs[0].mean, Some(5.0));
+    assert!(c1.runs[0].g.is_none());
+}
+
+#[test]
+fn seal_bundle_allows_one_level_run_c_subdirs_and_rejects_unsafe_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("manifest.json"),
+        b"{\"schema\":\"hive-study/2\"}\n",
+    )
+    .unwrap();
+    let run_dir = dir.join("run_c000_s42");
+    fs::create_dir(&run_dir).unwrap();
+    fs::write(run_dir.join("summary.json"), b"{}\n").unwrap();
+
+    seal_bundle(dir, "Sweep", "Bundle with run_c subdir.").unwrap();
+    let sums = fs::read_to_string(dir.join("SHA256SUMS.txt")).unwrap();
+    assert!(sums.contains("  run_c000_s42/summary.json"));
+
+    // Reject nested subdirectory inside run_c*
+    fs::create_dir(run_dir.join("nested")).unwrap();
+    assert!(seal_bundle(dir, "Sweep", "Nested dir must fail.").is_err());
+    fs::remove_dir(run_dir.join("nested")).unwrap();
+
+    // Reject unexpected subdirectory at root
+    fs::create_dir(dir.join("other_dir")).unwrap();
+    assert!(seal_bundle(dir, "Sweep", "Unexpected dir must fail.").is_err());
+    fs::remove_dir(dir.join("other_dir")).unwrap();
+
+    // Reject hard link on Unix
+    #[cfg(unix)]
+    {
+        let external = tempfile::NamedTempFile::new().unwrap();
+        fs::hard_link(external.path(), dir.join("linked.txt")).unwrap();
+        assert!(seal_bundle(dir, "Sweep", "Hard link must fail.").is_err());
+        fs::remove_file(dir.join("linked.txt")).unwrap();
+
+        std::os::unix::fs::symlink(external.path(), dir.join("sym.txt")).unwrap();
+        assert!(seal_bundle(dir, "Sweep", "Symlink must fail.").is_err());
+        fs::remove_file(dir.join("sym.txt")).unwrap();
+    }
+}

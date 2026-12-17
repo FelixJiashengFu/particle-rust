@@ -286,6 +286,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
         "study_kind": kind,
         "column": column,
         "detect": detect,
+        "engine": "pymbar",
         "pymbar_version": pymbar_version,
         "conditions": condition_reports,
     }
@@ -477,6 +478,7 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
     sk_start_step, sk_window_mode, sk_warnings = _select_sk_start_step(diagnostics, xyz_steps, start_step)
     diagnostics["schema"] = "hive-diagnostics/2"
     diagnostics["study_kind"] = "research"
+    diagnostics["engine"] = "pymbar"
     diagnostics["conditions"] = [
         {
             "condition_index": 0,

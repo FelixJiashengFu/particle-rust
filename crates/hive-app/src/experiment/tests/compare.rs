@@ -630,7 +630,7 @@ fn cmd_sweep_emits_hive_study_v2_manifest_ro_crate_and_checksums() {
     assert_eq!(manifest.seeds, vec![17, 42]);
     assert_eq!(manifest.steps, 16);
     assert_eq!(manifest.conditions.len(), 2);
-    assert_eq!(manifest.diagnostics.status, "unavailable");
+    assert_eq!(manifest.diagnostics.status, "available");
     assert!(sweep_dir.join("run_c000_s17_thermo.csv").is_file());
     assert!(sweep_dir.join("run_c001_s42_thermo.csv").is_file());
     assert!(sweep_dir.join("ro-crate-metadata.json").is_file());

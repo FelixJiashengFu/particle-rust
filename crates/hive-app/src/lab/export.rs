@@ -1,9 +1,10 @@
 use super::{reading::Metric, study::Study};
 use crate::export_helpers::APP_VERSION;
 use crate::study_bundle::{
-    publish_staged_dir, seal_bundle, validate_output_dir, write_manifest_json, ConditionRef,
-    DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
-    STUDY_SCHEMA_V2,
+    build_native_diagnostics, publish_staged_dir, seal_bundle, validate_output_dir,
+    write_diagnostics_json, write_manifest_json, ConditionDiagnosticInput, ConditionRef,
+    DiagnosticSeriesInput, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind,
+    StudyManifestV2, DIAGNOSTICS_FILENAME, STUDY_SCHEMA_V2,
 };
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -132,6 +133,44 @@ fn format_modes_csv(study: &Study) -> Result<String> {
     Ok(modes)
 }
 
+fn write_lab_diagnostics(dir: &Path, study: &Study) -> Result<()> {
+    let diag_conditions: Vec<ConditionDiagnosticInput> = study
+        .conditions
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            let mut params = BTreeMap::new();
+            if let (Some(path), Some(val)) = (&study.plan.parameter, c.value) {
+                params.insert(path.clone(), val as f64);
+            }
+            let series = c
+                .trials
+                .iter()
+                .map(|trial| DiagnosticSeriesInput {
+                    seed: trial.seed,
+                    file: "samples.csv".to_string(),
+                    steps: trial.readings.iter().map(|r| r.step).collect(),
+                    times: trial.readings.iter().map(|r| r.time).collect(),
+                    values: trial
+                        .readings
+                        .iter()
+                        .map(|r| r.potential_per_site)
+                        .collect(),
+                    discard: 0.0,
+                })
+                .collect();
+            ConditionDiagnosticInput {
+                condition_index: index,
+                params,
+                series,
+            }
+        })
+        .collect();
+    let diagnostics_doc =
+        build_native_diagnostics(StudyKind::Lab, "potential_per_site", &diag_conditions);
+    write_diagnostics_json(dir, &diagnostics_doc)
+}
+
 /// Write to a sibling staging directory so a failed export never leaves half a report.
 pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     validate_output_dir(out, false)?;
@@ -191,6 +230,8 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
             }
         })
         .collect();
+    write_lab_diagnostics(dir, study)?;
+
     let manifest = StudyManifestV2 {
         schema: STUDY_SCHEMA_V2.to_string(),
         study_kind: StudyKind::Lab,
@@ -211,11 +252,11 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
             sites_csv: Some("sites.csv".to_string()),
             modes_csv: Some("modes.csv".to_string()),
             report_html: Some("index.html".to_string()),
-            diagnostics: None,
+            diagnostics: Some(DIAGNOSTICS_FILENAME.to_string()),
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
         },
-        diagnostics: DiagnosticsStatus::unavailable(),
+        diagnostics: DiagnosticsStatus::available("potential_per_site"),
         openmm_passed: None,
     };
     write_manifest_json(dir, &manifest)?;
@@ -321,7 +362,20 @@ mod tests {
         assert_eq!(manifest.seeds, vec![17, 42]);
         assert_eq!(manifest.steps, 8);
         assert_eq!(manifest.conditions.len(), 2);
-        assert_eq!(manifest.diagnostics.status, "unavailable");
+        assert_eq!(manifest.diagnostics.status, "available");
+        assert_eq!(
+            manifest.diagnostics.file.as_deref(),
+            Some(DIAGNOSTICS_FILENAME)
+        );
+        assert_eq!(
+            manifest.diagnostics.column.as_deref(),
+            Some("potential_per_site")
+        );
+        assert_eq!(
+            manifest.artifacts.diagnostics.as_deref(),
+            Some(DIAGNOSTICS_FILENAME)
+        );
+        assert!(out.join(DIAGNOSTICS_FILENAME).is_file());
         assert!(out.join("ro-crate-metadata.json").is_file());
 
         let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
