@@ -269,6 +269,18 @@ fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
         })
         .collect();
 
+    let skipped_no_embedded = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::Skip,
+            ..Default::default()
+        },
+    )
+    .expect("skip hydration without embedded order");
+    assert!(skipped_no_embedded.order_history.is_empty());
+    assert_eq!(skipped_no_embedded.frame_orders.len(), 3);
+    assert!(skipped_no_embedded.frame_orders.iter().all(Option::is_none));
+
     let embedded_only = hydrate_trajectory(
         frames.clone(),
         &TrajectoryHydrationOptions {
@@ -315,6 +327,21 @@ fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
         f.order_complete = true;
     }
     frames[1].snapshot.sim_time = frames[0].snapshot.sim_time + 5e-13;
+    let skipped_with_embedded = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::Skip,
+            ..Default::default()
+        },
+    )
+    .expect("skip hydration with embedded order");
+    assert!(skipped_with_embedded.order_history.is_empty());
+    assert_eq!(skipped_with_embedded.frame_orders.len(), 3);
+    assert!(skipped_with_embedded
+        .frame_order_complete
+        .iter()
+        .all(|&c| c));
+
     let deduped = hydrate_trajectory(
         frames,
         &TrajectoryHydrationOptions {
