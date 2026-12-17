@@ -312,6 +312,209 @@ def make_zao_bundle(root, name, *, with_embedding=True):
     return folder
 
 
+def make_v2_research_bundle(root, name):
+    folder = root / name
+    folder.mkdir()
+    seeds = [17, 42]
+    (folder / "config.yml").write_text("simulation:\n  count: 32\n", encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
+    for seed in seeds:
+        (folder / f"seed-{seed}.csv").write_text(
+            "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure\n"
+            "0,0.0,1.2,-2.4,-1.2,0.8,2.4,0.5\n"
+            "4,0.008,1.25,-2.5,-1.25,0.83,2.5,0.52\n",
+            encoding="utf-8",
+        )
+        (folder / f"seed-{seed}-order.csv").write_text(
+            "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+            "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6\n"
+            "0,0.0,3,216,1.7,3,216,1.0,12.0,0.1,0.05,0.42,0.08\n",
+            encoding="utf-8",
+        )
+        (folder / f"seed-{seed}-sk.csv").write_text(
+            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.7,0.9,0.785,6,4,216,3,0.95\n",
+            encoding="utf-8",
+        )
+    pe_runs = [
+        dict(
+            file="seed-17.csv",
+            n=26,
+            retained=16,
+            t0_step=40,
+            mean=-2.5,
+            g=1.4,
+            n_eff=11.4,
+            sem=0.05,
+            naive_sem=0.04,
+            warnings=["low_effective_count"],
+        ),
+        dict(
+            file="seed-42.csv",
+            n=26,
+            retained=18,
+            t0_step=32,
+            mean=-2.48,
+            g=1.3,
+            n_eff=13.8,
+            sem=0.04,
+            naive_sem=0.035,
+            warnings=["low_effective_count"],
+        ),
+    ]
+    pe_rep = dict(
+        count=2,
+        common_start_step=40,
+        common_n=16,
+        rhat=1.004,
+        rhat_bulk=1.004,
+        rhat_folded=1.002,
+        warnings=[],
+    )
+    temp_runs = [
+        dict(
+            file="seed-17.csv",
+            n=26,
+            retained=20,
+            t0_step=24,
+            mean=0.81,
+            g=1.2,
+            n_eff=16.7,
+            sem=0.01,
+            naive_sem=0.009,
+            warnings=[],
+        ),
+        dict(
+            file="seed-42.csv",
+            n=26,
+            retained=20,
+            t0_step=24,
+            mean=0.82,
+            g=1.1,
+            n_eff=18.2,
+            sem=0.01,
+            naive_sem=0.009,
+            warnings=[],
+        ),
+    ]
+    temp_rep = dict(
+        count=2,
+        common_start_step=24,
+        common_n=20,
+        rhat=1.001,
+        rhat_bulk=1.001,
+        rhat_folded=1.000,
+        warnings=[],
+    )
+    q6_runs = [
+        dict(
+            file="seed-17-order.csv",
+            n=6,
+            retained=6,
+            t0_step=0,
+            mean=0.42,
+            g=None,
+            n_eff=None,
+            sem=None,
+            naive_sem=None,
+            warnings=["short_tail"],
+        ),
+        dict(
+            file="seed-42-order.csv",
+            n=6,
+            retained=6,
+            t0_step=0,
+            mean=0.44,
+            g=None,
+            n_eff=None,
+            sem=None,
+            naive_sem=None,
+            warnings=["short_tail"],
+        ),
+    ]
+    q6_rep = dict(
+        count=2,
+        common_start_step=0,
+        common_n=6,
+        rhat=None,
+        rhat_bulk=None,
+        rhat_folded=None,
+        warnings=["short_tail"],
+    )
+    diagnostics = dict(
+        schema="hive-diagnostics/2",
+        study_kind="research",
+        column="potential_energy",
+        detect=True,
+        pymbar_version="4.0.3",
+        runs=pe_runs,
+        replicas=pe_rep,
+        conditions=[
+            dict(
+                condition_index=0,
+                params={},
+                runs=[dict(seed=seed, **row) for seed, row in zip(seeds, pe_runs, strict=True)],
+                replicas=pe_rep,
+            )
+        ],
+        sk_start_step=40,
+        sk_window_mode="auto",
+        warnings=["short_sk_window"],
+        observables={
+            "potential_energy": dict(
+                column="potential_energy", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+            ),
+            "temperature": dict(
+                column="temperature", source="thermo", detect=True, runs=temp_runs, replicas=temp_rep
+            ),
+            "mean_q6": dict(
+                column="mean_q6",
+                source="order",
+                dimensions=3,
+                detect=True,
+                runs=q6_runs,
+                replicas=q6_rep,
+                ensemble_mean=0.43,
+                ensemble_sem=0.01,
+                qualified_fraction_min=0.95,
+                qualified_fraction_max=1.0,
+            ),
+        },
+    )
+    (folder / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
+    manifest = dict(
+        schema="hive-study/2",
+        study_kind="research",
+        name="Research v2",
+        backend="cpu",
+        seeds=seeds,
+        steps=100,
+        units="reduced",
+        binary_version="0.12.0",
+        parameter_axes=[],
+        conditions=[
+            dict(
+                condition_index=0,
+                params={},
+                run_files=[f"seed-{seed}.json" for seed in seeds],
+                thermo_files=[f"seed-{seed}.csv" for seed in seeds],
+                config_file="config.yml",
+            )
+        ],
+        artifacts=dict(
+            diagnostics="diagnostics.json",
+            ro_crate="ro-crate-metadata.json",
+        ),
+        diagnostics=dict(status="available", file="diagnostics.json", column="potential_energy"),
+        openmm_passed=True,
+        sk_start_step=40,
+        sk_window_mode="auto",
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return folder
+
+
 @unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors and O_NOFOLLOW")
 class ResearchMCPMultiFormatTests(unittest.TestCase):
     def setUp(self):
@@ -403,6 +606,55 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(len(avail["conditions"]), 3)
             self.assertEqual(avail["conditions"][0]["replicas"]["rhat"], 1.005)
             self.assertEqual(avail["conditions"][0]["runs"][0]["warnings"], ["low_effective_count"])
+            self.assertNotIn("observables", avail)
+            self.assertNotIn("sk_start_step", avail)
+            self.assertNotIn("sk_window_mode", avail)
+            self.assertNotIn("warnings", avail)
+            avail_col = sampling_diagnostics_data(root_fd, "c-sweep-diag", column="potential_energy")
+            self.assertEqual(avail_col["column"], "potential_energy")
+            with self.assertRaises(ValueError):
+                sampling_diagnostics_data(root_fd, "c-sweep-diag", column="temperature")
+
+    def test_v2_research_multi_observable_diagnostics(self):
+        from research_mcp import _directory, sampling_diagnostics_data
+
+        make_v2_research_bundle(self.root, "f-research-v2")
+        with _directory(self.root) as root_fd:
+            all_diag = sampling_diagnostics_data(root_fd, "f-research-v2")
+            self.assertEqual(all_diag["status"], "available")
+            self.assertEqual(all_diag["study_kind"], "research")
+            self.assertEqual(all_diag["column"], "potential_energy")
+            self.assertEqual(len(all_diag["conditions"]), 1)
+            self.assertEqual(all_diag["sk_start_step"], 40)
+            self.assertEqual(all_diag["sk_window_mode"], "auto")
+            self.assertEqual(all_diag["warnings"], ["short_sk_window"])
+            self.assertIn("potential_energy", all_diag["observables"])
+            self.assertIn("temperature", all_diag["observables"])
+            self.assertIn("mean_q6", all_diag["observables"])
+            self.assertEqual(all_diag["observables"]["temperature"]["source"], "thermo")
+            self.assertEqual(all_diag["observables"]["mean_q6"]["source"], "order")
+
+            temp_diag = sampling_diagnostics_data(root_fd, "f-research-v2", column="temperature")
+            self.assertEqual(temp_diag["status"], "available")
+            self.assertEqual(temp_diag["study_kind"], "research")
+            self.assertEqual(temp_diag["column"], "temperature")
+            self.assertEqual(len(temp_diag["runs"]), 2)
+            self.assertAlmostEqual(temp_diag["runs"][0]["mean"], 0.81)
+            self.assertEqual(len(temp_diag["conditions"]), 1)
+            self.assertAlmostEqual(temp_diag["conditions"][0]["runs"][0]["mean"], 0.81)
+            self.assertEqual(temp_diag["sk_start_step"], 40)
+            self.assertEqual(temp_diag["sk_window_mode"], "auto")
+            self.assertEqual(temp_diag["warnings"], ["short_sk_window"])
+
+            q6_diag = sampling_diagnostics_data(root_fd, "f-research-v2", column="mean_q6")
+            self.assertEqual(q6_diag["column"], "mean_q6")
+            self.assertEqual(len(q6_diag["runs"]), 2)
+            self.assertAlmostEqual(q6_diag["runs"][0]["mean"], 0.42)
+            self.assertEqual(len(q6_diag["conditions"]), 1)
+            self.assertEqual(q6_diag["sk_start_step"], 40)
+
+            with self.assertRaises(ValueError):
+                sampling_diagnostics_data(root_fd, "f-research-v2", column="nonexistent")
 
     def test_security_rejects_symlinks_hardlinks_and_malformed_v2(self):
         from research_mcp import _bundle, _directory, paired_comparison_data
@@ -1044,6 +1296,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         self._rich_bundle("rich-01")
+        make_v2_research_bundle(self.root, "rich-v2")
         server = _paths.TOOLS_DIR / "research_mcp.py"
         params = StdioServerParameters(
             command=sys.executable, args=["-I", "-B", str(server), "--root", str(self.root)]
@@ -1102,6 +1355,26 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertAlmostEqual(q6["ensemble_sem"], 0.01)
                     self.assertEqual(q6["qualified_fraction"], {"min": 0.95, "max": 1.0})
                     self.assertIn("short_tail", q6["warnings"])
+
+                    v2_diag = await call("sampling_diagnostics", study="rich-v2")
+                    self.assertEqual(v2_diag["status"], "available")
+                    self.assertIn("temperature", v2_diag["observables"])
+                    self.assertIn("mean_q6", v2_diag["observables"])
+                    self.assertEqual(v2_diag["sk_start_step"], 40)
+                    self.assertEqual(v2_diag["sk_window_mode"], "auto")
+                    self.assertEqual(v2_diag["warnings"], ["short_sk_window"])
+
+                    v2_temp = await call("sampling_diagnostics", study="rich-v2", column="temperature")
+                    self.assertEqual(v2_temp["column"], "temperature")
+                    self.assertEqual(len(v2_temp["runs"]), 2)
+
+                    v2_q6 = await call("sampling_diagnostics", study="rich-v2", column="mean_q6")
+                    self.assertEqual(v2_q6["column"], "mean_q6")
+                    self.assertEqual(len(v2_q6["runs"]), 2)
+
+                    v2_os = await call("order_summary", study="rich-v2")
+                    self.assertEqual(v2_os["dimensions"], 3)
+                    self.assertAlmostEqual(v2_os["observables"]["mean_q6"]["ensemble_mean"], 0.43)
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 

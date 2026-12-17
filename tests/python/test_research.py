@@ -141,6 +141,11 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(rediag["schema"], "hive-diagnostics/2")
         self.assertEqual(rediag["study_kind"], "research")
         self.assertEqual(len(rediag["conditions"]), 1)
+        self.assertEqual(rediag["sk_start_step"], 20)
+        self.assertEqual(rediag["sk_window_mode"], "manual")
+        self.assertEqual(rediag["warnings"], [])
+        for col in ("potential_energy", "temperature", "pressure", "kinetic_energy", "mean_q6", "global_q6"):
+            self.assertIn(col, rediag["observables"])
         self.assertEqual(verify(manual_out), 17)
         if os.name == "posix":
             from research_mcp import _directory, list_studies_data, sampling_diagnostics_data
@@ -154,6 +159,16 @@ class StudyTests(unittest.TestCase):
                 diag_mcp = sampling_diagnostics_data(root_fd, "study-manual")
                 self.assertEqual(diag_mcp["status"], "available")
                 self.assertEqual(len(diag_mcp["conditions"]), 1)
+                self.assertEqual(diag_mcp["sk_start_step"], 20)
+                self.assertEqual(diag_mcp["sk_window_mode"], "manual")
+                self.assertIn("temperature", diag_mcp["observables"])
+                self.assertIn("mean_q6", diag_mcp["observables"])
+                temp_mcp = sampling_diagnostics_data(root_fd, "study-manual", column="temperature")
+                self.assertEqual(temp_mcp["column"], "temperature")
+                self.assertEqual(len(temp_mcp["runs"]), 2)
+                q6_mcp = sampling_diagnostics_data(root_fd, "study-manual", column="mean_q6")
+                self.assertEqual(q6_mcp["column"], "mean_q6")
+                self.assertEqual(len(q6_mcp["runs"]), 2)
 
     @unittest.skipUnless(DEPS and BIN, "requires HIVE_BIN and tools/requirements-research.txt")
     def test_failed_study_does_not_publish_partial_output(self):
@@ -379,6 +394,241 @@ class StudyTests(unittest.TestCase):
                 verify(legacy_dir)
             linked.unlink()
         run_dir.rmdir()
+
+    def _make_v2_research_fixture(self, name="v2-research"):
+        from research import _seal
+
+        bundle = self.root / name
+        bundle.mkdir()
+        seeds = [17, 42]
+        (bundle / "config.yml").write_text("simulation:\n  count: 8\n", encoding="utf-8")
+        (bundle / "index.html").write_text("<!doctype html><html></html>\n", encoding="utf-8")
+        for idx, seed in enumerate(seeds):
+            thermo_lines = [
+                "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure"
+            ]
+            for i in range(12):
+                step = i * 2
+                time_val = f"{step * 0.01:.8f}"
+                ke = 1.2 + 0.01 * ((i + idx) % 3)
+                pe = -2.5 - 0.02 * ((i + idx) % 4)
+                te = ke + pe
+                temp = 0.8 + 0.01 * ((i + idx) % 2)
+                pressure = 0.5 + 0.005 * ((i + idx) % 3)
+                thermo_lines.append(
+                    f"{step},{time_val},{ke:.6f},{pe:.6f},{te:.6f},{temp:.6f},2.4,{pressure:.6f}"
+                )
+            (bundle / f"seed-{seed}.csv").write_text("\n".join(thermo_lines) + "\n", encoding="utf-8")
+            order_lines = [
+                "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+                "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6"
+            ]
+            for i in range(10):
+                step = i * 2
+                time_val = f"{step * 0.01:.8f}"
+                q6 = 0.40 + 0.01 * ((i + idx) % 3)
+                gq6 = 0.08 + 0.005 * ((i + idx) % 2)
+                order_lines.append(f"{step},{time_val},3,8,1.7,3,8,1.0,12.0,0.1,0.05,{q6:.6f},{gq6:.6f}")
+            (bundle / f"seed-{seed}-order.csv").write_text("\n".join(order_lines) + "\n", encoding="utf-8")
+            (bundle / f"seed-{seed}-sk.csv").write_text(
+                "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.7,0.9,0.785,6,4,8,3,0.95\n",
+                encoding="utf-8",
+            )
+            (bundle / f"seed-{seed}.json").write_text(json.dumps({"seed": seed}), encoding="utf-8")
+        initial_diag = {
+            "schema": "hive-diagnostics/2",
+            "study_kind": "research",
+            "column": "potential_energy",
+            "detect": True,
+            "sk_start_step": 16,
+            "sk_window_mode": "manual",
+            "warnings": ["short_sk_window"],
+            "conditions": [],
+        }
+        (bundle / "diagnostics.json").write_text(json.dumps(initial_diag), encoding="utf-8")
+        manifest = {
+            "schema": "hive-study/2",
+            "study_kind": "research",
+            "name": name,
+            "backend": "cpu",
+            "seeds": seeds,
+            "steps": 22,
+            "units": "reduced",
+            "binary_version": "0.12.0",
+            "parameter_axes": [],
+            "conditions": [
+                {
+                    "condition_index": 0,
+                    "params": {},
+                    "run_files": [f"seed-{seed}.json" for seed in seeds],
+                    "thermo_files": [f"seed-{seed}.csv" for seed in seeds],
+                    "config_file": "config.yml",
+                }
+            ],
+            "artifacts": {
+                "diagnostics": "diagnostics.json",
+                "report_html": "index.html",
+                "ro_crate": "ro-crate-metadata.json",
+            },
+            "diagnostics": {
+                "status": "available",
+                "file": "diagnostics.json",
+                "column": "potential_energy",
+            },
+            "openmm_passed": None,
+            "sk_start_step": 16,
+            "sk_window_mode": "manual",
+        }
+        (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        _seal(bundle, name=name, description="Multi-observable research fixture.")
+        return bundle
+
+    def _stub_diagnose_bundle(
+        self,
+        thermo_paths,
+        order_paths=None,
+        *,
+        thermo_columns=("potential_energy", "temperature", "pressure", "kinetic_energy"),
+        start_step=0,
+        stop_step=None,
+        detect=True,
+    ):
+        self.assertIn("potential_energy", thermo_columns)
+
+        def _run(path, mean_val):
+            return dict(
+                file=Path(path).name,
+                n=10,
+                first_step=0,
+                last_step=18,
+                step_stride=2,
+                time_stride=0.02,
+                nskip=1,
+                t0_index=0,
+                t0_step=0,
+                retained=10,
+                mean=mean_val,
+                fast_g=False,
+                g=1.2,
+                n_eff=8.3,
+                sem=0.01,
+                naive_sem=0.009,
+                warnings=[],
+            )
+
+        def _rep(count):
+            return dict(
+                count=count,
+                common_start_step=0,
+                common_n=10,
+                rhat_bulk=1.002,
+                rhat_folded=1.001,
+                rhat=1.002,
+                warnings=[],
+            )
+
+        observables = {
+            col: dict(
+                column=col,
+                source="thermo",
+                detect=detect,
+                runs=[_run(p, -1.5 if col == "potential_energy" else 0.8) for p in thermo_paths],
+                replicas=_rep(len(thermo_paths)),
+            )
+            for col in thermo_columns
+        }
+        for col in ("mean_q6", "global_q6"):
+            observables[col] = dict(
+                column=col,
+                source="order",
+                dimensions=3,
+                detect=detect,
+                runs=[_run(p, 0.41) for p in order_paths],
+                replicas=_rep(len(order_paths)),
+                ensemble_mean=0.41,
+                ensemble_sem=0.01,
+                qualified_fraction_min=1.0,
+                qualified_fraction_max=1.0,
+            )
+        primary = observables["potential_energy"]
+        return dict(
+            column=primary["column"],
+            detect=primary["detect"],
+            pymbar_version="4.0.3",
+            runs=primary["runs"],
+            replicas=primary["replicas"],
+            observables=observables,
+        )
+
+    def test_diagnose_v2_research_preserves_multi_observable_and_custom_column(self):
+        import sys as _sys
+        from types import SimpleNamespace
+
+        bundle = self._make_v2_research_fixture("v2-research")
+        if find_spec("pymbar"):
+            rediag = diagnose_bundle(bundle)
+            custom = diagnose_bundle(bundle, column="total_energy")
+        else:
+            fake_sampling = SimpleNamespace(
+                THERMO_COLUMNS=("potential_energy", "temperature", "pressure", "kinetic_energy"),
+                ORDER_COLUMNS_2D=("mean_abs_psi6", "global_psi6"),
+                ORDER_COLUMNS_3D=("mean_q6", "global_q6"),
+                diagnose_bundle=self._stub_diagnose_bundle,
+            )
+            with patch.dict(_sys.modules, {"sampling": fake_sampling}):
+                rediag = diagnose_bundle(bundle)
+                custom = diagnose_bundle(bundle, column="total_energy")
+
+        self.assertEqual(rediag["schema"], "hive-diagnostics/2")
+        self.assertEqual(rediag["study_kind"], "research")
+        self.assertEqual(rediag["column"], "potential_energy")
+        self.assertEqual(rediag["sk_start_step"], 16)
+        self.assertEqual(rediag["sk_window_mode"], "manual")
+        self.assertEqual(rediag["warnings"], ["short_sk_window"])
+        self.assertEqual(len(rediag["runs"]), 2)
+        self.assertIsNotNone(rediag["replicas"])
+        for col in ("potential_energy", "temperature", "pressure", "kinetic_energy", "mean_q6", "global_q6"):
+            self.assertIn(col, rediag["observables"])
+
+        self.assertEqual(custom["column"], "total_energy")
+        self.assertIn("total_energy", custom["observables"])
+        self.assertIn("potential_energy", custom["observables"])
+        self.assertIn("mean_q6", custom["observables"])
+        self.assertEqual(custom["sk_start_step"], 16)
+        self.assertEqual(custom["sk_window_mode"], "manual")
+        self.assertEqual(custom["warnings"], ["short_sk_window"])
+        self.assertEqual(verify(bundle), 13)
+
+        if os.name == "posix":
+            from research_mcp import _directory, sampling_diagnostics_data
+
+            with _directory(self.root) as root_fd:
+                diag_mcp = sampling_diagnostics_data(root_fd, "v2-research")
+                self.assertEqual(diag_mcp["status"], "available")
+                self.assertEqual(diag_mcp["column"], "total_energy")
+                self.assertEqual(diag_mcp["sk_start_step"], 16)
+                self.assertEqual(diag_mcp["sk_window_mode"], "manual")
+                self.assertEqual(diag_mcp["warnings"], ["short_sk_window"])
+                self.assertIn("total_energy", diag_mcp["observables"])
+                self.assertIn("temperature", diag_mcp["observables"])
+                self.assertIn("mean_q6", diag_mcp["observables"])
+
+                temp_mcp = sampling_diagnostics_data(root_fd, "v2-research", column="temperature")
+                self.assertEqual(temp_mcp["column"], "temperature")
+                self.assertEqual(len(temp_mcp["runs"]), 2)
+
+                q6_mcp = sampling_diagnostics_data(root_fd, "v2-research", column="mean_q6")
+                self.assertEqual(q6_mcp["column"], "mean_q6")
+                self.assertEqual(len(q6_mcp["runs"]), 2)
+
+                if find_spec("mcp"):
+                    from research_mcp import server as make_server
+
+                    mcp = make_server(root_fd)
+                    order_summary_fn = mcp._tool_manager._tools["order_summary"].fn
+                    os_res = order_summary_fn("v2-research")
+                    self.assertEqual(os_res["dimensions"], 3)
+                    self.assertIn("mean_q6", os_res["observables"])
 
     @unittest.skipUnless(BIN, "requires HIVE_BIN")
     def test_cross_language_contract_sweep_out_bundles_default_lab_and_zao(self):

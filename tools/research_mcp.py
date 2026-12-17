@@ -475,6 +475,23 @@ def list_studies_data(root, offset=0, limit=10):
     return dict(studies=studies, next_offset=None)
 
 
+def _parse_observable_entry(obs, seeds):
+    _require(isinstance(obs, dict))
+    source = obs.get("source", "thermo")
+    _require(source in ("thermo", "order"))
+    suffix = "-order.csv" if source == "order" else ".csv"
+    return source, _parse_observable_diag(obs, seeds, suffix)
+
+
+def _parse_observables_map(raw_obs, seeds):
+    observables = {}
+    for name, obs in raw_obs.items():
+        _require(isinstance(name, str) and COLUMN_RE.fullmatch(name))
+        source, parsed = _parse_observable_entry(obs, seeds)
+        observables[name] = dict(source=source, **parsed)
+    return observables
+
+
 def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy function predating C901 gate
     if column is not None and not COLUMN_RE.fullmatch(column):
         raise ValueError("invalid observable column name")
@@ -491,10 +508,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
 
             if column is not None:
                 if raw_obs is not None and column in raw_obs:
-                    obs = raw_obs[column]
-                    _require(isinstance(obs, dict))
-                    suffix = "-order.csv" if obs.get("source") == "order" else ".csv"
-                    parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
+                    _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
                     return dict(
                         study=study,
                         **parsed,
@@ -513,17 +527,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                 )
 
             primary = _parse_observable_diag(data, meta["seeds"], ".csv")
-            observables = None
-            if raw_obs is not None:
-                observables = {}
-                for name, obs in raw_obs.items():
-                    _require(isinstance(name, str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,63}", name))
-                    _require(isinstance(obs, dict))
-                    source = obs.get("source", "thermo")
-                    _require(source in ("thermo", "order"))
-                    suffix = "-order.csv" if source == "order" else ".csv"
-                    parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
-                    observables[name] = dict(source=source, **parsed)
+            observables = _parse_observables_map(raw_obs, meta["seeds"]) if raw_obs is not None else None
             return dict(
                 study=study,
                 **primary,
@@ -546,9 +550,19 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
 
         data = _json(directory, "diagnostics.json")
         _require(data.get("schema") == "hive-diagnostics/2")
-        _require(column is None or column == data.get("column"))
         _require(isinstance(data.get("column"), str) and COLUMN_RE.fullmatch(data["column"]))
         _require(type(data.get("detect")) is bool)
+        has_sk_start = "sk_start_step" in data
+        sk_start = data.get("sk_start_step")
+        _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
+        has_sk_mode = "sk_window_mode" in data
+        sk_mode = data.get("sk_window_mode")
+        _require(sk_mode is None or sk_mode in ("auto", "manual"))
+        has_warnings = "warnings" in data
+        bundle_warnings = _warnings_list(data["warnings"]) if has_warnings else None
+        raw_obs = data.get("observables")
+        _require(raw_obs is None or isinstance(raw_obs, dict))
+
         raw_conds = data.get("conditions")
         _require(isinstance(raw_conds, list) and len(raw_conds) == meta["condition_count"])
         conditions = []
@@ -570,14 +584,58 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             if checks is not None:
                 checks = _diagnostic(checks, rep_fields)
             conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
-        return dict(
+
+        extra_meta: dict[str, Any] = {}
+        if has_sk_start:
+            extra_meta["sk_start_step"] = sk_start
+        if has_sk_mode:
+            extra_meta["sk_window_mode"] = sk_mode
+        if has_warnings:
+            extra_meta["warnings"] = bundle_warnings
+
+        if column is not None:
+            if raw_obs is not None and column in raw_obs:
+                _require(len(conditions) == 1)
+                _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
+                _require(parsed["column"] == column)
+                return dict(
+                    study=study,
+                    study_kind=meta["study_kind"],
+                    status="available",
+                    **parsed,
+                    conditions=[
+                        dict(
+                            condition_index=conditions[0]["condition_index"],
+                            params=conditions[0]["params"],
+                            runs=parsed["runs"],
+                            replicas=parsed["replicas"],
+                        )
+                    ],
+                    **extra_meta,
+                )
+            _require(column == data.get("column"))
+            return dict(
+                study=study,
+                study_kind=meta["study_kind"],
+                status="available",
+                column=data["column"],
+                detect=data["detect"],
+                conditions=conditions,
+                **extra_meta,
+            )
+
+        result: dict[str, Any] = dict(
             study=study,
             study_kind=meta["study_kind"],
             status="available",
             column=data["column"],
             detect=data["detect"],
             conditions=conditions,
+            **extra_meta,
         )
+        if raw_obs is not None:
+            result["observables"] = _parse_observables_map(raw_obs, meta["seeds"])
+        return result
 
 
 def _parse_optional_float(raw):
