@@ -1230,6 +1230,9 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             if checks is not None:
                 checks = _diagnostic(checks, rep_fields)
             conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
+        engine = data.get("engine")
+        if engine is not None:
+            _require(engine in ("native", "pymbar"))
 
         extra_meta: dict[str, Any] = {}
         if has_sk_start:
@@ -1248,6 +1251,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                     study=study,
                     study_kind=meta["study_kind"],
                     status="available",
+                    engine=engine,
                     **parsed,
                     conditions=[
                         dict(
@@ -1266,6 +1270,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                 status="available",
                 column=data["column"],
                 detect=data["detect"],
+                engine=engine,
                 conditions=conditions,
                 **extra_meta,
             )
@@ -1276,6 +1281,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             status="available",
             column=data["column"],
             detect=data["detect"],
+            engine=engine,
             conditions=conditions,
             **extra_meta,
         )

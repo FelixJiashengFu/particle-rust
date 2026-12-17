@@ -31,9 +31,10 @@ use crate::export_helpers::{
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 use crate::study_bundle::{
-    publish_staged_dir, seal_bundle, sha256_file, validate_output_dir, write_manifest_json,
-    ConditionRef, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
-    STUDY_SCHEMA_V2,
+    build_native_diagnostics, publish_staged_dir, seal_bundle, sha256_file, validate_output_dir,
+    write_diagnostics_json, write_manifest_json, ConditionDiagnosticInput, ConditionRef,
+    DiagnosticSeriesInput, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind,
+    StudyManifestV2, DIAGNOSTICS_FILENAME, STUDY_SCHEMA_V2,
 };
 
 use crate::config_io::{

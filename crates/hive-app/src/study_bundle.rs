@@ -13,6 +13,15 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+mod diagnostics;
+
+pub use diagnostics::{
+    build_native_diagnostics, write_diagnostics_json, ConditionDiagnosticInput,
+    DiagnosticSeriesInput, DIAGNOSTICS_FILENAME,
+};
+#[cfg(test)]
+use diagnostics::{DiagnosticsDocumentV2, DIAGNOSTICS_ENGINE_NATIVE, DIAGNOSTICS_SCHEMA_V2};
+
 pub const STUDY_SCHEMA_V2: &str = "hive-study/2";
 pub const RO_CRATE_CONTEXT: &str = "https://w3id.org/ro/crate/1.2/context";
 pub const RO_CRATE_CONFORMS_TO: &str = "https://w3id.org/ro/crate/1.2";
@@ -89,6 +98,14 @@ impl DiagnosticsStatus {
             status: "unavailable".to_string(),
             file: None,
             column: None,
+        }
+    }
+
+    pub fn available(column: impl Into<String>) -> Self {
+        Self {
+            status: "available".to_string(),
+            file: Some(DIAGNOSTICS_FILENAME.to_string()),
+            column: Some(column.into()),
         }
     }
 }
@@ -199,6 +216,17 @@ fn is_safe_flat_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+#[cfg(unix)]
+fn is_hard_linked(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() != 1
+}
+
+#[cfg(not(unix))]
+fn is_hard_linked(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
@@ -215,7 +243,11 @@ fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
             }
             continue;
         }
-        if meta.file_type().is_symlink() || !meta.is_file() || !is_safe_flat_filename(&name) {
+        if meta.file_type().is_symlink()
+            || !meta.is_file()
+            || !is_safe_flat_filename(&name)
+            || is_hard_linked(&meta)
+        {
             bail!("expected a flat bundle with regular ASCII files (found `{name}`)");
         }
         if !root || name != "SHA256SUMS.txt" {

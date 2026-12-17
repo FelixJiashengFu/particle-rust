@@ -278,3 +278,57 @@ pub(super) fn resolve_summary_json_files(
     }
     Ok(files)
 }
+
+pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
+    if overrides.is_empty() {
+        return "no overrides".to_string();
+    }
+    overrides
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
+    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
+}
+
+pub(super) fn sweep_potential_series(
+    seed: u64,
+    thermo_file_name: &str,
+    history: &hive_analytics::ThermoHistory,
+    discard: f64,
+) -> DiagnosticSeriesInput {
+    let points = history.points();
+    DiagnosticSeriesInput {
+        seed,
+        file: thermo_file_name.to_string(),
+        steps: points.iter().map(|p| p.step).collect(),
+        times: points.iter().map(|p| p.time).collect(),
+        values: points.iter().map(|p| p.potential_energy as f64).collect(),
+        discard,
+    }
+}
+
+pub(super) fn write_sweep_diagnostics(
+    stage_dir: &Path,
+    conditions: &[BTreeMap<String, f32>],
+    outcomes: &[super::sweep::SweepRunOutcome],
+) -> Result<()> {
+    let diag_conditions: Vec<ConditionDiagnosticInput> = conditions
+        .iter()
+        .enumerate()
+        .map(|(idx, params)| ConditionDiagnosticInput {
+            condition_index: idx,
+            params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
+            series: outcomes
+                .iter()
+                .filter(|o| o.condition_index == idx)
+                .map(|o| o.potential_series.clone())
+                .collect(),
+        })
+        .collect();
+    let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &diag_conditions);
+    write_diagnostics_json(stage_dir, &doc)
+}

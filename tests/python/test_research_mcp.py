@@ -682,6 +682,7 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
 
             avail = sampling_diagnostics_data(root_fd, "c-sweep-diag")
             self.assertEqual(avail["status"], "available")
+            self.assertIsNone(avail["engine"])
             self.assertEqual(len(avail["conditions"]), 3)
             self.assertEqual(avail["conditions"][0]["replicas"]["rhat"], 1.005)
             self.assertEqual(avail["conditions"][0]["runs"][0]["warnings"], ["low_effective_count"])
@@ -734,6 +735,25 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 sampling_diagnostics_data(root_fd, "f-research-v2", column="nonexistent")
+
+            # Verify both native (pymbar_version=None) and pymbar engines are accepted
+            diag_path = self.sweep_diag / "diagnostics.json"
+            original_diag = json.loads(diag_path.read_text(encoding="utf-8"))
+            for eng, ver in (("native", None), ("pymbar", "4.0.3")):
+                diag_path.write_text(
+                    json.dumps(original_diag | {"engine": eng, "pymbar_version": ver}),
+                    encoding="utf-8",
+                )
+                parsed = sampling_diagnostics_data(root_fd, "c-sweep-diag")
+                self.assertEqual(parsed["status"], "available")
+                self.assertEqual(parsed["engine"], eng)
+            diag_path.write_text(
+                json.dumps(original_diag | {"engine": "invalid_engine"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                sampling_diagnostics_data(root_fd, "c-sweep-diag")
+            diag_path.write_text(json.dumps(original_diag), encoding="utf-8")
 
     def test_security_rejects_symlinks_hardlinks_and_malformed_v2(self):
         from research_mcp import _bundle, _directory, paired_comparison_data

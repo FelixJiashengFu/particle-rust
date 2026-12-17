@@ -19,17 +19,7 @@ pub(super) struct SweepRunOutcome {
     pub(super) observables: BTreeMap<String, f64>,
     pub(super) provenance: RunProvenance,
     pub(super) caveats: ExportCaveats,
-}
-
-pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
-    if overrides.is_empty() {
-        return "no overrides".to_string();
-    }
-    overrides
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    pub(super) potential_series: DiagnosticSeriesInput,
 }
 
 pub(super) struct SweepExecContext<'a> {
@@ -176,6 +166,12 @@ fn execute_sweep_job_with_gpu(
         .unwrap_or("run_thermo.csv")
         .to_string();
 
+    let potential_series = sweep_potential_series(
+        job.seed,
+        &thermo_file_name,
+        &run.history,
+        bundle.provenance.analytics_params.stats_discard,
+    );
     Ok(SweepRunOutcome {
         condition_index: job.condition_index,
         seed: job.seed,
@@ -186,11 +182,8 @@ fn execute_sweep_job_with_gpu(
         observables,
         provenance: bundle.provenance,
         caveats: bundle.caveats,
+        potential_series,
     })
-}
-
-pub(super) fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
-    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
 }
 
 pub(super) fn write_sweep_table_csv(
@@ -589,13 +582,14 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             sweep_summary: Some("sweep_summary.json".to_string()),
             sweep_table: Some("sweep_table.csv".to_string()),
             report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
-            diagnostics: None,
+            diagnostics: Some(DIAGNOSTICS_FILENAME.to_string()),
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
         },
-        diagnostics: DiagnosticsStatus::unavailable(),
+        diagnostics: DiagnosticsStatus::available("potential_energy"),
         openmm_passed: None,
     };
+    write_sweep_diagnostics(stage_dir, &conditions, &outcomes)?;
     write_manifest_json(stage_dir, &manifest)?;
     seal_bundle(
         stage_dir,
