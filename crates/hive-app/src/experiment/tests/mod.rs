@@ -1,6 +1,7 @@
 mod compare;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
+mod symlink_containment;
 mod unit;
 mod validation_and_csv;
 
