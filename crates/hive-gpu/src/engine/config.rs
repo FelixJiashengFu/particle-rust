@@ -149,6 +149,7 @@ impl GpuSimulation {
             self.queue
                 .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
         }
+        self.invalidate_visual_cache(false);
         Ok(())
     }
 
@@ -250,6 +251,7 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.initialize_forces();
+        self.invalidate_visual_cache(true);
         Ok(())
     }
 
@@ -313,6 +315,7 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.refresh_snapshot_stats();
+        self.invalidate_visual_cache(true);
         Ok(())
     }
 }

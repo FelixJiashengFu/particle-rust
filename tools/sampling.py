@@ -163,6 +163,33 @@ def _replicas(runs, series):
     return result
 
 
+def _ensemble_summary(runs: list[dict[str, Any]]) -> dict[str, float | None]:
+    valid_means = [float(r["mean"]) for r in runs if r.get("mean") is not None]
+    ensemble_mean = float(np.mean(valid_means)) if valid_means else None
+    if len(valid_means) >= 2:
+        ensemble_sem: float | None = float(np.std(valid_means, ddof=1) / math.sqrt(len(valid_means)))
+    else:
+        ensemble_sem = None
+    if runs and all(r.get("sem") is not None for r in runs):
+        sems = [float(r["sem"]) for r in runs]
+        within_chain_sem: float | None = (
+            math.hypot(*sems) / len(runs) if all(math.isfinite(s) for s in sems) else None
+        )
+    else:
+        within_chain_sem = None
+    if ensemble_mean is not None and not math.isfinite(ensemble_mean):
+        ensemble_mean = None
+    if ensemble_sem is not None and not math.isfinite(ensemble_sem):
+        ensemble_sem = None
+    if within_chain_sem is not None and not math.isfinite(within_chain_sem):
+        within_chain_sem = None
+    return dict(
+        ensemble_mean=ensemble_mean,
+        ensemble_sem=ensemble_sem,
+        within_chain_sem=within_chain_sem,
+    )
+
+
 def diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, detect=True):
     """Return JSON-ready diagnostics. Use independent seeds at fixed conditions."""
     paths = [Path(p) for p in paths]
@@ -189,6 +216,7 @@ def diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, 
             pymbar_version=version("pymbar"),
             runs=runs,
             replicas=_replicas(runs, series),
+            **_ensemble_summary(runs),
         )
 
 
@@ -334,14 +362,7 @@ def _diagnose_order(paths, column, *, start_step=0, stop_step=None, detect=True)
             runs.append(run_diag)
             series.append(arr)
         replicas = _replicas_order(runs, series)
-        valid_means = [r["mean"] for r in runs if r["mean"] is not None]
-        ensemble_mean = float(np.mean(valid_means)) if valid_means else None
-        if len(runs) == 1:
-            ensemble_sem = runs[0]["sem"]
-        elif len(valid_means) >= 2:
-            ensemble_sem = float(np.std(valid_means, ddof=1) / math.sqrt(len(valid_means)))
-        else:
-            ensemble_sem = None
+        summary = _ensemble_summary(runs)
         qf_mins = [r["qualified_fraction_min"] for r in runs if r["qualified_fraction_min"] is not None]
         qf_maxs = [r["qualified_fraction_max"] for r in runs if r["qualified_fraction_max"] is not None]
         return dict(
@@ -351,8 +372,7 @@ def _diagnose_order(paths, column, *, start_step=0, stop_step=None, detect=True)
             detect=detect,
             runs=runs,
             replicas=replicas,
-            ensemble_mean=ensemble_mean,
-            ensemble_sem=ensemble_sem,
+            **summary,
             qualified_fraction_min=min(qf_mins) if qf_mins else None,
             qualified_fraction_max=max(qf_maxs) if qf_maxs else None,
         )
@@ -391,6 +411,9 @@ def diagnose_bundle(
             detect=diag["detect"],
             runs=diag["runs"],
             replicas=diag["replicas"],
+            ensemble_mean=diag["ensemble_mean"],
+            ensemble_sem=diag["ensemble_sem"],
+            within_chain_sem=diag["within_chain_sem"],
         )
     if order_paths is not None:
         order_paths = [Path(p) for p in order_paths]
@@ -409,6 +432,9 @@ def diagnose_bundle(
         pymbar_version=version("pymbar"),
         runs=primary["runs"],
         replicas=primary["replicas"],
+        ensemble_mean=primary["ensemble_mean"],
+        ensemble_sem=primary["ensemble_sem"],
+        within_chain_sem=primary["within_chain_sem"],
         observables=observables,
     )
 

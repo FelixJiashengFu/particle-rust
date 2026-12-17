@@ -125,10 +125,9 @@ fn theme_picker_section(
         );
     });
     ui.horizontal(|ui| {
-        if compact_button(ui, lang.tr(Msg::SurpriseMe))
-            .on_hover_text(lang.tr(Msg::PickARandomBuiltInTheme))
-            .clicked()
-        {
+        let surprise_resp = compact_button(ui, lang.tr(Msg::SurpriseMe));
+        glass::accessible_popover_text(ui, &surprise_resp, lang.tr(Msg::PickARandomBuiltInTheme));
+        if surprise_resp.clicked() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos() as usize)
@@ -141,10 +140,13 @@ fn theme_picker_section(
             let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
             appearance.theme_id = THEMES[next].id.to_string();
         }
-        if compact_button(ui, lang.tr(Msg::ResetDefault))
-            .on_hover_text(lang.tr(Msg::BackToDeepSpaceWithTheThemesAccent))
-            .clicked()
-        {
+        let reset_resp = compact_button(ui, lang.tr(Msg::ResetDefault));
+        glass::accessible_popover_text(
+            ui,
+            &reset_resp,
+            lang.tr(Msg::BackToDeepSpaceWithTheThemesAccent),
+        );
+        if reset_resp.clicked() {
             let custom = appearance.custom;
             let interface_font = appearance.interface_font;
             *appearance = AppearanceState {
@@ -173,9 +175,14 @@ fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut Appeara
         });
     });
     labeled_row(ui, lang.tr(Msg::TextureStrength), |ui, label_id| {
-        ui.add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))
-            .labelled_by(label_id)
-            .on_hover_text(lang.tr(Msg::HowStronglyTexturesAndAtmospheresShow));
+        let resp = ui
+            .add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))
+            .labelled_by(label_id);
+        glass::accessible_popover_text(
+            ui,
+            &resp,
+            lang.tr(Msg::HowStronglyTexturesAndAtmospheresShow),
+        );
     });
     labeled_row(ui, lang.tr(Msg::GlowStrength), |ui, label_id| {
         ui.add(Slider::new(&mut appearance.glow_strength, 0.0..=2.0))
@@ -238,7 +245,8 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                     selected,
                     t.group as usize * 31 + t.id.len(),
                 );
-                if resp.on_hover_text(t.desc(lang)).clicked() {
+                glass::accessible_popover_text_no_ring(ui, &resp, t.desc(lang));
+                if resp.clicked() {
                     a.theme_id = t.id.to_string();
                 }
             }
@@ -258,10 +266,12 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                 selected,
                 99,
             );
-            if resp
-                .on_hover_text(lang.tr(Msg::TheBackdropYouEditBelow))
-                .clicked()
-            {
+            glass::accessible_popover_text_no_ring(
+                ui,
+                &resp,
+                lang.tr(Msg::TheBackdropYouEditBelow),
+            );
+            if resp.clicked() {
                 a.theme_id = CUSTOM_THEME_ID.to_string();
             }
         });
@@ -283,9 +293,8 @@ pub(super) fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             };
             let label = acc.label(lang);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-            let resp = resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(label);
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            glass::accessible_popover_text_no_ring(ui, &resp, label);
             let p = ui.painter_at(rect.expand(4.0));
             let on = a.accent == acc;
             p.circle_filled(rect.center(), 8.5, col);

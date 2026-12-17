@@ -8,6 +8,9 @@
 @group(0) @binding(1) var<storage, read> particles: array<ParticleGpu>;
 @group(0) @binding(2) var<storage, read_write> trail_meta: array<TrailMetaGpu>;
 @group(0) @binding(3) var<storage, read_write> trail_positions: array<vec4<f32>>;
+@group(0) @binding(4) var<uniform> visual: VisualUniformsGpu;
+@group(0) @binding(5) var<storage, read> particle_colors: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> trail_style: array<vec4<f32>>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -46,4 +49,27 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     t_meta.head = (write_slot + 1u) % TRAIL_RING_SLOTS;
     t_meta.count = min(t_meta.count + 1u, TRAIL_RING_SLOTS);
     trail_meta[oid] = t_meta;
+}
+
+@compute @workgroup_size(64)
+fn sync_styles(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    let n = min(trail.counts.x, min(arrayLength(&particles), arrayLength(&particle_colors)));
+    if (idx >= n) {
+        return;
+    }
+
+    let p = particles[idx];
+    let oid = p.p_meta.y;
+    let max_particles = min(trail.counts.y, arrayLength(&trail_style));
+    if (oid >= max_particles) {
+        return;
+    }
+
+    let col = particle_colors[idx];
+    if ((p.pos_radius.w <= 0.0 && visual.modes.w == 0u) || col.a <= 0.0) {
+        trail_style[oid] = vec4<f32>(0.0);
+        return;
+    }
+    trail_style[oid] = col;
 }

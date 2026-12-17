@@ -269,6 +269,18 @@ fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
         })
         .collect();
 
+    let skipped_no_embedded = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::Skip,
+            ..Default::default()
+        },
+    )
+    .expect("skip hydration without embedded order");
+    assert!(skipped_no_embedded.order_history.is_empty());
+    assert_eq!(skipped_no_embedded.frame_orders.len(), 3);
+    assert!(skipped_no_embedded.frame_orders.iter().all(Option::is_none));
+
     let embedded_only = hydrate_trajectory(
         frames.clone(),
         &TrajectoryHydrationOptions {
@@ -315,6 +327,21 @@ fn order_policy_controls_recomputation_heavy_guard_and_timestamp_tolerance() {
         f.order_complete = true;
     }
     frames[1].snapshot.sim_time = frames[0].snapshot.sim_time + 5e-13;
+    let skipped_with_embedded = hydrate_trajectory(
+        frames.clone(),
+        &TrajectoryHydrationOptions {
+            order_policy: OrderHydrationPolicy::Skip,
+            ..Default::default()
+        },
+    )
+    .expect("skip hydration with embedded order");
+    assert!(skipped_with_embedded.order_history.is_empty());
+    assert_eq!(skipped_with_embedded.frame_orders.len(), 3);
+    assert!(skipped_with_embedded
+        .frame_order_complete
+        .iter()
+        .all(|&c| c));
+
     let deduped = hydrate_trajectory(
         frames,
         &TrajectoryHydrationOptions {
@@ -404,4 +431,63 @@ fn truncates_to_max_frame_index_and_reconciles_config_geometry() {
         err.contains("5"),
         "expected out-of-range error to report frame count 5, got: {err}"
     );
+}
+
+#[test]
+fn hydrate_trajectory_tracks_fallback_and_respects_mismatch_policy() {
+    let parsed = vec![
+        make_frame(0, 0.0, BoundaryMode::Periodic, &["A", "B"], false),
+        make_frame(10, 0.5, BoundaryMode::Periodic, &["A", "B"], false),
+    ];
+    let base_cfg = config_from_trajectory_frame(&parsed[0].snapshot, "base.yml".into());
+
+    // No config supplied -> synthesized fallback.
+    let no_cfg = hydrate_trajectory(
+        parsed.clone(),
+        &TrajectoryHydrationOptions {
+            name: Some("fallback_policy.xyz"),
+            ..Default::default()
+        },
+    )
+    .expect("hydrate without config");
+    assert!(no_cfg.used_fallback_config);
+
+    // Matching config supplied -> preserved, not fallback.
+    let matched = hydrate_trajectory(
+        parsed.clone(),
+        &TrajectoryHydrationOptions {
+            name: Some("fallback_policy.xyz"),
+            config: Some(&base_cfg),
+            ..Default::default()
+        },
+    )
+    .expect("hydrate with matching config");
+    assert!(!matched.used_fallback_config);
+
+    // Mismatched config under default Error policy -> fails fast.
+    let mut wrong_cfg = base_cfg.clone();
+    wrong_cfg.particles[0].name = "X".to_string();
+    wrong_cfg.particles[1].name = "Y".to_string();
+    assert!(hydrate_trajectory(
+        parsed.clone(),
+        &TrajectoryHydrationOptions {
+            config: Some(&wrong_cfg),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // Mismatched config under FallbackToSynthesized -> falls back cleanly with original species.
+    let fallback = hydrate_trajectory(
+        parsed,
+        &TrajectoryHydrationOptions {
+            name: Some("fallback_policy.xyz"),
+            config: Some(&wrong_cfg),
+            config_mismatch_policy: ConfigMismatchPolicy::FallbackToSynthesized,
+            ..Default::default()
+        },
+    )
+    .expect("hydrate with fallback policy");
+    assert!(fallback.used_fallback_config);
+    assert_eq!(fallback.config.species_names(), vec!["A", "B"]);
 }

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
 use hive_core::{BoundaryMode, ParticleSnapshot, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::materials::Components;
@@ -237,30 +238,34 @@ pub fn mixing_series(tr: &Trajectory, cutoff: f64, every: usize) -> Result<Mixin
         .map(|(_, s)| index[s.as_str()])
         .collect::<Vec<_>>();
     let all = (0..tags.len()).collect::<Vec<_>>();
-    let mut frames = Vec::with_capacity(rows);
     let r2 = cutoff * cutoff;
     ensure!(
         r2.is_finite() && r2 > 0.,
         "cutoff outside supported numeric range"
     );
-    for frame in tr.frames.iter().step_by(every) {
-        ensure!(
-            frame.time.is_finite() && frame.positions.iter().all(|p| p.is_finite()),
-            "non-finite trajectory frame"
-        );
-        let mut acc = Contacts::new(&tags, k)?;
-        let grid =
-            PeriodicGridF64::build(&frame.positions, &all, tr.cell, tr.dimensions == 3, cutoff);
-        for (i, &p) in frame.positions.iter().enumerate() {
-            grid.for_each_candidate(p, |j| {
-                acc.consider(i, j, || {
-                    minimum_image(p - frame.positions[j], tr.cell).length_squared() < r2
-                })
-            });
-            acc.check_budget()?;
-        }
-        frames.push(acc.finish(frame.step, frame.time));
-    }
+    let frames = tr
+        .frames
+        .par_iter()
+        .step_by(every)
+        .map(|frame| {
+            ensure!(
+                frame.time.is_finite() && frame.positions.iter().all(|p| p.is_finite()),
+                "non-finite trajectory frame"
+            );
+            let mut acc = Contacts::new(&tags, k)?;
+            let grid =
+                PeriodicGridF64::build(&frame.positions, &all, tr.cell, tr.dimensions == 3, cutoff);
+            for (i, &p) in frame.positions.iter().enumerate() {
+                grid.for_each_candidate(p, |j| {
+                    acc.consider(i, j, || {
+                        minimum_image(p - frame.positions[j], tr.cell).length_squared() < r2
+                    })
+                });
+                acc.check_budget()?;
+            }
+            Ok(acc.finish(frame.step, frame.time))
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(MixingSeries {
         schema: "hive-mixing/1",
         dimensions: tr.dimensions,

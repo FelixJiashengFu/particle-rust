@@ -13,6 +13,8 @@ pub mod palette;
 pub mod panels;
 pub mod param_metadata;
 pub mod params_tab;
+#[cfg(test)]
+mod popover_a11y_tests;
 pub mod presets_tab;
 #[cfg(test)]
 pub(crate) mod test_support;

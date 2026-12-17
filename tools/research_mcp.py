@@ -27,10 +27,15 @@ MAX_SEEDS = _contract.MAX_SEEDS
 MAX_CONDITIONS = _contract.MAX_CONDITIONS
 SCHEMA_V1 = _contract.SCHEMA_V1
 SCHEMA_V2 = _contract.SCHEMA_V2
+QM_SCHEMA = _contract.QM_SCHEMA
+SHA256_RE = _contract.SHA256_RE
+QM_TOOL_RE = _contract.QM_TOOL_RE
+QM_KEY_RE = _contract.QM_KEY_RE
 _numeric = _contract.is_numeric
 _safe_filename = _contract.is_safe_flat_filename
 _validate_params = _contract.validate_params
 _validate_seeds = _contract.validate_seeds
+_validate_qm_results = _contract.validate_qm_results
 validate_legacy_v1_manifest = _contract.validate_legacy_v1_manifest
 validate_manifest_v2 = _contract.validate_manifest_v2
 ORDER = (
@@ -63,6 +68,10 @@ STUDY_NAME_RE = re.compile(r"[\w-][\w .-]{0,127}")
 METRIC_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
+
+
+class _PublicError(ValueError):
+    """Static, path-free error message safe to surface outside _bundle."""
 
 
 def _require(condition):
@@ -135,6 +144,8 @@ def _bundle(root, study):
                 yield directory, meta
             else:
                 raise ValueError("unsupported manifest schema")
+    except _PublicError:
+        raise
     except (
         OSError,
         ValueError,
@@ -197,7 +208,21 @@ def _parse_observable_diag(obs, seeds, expected_suffix):
         checks = _diagnostic(
             checks, ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
         )
-    return dict(column=obs["column"], detect=obs["detect"], runs=runs, replicas=checks)
+    ens_mean = obs.get("ensemble_mean")
+    ens_sem = obs.get("ensemble_sem")
+    within_sem = obs.get("within_chain_sem")
+    _require(ens_mean is None or _numeric(ens_mean))
+    _require(ens_sem is None or _numeric(ens_sem))
+    _require(within_sem is None or _numeric(within_sem))
+    return dict(
+        column=obs["column"],
+        detect=obs["detect"],
+        runs=runs,
+        replicas=checks,
+        ensemble_mean=ens_mean,
+        ensemble_sem=ens_sem,
+        within_chain_sem=within_sem,
+    )
 
 
 def _short_str(value, max_len=64):
@@ -347,9 +372,138 @@ def _project_openmm(raw):
     )
 
 
+def _project_qm_input(raw_input: Any) -> dict[str, Any]:
+    _require(isinstance(raw_input, dict))
+    projected: dict[str, Any] = {}
+    file_val = raw_input.get("file")
+    _require(file_val is None or (isinstance(file_val, str) and 1 <= len(file_val) <= 128))
+    projected["file"] = file_val
+    sha_val = raw_input.get("sha256")
+    _require(sha_val is None or (isinstance(sha_val, str) and bool(SHA256_RE.fullmatch(sha_val))))
+    projected["sha256"] = sha_val
+    for int_key in ("step", "seed"):
+        if int_key in raw_input and raw_input[int_key] is not None:
+            val = raw_input[int_key]
+            _require(type(val) is int and 0 <= val < 2**64)
+            projected[int_key] = val
+    for list_key in ("steps", "ids"):
+        if list_key in raw_input and raw_input[list_key] is not None:
+            vals = raw_input[list_key]
+            _require(
+                isinstance(vals, list)
+                and len(vals) <= 256
+                and all(type(v) is int and 0 <= v < 2**64 for v in vals)
+            )
+            projected[list_key] = list(vals)
+    study_schema = raw_input.get("study_schema")
+    if study_schema is not None:
+        _require(study_schema in (SCHEMA_V1, SCHEMA_V2))
+        projected["study_schema"] = study_schema
+    return projected
+
+
+def _project_qm_solver(raw_solver: Any) -> dict[str, Any]:
+    _require(isinstance(raw_solver, dict))
+    raw_pkgs = raw_solver.get("packages", {})
+    _require(isinstance(raw_pkgs, dict) and len(raw_pkgs) <= 32)
+    packages: dict[str, str] = {}
+    for pkg, ver in raw_pkgs.items():
+        packages[_short_str(pkg, 64)] = _short_str(ver, 64)
+    method = _short_str(raw_solver.get("method"), 64)
+    basis = _opt_str(raw_solver.get("basis"), 64)
+    conv_tol = raw_solver.get("conv_tol")
+    _require(conv_tol is None or (_numeric(conv_tol) and conv_tol > 0))
+    grid_level = raw_solver.get("dft_grid_level")
+    _require(grid_level is None or (type(grid_level) is int and 0 <= grid_level <= 9))
+    device = _short_str(raw_solver.get("device", "cpu"), 32)
+    density_fit = raw_solver.get("density_fit", False)
+    _require(type(density_fit) is bool)
+    return {
+        "packages": packages,
+        "method": method,
+        "basis": basis,
+        "conv_tol": conv_tol,
+        "dft_grid_level": grid_level,
+        "device": device,
+        "density_fit": density_fit,
+    }
+
+
+def _project_qm_summary(raw_summary: Any) -> dict[str, int | float | bool | None]:
+    _require(isinstance(raw_summary, dict) and len(raw_summary) <= 32)
+    clean: dict[str, int | float | bool | None] = {}
+    for key, val in raw_summary.items():
+        _require(isinstance(key, str) and bool(QM_KEY_RE.fullmatch(key)))
+        _require(val is None or type(val) is bool or _numeric(val))
+        clean[key] = val
+    return clean
+
+
+def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[str, Any]:
+    _require(isinstance(raw, dict) and raw.get("schema") == QM_SCHEMA)
+    tool = raw.get("tool")
+    _require(isinstance(tool, str) and bool(QM_TOOL_RE.fullmatch(tool)) and tool == descriptor["tool"])
+    script_sha = raw.get("script_sha256")
+    _require(isinstance(script_sha, str) and bool(SHA256_RE.fullmatch(script_sha)))
+    return {
+        "file": descriptor["file"],
+        "schema": QM_SCHEMA,
+        "tool": tool,
+        "label": descriptor["label"],
+        "seed": descriptor["seed"],
+        "script_sha256": script_sha,
+        "input": _project_qm_input(raw.get("input")),
+        "solver": _project_qm_solver(raw.get("solver")),
+        "summary": _project_qm_summary(raw.get("summary")),
+    }
+
+
+def _load_validated_qm_entries(directory: int, seeds: list[int]) -> list[dict[str, Any]]:
+    raw_manifest = _json(directory, "manifest.json")
+    return _validate_qm_results(raw_manifest.get("qm_results"), seeds, _check_regular_fd(directory))
+
+
+def qm_results_data(
+    root: int,
+    study: str,
+    tool: str | None = None,
+    seed: int | None = None,
+    offset: int = 0,
+    limit: int = 20,
+) -> dict[str, Any]:
+    _page(offset, limit)
+    if tool is not None and (not isinstance(tool, str) or not QM_TOOL_RE.fullmatch(tool)):
+        raise ValueError("invalid QM tool name")
+    if seed is not None and (type(seed) is not int or not 0 <= seed < 2**64):
+        raise ValueError("invalid seed")
+    with _bundle(root, study) as (directory, meta):
+        if seed is not None:
+            _require(seed in meta["seeds"])
+        entries = _load_validated_qm_entries(directory, meta["seeds"])
+        filtered = [
+            entry
+            for entry in entries
+            if (tool is None or entry["tool"] == tool) and (seed is None or entry["seed"] == seed)
+        ]
+        page_entries = filtered[offset : offset + limit]
+        results = [
+            _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry) for entry in page_entries
+        ]
+        next_offset = offset + limit if offset + limit < len(filtered) else None
+        return {
+            "study": study,
+            "total": len(filtered),
+            "offset": offset,
+            "results": results,
+            "next_offset": next_offset,
+        }
+
+
 def _thermo_curve(root, study, seed, offset, limit):
     _page(offset, limit)
     with _bundle(root, study) as (directory, meta):
+        if meta["study_kind"] == "zao":
+            raise _PublicError("thermo_curve is not supported for zao conformer bundles")
         _require(seed in meta["seeds"])
         with _read(directory, f"seed-{seed}.csv", MAX_CSV) as src:
             records = csv.reader((line for line in src if not line.startswith("#")), strict=True)
@@ -475,6 +629,23 @@ def list_studies_data(root, offset=0, limit=10):
     return dict(studies=studies, next_offset=None)
 
 
+def _parse_observable_entry(obs, seeds):
+    _require(isinstance(obs, dict))
+    source = obs.get("source", "thermo")
+    _require(source in ("thermo", "order"))
+    suffix = "-order.csv" if source == "order" else ".csv"
+    return source, _parse_observable_diag(obs, seeds, suffix)
+
+
+def _parse_observables_map(raw_obs, seeds):
+    observables = {}
+    for name, obs in raw_obs.items():
+        _require(isinstance(name, str) and COLUMN_RE.fullmatch(name))
+        source, parsed = _parse_observable_entry(obs, seeds)
+        observables[name] = dict(source=source, **parsed)
+    return observables
+
+
 def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy function predating C901 gate
     if column is not None and not COLUMN_RE.fullmatch(column):
         raise ValueError("invalid observable column name")
@@ -491,10 +662,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
 
             if column is not None:
                 if raw_obs is not None and column in raw_obs:
-                    obs = raw_obs[column]
-                    _require(isinstance(obs, dict))
-                    suffix = "-order.csv" if obs.get("source") == "order" else ".csv"
-                    parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
+                    _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
                     return dict(
                         study=study,
                         **parsed,
@@ -513,17 +681,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                 )
 
             primary = _parse_observable_diag(data, meta["seeds"], ".csv")
-            observables = None
-            if raw_obs is not None:
-                observables = {}
-                for name, obs in raw_obs.items():
-                    _require(isinstance(name, str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,63}", name))
-                    _require(isinstance(obs, dict))
-                    source = obs.get("source", "thermo")
-                    _require(source in ("thermo", "order"))
-                    suffix = "-order.csv" if source == "order" else ".csv"
-                    parsed = _parse_observable_diag(obs, meta["seeds"], suffix)
-                    observables[name] = dict(source=source, **parsed)
+            observables = _parse_observables_map(raw_obs, meta["seeds"]) if raw_obs is not None else None
             return dict(
                 study=study,
                 **primary,
@@ -546,9 +704,19 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
 
         data = _json(directory, "diagnostics.json")
         _require(data.get("schema") == "hive-diagnostics/2")
-        _require(column is None or column == data.get("column"))
         _require(isinstance(data.get("column"), str) and COLUMN_RE.fullmatch(data["column"]))
         _require(type(data.get("detect")) is bool)
+        has_sk_start = "sk_start_step" in data
+        sk_start = data.get("sk_start_step")
+        _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
+        has_sk_mode = "sk_window_mode" in data
+        sk_mode = data.get("sk_window_mode")
+        _require(sk_mode is None or sk_mode in ("auto", "manual"))
+        has_warnings = "warnings" in data
+        bundle_warnings = _warnings_list(data["warnings"]) if has_warnings else None
+        raw_obs = data.get("observables")
+        _require(raw_obs is None or isinstance(raw_obs, dict))
+
         raw_conds = data.get("conditions")
         _require(isinstance(raw_conds, list) and len(raw_conds) == meta["condition_count"])
         conditions = []
@@ -570,14 +738,58 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             if checks is not None:
                 checks = _diagnostic(checks, rep_fields)
             conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
-        return dict(
+
+        extra_meta: dict[str, Any] = {}
+        if has_sk_start:
+            extra_meta["sk_start_step"] = sk_start
+        if has_sk_mode:
+            extra_meta["sk_window_mode"] = sk_mode
+        if has_warnings:
+            extra_meta["warnings"] = bundle_warnings
+
+        if column is not None:
+            if raw_obs is not None and column in raw_obs:
+                _require(len(conditions) == 1)
+                _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
+                _require(parsed["column"] == column)
+                return dict(
+                    study=study,
+                    study_kind=meta["study_kind"],
+                    status="available",
+                    **parsed,
+                    conditions=[
+                        dict(
+                            condition_index=conditions[0]["condition_index"],
+                            params=conditions[0]["params"],
+                            runs=parsed["runs"],
+                            replicas=parsed["replicas"],
+                        )
+                    ],
+                    **extra_meta,
+                )
+            _require(column == data.get("column"))
+            return dict(
+                study=study,
+                study_kind=meta["study_kind"],
+                status="available",
+                column=data["column"],
+                detect=data["detect"],
+                conditions=conditions,
+                **extra_meta,
+            )
+
+        result: dict[str, Any] = dict(
             study=study,
             study_kind=meta["study_kind"],
             status="available",
             column=data["column"],
             detect=data["detect"],
             conditions=conditions,
+            **extra_meta,
         )
+        if raw_obs is not None:
+            result["observables"] = _parse_observables_map(raw_obs, meta["seeds"])
+        return result
 
 
 def _parse_optional_float(raw):
@@ -597,7 +809,10 @@ def _sanitize_observables(obs):
         _require(isinstance(stats_obj, dict))
         entry = {}
         for sk, sv in stats_obj.items():
-            if sk in ("mean", "std", "sem", "min", "max", "n"):
+            if sk in ("std", "sem"):
+                _require(sv is None or _numeric(sv))
+                entry[sk] = sv
+            elif sk in ("mean", "min", "max", "n"):
                 _require(_numeric(sv))
                 entry[sk] = sv
         clean[key] = entry
@@ -756,6 +971,8 @@ def paired_comparison_data(root, study, baseline, candidate, metric):
 
     with _bundle(root, study) as (directory, meta):
         kind = meta["study_kind"]
+        if kind not in ("sweep", "lab"):
+            raise _PublicError("paired_comparison requires a multi-condition sweep or lab study")
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
         if kind == "sweep":
@@ -763,13 +980,11 @@ def paired_comparison_data(root, study, baseline, candidate, metric):
             _require(_validate_seeds(summary.get("seeds")) == seeds)
             a_params, a = _sweep_condition_values(directory, summary, baseline, metric)
             b_params, b = _sweep_condition_values(directory, summary, candidate, metric)
-        elif kind == "lab":
+        else:
             raw_manifest = _json(directory, "manifest.json")
             _, manifest_conds = _validate_v2(directory, raw_manifest)
             a_params, a = _lab_condition_values(directory, manifest_conds, seeds, baseline, metric)
             b_params, b = _lab_condition_values(directory, manifest_conds, seeds, candidate, metric)
-        else:
-            raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
 
         pairs = [dict(seed=s, baseline=a[s], candidate=b[s], delta=b[s] - a[s]) for s in sorted(seeds)]
         _require(all(math.isfinite(row["delta"]) for row in pairs))
@@ -787,6 +1002,121 @@ def paired_comparison_data(root, study, baseline, candidate, metric):
         )
 
 
+def _zao_opt_int(raw, key, *, minimum=0, maximum=2**64 - 1):
+    val = raw.get(key)
+    if val is None:
+        return None
+    _require(type(val) is int and minimum <= val <= maximum)
+    return val
+
+
+def _project_zao_molecule(raw):
+    _require(isinstance(raw, dict) and raw.get("schema") == "particle-dance/zao-1")
+    canonical = raw.get("canonical")
+    _require(isinstance(canonical, str) and 1 <= len(canonical) <= 4096)
+    method = raw.get("method")
+    _require(method is None or method in ("MMFF94s", "UFF"))
+    coords = raw.get("coordinates")
+    _require(coords is None or coords == "angstrom")
+    energy_unit = raw.get("energy_unit")
+    _require(energy_unit is None or energy_unit == "kcal/mol")
+    return dict(
+        schema="particle-dance/zao-1",
+        version=_opt_str(raw.get("version"), 64),
+        source=_opt_str(raw.get("source"), 64),
+        smiles=_opt_str(raw.get("smiles"), 2048),
+        canonical=canonical,
+        atoms=_zao_opt_int(raw, "atoms", minimum=1, maximum=100_000),
+        requested=_zao_opt_int(raw, "requested", minimum=1, maximum=100),
+        conformers=_zao_opt_int(raw, "conformers", minimum=1, maximum=99),
+        coordinates=coords,
+        method=method,
+        energy_unit=energy_unit,
+        seed=_zao_opt_int(raw, "seed", minimum=0),
+        unspecified_stereo=_zao_opt_int(raw, "unspecified_stereo", minimum=0, maximum=100_000),
+        embedding_dimensions=_zao_opt_int(raw, "embedding_dimensions", minimum=1, maximum=65_536),
+        embedding_input=_opt_str(raw.get("embedding_input"), 128),
+    )
+
+
+def _parse_zao_bool(raw_val):
+    lowered = raw_val.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    raise ValueError("invalid boolean value in energies.csv")
+
+
+def _parse_zao_energies(directory, expected_count):
+    rows = []
+    with _read(directory, "energies.csv", MAX_CSV) as src:
+        reader = csv.reader(src, strict=True)
+        header = tuple(next(reader, ()))
+        _require(header == ("conformer", "energy_kcal_mol", "relative_kcal_mol", "converged"))
+        for expected_idx, record in enumerate(reader, start=1):
+            _require(len(record) == 4 and all(len(v) <= 64 for v in record))
+            _require(record[0].isascii() and record[0].isdigit())
+            conf_id = int(record[0])
+            _require(conf_id == expected_idx)
+            energy = float(record[1])
+            rel = float(record[2])
+            _require(math.isfinite(energy) and math.isfinite(rel) and rel >= 0.0)
+            rows.append(
+                dict(
+                    conformer=conf_id,
+                    energy_kcal_mol=energy,
+                    relative_kcal_mol=rel,
+                    converged=_parse_zao_bool(record[3]),
+                )
+            )
+    _require(len(rows) >= 1)
+    if expected_count is not None:
+        _require(len(rows) == expected_count)
+    return rows
+
+
+def _parse_zao_embedding_meta(directory):
+    try:
+        os.stat("embedding.csv", dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return dict(available=False, dimensions=None)
+    count = 0
+    with _read(directory, "embedding.csv", MAX_CSV) as src:
+        reader = csv.reader(src, strict=True)
+        header = tuple(next(reader, ()))
+        _require(header == ("dimension", "value"))
+        for record in reader:
+            _require(len(record) == 2 and all(len(v) <= 64 for v in record))
+            _require(COLUMN_RE.fullmatch(record[0]))
+            val = float(record[1])
+            _require(math.isfinite(val))
+            count += 1
+    _require(count >= 1)
+    return dict(available=True, dimensions=count)
+
+
+def zao_conformer_summary_data(root, study):
+    with _bundle(root, study) as (directory, meta):
+        if meta["study_kind"] != "zao":
+            raise _PublicError("zao_conformer_summary requires a zao study")
+        molecule = _project_zao_molecule(_json(directory, "molecule.json", MAX_JSON))
+        conformers = _parse_zao_energies(directory, molecule.get("conformers"))
+        embedding = _parse_zao_embedding_meta(directory)
+        if molecule.get("embedding_dimensions") is not None:
+            _require(embedding["available"] and embedding["dimensions"] == molecule["embedding_dimensions"])
+        return dict(
+            study=study,
+            study_kind="zao",
+            units=meta.get("units"),
+            length_unit=meta.get("length_unit"),
+            energy_unit=meta.get("energy_unit"),
+            molecule=molecule,
+            conformers=conformers,
+            embedding=embedding,
+        )
+
+
 def server(root):  # noqa: C901 - legacy function predating C901 gate
     # https://pypi.org/project/mcp/1.30.0/ (FastMCP v1)
     from mcp.server.fastmcp import FastMCP
@@ -797,7 +1127,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def list_studies(offset: int = 0, limit: int = 10) -> dict[str, object]:
-        """List research, sweep, and lab studies with seeds, kind, and OpenMM status. Limit 1..50."""
+        """List research, sweep, lab, and zao studies with seeds, kind, units, and OpenMM status. Limit 1..50."""
         return list_studies_data(root, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
@@ -822,7 +1152,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def seed_summary(study: str, seed: int) -> dict[str, object]:
-        """Read allowlisted provenance, summary stats, caveats, and OpenMM error magnitudes for one seed."""
+        """Read allowlisted provenance, summary stats, caveats, OpenMM checks, and linked QM summaries for one seed."""
         with _bundle(root, study) as (directory, meta):
             _require(seed in meta["seeds"])
             summary = _project_seed_summary(_json(directory, f"seed-{seed}.json"), seed)
@@ -833,7 +1163,23 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                 openmm = None
             else:
                 openmm = _project_openmm(_json(directory, openmm_name))
-            return dict(study=study, seed=seed, **summary, openmm=openmm)
+            linked_qm = [
+                _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry)
+                for entry in _load_validated_qm_entries(directory, meta["seeds"])
+                if entry["seed"] == seed
+            ]
+            return dict(study=study, seed=seed, **summary, openmm=openmm, qm_results=linked_qm)
+
+    @mcp.tool(annotations=read_only)
+    def qm_results(
+        study: str,
+        tool: str | None = None,
+        seed: int | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> dict[str, object]:
+        """Read validated, paginated hive-qm/1 records attached to a study bundle. Limit 1..50."""
+        return qm_results_data(root, study, tool=tool, seed=seed, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
     def order_summary(study: str) -> dict[str, object]:
@@ -858,12 +1204,8 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                     dimensions = dim
                 else:
                     _require(dim == dimensions)
-                ens_mean = obs.get("ensemble_mean")
-                ens_sem = obs.get("ensemble_sem")
                 qf_min = obs.get("qualified_fraction_min")
                 qf_max = obs.get("qualified_fraction_max")
-                _require(ens_mean is None or _numeric(ens_mean))
-                _require(ens_sem is None or _numeric(ens_sem))
                 _require(qf_min is None or (_numeric(qf_min) and 0 <= qf_min <= 1))
                 _require(qf_max is None or (_numeric(qf_max) and 0 <= qf_max <= 1))
                 if qf_min is not None and qf_max is not None:
@@ -876,8 +1218,9 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                 rep = parsed["replicas"]
                 order_obs[col] = dict(
                     column=col,
-                    ensemble_mean=ens_mean,
-                    ensemble_sem=ens_sem,
+                    ensemble_mean=parsed["ensemble_mean"],
+                    ensemble_sem=parsed["ensemble_sem"],
+                    within_chain_sem=parsed["within_chain_sem"],
                     rhat=rep["rhat"] if rep is not None else None,
                     common_start_step=(
                         rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]
@@ -900,6 +1243,11 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
     def structure_factor(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
         """Read S(k) shells and mode counts. k is inverse simulation length. Limit 1..50."""
         return _curve(root, study, seed, "sk", offset, limit)
+
+    @mcp.tool(annotations=read_only)
+    def zao_conformer_summary(study: str) -> dict[str, object]:
+        """Read allowlisted ZAO molecule metadata, ranked conformer energies, and embedding dimensions."""
+        return zao_conformer_summary_data(root, study)
 
     return mcp
 

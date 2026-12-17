@@ -84,8 +84,12 @@ pub(super) fn species_legend(
                     ui.scope_id().with(("species_chip", idx)),
                     egui::Sense::click(),
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(lang.tr(Msg::ClickToHideShowSpeciesAltClickToIsolate));
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            glass::accessible_popover_text_no_ring(
+                ui,
+                &resp,
+                lang.tr(Msg::ClickToHideShowSpeciesAltClickToIsolate),
+            );
             glass::a11y_selected(&resp, egui::Role::Button, visible, &label);
             glass::paint_focus_ring_rect(
                 &ui.painter_at(resp.rect.expand(4.0)),
