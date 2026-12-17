@@ -1,14 +1,15 @@
 //! CLI adapter for `trajectory tracer-dynamics`.
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::dynamics::{
     dynamics_scalars, tracer_dynamics as compute_dynamics, TracerDynamicsRow as DynamicsRow,
 };
 use hive_analytics::replicates::{plateau_window_info, validate_replicates};
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use serde_json::json;
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
     fmt_opt_f64, open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta,
     OutputFormat, ReplicateOutput, Window,
@@ -41,6 +42,33 @@ fn write_dynamics_csv(rows: &[DynamicsRow], out: &mut impl Write) -> Result<()> 
 }
 
 pub(super) fn run(window: Window, target_species: String, max_lag: Option<usize>) -> Result<()> {
+    if let Some(ref sweep_dir) = window.sweep_dir {
+        ensure!(
+            window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        let start_step = window.start_step;
+        let stop_step = window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "tracer_dynamics",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "species": target_species,
+                "max_lag": max_lag,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let data = Trajectory::read(
+                xyz_path,
+                Fields::UnwrappedAndVelocity,
+                start_step,
+                stop_step,
+            )?;
+            let rows = compute_dynamics(&data, &target_species, max_lag)?;
+            Ok(dynamics_scalars(&rows))
+        });
+    }
     let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {

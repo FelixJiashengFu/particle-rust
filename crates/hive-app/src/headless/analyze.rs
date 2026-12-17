@@ -1,5 +1,5 @@
 use crate::cli::{AnalyzeArgs, FrameSelector};
-use crate::config_io::load_config_source;
+use crate::config_io::{load_config_source, parse_and_validate_set_overrides};
 use crate::export_helpers::{
     resolve_analytics_params, resolve_materials_options, ExportFanoutInput, ExportTargets,
     PrecomputedExportObservables, APP_VERSION,
@@ -10,17 +10,18 @@ use hive_analytics::{
     HydratedTrajectory, OrderHydrationPolicy, RunProvenance, TrajectoryHydrationOptions,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
-use hive_core::{RuntimeOverrides, SimulationConfig};
+use hive_core::{ensure_valid_config, RuntimeOverrides, SimulationConfig};
 
 pub(crate) struct HydratedAnalysis {
     pub(crate) hydrated: HydratedTrajectory,
     pub(crate) frame_idx: usize,
     pub(crate) preset_id: Option<String>,
     pub(crate) config_path: Option<String>,
+    pub(crate) overrides: RuntimeOverrides,
 }
 
 pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<HydratedAnalysis> {
-    let loaded_cfg = if args.config.is_some() || args.preset.is_some() {
+    let mut loaded_cfg = if args.config.is_some() || args.preset.is_some() {
         Some(load_config_source(
             args.config.as_deref(),
             args.preset.as_deref(),
@@ -29,6 +30,15 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
     } else {
         None
     };
+    let mut pre_overrides = None;
+    if let Some(ref mut loaded) = loaded_cfg {
+        if !args.set.is_empty() {
+            let ov = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+            loaded.config = loaded.config.apply_overrides(&ov);
+            ensure_valid_config(&loaded.config)?;
+            pre_overrides = Some(ov);
+        }
+    }
     let parsed_frames = read_extended_xyz_frames(&args.trajectory)?;
     let fallback_name = args
         .trajectory
@@ -43,7 +53,7 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
         .analytics
         .max_heavy_particles
         .unwrap_or(DEFAULT_MAX_HEAVY_PARTICLES);
-    let hydrated = hydrate_trajectory(
+    let mut hydrated = hydrate_trajectory(
         parsed_frames,
         &TrajectoryHydrationOptions {
             name: Some(fallback_name),
@@ -57,6 +67,16 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
             ..Default::default()
         },
     )?;
+    let overrides = match pre_overrides {
+        Some(ov) => ov,
+        None if !args.set.is_empty() => {
+            let ov = parse_and_validate_set_overrides(&args.set, &hydrated.config)?;
+            hydrated.config = hydrated.config.apply_overrides(&ov);
+            ensure_valid_config(&hydrated.config)?;
+            ov
+        }
+        None => RuntimeOverrides::default(),
+    };
     let frame_idx = hydrated.frames.len() - 1;
     let (preset_id, config_path) = match loaded_cfg {
         Some(loaded) => (
@@ -70,6 +90,7 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
         frame_idx,
         preset_id,
         config_path,
+        overrides,
     })
 }
 
@@ -106,13 +127,13 @@ pub fn cmd_analyze(args: AnalyzeArgs) -> Result<()> {
 
     let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
         app_version: APP_VERSION.to_string(),
-        seed: 0,
+        seed: args.seed.unwrap_or(0),
         preset_id: analysis.preset_id.clone(),
         config_path: analysis.config_path.clone(),
         dt: cfg.simulation.dt,
         backend: "trajectory".to_string(),
         annealing: !cfg.annealing.is_empty(),
-        overrides: RuntimeOverrides::default(),
+        overrides: analysis.overrides.clone(),
         analytics_params: export_cfg.params.clone(),
     });
     provenance.kinetic_only_pressure_through_step = hydrated.kinetic_only_pressure_through_step;

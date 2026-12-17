@@ -46,11 +46,7 @@ fn compare_filter_glob_and_sort_tie_breaking_and_single_seed_all_conditions() {
         steps: 10,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("single-seed sweep");
 
@@ -122,6 +118,7 @@ fn single_seed_sweep_propagates_caveats_and_writes_null_uncertainty() {
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("1-seed sweep on 01_morse_liquids");
 
@@ -222,6 +219,7 @@ fn sweep_manifest_round_trip_preserves_all_optional_fields() {
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("sweep with bundles should succeed");
 
@@ -287,6 +285,7 @@ fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode()
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("baseline electrolyte sweep");
 
@@ -321,6 +320,7 @@ fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode()
             equilibration_discard: 0.5,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("candidate electrolyte sweep");
 
@@ -508,28 +508,19 @@ fn cmd_sweep_propagates_analytics_flags_and_rejects_invalid_flags_upfront() {
     // Invalid --density-axis z on a 2D preset must fail fast before creating --out-dir.
     let bad_dir = tmp_root.join("bad_sweep");
     let err = cmd_sweep(SweepArgs {
-        include_curves: Default::default(),
-        out_bundles: Default::default(),
         source: crate::cli::ConfigSourceArgs {
             config: None,
             preset: Some("01_morse_liquids".to_string()),
         },
-        params: vec![],
-        linspace: vec![],
         set: vec!["simulation.count=32".to_string()],
         seeds: Some(vec![1]),
-        seed_count: None,
-        seed_start: 1,
         steps: 5,
-        backend: BackendChoice::Cpu,
         out_dir: bad_dir.clone(),
-        out_materials: false,
-        materials: Default::default(),
         analytics: AnalyticsCliArgs {
             density_axis: Some("z".to_string()),
             ..Default::default()
         },
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect_err("expected 2D sweep with --density-axis z to fail");
     assert!(
@@ -572,7 +563,7 @@ fn cmd_sweep_propagates_analytics_flags_and_rejects_invalid_flags_upfront() {
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(2048),
         },
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep with custom analytics flags");
 
@@ -616,9 +607,7 @@ fn cmd_sweep_emits_hive_study_v2_manifest_ro_crate_and_checksums() {
         steps: 16,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep");
 
@@ -662,9 +651,7 @@ fn cmd_sweep_emits_hive_study_v2_manifest_ro_crate_and_checksums() {
         steps: 10,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .unwrap_err();
     assert!(
@@ -721,12 +708,15 @@ particles:
             materials_csv_path: None,
             bundle_dir: None,
             thermo_csv_path: out_path.clone().with_extension("csv"),
+            xyz_path: None,
         };
 
         let outcome = execute_sweep_job(
             &SweepExecContext {
                 analytics: &Default::default(),
                 include_curves: false,
+                xyz_every: None,
+                xyz_include_analytics: false,
                 base_cfg: &cfg,
                 preset_id: None,
                 config_path: None,
@@ -922,23 +912,14 @@ fn cmd_sweep_applies_structural_overrides() {
     let out_dir = root.join("sweep");
 
     cmd_sweep(SweepArgs {
-        include_curves: false,
-        out_bundles: false,
         source: crate::cli::ConfigSourceArgs {
             config: None,
             preset: Some("19_oled_bilayer_interface".to_string()),
         },
-        params: Vec::new(),
-        linspace: Vec::new(),
         set: vec!["simulation.count=48".to_string()],
         seeds: Some(vec![7]),
-        seed_count: None,
-        seed_start: 1,
         steps: 10,
-        backend: BackendChoice::Cpu,
         out_dir: out_dir.clone(),
-        out_materials: false,
-        materials: Default::default(),
         analytics: crate::cli::AnalyticsCliArgs {
             density_axis: Some("z".to_string()),
             density_bins: Some(16),
@@ -947,7 +928,7 @@ fn cmd_sweep_applies_structural_overrides() {
             dbscan_species: Some(vec!["ETL".to_string()]),
             ..Default::default()
         },
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep with structural overrides should succeed");
 

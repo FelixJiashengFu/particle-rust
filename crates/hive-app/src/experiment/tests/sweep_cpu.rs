@@ -27,11 +27,7 @@ fn sweep_oled_populates_materials_columns_and_per_run_csv() {
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
         out_materials: true,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analytics: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("oled sweep");
 
@@ -89,8 +85,7 @@ fn sweep_out_materials_computes_on_demand_above_heavy_particle_guard() {
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
         out_materials: true,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("large-system sweep with --out-materials should succeed");
 
@@ -126,28 +121,20 @@ fn sweep_out_materials_propagates_morphology_error_with_context() {
     let sweep_dir = tmp_root.join("sweep");
 
     let err = cmd_sweep(SweepArgs {
-        analytics: Default::default(),
-        include_curves: Default::default(),
-        out_bundles: Default::default(),
         source: crate::cli::ConfigSourceArgs {
             config: None,
             preset: Some("01_morse_liquids".to_string()),
         },
-        params: vec![],
-        linspace: vec![],
         set: vec!["simulation.count=15000".to_string()],
         seeds: Some(vec![7]),
-        seed_count: None,
-        seed_start: 1,
         steps: 0,
-        backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
         out_materials: true,
         materials: crate::cli::MaterialsCliArgs {
             materials_cutoff: Some(100.0),
             ..Default::default()
         },
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect_err("sweep should fail when materials_morphology exceeds MAX_CANDIDATES");
 
@@ -245,6 +232,7 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
         materials: Default::default(),
         analytics: Default::default(),
         analysis,
+        ..Default::default()
     })
     .expect("cmd_sweep");
 
@@ -430,7 +418,7 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
         steps: 1,
         backend: BackendChoice::Cpu,
         out_dir: count_dir.clone(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .unwrap_err();
     let err_chain = format!("{err:#}");
@@ -465,7 +453,7 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
         steps: 1,
         backend: BackendChoice::Cpu,
         out_dir: dt_dir.clone(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .unwrap_err();
     let err_chain = format!("{err:#}");
@@ -500,7 +488,7 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
         steps: 1,
         backend: BackendChoice::Cpu,
         out_dir: param_dir.clone(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .unwrap_err();
     let err_chain = format!("{err:#}");
@@ -520,8 +508,8 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
     let job = SweepJob {
         materials_csv_path: None,
         bundle_dir: None,
-
         thermo_csv_path: tmp_root.join("direct_job_thermo.csv"),
+        xyz_path: None,
         condition_index: 0,
         seed: 1,
         applied_overrides: bad_overrides,
@@ -535,6 +523,8 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
             backend: BackendChoice::Cpu,
             steps: 1,
             include_curves: false,
+            xyz_every: None,
+            xyz_include_analytics: false,
             materials_opts: None,
             analytics: &AnalyticsCliArgs::default(),
             analysis: &AnalysisWindowArgs::default(),

@@ -1,6 +1,7 @@
 mod bundle;
 mod contacts;
 mod dynamics;
+mod enrich;
 pub(crate) mod mixing;
 mod silicon;
 mod structure_factor;
@@ -31,8 +32,11 @@ pub enum OutputFormat {
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
     /// One or more periodic HIVE Extended XYZ files, optionally gzip compressed
-    #[arg(required = true)]
+    #[arg(required_unless_present = "sweep_dir", conflicts_with = "sweep_dir")]
     pub(super) trajectories: Vec<PathBuf>,
+    /// Enrich an existing sweep output directory in place using its recorded per-run trajectories
+    #[arg(long, value_name = "DIR", conflicts_with = "trajectories")]
+    pub(super) sweep_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 0)]
     pub(super) start_step: u64,
     #[arg(long)]
@@ -49,6 +53,21 @@ pub struct Window {
     /// Omit per-replicate curve arrays from JSON output
     #[arg(long)]
     pub(super) omit_curves: bool,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            trajectories: Vec::new(),
+            sweep_dir: None,
+            start_step: 0,
+            stop_step: None,
+            out: None,
+            format: OutputFormat::Csv,
+            with_provenance: false,
+            omit_curves: false,
+        }
+    }
 }
 
 impl Window {

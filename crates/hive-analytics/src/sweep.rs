@@ -28,6 +28,11 @@ pub fn sweep_run_materials_filename(condition_index: usize, seed: u64) -> String
     format!("run_c{condition_index:03}_s{seed}_materials.csv")
 }
 
+/// Canonical filename for an individual sweep run Extended XYZ trajectory (gzipped).
+pub fn sweep_run_xyz_filename(condition_index: usize, seed: u64) -> String {
+    format!("run_c{condition_index:03}_s{seed}.xyz.gz")
+}
+
 pub type SweepParams = BTreeMap<String, Value>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +51,8 @@ pub struct SweepCondition {
     #[serde(default)]
     pub run_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xyz_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caveats: Option<CaveatsSummary>,
     #[serde(default)]
     pub observables: BTreeMap<String, EnsembleStats>,
@@ -58,6 +65,8 @@ pub struct SweepRun {
     pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermo_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xyz_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_dir: Option<String>,
     #[serde(default)]

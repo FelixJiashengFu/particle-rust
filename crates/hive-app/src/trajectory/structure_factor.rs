@@ -2,12 +2,13 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::replicates::validate_replicates;
 use hive_analytics::scattering::{direct_structure_factor, primary_peak_shell};
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use serde_json::json;
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
     open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta, OutputFormat,
     ReplicateOutput, Window,
@@ -24,6 +25,39 @@ pub(super) fn run(
     bins: u32,
     per_mode: bool,
 ) -> Result<()> {
+    if let Some(ref sweep_dir) = window.sweep_dir {
+        ensure!(
+            window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        let start_step = window.start_step;
+        let stop_step = window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "structure_factor",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "species": target_species,
+                "k_max": k_max,
+                "bins": (!per_mode).then_some(bins),
+                "per_mode": per_mode,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let data = Trajectory::read(xyz_path, Fields::Positions, start_step, stop_step)?;
+            let spectrum = direct_structure_factor(&data, target_species.as_deref(), k_max)?;
+            let peak = if per_mode {
+                spectrum.primary_peak_mode()
+            } else {
+                let shells = spectrum.radial_average(bins as usize)?;
+                primary_peak_shell(&shells)
+            };
+            let mut scalars = BTreeMap::new();
+            scalars.insert("k_peak".into(), peak.map(|(k, _)| k));
+            scalars.insert("s_k_peak".into(), peak.map(|(_, s)| s));
+            Ok(scalars)
+        });
+    }
     let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {

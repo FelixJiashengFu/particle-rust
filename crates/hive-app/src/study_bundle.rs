@@ -39,6 +39,8 @@ pub struct ConditionRef {
     pub run_files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thermo_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xyz_files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_file: Option<String>,
 }
@@ -193,7 +195,7 @@ fn is_safe_flat_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
+pub(crate) fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
@@ -279,10 +281,7 @@ pub fn seal_bundle(dir: &Path, name: &str, description: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // Pure-Rust FIPS 180-4 SHA-256 (zero external crate dependencies)
-// ---------------------------------------------------------------------------
-
 const SHA256_H0: [u32; 8] = [
     0x6a09_e667,
     0xbb67_ae85,

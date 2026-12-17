@@ -1,12 +1,13 @@
 //! CLI adapter for `trajectory silicon-order`.
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::replicates::validate_replicates;
 use hive_analytics::silicon::{silicon_order as compute_silicon, silicon_scalars, SiliconResult};
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use serde_json::json;
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
     open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta, OutputFormat,
     ReplicateOutput, Window,
@@ -77,6 +78,29 @@ pub(super) fn run(
     cutoff: f64,
     per_site: bool,
 ) -> Result<()> {
+    if let Some(ref sweep_dir) = window.sweep_dir {
+        ensure!(
+            window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        let start_step = window.start_step;
+        let stop_step = window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "silicon_order",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "species": target_species,
+                "cutoff": cutoff,
+                "per_site": per_site,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let data = Trajectory::read(xyz_path, Fields::Positions, start_step, stop_step)?;
+            let result = compute_silicon(&data, &target_species, cutoff, false)?;
+            Ok(silicon_scalars(&result.frames))
+        });
+    }
     let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {

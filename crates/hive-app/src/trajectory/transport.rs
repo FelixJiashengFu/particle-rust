@@ -1,14 +1,15 @@
 //! CLI adapter for `trajectory charge-transport`.
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::replicates::{plateau_window_info, validate_replicates};
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use hive_analytics::transport::{
     charge_transport as compute_transport, transport_scalars, ChargeTransportRow as TransportRow,
 };
 use serde_json::json;
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
     fmt_opt_f64, open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta,
     OutputFormat, ReplicateOutput, Window,
@@ -47,6 +48,29 @@ pub(super) fn run(
     kbt: f64,
     max_lag: Option<usize>,
 ) -> Result<()> {
+    if let Some(ref sweep_dir) = window.sweep_dir {
+        ensure!(
+            window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        let start_step = window.start_step;
+        let stop_step = window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "charge_transport",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "charge": charge,
+                "kbt": kbt,
+                "max_lag": max_lag,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let data = Trajectory::read(xyz_path, Fields::Unwrapped, start_step, stop_step)?;
+            let rows = compute_transport(&data, &charge, kbt, max_lag)?;
+            Ok(transport_scalars(&rows))
+        });
+    }
     let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {
