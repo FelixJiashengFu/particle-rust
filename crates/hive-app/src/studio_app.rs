@@ -50,6 +50,7 @@ fn load_app_icon() -> Result<egui::IconData> {
 pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
+    lab_was_open: bool,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
@@ -213,6 +214,7 @@ impl StudioApp {
                 help_focus,
             },
             laboratory: None,
+            lab_was_open: false,
             zao: gui_args.zao.then(|| {
                 crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
             }),
@@ -226,38 +228,16 @@ impl StudioApp {
 
     /// Entering the lab freezes the live tip. Only an explicit load replaces the GPU buffers.
     fn show_laboratory(&mut self, ui: &mut egui::Ui) {
-        use crate::lab::view::{Action, Laboratory};
+        use crate::lab::view::Action;
         let ctx = ui.ctx().clone();
-        if self.laboratory.is_none() {
-            if self.session.state.runtime.is_recording() {
-                self.session.io.stop_recording(&mut self.session.state);
-            }
-            let live = if self.session.state.sim.is_replaying() {
-                self.session.analytics.history.current()
-            } else if self.session.state.sim.effective_config().simulation.count as usize
-                <= hive_analytics::local::MAX_LAB_PARTICLES
-            {
-                crate::studio::sim_backend::readback_or_report(
-                    &mut self.session.state,
-                    &self.session.sim,
-                    self.session.sim.readback_snapshot(),
-                )
-                .map(Arc::new)
-            } else {
-                None
-            };
-            let mut lab = Laboratory::new(
-                self.session.state.sim.effective_config().clone(),
-                self.session.state.sim.active_preset_id.clone(),
-                live,
-                self.session.state.sim.seed,
-            );
-            lab.prepare(
+        if !self.lab_was_open {
+            crate::lab::view::open_or_sync_from_studio(
+                &mut self.laboratory,
+                &mut self.session,
                 &ctx,
-                self.session.state.chrome.lang,
                 std::mem::take(&mut self.lab_demo),
             );
-            self.laboratory = Some(lab);
+            self.lab_was_open = true;
         }
         let lab = self.laboratory.as_mut().unwrap();
         let old_lang = self.session.state.chrome.lang;
@@ -296,11 +276,15 @@ impl StudioApp {
                 return;
             }
             self.session.io.invalidate_trajectory_loads();
+            lab.mark_studio_synced(
+                self.session.state.sim.effective_config(),
+                self.session.state.sim.active_preset_id.as_deref(),
+            );
         }
         if !matches!(action, Action::Stay) {
             self.session.state.runtime.lab_open = false;
+            self.lab_was_open = false;
             self.session.state.timing.reset_frame_timer();
-            self.laboratory = None;
             ctx.request_repaint();
         }
     }
@@ -549,6 +533,7 @@ impl eframe::App for StudioApp {
             self.show_laboratory(ui);
             return;
         }
+        self.lab_was_open = false;
 
         let action = process_global_inputs(&ctx, &mut self.session);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);

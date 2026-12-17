@@ -163,6 +163,7 @@ fn headless_map_diffraction_and_response_render_and_pick() {
                     axes: [0, 1],
                     colors: &colors,
                     mode: Paint::Species,
+                    lang: UiLang::En,
                     ruler,
                     cache: &mut cache,
                     obs_key,

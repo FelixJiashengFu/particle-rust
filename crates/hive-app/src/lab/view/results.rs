@@ -264,16 +264,9 @@ fn structure_real_space(
             .response;
         glass::a11y_name(&r, l.tr(Msg::LabMode));
     });
-    plots::MapView {
-        map: m,
-        axes,
-        colors,
-        mode: *mode,
-        ruler,
-        cache,
-        obs_key,
+    if !plots::draw_map_view(ui, m, axes, colors, *mode, l, ruler, cache, obs_key, height) {
+        ui.colored_label(amber(), l.tr(Msg::LabNoReference));
     }
-    .draw(ui, height);
     ui.horizontal_wrapped(|ui| {
         for (name, c) in m.species.iter().zip(colors) {
             ui.colored_label(*c, "●");
@@ -560,7 +553,7 @@ mod tests {
     #[test]
     fn headless_structure_and_results_render_empty_and_populated_states() {
         let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
 

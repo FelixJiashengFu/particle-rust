@@ -3,12 +3,12 @@
 use anyhow::{ensure, Result};
 use glam::DVec3;
 use hive_core::{BoundaryMode, ParticleSnapshot};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 use super::{phases, Mode};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReciprocalPlane {
     pub axes: [usize; 2],
     pub spacing: [f64; 2],
@@ -18,7 +18,7 @@ pub struct ReciprocalPlane {
     pub points: Vec<ReciprocalPoint>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ReciprocalPoint {
     pub index: [i32; 2],
     pub intensity: f64,

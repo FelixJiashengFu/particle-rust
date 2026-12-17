@@ -46,6 +46,7 @@ impl Laboratory {
     pub(super) fn choose(&mut self, ui: &mut Ui, l: UiLang) {
         let title = self.title(l);
         let mut change = None;
+        let mut open_action = None;
         let r = ComboBox::from_id_salt("lab-model")
             .width(ui.available_width())
             .selected_text(title)
@@ -62,13 +63,39 @@ impl Laboratory {
                         change = Some(preset);
                     }
                 }
+                ui.separator();
+                if ui.selectable_label(false, l.tr(Msg::LabOpenYaml)).clicked() {
+                    open_action = Some(LabDialog::OpenYaml);
+                }
+                if ui
+                    .selectable_label(false, l.tr(Msg::LabOpenTrajectory))
+                    .clicked()
+                {
+                    open_action = Some(LabDialog::OpenTrajectory);
+                }
+                if ui
+                    .selectable_label(false, l.tr(Msg::LabOpenStudy))
+                    .clicked()
+                {
+                    open_action = Some(LabDialog::OpenStudy);
+                }
             })
             .response;
         glass::a11y_name(&r, l.tr(Msg::LabChoose));
+        match open_action {
+            Some(LabDialog::OpenYaml) => self.open_yaml_dialog(ui.ctx()),
+            Some(LabDialog::OpenTrajectory) => self.open_trajectory_dialog(ui.ctx()),
+            Some(LabDialog::OpenStudy) => self.open_study_dialog(ui.ctx()),
+            _ => {}
+        }
         if let Some(p) = change {
             match parse_yaml_config(p.yaml) {
                 Ok(cfg) => {
-                    *self = Self::new(cfg, Some(p.id.to_string()), None, self.seed);
+                    let studio_fp = self.studio_fingerprint.clone();
+                    let pending = self.pending_studio_sync.take();
+                    *self = Self::new(cfg, Some(p.id.to_string()), None, None, self.seed);
+                    self.studio_fingerprint = studio_fp;
+                    self.pending_studio_sync = pending;
                     self.preview(ui.ctx(), l);
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -405,7 +432,17 @@ impl Laboratory {
         if ui.link(l.tr(Msg::LabReset)).clicked() {
             let scan = self.scan;
             let last = self.last.clone();
-            *self = Self::new(self.cfg.clone(), self.id.clone(), self.live.clone(), 42);
+            let studio_fp = self.studio_fingerprint.clone();
+            let pending = self.pending_studio_sync.take();
+            *self = Self::new(
+                self.cfg.clone(),
+                self.id.clone(),
+                self.live.clone(),
+                self.reference.clone(),
+                42,
+            );
+            self.studio_fingerprint = studio_fp;
+            self.pending_studio_sync = pending;
             self.scan = scan;
             self.last = last;
             self.preview(ui.ctx(), l);

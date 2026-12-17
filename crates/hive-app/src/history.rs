@@ -45,6 +45,7 @@ pub fn estimate_snapshot_bytes(snap: &ParticleSnapshot) -> usize {
 pub struct SnapshotHistory {
     frames: VecDeque<Arc<ParticleSnapshot>>,
     frame_bytes: VecDeque<usize>,
+    initial_frame: Option<Arc<ParticleSnapshot>>,
     cursor: usize,
     max_bytes: usize,
     current_bytes: usize,
@@ -64,6 +65,7 @@ impl SnapshotHistory {
         Self {
             frames: VecDeque::new(),
             frame_bytes: VecDeque::new(),
+            initial_frame: None,
             cursor: 0,
             max_bytes: max_bytes.max(1024),
             current_bytes: 0,
@@ -115,6 +117,16 @@ impl SnapshotHistory {
         self.frames.get(self.cursor).map(Arc::clone)
     }
 
+    pub fn initial_frame(&self) -> Option<Arc<ParticleSnapshot>> {
+        self.initial_frame.as_ref().map(Arc::clone)
+    }
+
+    fn pin_initial_frame(&mut self, snap: &Arc<ParticleSnapshot>, bytes: usize) {
+        if snap.len() <= hive_analytics::local::MAX_LAB_PARTICLES && bytes <= self.max_bytes {
+            self.initial_frame = Some(Arc::clone(snap));
+        }
+    }
+
     pub fn last_step(&self) -> Option<u64> {
         self.frames.back().map(|f| f.step)
     }
@@ -139,6 +151,9 @@ impl SnapshotHistory {
     pub fn push(&mut self, snap: Arc<ParticleSnapshot>) {
         let bytes = estimate_snapshot_bytes(&snap);
         let step = snap.step;
+        if self.initial_frame.is_none() && self.frames.is_empty() {
+            self.pin_initial_frame(&snap, bytes);
+        }
         self.frames.push_back(snap);
         self.frame_bytes.push_back(bytes);
         self.current_bytes = self.current_bytes.saturating_add(bytes);
@@ -167,6 +182,9 @@ impl SnapshotHistory {
             if self.current_bytes.saturating_add(bytes) > self.max_bytes {
                 break;
             }
+            if self.initial_frame.is_none() && self.frames.is_empty() {
+                self.pin_initial_frame(&snap, bytes);
+            }
             self.frames.push_back(snap);
             self.frame_bytes.push_back(bytes);
             self.current_bytes = self.current_bytes.saturating_add(bytes);
@@ -179,6 +197,7 @@ impl SnapshotHistory {
     pub fn clear(&mut self) {
         self.frames.clear();
         self.frame_bytes.clear();
+        self.initial_frame = None;
         self.cursor = 0;
         self.current_bytes = 0;
         self.last_captured_step = None;

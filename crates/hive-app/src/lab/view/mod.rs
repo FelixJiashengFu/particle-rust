@@ -22,6 +22,8 @@ mod controls;
 mod plots;
 mod results;
 mod ruler;
+mod session;
+pub(crate) use session::open_or_sync_from_studio;
 
 pub enum Action {
     Stay,
@@ -43,18 +45,25 @@ enum Work {
     Capture,
     Study,
     Save,
+    Load,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LabDialog {
     ExportStudy,
     SaveYaml,
+    OpenYaml,
+    OpenTrajectory,
+    OpenStudy,
 }
 
 pub struct Laboratory {
     cfg: SimulationConfig,
     id: Option<String>,
     live: Option<Arc<ParticleSnapshot>>,
+    reference: Option<Arc<ParticleSnapshot>>,
+    studio_fingerprint: String,
+    pending_studio_sync: Option<session::PendingStudioSync>,
     seed: u64,
     edit: CrystalEdit,
     plan: Plan,
@@ -89,8 +98,10 @@ impl Laboratory {
         cfg: SimulationConfig,
         id: Option<String>,
         live: Option<Arc<ParticleSnapshot>>,
+        reference: Option<Arc<ParticleSnapshot>>,
         seed: u64,
     ) -> Self {
+        let studio_fingerprint = session::studio_fingerprint(&cfg, id.as_deref());
         let plan = Plan::new(&cfg);
         let metric = defaults(&cfg).1;
         let variable = (!cfg.live_params.is_empty()).then_some(0);
@@ -99,6 +110,9 @@ impl Laboratory {
             cfg,
             id,
             live,
+            reference,
+            studio_fingerprint,
+            pending_studio_sync: None,
             seed,
             plan,
             metric,
@@ -200,7 +214,10 @@ impl Laboratory {
         let job = match what {
             Work::Capture => {
                 let frame = self.live.clone().context("No studio frame")?;
-                Job::spawn(ctx, move |_| worker::captured(&frame, &plan))?
+                let reference = self.reference.clone();
+                Job::spawn(ctx, move |_| {
+                    worker::captured(&frame, reference.as_deref(), &plan)
+                })?
             }
             Work::Preview => {
                 let cfg = self.prepared()?;
@@ -223,7 +240,7 @@ impl Laboratory {
                     worker::experiment(&cfg, plan, provenance, progress)
                 })?
             }
-            Work::Save => anyhow::bail!("Use the export dialog"),
+            Work::Save | Work::Load => anyhow::bail!("Use the file dialog"),
         };
         self.job = Some((what, job));
         self.status.clear();
@@ -268,6 +285,21 @@ impl Laboratory {
                     .map(|p| format!("{} · {}", lang.tr(Msg::LabSaved), p.display()))
                     .unwrap_or_default()
             }
+            Ok(Output::LoadedYaml(loaded)) => {
+                self.job = None;
+                self.apply_loaded_yaml(loaded);
+                return;
+            }
+            Ok(Output::LoadedTrajectory(loaded)) => {
+                self.job = None;
+                self.apply_loaded_trajectory(loaded);
+                return;
+            }
+            Ok(Output::LoadedStudy(loaded)) => {
+                self.job = None;
+                self.apply_loaded_study(loaded);
+                return;
+            }
             Err(e) if e.to_string() == "Cancelled" => {
                 self.status = lang.tr(Msg::LabJobCancelled).to_owned()
             }
@@ -295,66 +327,6 @@ pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
 }
 
 impl Laboratory {
-    fn poll_dialogs(&mut self, ctx: &egui::Context) {
-        for result in self.dialogs.poll() {
-            match result {
-                DialogResult::Cancelled(LabDialog::ExportStudy) => {
-                    self.pending_study_export = None;
-                }
-                DialogResult::Cancelled(LabDialog::SaveYaml) => {
-                    self.pending_yaml_save = None;
-                }
-                DialogResult::Selected {
-                    key: LabDialog::ExportStudy,
-                    path,
-                } => {
-                    let Some(study) = self.pending_study_export.take() else {
-                        continue;
-                    };
-                    self.spawn_save_job(ctx, move |_| {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)?
-                            .as_millis();
-                        let dir = path.join(format!("Particle-Dance-lab-{now}"));
-                        super::export::write_study(&study, &dir)?;
-                        Ok(Output::Saved(Some(dir)))
-                    });
-                }
-                DialogResult::Selected {
-                    key: LabDialog::SaveYaml,
-                    path,
-                } => {
-                    let Some(yaml) = self.pending_yaml_save.take() else {
-                        continue;
-                    };
-                    self.spawn_save_job(ctx, move |_| {
-                        std::fs::write(&path, yaml)?;
-                        Ok(Output::Saved(Some(path)))
-                    });
-                }
-            }
-        }
-    }
-
-    fn spawn_save_job(
-        &mut self,
-        ctx: &egui::Context,
-        work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
-    ) {
-        if self.job.is_some() {
-            self.error = Some("A job is already active".to_owned());
-            return;
-        }
-        match Job::spawn(ctx, work) {
-            Ok(job) => {
-                self.error = None;
-                self.status.clear();
-                self.job = Some((Work::Save, job));
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
     pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
         self.poll_dialogs(ui.ctx());
         self.poll(*l);
@@ -370,6 +342,7 @@ impl Laboratory {
                 }
                 ui.add_space(6.);
                 ui.separator();
+                self.show_sync_banner(ui, *l, busy);
                 self.show_banners(ui, *l);
                 ui.add_space(6.);
                 let pane_action = self.show_panes(ui, *l, dirty, busy);
@@ -412,15 +385,17 @@ impl Laboratory {
     fn show_banners(&self, ui: &mut Ui, l: UiLang) {
         if let Some((kind, job)) = &self.job {
             ui.horizontal(|ui| {
-                if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
+                if !matches!(*kind, Work::Save | Work::Load)
+                    && ui.button(l.tr(Msg::LabStop)).clicked()
+                {
                     job.cancel();
                 }
                 ui.add(
                     egui::ProgressBar::new(job.fraction())
-                        .text(l.tr(if *kind == Work::Save {
-                            Msg::LabArchive
-                        } else {
-                            Msg::LabBusy
+                        .text(l.tr(match *kind {
+                            Work::Save => Msg::LabArchive,
+                            Work::Load => Msg::LabLoading,
+                            _ => Msg::LabBusy,
                         }))
                         .animate(true),
                 );

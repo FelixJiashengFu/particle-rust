@@ -123,11 +123,47 @@ impl MapProjection {
 
 const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
+pub(super) fn has_paint_data(map: &LocalMap, mode: Paint) -> bool {
+    mode == Paint::Species
+        || map
+            .sites
+            .iter()
+            .any(|s| spot(mode, s, map.probe.target).is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_map_view(
+    ui: &mut Ui,
+    map: &LocalMap,
+    axes: [usize; 2],
+    colors: &[Color32],
+    mode: Paint,
+    lang: UiLang,
+    ruler: &mut ruler::Ruler,
+    cache: &mut cache::ViewCache,
+    obs_key: cache::ObsKey,
+    height: f32,
+) -> bool {
+    MapView {
+        map,
+        axes,
+        colors,
+        mode,
+        lang,
+        ruler,
+        cache,
+        obs_key,
+    }
+    .draw(ui, height);
+    !matches!(mode, Paint::Displacement | Paint::Nonaffinity) || has_paint_data(map, mode)
+}
+
 pub(super) struct MapView<'a> {
     pub map: &'a LocalMap,
     pub axes: [usize; 2],
     pub colors: &'a [Color32],
     pub mode: Paint,
+    pub lang: UiLang,
     pub ruler: &'a mut ruler::Ruler,
     pub cache: &'a mut cache::ViewCache,
     pub obs_key: cache::ObsKey,
@@ -210,19 +246,29 @@ impl MapView<'_> {
         }
         if self.mode != Paint::Species {
             let o = resp.rect.left_bottom() + vec2(12., -13.);
-            for i in 0..64 {
-                p.line_segment(
-                    [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
-                    Stroke::new(1.2, theme.heat(i as f32 / 63.)),
+            if matches!(self.mode, Paint::Displacement | Paint::Nonaffinity) && !paint.has_data {
+                p.text(
+                    o,
+                    Align2::LEFT_CENTER,
+                    self.lang.tr(Msg::LabNoReference),
+                    FontId::proportional(11.),
+                    theme.peak_high,
+                );
+            } else {
+                for i in 0..64 {
+                    p.line_segment(
+                        [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
+                        Stroke::new(1.2, theme.heat(i as f32 / 63.)),
+                    );
+                }
+                p.text(
+                    o + vec2(72., 0.),
+                    Align2::LEFT_CENTER,
+                    format!("0 – {}", num(Some(max))),
+                    FontId::monospace(10.),
+                    theme.label,
                 );
             }
-            p.text(
-                o + vec2(72., 0.),
-                Align2::LEFT_CENTER,
-                format!("0 – {}", num(Some(max))),
-                FontId::monospace(10.),
-                theme.label,
-            );
         }
     }
 }

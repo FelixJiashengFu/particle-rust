@@ -89,6 +89,7 @@ impl MapGeometryCache {
 
 pub(super) struct MapPaintCache {
     pub max: f64,
+    pub has_data: bool,
     pub site_colors: Vec<Color32>,
     pub mismatch_flags: Vec<bool>,
 }
@@ -275,35 +276,34 @@ fn build_map_geometry(map: &LocalMap, axes: [usize; 2]) -> MapGeometryCache {
 
 fn build_map_paint(map: &LocalMap, colors: &[Color32], mode: Paint) -> MapPaintCache {
     let theme = PlotTheme::from_palette(&pal());
-    let max = map
-        .sites
-        .iter()
-        .filter_map(|s| spot(mode, s, map.probe.target))
-        .fold(0.0_f64, f64::max);
+    let target = map.probe.target;
+    let vals = map.sites.iter().filter_map(|s| spot(mode, s, target));
+    let (max, has_data) = vals.fold((0.0_f64, mode == Paint::Species), |(m, _), v| {
+        (m.max(v), true)
+    });
     let denom = max.max(1e-15);
-
     let mut site_colors = Vec::with_capacity(map.sites.len());
     let mut mismatch_flags = Vec::with_capacity(map.sites.len());
     for site in &map.sites {
-        let color = match mode {
-            Paint::Species => colors
+        site_colors.push(if mode == Paint::Species {
+            colors
                 .get(site.kind as usize)
                 .copied()
-                .unwrap_or(theme.primary),
-            _ => spot(mode, site, map.probe.target)
-                .map_or(theme.grid, |v| theme.heat((v / denom) as f32)),
-        };
-        site_colors.push(color);
-        let mismatch = mode == Paint::Species
-            && site
-                .neighbors
-                .as_ref()
-                .is_some_and(|q| map.probe.target.is_some_and(|n| q.len() != n as usize));
-        mismatch_flags.push(mismatch);
+                .unwrap_or(theme.primary)
+        } else {
+            spot(mode, site, target).map_or(theme.grid, |v| theme.heat((v / denom) as f32))
+        });
+        mismatch_flags.push(
+            mode == Paint::Species
+                && site
+                    .neighbors
+                    .as_ref()
+                    .is_some_and(|q| target.is_some_and(|n| q.len() != n as usize)),
+        );
     }
-
     MapPaintCache {
         max,
+        has_data,
         site_colors,
         mismatch_flags,
     }
