@@ -54,6 +54,26 @@ impl ThermoHistory {
                 return;
             }
         }
+        self.push_bounded(point);
+    }
+
+    /// Appends `point` only when it advances monotonically past the latest sample.
+    /// Out-of-order or duplicate samples are ignored instead of clearing history;
+    /// callers must use [`Self::clear`] for explicit resets.
+    pub fn push_monotonic(&mut self, point: ThermoPoint) -> bool {
+        if let Some(last) = self.points.last() {
+            if point.step < last.step
+                || point.time < last.time
+                || (point.step == last.step && point.time == last.time)
+            {
+                return false;
+            }
+        }
+        self.push_bounded(point);
+        true
+    }
+
+    fn push_bounded(&mut self, point: ThermoPoint) {
         self.points.push(point);
         if self.points.len() > self.capacity {
             let excess = self.points.len() - self.capacity;

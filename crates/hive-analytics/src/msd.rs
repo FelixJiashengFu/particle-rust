@@ -195,8 +195,11 @@ impl MsdTracker {
     }
 
     /// Appends a precomputed [`MsdPoint`] (for example from a background analytics worker)
-    /// while respecting the tracker's history capacity and monotonic timestamps.
+    /// while respecting the tracker's history capacity, origin time, and monotonic timestamps.
     pub fn push_sample(&mut self, pt: MsdPoint) {
+        if !pt.time.is_finite() || (self.initialized && pt.time < self.t0) {
+            return;
+        }
         if let Some(last) = self.history.last() {
             if pt.time <= last.time {
                 return;
