@@ -396,8 +396,8 @@ fn compare_single_run_uses_blocked_sem_fallback_and_validates_sems() {
         .find(|l| l.starts_with("statistics.thermo.temperature.mean,"))
         .expect("temperature mean CSV line");
     assert!(
-            temp_csv_line.ends_with(
-                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run,,,,equilibrated_mean"
+            temp_csv_line.contains(
+                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run,,,,equilibrated_mean,"
             ),
             "unexpected temperature mean CSV row: {temp_csv_line}"
         );
