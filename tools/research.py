@@ -264,31 +264,77 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
                     }
                 )
     elif kind == "research":
-        paths = [_safe_local_file(directory, f"seed-{seed}.csv") for seed in seeds]
-        diag = sampling.diagnose(
-            paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
+        existing_diag = {}
+        diag_path = directory / "diagnostics.json"
+        if diag_path.is_file():
+            loaded = json.loads(diag_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_diag = loaded
+        thermo_paths = [_safe_local_file(directory, f"seed-{seed}.csv") for seed in seeds]
+        order_paths = [_safe_local_file(directory, f"seed-{seed}-order.csv") for seed in seeds]
+        base_thermo_cols = tuple(getattr(sampling, "THERMO_COLUMNS", ("potential_energy",)))
+        order_col_names = set(getattr(sampling, "ORDER_COLUMNS_2D", ())) | set(
+            getattr(sampling, "ORDER_COLUMNS_3D", ())
+        )
+        thermo_columns = list(base_thermo_cols)
+        if "potential_energy" not in thermo_columns:
+            thermo_columns.insert(0, "potential_energy")
+        if column not in thermo_columns and column not in order_col_names:
+            thermo_columns.append(column)
+        diag = sampling.diagnose_bundle(
+            thermo_paths,
+            order_paths,
+            thermo_columns=tuple(thermo_columns),
+            start_step=start_step,
+            stop_step=stop_step,
+            detect=detect,
         )
         pymbar_version = diag.get("pymbar_version")
-        runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
+        observables = diag.get("observables", {})
+        primary_obs = observables.get(column)
+        if primary_obs is None:
+            raise ValueError(f"observable column {column!r} not found in bundle")
+        runs = [dict(seed=seed, **row) for seed, row in zip(seeds, primary_obs["runs"], strict=True)]
         condition_reports.append(
             {
                 "condition_index": 0,
                 "params": conditions[0].get("params", {}),
                 "runs": runs,
-                "replicas": diag["replicas"],
+                "replicas": primary_obs["replicas"],
             }
         )
+        diagnostics_doc = {
+            "schema": "hive-diagnostics/2",
+            "study_kind": kind,
+            "column": column,
+            "detect": detect,
+            "pymbar_version": pymbar_version,
+            "runs": primary_obs["runs"],
+            "replicas": primary_obs["replicas"],
+            "observables": observables,
+            "conditions": condition_reports,
+        }
+        if "sk_start_step" in existing_diag:
+            diagnostics_doc["sk_start_step"] = existing_diag["sk_start_step"]
+        elif "sk_start_step" in manifest:
+            diagnostics_doc["sk_start_step"] = manifest["sk_start_step"]
+        if "sk_window_mode" in existing_diag:
+            diagnostics_doc["sk_window_mode"] = existing_diag["sk_window_mode"]
+        elif "sk_window_mode" in manifest:
+            diagnostics_doc["sk_window_mode"] = manifest["sk_window_mode"]
+        diagnostics_doc["warnings"] = existing_diag["warnings"] if "warnings" in existing_diag else []
     else:
         raise ValueError(f"unsupported study_kind: {kind!r}")
 
-    diagnostics_doc = {
-        "schema": "hive-diagnostics/2",
-        "study_kind": kind,
-        "column": column,
-        "detect": detect,
-        "pymbar_version": pymbar_version,
-        "conditions": condition_reports,
-    }
+    if kind != "research":
+        diagnostics_doc = {
+            "schema": "hive-diagnostics/2",
+            "study_kind": kind,
+            "column": column,
+            "detect": detect,
+            "pymbar_version": pymbar_version,
+            "conditions": condition_reports,
+        }
     _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
 
     manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"
