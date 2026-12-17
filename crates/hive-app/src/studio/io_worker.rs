@@ -9,7 +9,7 @@ use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChrome
 use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
-    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
+    save_order_history_csv, save_rdf_csv, save_structure_factor_csv_with_pairs, save_thermo_csv,
     save_trajectory_xyz, save_velocity_csv, save_xyz, selection,
 };
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
@@ -774,7 +774,7 @@ fn apply_analytics_csv_export<B: SimulationBackend>(
             cache
                 .structure
                 .as_ref()
-                .map(|sq| save_structure_factor_csv(&path, sq)),
+                .map(|sq| save_structure_factor_csv_with_pairs(&path, sq, &cache.pair_structure)),
             lang.tr(Msg::SQCsvFailed),
         ),
         DialogKind::ExportMaterialsCsv => (

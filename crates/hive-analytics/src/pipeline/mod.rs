@@ -5,6 +5,7 @@ mod compute;
 mod config;
 mod markdown;
 mod summary;
+mod summary_types;
 
 pub use bundle::AnalyticsExportBundle;
 pub use compute::AnalyticsExportPipeline;

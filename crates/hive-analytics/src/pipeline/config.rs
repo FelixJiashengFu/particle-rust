@@ -59,6 +59,10 @@ pub struct AnalyticsParams {
     pub dbscan_radius: f32,
     pub dbscan_min_points: usize,
     pub dbscan_species_filter: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_species_filter: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_min_neighbors: Option<usize>,
     pub max_heavy_particles: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<MaterialsOptions>,
@@ -115,6 +119,8 @@ impl AnalyticsParams {
             dbscan_radius: default_cluster_radius(cfg),
             dbscan_min_points: 3,
             dbscan_species_filter: None,
+            order_species_filter: None,
+            order_min_neighbors: None,
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
             materials: Some(MaterialsOptions {
                 species_b: usize::from(cfg.particles.len() > 1),
@@ -162,6 +168,8 @@ impl AnalyticsParams {
             },
             dbscan_min_points: self.dbscan_min_points.max(1),
             dbscan_species_filter: self.dbscan_species_filter.clone(),
+            order_species_filter: self.order_species_filter.clone(),
+            order_min_neighbors: self.order_min_neighbors.map(|n| n.max(1)),
             max_heavy_particles: self.max_heavy_particles,
             materials: self.materials.map(sanitize_materials),
             materials_pairs: self

@@ -7,8 +7,8 @@ use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, amber_dim, emerald, emerald_dim, labeled_selectable, labeled_slider, pill_badge,
-    plot_series, strong, text_muted, text_secondary,
+    accent, amber, amber_dim, emerald, emerald_dim, labeled_combo_box, labeled_selectable,
+    labeled_slider, pill_badge, plot_series, strong, text_muted, text_secondary,
 };
 
 use super::brush::{
@@ -20,9 +20,88 @@ use super::{
     heavy_analytics_paused, section_header_with_csv, AnalyticsAction, DistributionTarget,
 };
 
-/// `S(q)` from `g(r)`, with its main peak.
+fn structure_peak_readout(ui: &mut Ui, lang: UiLang, peak: Option<(f64, f64)>, pair: Option<&str>) {
+    let Some((q, s)) = peak else { return };
+    let prefix = pair.map_or_else(String::new, |p| format!("{p} · "));
+    let peak_label = format!(
+        "{prefix}q* = {q:.3}, S(q*) = {s:.2}, 2π/q* = {:.3}",
+        2.0 * std::f64::consts::PI / q
+    );
+    crate::ui::glass::focusable_popover_group(
+        ui,
+        "structure_factor_peak",
+        &peak_label,
+        |ui| {
+            if let Some(p) = pair {
+                ui.label(RichText::new(p).size(11.5).strong().color(text_secondary()));
+            }
+            for expression in [
+                format!("q^* = {q:.3}"),
+                format!("S(q^*) = {s:.2}"),
+                format!(
+                    r"\frac{{2π}}{{q^*}} = {:.3}",
+                    2.0 * std::f64::consts::PI / q
+                ),
+            ] {
+                formula_styled(ui, &expression, 13.0, text_secondary());
+            }
+        },
+        |ui| {
+            ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
+            formula(ui, "S(q^*) ≈ 2.8");
+        },
+    );
+}
+
+fn structure_pair_selector(
+    ui: &mut Ui,
+    analytics_sim: &mut AnalyticsSimState,
+    lang: UiLang,
+    cache: &AnalyticsCache,
+) {
+    if cache.pair_structure.len() <= 1 {
+        return;
+    }
+    if analytics_sim
+        .sq_selected_pair
+        .as_deref()
+        .is_some_and(|k| !cache.pair_structure.contains_key(k))
+    {
+        analytics_sim.sq_selected_pair = None;
+    }
+    let selected_label = analytics_sim
+        .sq_selected_pair
+        .clone()
+        .unwrap_or_else(|| lang.tr(Msg::TotalDensity).to_string());
+    ui.horizontal_wrapped(|ui| {
+        labeled_combo_box(
+            ui,
+            lang.tr(Msg::PerPair),
+            "sq_pair_combo",
+            selected_label,
+            Some(120.0),
+            |ui| {
+                ui.selectable_value(
+                    &mut analytics_sim.sq_selected_pair,
+                    None,
+                    lang.tr(Msg::TotalDensity),
+                );
+                for pair_name in cache.pair_structure.keys() {
+                    ui.selectable_value(
+                        &mut analytics_sim.sq_selected_pair,
+                        Some(pair_name.clone()),
+                        pair_name,
+                    );
+                }
+            },
+        );
+    });
+}
+
+/// `S(q)` from `g(r)`, with its main peak and optional partial pair selection.
 pub(super) fn structure_section(
     ui: &mut Ui,
+    analytics_sim: &mut AnalyticsSimState,
     lang: UiLang,
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
@@ -53,45 +132,53 @@ pub(super) fn structure_section(
         }
         return;
     };
-    if let Some((q, s)) = sq.peak {
-        let peak_label = format!(
-            "q* = {q:.3}, S(q*) = {s:.2}, 2π/q* = {:.3}",
-            2.0 * std::f64::consts::PI / q
-        );
-        crate::ui::glass::focusable_popover_group(
-            ui,
-            "structure_factor_peak",
-            &peak_label,
-            |ui| {
-                for expression in [
-                    format!("q^* = {q:.3}"),
-                    format!("S(q^*) = {s:.2}"),
-                    format!(
-                        r"\frac{{2π}}{{q^*}} = {:.3}",
-                        2.0 * std::f64::consts::PI / q
-                    ),
-                ] {
-                    formula_styled(ui, &expression, 13.0, text_secondary());
-                }
-            },
-            |ui| {
-                ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
-                formula(ui, "S(q^*) ≈ 2.8");
-            },
-        );
-    }
+
+    structure_pair_selector(ui, analytics_sim, lang, cache);
+
+    let selected_pair = if cache.pair_structure.len() > 1 {
+        analytics_sim.sq_selected_pair.as_deref().and_then(|k| {
+            cache
+                .pair_structure
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| name.as_str() == k)
+                .map(|(idx, (name, psq))| (idx, name.as_str(), psq))
+        })
+    } else {
+        None
+    };
+
+    let active_peak = selected_pair.map_or(sq.peak, |(_, _, psq)| psq.peak);
+    structure_peak_readout(ui, lang, active_peak, selected_pair.map(|(_, n, _)| n));
+
     let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
-    let peak = sq.peak;
+    let pair_line = selected_pair.map(|(idx, name, psq)| {
+        let p_pts: Vec<[f64; 2]> = psq.q.iter().zip(&psq.s).map(|(&q, &s)| [q, s]).collect();
+        (idx, name.to_string(), p_pts)
+    });
     Plot::new("sq_plot")
         .height(120.0)
         .legend(Legend::default())
         .show(ui, |plot_ui| {
+            let total_color = if pair_line.is_some() {
+                accent().gamma_multiply(0.6)
+            } else {
+                accent()
+            };
+            let total_width = if pair_line.is_some() { 1.3 } else { 1.8 };
             plot_ui.line(
                 Line::new(lang.tr(Msg::StructureFactor), PlotPoints::new(pts))
-                    .color(accent())
-                    .width(1.8),
+                    .color(total_color)
+                    .width(total_width),
             );
-            if let Some((q, s)) = peak {
+            if let Some((idx, name, p_pts)) = pair_line {
+                plot_ui.line(
+                    Line::new(name, PlotPoints::new(p_pts))
+                        .color(plot_series(idx))
+                        .width(2.0),
+                );
+            }
+            if let Some((q, s)) = active_peak {
                 plot_ui.points(
                     Points::new(lang.tr(Msg::MainPeak), vec![[q, s]])
                         .radius(4.0)

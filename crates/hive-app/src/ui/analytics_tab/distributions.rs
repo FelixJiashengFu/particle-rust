@@ -8,7 +8,8 @@ use crate::studio::analytics_controller::SelectionCounts;
 use crate::ui::i18n::UiLang;
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, compact_button, labeled_slider, plot_series, strong, text_muted, text_secondary,
+    accent, amber, compact_button, labeled_combo_box, labeled_slider, plot_series, strong,
+    text_muted, text_secondary,
 };
 
 use super::brush::{
@@ -64,13 +65,40 @@ pub(super) fn velocity_section(
     }
 }
 
-fn velocity_plot(
-    ui: &mut Ui,
-    analytics_sim: &mut AnalyticsSimState,
-    lang: UiLang,
-    vh: &VelocityHistogram,
-    selection: SelectionCounts,
-) {
+struct SpeciesSpeedSeries {
+    idx: usize,
+    name: String,
+    densities: Vec<[f64; 2]>,
+    mb: Vec<[f64; 2]>,
+}
+
+fn build_species_speed_series(vh: &VelocityHistogram) -> Vec<SpeciesSpeedSeries> {
+    if vh.per_species.len() <= 1 {
+        return Vec::new();
+    }
+    vh.per_species
+        .iter()
+        .enumerate()
+        .map(|(idx, sp)| SpeciesSpeedSeries {
+            idx,
+            name: sp.species_name.clone(),
+            densities: vh
+                .bin_centers
+                .iter()
+                .zip(&sp.densities)
+                .map(|(&x, &y)| [x as f64, y as f64])
+                .collect(),
+            mb: vh
+                .bin_centers
+                .iter()
+                .zip(&sp.maxwell_boltzmann)
+                .map(|(&x, &y)| [x as f64, y as f64])
+                .collect(),
+        })
+        .collect()
+}
+
+fn velocity_summary_rows(ui: &mut Ui, vh: &VelocityHistogram) {
     ui.horizontal_wrapped(|ui| {
         formula_styled(
             ui,
@@ -85,6 +113,30 @@ fn velocity_plot(
             text_secondary(),
         );
     });
+    if vh.per_species.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            for (idx, sp) in vh.per_species.iter().enumerate() {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: ⟨|v|⟩={:.2}, v_rms={:.2}",
+                        sp.species_name, sp.mean_speed, sp.rms_speed
+                    ))
+                    .size(11.0)
+                    .color(plot_series(idx)),
+                );
+            }
+        });
+    }
+}
+
+fn velocity_plot(
+    ui: &mut Ui,
+    analytics_sim: &mut AnalyticsSimState,
+    lang: UiLang,
+    vh: &VelocityHistogram,
+    selection: SelectionCounts,
+) {
+    velocity_summary_rows(ui, vh);
     let width = if vh.bin_centers.len() >= 2 {
         ((vh.bin_centers[1] - vh.bin_centers[0]) * 0.85) as f64
     } else {
@@ -102,6 +154,7 @@ fn velocity_plot(
         .zip(vh.maxwell_boltzmann.iter())
         .map(|(&x, &y)| [x as f64, y as f64])
         .collect();
+    let species_lines = build_species_speed_series(vh);
 
     let active_vel_brush = match analytics_sim.active_brush {
         Some(ActivePlotBrush::Velocity { min, max }) => Some((min as f64, max as f64)),
@@ -134,6 +187,20 @@ fn velocity_plot(
                     .color(amber())
                     .width(2.0),
             );
+            for series in species_lines {
+                let col = plot_series(series.idx);
+                plot_ui.line(
+                    Line::new(&series.name, PlotPoints::new(series.densities))
+                        .color(col)
+                        .width(1.6),
+                );
+                plot_ui.line(
+                    Line::new(format!("{} (MB)", series.name), PlotPoints::new(series.mb))
+                        .color(col.gamma_multiply(0.85))
+                        .style(egui_plot::LineStyle::dashed_dense())
+                        .width(1.3),
+                );
+            }
             if let Some((lo, hi)) = active_vel_brush {
                 draw_brush_band(plot_ui, lo, hi);
             }
@@ -179,11 +246,12 @@ pub(super) fn rdf_section(
     );
     rdf_shell_summary(
         ui,
+        analytics_sim,
         sim.effective_config().simulation.three_dimensions,
         lang,
         cache,
     );
-    rdf_plot(ui, analytics_sim.rdf_show_pairs, lang, cache);
+    rdf_plot(ui, analytics_sim, lang, cache);
 }
 
 fn rdf_controls(
@@ -231,14 +299,71 @@ fn rdf_controls(
     );
 }
 
-fn rdf_shell_summary(ui: &mut Ui, is_3d: bool, lang: UiLang, cache: &AnalyticsCache) {
-    let Some(sh) = &cache.shells else {
+fn selected_rdf_shell<'a>(
+    analytics_sim: &'a AnalyticsSimState,
+    cache: &'a AnalyticsCache,
+) -> (Option<hive_analytics::RdfShells>, Option<&'a str>) {
+    if cache.pair_shells.len() > 1 {
+        if let Some(pair_name) = analytics_sim.rdf_selected_pair.as_deref() {
+            if let Some(&sh) = cache.pair_shells.get(pair_name) {
+                return (Some(sh), Some(pair_name));
+            }
+        }
+    }
+    (cache.shells, None)
+}
+
+fn rdf_shell_summary(
+    ui: &mut Ui,
+    analytics_sim: &mut AnalyticsSimState,
+    is_3d: bool,
+    lang: UiLang,
+    cache: &AnalyticsCache,
+) {
+    if cache.pair_shells.len() > 1 {
+        if analytics_sim
+            .rdf_selected_pair
+            .as_deref()
+            .is_some_and(|k| !cache.pair_shells.contains_key(k))
+        {
+            analytics_sim.rdf_selected_pair = None;
+        }
+        let selected_label = analytics_sim
+            .rdf_selected_pair
+            .clone()
+            .unwrap_or_else(|| lang.tr(Msg::TotalDensity).to_string());
+        ui.horizontal_wrapped(|ui| {
+            labeled_combo_box(
+                ui,
+                lang.tr(Msg::PerPair),
+                "rdf_shell_pair_combo",
+                selected_label,
+                Some(120.0),
+                |ui| {
+                    ui.selectable_value(
+                        &mut analytics_sim.rdf_selected_pair,
+                        None,
+                        lang.tr(Msg::TotalDensity),
+                    );
+                    for pair_name in cache.pair_shells.keys() {
+                        ui.selectable_value(
+                            &mut analytics_sim.rdf_selected_pair,
+                            Some(pair_name.clone()),
+                            pair_name,
+                        );
+                    }
+                },
+            );
+        });
+    }
+    let (Some(sh), selected_pair) = selected_rdf_shell(analytics_sim, cache) else {
         return;
     };
     let minimum = sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}"));
     let coordination = sh.coordination.map_or("—".into(), |v| format!("{v:.2}"));
+    let prefix = selected_pair.map_or_else(String::new, |p| format!("{p} · "));
     let shell_label = format!(
-        "{} r_peak = {:.3}, g_peak = {:.2}, r_min = {minimum}, n = {coordination}",
+        "{prefix}{} r_peak = {:.3}, g_peak = {:.2}, r_min = {minimum}, n = {coordination}",
         lang.tr(Msg::FirstCoordinationShell),
         sh.first_peak_r,
         sh.first_peak_g
@@ -248,6 +373,9 @@ fn rdf_shell_summary(ui: &mut Ui, is_3d: bool, lang: UiLang, cache: &AnalyticsCa
         "rdf_shell_summary",
         &shell_label,
         |ui| {
+            if let Some(p) = selected_pair {
+                ui.label(RichText::new(p).size(11.5).strong().color(text_secondary()));
+            }
             ui.label(lang.tr(Msg::FirstCoordinationShell));
             for expression in [
                 format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
@@ -270,7 +398,13 @@ fn rdf_shell_summary(ui: &mut Ui, is_3d: bool, lang: UiLang, cache: &AnalyticsCa
     );
 }
 
-fn rdf_plot(ui: &mut Ui, rdf_show_pairs: bool, lang: UiLang, cache: &mut AnalyticsCache) {
+fn rdf_plot(
+    ui: &mut Ui,
+    analytics_sim: &AnalyticsSimState,
+    lang: UiLang,
+    cache: &mut AnalyticsCache,
+) {
+    let rdf_show_pairs = analytics_sim.rdf_show_pairs;
     if let Some(rdf) = &cache.rdf {
         let key = PlotBufferCache::key(cache.rdf_gen);
         cache.plot_buffers.ensure(("rdf_total", 0), key, |buf| {
@@ -295,7 +429,7 @@ fn rdf_plot(ui: &mut Ui, rdf_show_pairs: bool, lang: UiLang, cache: &mut Analyti
         }
     }
     if let Some(rdf) = &cache.rdf {
-        let shells = cache.shells;
+        let (shells, _) = selected_rdf_shell(analytics_sim, cache);
         let buffers = &cache.plot_buffers;
         Plot::new("rdf_plot")
             .height(145.0)

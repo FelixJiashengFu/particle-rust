@@ -571,11 +571,11 @@ fn cmd_sweep_propagates_analytics_flags_and_rejects_invalid_flags_upfront() {
             dbscan_min_points: Some(4),
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(2048),
+            ..Default::default()
         },
         analysis: AnalysisWindowArgs::default(),
     })
     .expect("cmd_sweep with custom analytics flags");
-
     let run_val: Value =
         serde_json::from_str(&fs::read_to_string(ok_dir.join("run_c000_s7.json")).unwrap())
             .expect("parse run summary");

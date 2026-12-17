@@ -342,11 +342,11 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
             dbscan_min_points: Some(2),
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(5000),
+            ..Default::default()
         },
         materials: Default::default(),
     })
     .expect("analyze with step window and analytics overrides");
-
     let sum_w: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&window_json).expect("read window"))
             .expect("parse window");

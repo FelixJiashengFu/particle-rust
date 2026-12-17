@@ -321,11 +321,11 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
             dbscan_min_points: Some(4),
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(1000),
+            ..Default::default()
         },
         materials: Default::default(),
     })
     .expect("cmd_run with custom analytics flags");
-
     let custom_summary: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&custom_json).expect("read custom summary"))
             .expect("parse custom summary");

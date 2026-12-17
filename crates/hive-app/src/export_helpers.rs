@@ -1,17 +1,19 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use hive_analytics::{
     compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile,
-    materials_morphology, number_density, structure_factor, write_clusters_csv,
-    write_density_profile_csv, write_extended_xyz, write_extended_xyz_trajectory,
-    write_materials_csv, write_msd_csv, write_order_history_csv, write_rdf_csv,
-    write_structure_factor_csv, write_thermo_csv, write_velocity_csv, AnalyticsExportBundle,
-    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, AnalyticsParams,
-    CachedObservables, ClusterOptions, ClusterResult, DensityProfile, MaterialMorphology,
-    MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult, RunProvenance,
-    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, StructureFactor,
-    ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    materials_morphology, number_density, pair_structure_factors, structure_factor,
+    write_clusters_csv, write_density_profile_csv, write_extended_xyz,
+    write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
+    write_rdf_csv, write_structure_factor_csv_with_pairs, write_thermo_csv, write_velocity_csv,
+    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    AnalyticsParams, CachedObservables, ClusterOptions, ClusterResult, DensityProfile,
+    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult,
+    RunProvenance, ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance,
+    StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    DEFAULT_MIN_NEIGHBORS,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
@@ -23,6 +25,9 @@ use crate::cli::{AnalyzeArgs, RunArgs};
 use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::AnalyticsCache;
 
+mod cli_params;
+pub use cli_params::{resolve_analytics_params, resolve_materials_options};
+
 /// Application version string recorded in `RunProvenance`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -30,181 +35,6 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXPORT_DISCARD: f64 = 0.2;
 /// Share of the MSD time span skipped before fitting the diffusive slope.
 pub const EXPORT_MSD_FIT_SKIP: f64 = 0.3;
-
-fn parse_species_index(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
-    let trimmed = raw.trim();
-    if let Some(idx) = cfg.particles.iter().position(|sp| sp.name == trimmed) {
-        return Ok(idx);
-    }
-    if let Some(idx) = cfg
-        .particles
-        .iter()
-        .position(|sp| sp.name.eq_ignore_ascii_case(trimmed))
-    {
-        return Ok(idx);
-    }
-    if let Ok(idx) = trimmed.parse::<usize>() {
-        if idx < cfg.particles.len() {
-            return Ok(idx);
-        }
-        bail!(
-            "{flag} index {idx} is out of range (simulation has {} species)",
-            cfg.particles.len()
-        );
-    }
-    let known: Vec<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
-    bail!(
-        "Unknown {flag} `{trimmed}` (available species: {})",
-        known.join(", ")
-    );
-}
-
-fn parse_axis_index(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
-    let axis = match raw.trim().to_ascii_lowercase().as_str() {
-        "x" | "0" => 0,
-        "y" | "1" => 1,
-        "z" | "2" => 2,
-        other => bail!("Invalid {flag} `{other}` (expected x, y, z, 0, 1, or 2)"),
-    };
-    let dim = if cfg.simulation.three_dimensions {
-        3
-    } else {
-        2
-    };
-    if axis >= dim {
-        bail!("Invalid {flag} `{raw}` for {dim}D simulation");
-    }
-    Ok(axis)
-}
-
-/// Resolves CLI material morphology overrides against `cfg`, returning `None` only when the
-/// configuration defines no particle species.
-pub fn resolve_materials_options(
-    cfg: &SimulationConfig,
-    cli: &crate::cli::MaterialsCliArgs,
-) -> Result<Option<MaterialsOptions>> {
-    let Some(mut opts) = AnalyticsParams::for_config(cfg).materials else {
-        if cli.materials_species_a.is_some()
-            || cli.materials_species_b.is_some()
-            || cli.materials_cutoff.is_some()
-            || cli.materials_axis.is_some()
-            || cli.materials_slabs.is_some()
-        {
-            bail!("Cannot configure material morphology: simulation has no species.");
-        }
-        return Ok(None);
-    };
-
-    if let Some(ref a) = cli.materials_species_a {
-        opts.species_a = parse_species_index(cfg, a, "--materials-species-a")?;
-    }
-    if let Some(ref b) = cli.materials_species_b {
-        opts.species_b = parse_species_index(cfg, b, "--materials-species-b")?;
-    }
-    if let Some(cutoff) = cli.materials_cutoff {
-        if !cutoff.is_finite() || cutoff <= 0.0 {
-            bail!("--materials-cutoff must be positive and finite (got {cutoff})");
-        }
-        opts.cutoff = cutoff;
-    }
-    if let Some(ref axis_str) = cli.materials_axis {
-        opts.axis = parse_axis_index(cfg, axis_str, "--materials-axis")?;
-    }
-    if let Some(slabs) = cli.materials_slabs {
-        if !(2..=400).contains(&slabs) {
-            bail!("--materials-slabs must be in 2..=400 (got {slabs})");
-        }
-        opts.bins = slabs;
-    }
-    Ok(Some(opts))
-}
-
-/// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
-pub fn resolve_analytics_params(
-    cfg: &SimulationConfig,
-    analysis: impl Into<crate::cli::WindowFractionArgs>,
-    cli: &crate::cli::AnalyticsCliArgs,
-    materials: Option<MaterialsOptions>,
-) -> Result<AnalyticsParams> {
-    let analysis = analysis.into();
-    let mut params = AnalyticsParams::for_config(cfg);
-    params.stats_discard = analysis.equilibration_discard;
-    params.msd_fit_skip = analysis.msd_fit_skip;
-    params.materials = materials;
-    params.materials_pairs = materials
-        .map(|opts| AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-
-    if let Some(r_max) = cli.rdf_r_max {
-        if !r_max.is_finite() || r_max <= 0.0 {
-            bail!("--rdf-r-max must be positive and finite (got {r_max})");
-        }
-        params.rdf_r_max = r_max;
-    }
-    if let Some(bins) = cli.rdf_bins {
-        if !(8..=2000).contains(&bins) {
-            bail!("--rdf-bins must be in 8..=2000 (got {bins})");
-        }
-        params.rdf_bins = bins;
-    }
-    if let Some(q_points) = cli.sq_q_points {
-        if !(16..=2000).contains(&q_points) {
-            bail!("--sq-q-points must be in 16..=2000 (got {q_points})");
-        }
-        params.sq_q_points = q_points;
-    }
-    if let Some(ref axis_str) = cli.density_axis {
-        params.density_axis = parse_axis_index(cfg, axis_str, "--density-axis")?;
-    }
-    if let Some(bins) = cli.density_bins {
-        if !(4..=400).contains(&bins) {
-            bail!("--density-bins must be in 4..=400 (got {bins})");
-        }
-        params.density_bins = bins;
-    }
-    if let Some(bins) = cli.velocity_bins {
-        if !(8..=512).contains(&bins) {
-            bail!("--velocity-bins must be in 8..=512 (got {bins})");
-        }
-        params.velocity_bins = bins;
-    }
-    if let Some(radius) = cli.dbscan_radius {
-        if !radius.is_finite() || radius <= 0.0 {
-            bail!("--dbscan-radius must be positive and finite (got {radius})");
-        }
-        params.dbscan_radius = radius;
-    }
-    if let Some(min_points) = cli.dbscan_min_points {
-        if min_points < 1 {
-            bail!("--dbscan-min-points must be at least 1 (got {min_points})");
-        }
-        params.dbscan_min_points = min_points;
-    }
-    if let Some(ref species_list) = cli.dbscan_species {
-        if cfg.particles.is_empty() {
-            bail!("Cannot filter DBSCAN species: simulation has no species.");
-        }
-        if species_list.is_empty() {
-            bail!("--dbscan-species requires at least one species name or index");
-        }
-        let mut ids = Vec::with_capacity(species_list.len());
-        for raw in species_list {
-            if raw.trim().is_empty() {
-                bail!("--dbscan-species contains an empty species entry");
-            }
-            let idx = parse_species_index(cfg, raw, "--dbscan-species")? as u32;
-            if !ids.contains(&idx) {
-                ids.push(idx);
-            }
-        }
-        params.dbscan_species_filter = Some(ids);
-    }
-    if let Some(limit) = cli.max_heavy_particles {
-        params.max_heavy_particles = limit;
-    }
-
-    Ok(params.sanitized())
-}
 
 /// Optional precomputed observables supplied to [`ExportTargets::write_all`].
 ///
@@ -217,6 +47,7 @@ pub struct PrecomputedExportObservables<'a> {
     pub velocity_hist: Option<&'a VelocityHistogram>,
     pub rdf: Option<&'a RdfResult>,
     pub structure_factor: Option<&'a StructureFactor>,
+    pub pair_structure_factors: Option<&'a BTreeMap<String, StructureFactor>>,
     pub density_profile: Option<&'a DensityProfile>,
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
@@ -377,13 +208,29 @@ impl<'a> ExportTargets<'a> {
         };
         let sq_ref = input.precomputed.structure_factor.or(owned_sq.as_ref());
 
+        let owned_pair_sq = if self.out_sq.is_some()
+            && input.precomputed.pair_structure_factors.is_none()
+        {
+            rdf_ref.map(|rdf| {
+                pair_structure_factors(rdf, input.snapshot, Some(input.config), params.sq_q_points)
+            })
+        } else {
+            None
+        };
+        let empty_pair_sq = BTreeMap::new();
+        let pair_sq_ref = input
+            .precomputed
+            .pair_structure_factors
+            .or(owned_pair_sq.as_ref())
+            .unwrap_or(&empty_pair_sq);
+
         if let Some(sq_path) = self.out_sq {
             let empty = StructureFactor {
                 q: Vec::new(),
                 s: Vec::new(),
                 peak: None,
             };
-            save_structure_factor_csv(sq_path, sq_ref.unwrap_or(&empty))?;
+            save_structure_factor_csv_with_pairs(sq_path, sq_ref.unwrap_or(&empty), pair_sq_ref)?;
             println!("Wrote Structure Factor CSV: {}", sq_path.display());
         }
 
@@ -483,6 +330,9 @@ pub fn export_config_from_ui(
             dbscan_radius: sim.dbscan_radius,
             dbscan_min_points: sim.dbscan_min_points,
             dbscan_species_filter: sim.dbscan_species.map(|idx| vec![idx as u32]),
+            order_species_filter: sim.order_species.map(|idx| vec![idx as u32]),
+            order_min_neighbors: (sim.order_min_neighbors != DEFAULT_MIN_NEIGHBORS)
+                .then_some(sim.order_min_neighbors),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
             materials: Some(sim.materials),
             materials_pairs: Vec::new(),
@@ -782,8 +632,12 @@ pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
     write_clusters_csv(path, result)
 }
 
-pub fn save_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()> {
-    write_structure_factor_csv(path, sq)
+pub fn save_structure_factor_csv_with_pairs(
+    path: &Path,
+    sq: &StructureFactor,
+    pair_sq: &BTreeMap<String, StructureFactor>,
+) -> Result<()> {
+    write_structure_factor_csv_with_pairs(path, sq, pair_sq)
 }
 
 pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {

@@ -501,6 +501,8 @@ fn resolve_analytics_params_validates_and_applies_overrides() {
             "1".to_string(),
             "0".to_string(),
         ]),
+        order_species: None,
+        order_min_neighbors: None,
         max_heavy_particles: Some(1234),
     };
     let resolved =
@@ -798,6 +800,41 @@ fn export_targets_writes_all_outputs_and_respects_heavy_particle_guard() {
     assert!(summary["rdf"].is_null());
     assert!(summary["clusters"].is_null());
     assert!(summary["order_parameters"].is_null());
+}
+
+#[test]
+fn resolve_analytics_params_handles_order_species_and_min_neighbors() {
+    let nacl_preset = builtin_presets()
+        .iter()
+        .find(|p| p.id == "07_ionic_nacl_crystal")
+        .expect("07_ionic_nacl_crystal preset");
+    let nacl_cfg = parse_yaml_config(nacl_preset.yaml).expect("valid nacl yaml");
+    let analysis = crate::cli::WindowFractionArgs::default();
+    let cli = crate::cli::AnalyticsCliArgs {
+        order_species: Some(vec![
+            nacl_cfg.particles[0].name.to_ascii_lowercase(),
+            "1".to_string(),
+            "0".to_string(),
+        ]),
+        order_min_neighbors: Some(4),
+        ..Default::default()
+    };
+    let resolved =
+        resolve_analytics_params(&nacl_cfg, &analysis, &cli, None).expect("valid order flags");
+    assert_eq!(resolved.order_species_filter, Some(vec![0, 1]));
+    assert_eq!(resolved.order_min_neighbors, Some(4));
+
+    let bad_species = crate::cli::AnalyticsCliArgs {
+        order_species: Some(vec!["NoSuchSpecies".to_string()]),
+        ..Default::default()
+    };
+    assert!(resolve_analytics_params(&nacl_cfg, &analysis, &bad_species, None).is_err());
+
+    let bad_min = crate::cli::AnalyticsCliArgs {
+        order_min_neighbors: Some(0),
+        ..Default::default()
+    };
+    assert!(resolve_analytics_params(&nacl_cfg, &analysis, &bad_min, None).is_err());
 }
 
 mod selection;

@@ -2,12 +2,12 @@ use egui::{RichText, Slider, Ui, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use hive_analytics::DiffusionFit;
 
-use crate::app_state::{AnalyticsUiState, SimConfigState};
+use crate::app_state::{AnalyticsSimState, AnalyticsUiState, SimConfigState};
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    accent, amber, card_frame, compact_button, emerald, labeled_compact_button_enabled,
-    labeled_slider, text_muted, text_secondary,
+    accent, amber, card_frame, compact_button, emerald, labeled_combo_box,
+    labeled_compact_button_enabled, labeled_slider, plot_series, text_muted, text_secondary,
 };
 
 use super::cache::AnalyticsCache;
@@ -16,7 +16,13 @@ use super::{
     parse_percent_fraction, read_plot_seek_time, section_header_with_csv, AnalyticsAction,
 };
 
-fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
+fn order_msd_summary_card(
+    ui: &mut Ui,
+    lang: UiLang,
+    is_3d: bool,
+    species_names: &[String],
+    cache: &AnalyticsCache,
+) {
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if let Some(ord) = &cache.order {
@@ -90,44 +96,137 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             );
         }
 
-        if let Some(msd) = cache.msd_tracker.latest() {
-            ui.horizontal_wrapped(|ui| {
-                formula_styled(
-                    ui,
-                    &format!(r"\mathrm{{MSD}} = {:.4}", msd.msd),
-                    13.5,
-                    emerald(),
-                );
-                ui.label(lang.tr(Msg::DiffusionCoefficient));
-                formula_styled(
-                    ui,
-                    &format!("D = {:.5}", msd.diffusion_coeff),
-                    13.5,
-                    emerald(),
-                );
-            });
-        }
+        msd_latest_summary(ui, lang, species_names, cache);
     });
 }
 
-pub(super) fn order_msd_section(
+fn msd_latest_summary(ui: &mut Ui, lang: UiLang, species_names: &[String], cache: &AnalyticsCache) {
+    let Some(msd) = cache.msd_tracker.latest() else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        formula_styled(
+            ui,
+            &format!(r"\mathrm{{MSD}} = {:.4}", msd.msd),
+            13.5,
+            emerald(),
+        );
+        ui.label(lang.tr(Msg::DiffusionCoefficient));
+        formula_styled(
+            ui,
+            &format!("D = {:.5}", msd.diffusion_coeff),
+            13.5,
+            emerald(),
+        );
+    });
+    if species_names.len() > 1 && msd.per_species_msd.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            for (idx, name) in species_names.iter().enumerate() {
+                let Some(&sp_msd) = msd.per_species_msd.get(idx) else {
+                    continue;
+                };
+                let sp_d = msd.per_species_diffusion.get(idx).copied().unwrap_or(0.0);
+                if !sp_msd.is_finite() {
+                    continue;
+                }
+                ui.label(
+                    RichText::new(format!("{name}: {sp_msd:.3} (D={sp_d:.4})"))
+                        .size(11.0)
+                        .color(plot_series(idx)),
+                );
+            }
+        });
+    }
+}
+
+fn order_controls(
     ui: &mut Ui,
     analytics: &mut AnalyticsUiState,
+    analytics_sim: &mut AnalyticsSimState,
     sim: &SimConfigState,
     lang: UiLang,
-    cache: &mut AnalyticsCache,
+    cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let is_3d = sim.effective_config().simulation.three_dimensions;
-    if section_header_with_csv(
-        ui,
-        lang.tr(Msg::N4OrderParametersAndMsd),
-        None,
-        !cache.msd_tracker.history().is_empty(),
-        lang,
-    ) {
-        *action = AnalyticsAction::SaveMsdCsv;
+    let particles = &sim.effective_config().particles;
+    if particles.len() > 1 {
+        let prev_species = analytics_sim.order_species;
+        let selected_label = match analytics_sim.order_species {
+            None => lang.tr(Msg::AllSpecies).to_string(),
+            Some(idx) => particles
+                .get(idx)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| format!("{} {idx}", lang.tr(Msg::Species))),
+        };
+        ui.horizontal_wrapped(|ui| {
+            labeled_combo_box(
+                ui,
+                lang.tr(Msg::SpeciesFilter),
+                "order_species_combo",
+                selected_label,
+                Some(110.0),
+                |ui| {
+                    ui.selectable_value(
+                        &mut analytics_sim.order_species,
+                        None,
+                        lang.tr(Msg::AllSpecies),
+                    );
+                    for (idx, sp) in particles.iter().enumerate() {
+                        ui.selectable_value(&mut analytics_sim.order_species, Some(idx), &sp.name);
+                    }
+                },
+            );
+        });
+        if analytics_sim.order_species != prev_species {
+            *action = AnalyticsAction::ComputeOrder;
+        }
     }
+
+    ui.horizontal_wrapped(|ui| {
+        let mut custom_cutoff = analytics_sim.order_cutoff_override.is_some();
+        let cutoff_toggle_label = format!("{} {}", lang.tr(Msg::Custom), lang.tr(Msg::LabCutoff));
+        if ui
+            .checkbox(&mut custom_cutoff, cutoff_toggle_label)
+            .changed()
+        {
+            analytics_sim.order_cutoff_override = if custom_cutoff {
+                let default_rc = cache
+                    .order
+                    .as_ref()
+                    .map(|o| o.cutoff_used)
+                    .filter(|&v| v.is_finite() && v >= 0.1)
+                    .unwrap_or(2.0);
+                Some(default_rc)
+            } else {
+                None
+            };
+            *action = AnalyticsAction::ComputeOrder;
+        }
+        if let Some(rc) = analytics_sim.order_cutoff_override.as_mut() {
+            let resp = labeled_slider(
+                ui,
+                lang.tr(Msg::LabCutoff),
+                Slider::new(rc, 0.5..=20.0).clamping(egui::SliderClamping::Never),
+            );
+            if !rc.is_finite() || *rc < 0.1 {
+                *rc = 0.1;
+            }
+            if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
+                *action = AnalyticsAction::ComputeOrder;
+            }
+        }
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        let mut min_nb = analytics_sim.order_min_neighbors.clamp(1, 12) as u32;
+        let min_nb_label = format!("min {}", lang.tr(Msg::LabNeighbor));
+        let resp = labeled_slider(ui, min_nb_label, Slider::new(&mut min_nb, 1..=12));
+        if resp.changed() {
+            analytics_sim.order_min_neighbors = min_nb as usize;
+            *action = AnalyticsAction::ComputeOrder;
+        }
+    });
+
     ui.vertical(|ui| {
         ui.checkbox(&mut analytics.auto_order, lang.tr(Msg::AutoOrder));
         if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
@@ -150,16 +249,16 @@ pub(super) fn order_msd_section(
             *action = AnalyticsAction::SaveOrderHistoryCsv;
         }
     });
-    heavy_analytics_notice_slot(
-        ui,
-        heavy_analytics_paused(cache.n_particles),
-        lang,
-        Msg::MetricOrderParameter,
-        Msg::ClickComputeOrderToComputeManually,
-    );
+}
 
-    order_msd_summary_card(ui, lang, is_3d, cache);
-
+fn msd_diffusion_fits_ui(
+    ui: &mut Ui,
+    analytics: &mut AnalyticsUiState,
+    lang: UiLang,
+    is_3d: bool,
+    species_names: &[String],
+    cache: &mut AnalyticsCache,
+) -> Option<DiffusionFit> {
     ui.vertical(|ui| {
         labeled_slider(
             ui,
@@ -212,23 +311,89 @@ pub(super) fn order_msd_section(
             },
         );
     }
-    msd_and_order_plots(ui, lang, is_3d, cache, fit, action);
+    if species_names.len() > 1 {
+        let per_species_fits =
+            cache.per_species_diffusion_fits(species_names, is_3d, analytics.msd_fit_skip as f64);
+        if !per_species_fits.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (idx, (name, f)) in per_species_fits.iter().enumerate() {
+                    let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
+                    ui.label(
+                        RichText::new(format!("{name}: D={:.5} R²={:.3} α={alpha_txt}", f.d, f.r2))
+                            .size(11.0)
+                            .color(plot_series(idx)),
+                    );
+                }
+            });
+        }
+    }
+    fit
+}
+
+pub(super) fn order_msd_section(
+    ui: &mut Ui,
+    analytics: &mut AnalyticsUiState,
+    analytics_sim: &mut AnalyticsSimState,
+    sim: &SimConfigState,
+    lang: UiLang,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let cfg = sim.effective_config();
+    let is_3d = cfg.simulation.three_dimensions;
+    let species_names: Vec<String> = cfg.particles.iter().map(|p| p.name.clone()).collect();
+    if section_header_with_csv(
+        ui,
+        lang.tr(Msg::N4OrderParametersAndMsd),
+        None,
+        !cache.msd_tracker.history().is_empty(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveMsdCsv;
+    }
+    order_controls(ui, analytics, analytics_sim, sim, lang, cache, action);
+    heavy_analytics_notice_slot(
+        ui,
+        heavy_analytics_paused(cache.n_particles),
+        lang,
+        Msg::MetricOrderParameter,
+        Msg::ClickComputeOrderToComputeManually,
+    );
+
+    order_msd_summary_card(ui, lang, is_3d, &species_names, cache);
+    let fit = msd_diffusion_fits_ui(ui, analytics, lang, is_3d, &species_names, cache);
+    msd_and_order_plots(ui, lang, is_3d, &species_names, cache, fit, action);
 }
 
 fn msd_and_order_plots(
     ui: &mut Ui,
     lang: UiLang,
     is_3d: bool,
+    species_names: &[String],
     cache: &AnalyticsCache,
     fit: Option<DiffusionFit>,
     action: &mut AnalyticsAction,
 ) {
-    let msd_pts: Vec<[f64; 2]> = cache
-        .msd_tracker
-        .history()
-        .iter()
-        .map(|m| [m.time, m.msd as f64])
-        .collect();
+    let history = cache.msd_tracker.history();
+    let msd_pts: Vec<[f64; 2]> = history.iter().map(|m| [m.time, m.msd as f64]).collect();
+    let per_species_pts: Vec<(usize, &str, Vec<[f64; 2]>)> = if species_names.len() > 1 {
+        species_names
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, name)| {
+                let pts: Vec<[f64; 2]> = history
+                    .iter()
+                    .filter_map(|m| {
+                        let v = *m.per_species_msd.get(idx)? as f64;
+                        v.is_finite().then_some([m.time, v])
+                    })
+                    .collect();
+                (!pts.is_empty()).then_some((idx, name.as_str(), pts))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let has_msd = !msd_pts.is_empty();
     let msd_resp = Plot::new("msd_plot")
         .height(125.0)
@@ -239,6 +404,13 @@ fn msd_and_order_plots(
                     .color(emerald())
                     .width(2.0),
             );
+            for (idx, name, pts) in per_species_pts {
+                plot_ui.line(
+                    Line::new(name, PlotPoints::new(pts))
+                        .color(plot_series(idx))
+                        .width(1.4),
+                );
+            }
             if let Some(f) = fit {
                 let line = vec![
                     [f.t_from, f.slope * f.t_from + f.intercept],
