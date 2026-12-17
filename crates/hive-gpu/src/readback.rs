@@ -1,5 +1,5 @@
 //! Non-blocking double-buffered GPU staging rings for snapshot and single-particle readbacks.
-
+pub use crate::frame_readback::{CompletedFrame, FrameReadbackRing};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 

@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod compute;
 pub mod engine;
+pub mod frame_readback;
 pub mod glass;
 pub mod limits;
 pub mod prefix_sum;
@@ -15,6 +16,7 @@ pub mod types;
 
 pub use camera::{Camera3D, CameraPreset, Ray};
 pub use engine::GpuSimulation;
+pub use frame_readback::{CompletedFrame, FrameReadbackRing};
 pub use glass::{
     GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape, MAX_GLASS_SHAPES,
 };

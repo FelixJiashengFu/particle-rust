@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 use hive_gpu::{
-    BrushMode, BrushPreview, BrushState, Camera3D, GlassCompositor, GlassFrame, GlassShape,
-    OffscreenRenderContext, SceneRenderer, VisualOptions,
+    BrushMode, BrushPreview, BrushState, Camera3D, FrameReadbackRing, GlassCompositor, GlassShape,
+    SceneRenderer, VisualOptions,
 };
 
 use crate::app_state::{InteractiveTool, RuntimeStatusState, StudioState, ToolState};
@@ -14,6 +14,7 @@ use crate::orchestration::{
 };
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
+use crate::studio::recording_capture::{prepare_scene_callback, FrameCaptureRequest};
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::ui::glass;
 
@@ -21,17 +22,19 @@ use crate::ui::glass;
 pub struct StudioGpu {
     pub scene: SceneRenderer,
     pub glass: GlassCompositor,
+    pub frame_ring: FrameReadbackRing,
 }
 
 /// Renders the scene to the whole window, then the liquid glass of this frame over it.
 pub struct ScenePaintCallback {
-    sim: GpuSimHandle,
-    camera: Camera3D,
-    visual: VisualOptions,
-    glass: Vec<GlassShape>,
-    pixels_per_point: f32,
-    frost_taps: u32,
-    surface: [f32; 3],
+    pub(crate) sim: GpuSimHandle,
+    pub(crate) camera: Camera3D,
+    pub(crate) visual: VisualOptions,
+    pub(crate) capture: Option<FrameCaptureRequest>,
+    pub(crate) glass: Vec<GlassShape>,
+    pub(crate) pixels_per_point: f32,
+    pub(crate) frost_taps: u32,
+    pub(crate) surface: [f32; 3],
 }
 
 impl egui_wgpu::CallbackTrait for ScenePaintCallback {
@@ -43,37 +46,14 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let [w, h] = screen.size_in_pixels;
-        let (w, h) = (w.max(1), h.max(1));
-        if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
-            let _ = self.sim.with_sim("render_to_offscreen", |sim| {
-                gpu.scene.render_to_offscreen(OffscreenRenderContext {
-                    device,
-                    queue,
-                    encoder: egui_encoder,
-                    sim,
-                    camera: &self.camera,
-                    visual: &self.visual,
-                    width: w,
-                    height: h,
-                });
-            });
-            let frame = GlassFrame {
-                target_px: [w, h],
-                scene_rect_px: [0.0, 0.0, w as f32, h as f32],
-                pixels_per_point: self.pixels_per_point,
-                surface: self.surface,
-                frost_taps: self.frost_taps,
-            };
-            gpu.glass.prepare(
-                device,
-                queue,
-                egui_encoder,
-                gpu.scene.color_texture(),
-                &frame,
-                &self.glass,
-            );
-        }
+        prepare_scene_callback(
+            self,
+            device,
+            queue,
+            screen,
+            egui_encoder,
+            callback_resources,
+        );
         Vec::new()
     }
 
@@ -319,6 +299,7 @@ impl ViewportController {
     }
 
     /// Renders the scene offscreen at `size` and returns tightly packed RGBA8 pixels.
+    #[allow(dead_code)]
     pub fn render_scene_rgba(
         &self,
         state: &StudioState,
@@ -378,7 +359,12 @@ impl ViewportController {
         Some(ui.allocate_rect(ui.max_rect(), egui::Sense::click_and_drag()))
     }
 
+    pub fn render_state(&self) -> Option<&egui_wgpu::RenderState> {
+        self.render_state.as_ref()
+    }
+
     /// Viewport interaction (camera, brushes, picking) over the whole window, under the glass.
+    #[allow(clippy::too_many_arguments)]
     pub fn viewport(
         &mut self,
         ui: &mut egui::Ui,
@@ -387,6 +373,7 @@ impl ViewportController {
         sim: &GpuSimHandle,
         camera: &mut CameraController,
         analytics: &mut AnalyticsController,
+        capture: Option<FrameCaptureRequest>,
     ) {
         let rect = ui.max_rect();
         let (brush_preview, active_brush) = self
@@ -408,6 +395,7 @@ impl ViewportController {
                     brush_preview,
                     analytics.cache.clusters.as_ref(),
                 ),
+                capture,
                 glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
                 pixels_per_point: ppp,
                 frost_taps: state.chrome.glass.frost_taps,

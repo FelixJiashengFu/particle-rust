@@ -12,9 +12,13 @@ use crate::export_helpers::{
     save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
     save_trajectory_xyz, save_velocity_csv, save_xyz, selection,
 };
-use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
+use crate::png_worker::{PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::input::reload_simulation_from_yaml;
+use crate::studio::recording_capture::{
+    clear_frame_ring, drain_ring_into_worker, enqueue_completed_batch, evaluate_capture_gate,
+    CaptureGate, EnqueueBatchOutcome,
+};
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
@@ -94,6 +98,9 @@ pub struct IoWorker {
     studio_shot: PendingShot,
     recording_worker: Option<PngEncodeWorker>,
     recording_dir: Option<PathBuf>,
+    recording_frames_enqueued: u32,
+    recording_max_frames: u32,
+    render_state: Option<egui_wgpu::RenderState>,
     /// Freeze the displayed measurement while its native save dialog is open.
     pub(super) materials_to_export: Option<hive_analytics::MaterialMorphology>,
 }
@@ -117,8 +124,17 @@ impl IoWorker {
             studio_shot: Arc::new(Mutex::new(None)),
             recording_worker: None,
             recording_dir: None,
+            recording_frames_enqueued: 0,
+            recording_max_frames: 0,
+            render_state: None,
             materials_to_export: None,
         }
+    }
+
+    /// Attaches the `egui_wgpu::RenderState` so recording stop/finalize can drain the
+    /// `FrameReadbackRing` before shutting down `PngEncodeWorker`.
+    pub fn attach_render_state(&mut self, render_state: egui_wgpu::RenderState) {
+        self.render_state = Some(render_state);
     }
 
     /// Current monotonic trajectory/simulation load generation.
@@ -254,16 +270,26 @@ impl IoWorker {
         was_active
     }
 
-    /// Drains the PNG worker once the recording state is gone (stopped, reloaded or reset)
-    /// and reports the outcome. A no-op while a recording is active or no worker exists.
+    /// Drains any in-flight GPU readback slots and the PNG worker once the recording state is
+    /// gone (stopped, reloaded or reset) and reports the outcome.
     pub fn finalize_recording(&mut self, runtime: &RuntimeStatusState, chrome: &mut UiChromeState) {
         if runtime.is_recording() {
             return;
         }
         let Some(worker) = self.recording_worker.take() else {
+            clear_frame_ring(self.render_state.as_ref());
             return;
         };
         let dir = self.recording_dir.take();
+        drain_ring_into_worker(
+            self.render_state.as_ref(),
+            &worker,
+            dir.as_deref(),
+            &mut self.recording_frames_enqueued,
+            self.recording_max_frames,
+        );
+        self.recording_frames_enqueued = 0;
+        self.recording_max_frames = 0;
         let lang = chrome.lang;
         let summary = worker.finish();
         if let Some(err) = summary.error.as_deref() {
@@ -282,7 +308,7 @@ impl IoWorker {
         );
     }
 
-    /// Aborts the recording after a failure: drops state and drains the worker, keeping the error.
+    /// Aborts the recording after a failure: drops state, releases ring buffers, and drains worker.
     fn abort_recording(
         &mut self,
         runtime: &mut RuntimeStatusState,
@@ -291,6 +317,9 @@ impl IoWorker {
     ) {
         runtime.stop_recording();
         self.recording_dir = None;
+        self.recording_frames_enqueued = 0;
+        self.recording_max_frames = 0;
+        clear_frame_ring(self.render_state.as_ref());
         if let Some(worker) = self.recording_worker.take() {
             let _ = worker.finish();
         }
@@ -381,75 +410,51 @@ impl IoWorker {
         }
     }
 
-    /// Captures and enqueues the next frame of a recording, if one is due. Encoding and disk
-    /// writes happen on the PNG worker thread; frames are skipped while its queue is full.
-    pub fn record_frame(
+    /// Checks recording cadence, `max_frames`, `PngEncodeWorker::is_full`, and ring capacity.
+    pub fn should_capture_frame(
         &mut self,
         state: &mut StudioState,
         size: [u32; 2],
-        render_rgba: impl FnOnce(&StudioState, [u32; 2]) -> Result<Vec<u8>>,
+        ring_inflight: usize,
+        ring_has_idle: bool,
+    ) -> bool {
+        match evaluate_capture_gate(
+            state,
+            self.recording_worker.as_ref(),
+            size,
+            ring_inflight,
+            ring_has_idle,
+        ) {
+            CaptureGate::Capture => true,
+            CaptureGate::Skip => false,
+            CaptureGate::Abort(err) => {
+                self.abort_recording(&mut state.runtime, &mut state.chrome, err);
+                false
+            }
+        }
+    }
+
+    /// Enqueues completed RGBA8 frames polled from `FrameReadbackRing` into `PngEncodeWorker`.
+    pub fn enqueue_captured_frames(
+        &mut self,
+        state: &mut StudioState,
+        frames: Vec<hive_gpu::CompletedFrame>,
+        capture_error: Option<String>,
     ) {
-        if !state.runtime.is_recording() {
-            return;
-        }
-        if let Some(err) = self
-            .recording_worker
-            .as_ref()
-            .and_then(PngEncodeWorker::take_error)
-        {
-            self.abort_recording(&mut state.runtime, &mut state.chrome, err);
-            return;
-        }
-        if size[0] == 0 || size[1] == 0 || state.sim.paused {
-            return;
-        }
-        if self
-            .recording_worker
-            .as_ref()
-            .is_some_and(PngEncodeWorker::is_full)
-        {
-            return;
-        }
-        let path = {
-            let Some(rec) = state.runtime.recording_mut() else {
-                return;
-            };
-            rec.frame_counter += 1;
-            if rec.frame_counter % rec.every.max(1) != 0 {
-                return;
+        match enqueue_completed_batch(
+            state,
+            self.recording_worker.as_ref(),
+            &mut self.recording_frames_enqueued,
+            frames,
+            capture_error,
+        ) {
+            EnqueueBatchOutcome::Continue => {}
+            EnqueueBatchOutcome::ReachedCap => {
+                self.stop_recording(state);
             }
-            rec.dir.join(format!("frame_{:05}.png", rec.frames_written))
-        };
-        // The window's own size: the scene and glass textures are not reallocated per frame.
-        let pixels = match render_rgba(state, size) {
-            Ok(pixels) => pixels,
-            Err(e) => {
-                self.abort_recording(&mut state.runtime, &mut state.chrome, e.to_string());
-                return;
+            EnqueueBatchOutcome::Abort(err) => {
+                self.abort_recording(&mut state.runtime, &mut state.chrome, err);
             }
-        };
-        let enqueued = match self.recording_worker.as_ref() {
-            Some(worker) => worker.try_enqueue(PngEncodeJob {
-                path,
-                width: size[0],
-                height: size[1],
-                pixels,
-            }),
-            None => Err(anyhow::anyhow!("PNG encoder worker not initialized")),
-        };
-        match enqueued {
-            Ok(EnqueueOutcome::Enqueued) => {
-                let reached_cap = state.runtime.recording_mut().is_some_and(|rec| {
-                    rec.frames_written += 1;
-                    rec.max_frames > 0 && rec.frames_written >= rec.max_frames
-                });
-                if reached_cap {
-                    self.stop_recording(state);
-                }
-            }
-            // Bounded queue saturated: skip this frame to keep the UI responsive.
-            Ok(EnqueueOutcome::QueueFull) => {}
-            Err(e) => self.abort_recording(&mut state.runtime, &mut state.chrome, format!("{e:#}")),
         }
     }
 }
@@ -815,6 +820,8 @@ fn apply_recording_dir<B: SimulationBackend>(
         Ok(worker) => {
             session.io.recording_worker = Some(worker);
             session.io.recording_dir = Some(path.clone());
+            session.io.recording_frames_enqueued = 0;
+            session.io.recording_max_frames = DEFAULT_MAX_RECORDING_FRAMES;
             session.state.runtime.start_recording(RecordingState {
                 dir: path.clone(),
                 every: 2,
