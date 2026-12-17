@@ -51,6 +51,7 @@ pub struct SnapshotHistory {
     stride: u64,
     last_captured_step: Option<u64>,
     loaded_from_file: bool,
+    revision: u64,
 }
 
 impl Default for SnapshotHistory {
@@ -70,33 +71,46 @@ impl SnapshotHistory {
             stride,
             last_captured_step: None,
             loaded_from_file: false,
+            revision: 0,
         }
     }
 
     pub fn len(&self) -> usize {
         self.frames.len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
-
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Returns the trailing frame window `[cursor + 1 - trail_len ..= cursor]` chronologically.
+    pub fn trail_window(
+        &self,
+        trail_len: usize,
+    ) -> std::collections::vec_deque::Iter<'_, Arc<ParticleSnapshot>> {
+        let end = (self.cursor + 1).min(self.frames.len());
+        let start = if trail_len == 0 {
+            end
+        } else {
+            end.saturating_sub(trail_len)
+        };
+        self.frames.range(start..end)
     }
 
     pub fn bytes_used(&self) -> usize {
         self.current_bytes
     }
-
     pub fn max_bytes(&self) -> usize {
         self.max_bytes
     }
-
     pub fn stride(&self) -> u64 {
         self.stride
     }
-
     pub fn set_stride(&mut self, stride: u64) {
         self.stride = stride;
     }
@@ -145,15 +159,20 @@ impl SnapshotHistory {
         self.last_captured_step = Some(step);
         self.evict_to_budget();
         self.cursor = self.frames.len().saturating_sub(1);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn evict_to_budget(&mut self) {
+        let before = self.frames.len();
         while self.frames.len() > 1 && self.current_bytes > self.max_bytes {
             self.frames.pop_front();
             if let Some(b) = self.frame_bytes.pop_front() {
                 self.current_bytes = self.current_bytes.saturating_sub(b);
             }
             self.cursor = self.cursor.saturating_sub(1);
+        }
+        if self.frames.len() != before {
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -173,6 +192,7 @@ impl SnapshotHistory {
         }
         self.cursor = 0;
         self.last_captured_step = self.frames.back().map(|f| f.step);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Clears all buffered snapshots and resets the cursor.
@@ -183,6 +203,7 @@ impl SnapshotHistory {
         self.current_bytes = 0;
         self.last_captured_step = None;
         self.loaded_from_file = false;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Discards all frames strictly after `self.cursor` (used when branching live from a historical frame).
@@ -190,7 +211,8 @@ impl SnapshotHistory {
         if self.frames.is_empty() {
             return;
         }
-        let keep = (self.cursor + 1).min(self.frames.len());
+        let before = self.frames.len();
+        let keep = (self.cursor + 1).min(before);
         while self.frames.len() > keep {
             self.frames.pop_back();
             if let Some(b) = self.frame_bytes.pop_back() {
@@ -200,6 +222,9 @@ impl SnapshotHistory {
         self.cursor = self.frames.len().saturating_sub(1);
         self.last_captured_step = self.frames.back().map(|f| f.step);
         self.loaded_from_file = false;
+        if self.frames.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn can_step_back(&self) -> bool {

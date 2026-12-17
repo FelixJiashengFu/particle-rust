@@ -423,6 +423,7 @@
   "mixing_unlike": "Unlike contacts",
   "modified": "MODIFIED",
   "motion_trails": "Motion trails",
+  "motion_trails_particle_cap_notice": "GPU trails support up to 8,192 particles; disabled above this limit.",
   "mouse_wheel": "Mouse wheel",
   "move_brush_reticle_down": "Move brush reticle down (Down)",
   "move_brush_reticle_left": "Move brush reticle left (Left)",

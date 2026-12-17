@@ -423,6 +423,7 @@
   "mixing_unlike": "Kontakte verschiedener Spezies",
   "modified": "GEÄNDERT",
   "motion_trails": "Bewegungsspuren",
+  "motion_trails_particle_cap_notice": "GPU-Spuren unterstützen bis zu 8.192 Partikel; darüber deaktiviert.",
   "mouse_wheel": "Mausrad",
   "move_brush_reticle_down": "Fadenkreuz nach unten verschieben (Pfeil ab)",
   "move_brush_reticle_left": "Fadenkreuz nach links verschieben (Pfeil links)",

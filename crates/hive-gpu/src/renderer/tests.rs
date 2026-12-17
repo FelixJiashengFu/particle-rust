@@ -195,6 +195,7 @@ fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
             visual: &visual_trails_only,
             width: 128,
             height: 128,
+            replay_trail_seed: None,
         });
         queue.submit(Some(encoder.finish()));
         let stats = renderer.frame_stats();
@@ -213,6 +214,7 @@ fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
             visual: &visual_trails_only,
             width: 128,
             height: 128,
+            replay_trail_seed: None,
         });
         queue.submit(Some(encoder.finish()));
         let stats = renderer.frame_stats();
@@ -245,6 +247,7 @@ fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
         visual: &visual_box_trails,
         width: 128,
         height: 128,
+        replay_trail_seed: None,
     });
     queue.submit(Some(encoder.finish()));
     let bytes_with_trails = renderer.frame_stats().last_line_vbuf_upload_bytes;
@@ -261,6 +264,7 @@ fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
         visual: &visual_box_no_trails,
         width: 128,
         height: 128,
+        replay_trail_seed: None,
     });
     queue.submit(Some(encoder.finish()));
     let bytes_without_trails = renderer.frame_stats().last_line_vbuf_upload_bytes;

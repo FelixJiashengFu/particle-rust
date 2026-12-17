@@ -491,5 +491,8 @@ pub fn trajectory_frames_for_export(
     Some(frames)
 }
 
+pub mod trails;
+pub use trails::ReplayTrailSeedCache;
+
 #[cfg(test)]
 mod tests;
