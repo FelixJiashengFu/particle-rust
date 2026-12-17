@@ -1,3 +1,4 @@
+mod audit_and_reports;
 mod compare;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;

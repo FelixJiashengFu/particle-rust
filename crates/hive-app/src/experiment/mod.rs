@@ -51,11 +51,13 @@ use hive_analytics::{
 };
 mod caveats;
 mod compare;
+mod compare_report;
 mod grid;
 mod manifest;
 mod sweep;
 use caveats::*;
 pub use compare::cmd_compare;
+use compare_report::*;
 use grid::*;
 use manifest::*;
 pub use sweep::cmd_sweep;

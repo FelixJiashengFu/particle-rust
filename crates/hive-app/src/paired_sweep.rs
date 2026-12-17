@@ -48,6 +48,9 @@ pub struct Args {
     p_adjust: PAdjustMethod,
 }
 
+use hive_analytics::audit::{
+    audit_paired_runs, PairedCaveatsReport, PairedRunAuditInput, RunMetadata,
+};
 #[cfg(test)]
 use hive_analytics::sign_test;
 use hive_analytics::sweep::{
@@ -55,45 +58,12 @@ use hive_analytics::sweep::{
     PairedObservation as Pair, PairedSummary as PairSummaryStats, SweepManifest as Manifest,
     SweepParams as Params, SWEEP_SUMMARY_FILENAME,
 };
-use hive_analytics::{benjamini_hochberg_fdr, holm_bonferroni, summarize_caveats, CaveatsSummary};
-
-struct RunCaveatRecord {
-    condition_index: usize,
-    seed: u64,
-    file: String,
-    caveats: Option<ExportCaveats>,
-    analytics_params: Option<Value>,
-}
+use hive_analytics::{benjamini_hochberg_fdr, holm_bonferroni};
 
 struct ConditionData<'a> {
     params: &'a Params,
     values: BTreeMap<String, BTreeMap<u64, f64>>,
-    runs: Vec<RunCaveatRecord>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct FlaggedRun {
-    condition_index: usize,
-    seed: u64,
-    file: String,
-    reasons: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PairedCaveatsReport {
-    #[serde(flatten)]
-    summary: CaveatsSummary,
-    has_caveats: bool,
-    non_canonical_seeds: Vec<u64>,
-    drift_significant_seeds: Vec<u64>,
-    drift_significant_by_observable: BTreeMap<String, Vec<u64>>,
-    omitted_observables_count: usize,
-    omitted_observables_seeds: Vec<u64>,
-    missing_caveats_seeds: Vec<u64>,
-    analytics_params_mismatch: bool,
-    analytics_params_mismatch_count: usize,
-    analytics_params_mismatch_seeds: Vec<u64>,
-    flagged_runs: Vec<FlaggedRun>,
+    runs: Vec<PairedRunAuditInput>,
 }
 
 fn summary_json(
@@ -167,10 +137,8 @@ fn read_condition<'a>(
             ),
             _ => None,
         };
-        let analytics_params = origin
-            .get("analytics_params")
-            .filter(|v| !v.is_null())
-            .cloned();
+        let mut metadata = RunMetadata::from_summary(&data);
+        metadata.caveats = caveats;
 
         for metric in metrics {
             let value = metric
@@ -185,12 +153,11 @@ fn read_condition<'a>(
                 .insert(run.seed, value);
         }
 
-        runs.push(RunCaveatRecord {
+        runs.push(PairedRunAuditInput {
             condition_index: index,
             seed: run.seed,
             file: name,
-            caveats,
-            analytics_params,
+            metadata,
         });
     }
 
@@ -208,112 +175,8 @@ fn read_condition<'a>(
     })
 }
 
-fn aggregate_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsReport {
-    let summary = summarize_caveats(runs.iter().map(|r| r.caveats.as_ref()));
-
-    let mut non_canonical_seeds = BTreeSet::new();
-    let mut drift_significant_seeds = BTreeSet::new();
-    let mut drift_by_obs: BTreeMap<String, BTreeSet<u64>> =
-        ["temperature", "kinetic", "potential", "total", "pressure"]
-            .into_iter()
-            .map(|k| (k.to_string(), BTreeSet::new()))
-            .collect();
-
-    let mut omitted_observables_count = 0usize;
-    let mut omitted_observables_seeds = BTreeSet::new();
-    let mut missing_caveats_seeds = BTreeSet::new();
-
-    let reference_analytics_params = runs.first().map(|r| &r.analytics_params);
-    let mut analytics_params_mismatch_count = 0usize;
-    let mut analytics_params_mismatch_seeds = BTreeSet::new();
-
-    let mut flagged_runs = Vec::new();
-
-    for run in runs {
-        let mut reasons = Vec::new();
-        match &run.caveats {
-            Some(c) => {
-                if !c.canonical_fluctuations {
-                    non_canonical_seeds.insert(run.seed);
-                    if let Some(ref reason) = c.non_canonical_reason {
-                        reasons.push(format!("non_canonical_fluctuations: {reason}"));
-                    } else {
-                        reasons.push("non_canonical_fluctuations".to_string());
-                    }
-                }
-                if let Some(drift) = c.drift_significant {
-                    let mut flagged_obs = Vec::new();
-                    for (name, flag) in [
-                        ("temperature", drift.temperature),
-                        ("kinetic", drift.kinetic),
-                        ("potential", drift.potential),
-                        ("total", drift.total),
-                        ("pressure", drift.pressure),
-                    ] {
-                        if flag {
-                            drift_by_obs
-                                .get_mut(name)
-                                .expect("observable key exists")
-                                .insert(run.seed);
-                            flagged_obs.push(name);
-                        }
-                    }
-                    if !flagged_obs.is_empty() {
-                        drift_significant_seeds.insert(run.seed);
-                        reasons.push(format!("drift_significant: {}", flagged_obs.join(", ")));
-                    }
-                }
-                if !c.omitted_observables.is_empty() {
-                    omitted_observables_count += 1;
-                    omitted_observables_seeds.insert(run.seed);
-                    reasons.push(format!(
-                        "omitted_observables: {}",
-                        c.omitted_observables.join(", ")
-                    ));
-                }
-            }
-            None => {
-                missing_caveats_seeds.insert(run.seed);
-                reasons.push("missing_caveats".to_string());
-            }
-        }
-        if let Some(reference) = reference_analytics_params {
-            if &run.analytics_params != reference {
-                analytics_params_mismatch_count += 1;
-                analytics_params_mismatch_seeds.insert(run.seed);
-                reasons.push("analytics_params_mismatch".to_string());
-            }
-        }
-        if !reasons.is_empty() {
-            flagged_runs.push(FlaggedRun {
-                condition_index: run.condition_index,
-                seed: run.seed,
-                file: run.file.clone(),
-                reasons,
-            });
-        }
-    }
-
-    let analytics_params_mismatch = analytics_params_mismatch_count > 0;
-    let has_caveats = !flagged_runs.is_empty();
-
-    PairedCaveatsReport {
-        summary,
-        has_caveats,
-        non_canonical_seeds: non_canonical_seeds.into_iter().collect(),
-        drift_significant_seeds: drift_significant_seeds.into_iter().collect(),
-        drift_significant_by_observable: drift_by_obs
-            .into_iter()
-            .map(|(k, v)| (k, v.into_iter().collect()))
-            .collect(),
-        omitted_observables_count,
-        omitted_observables_seeds: omitted_observables_seeds.into_iter().collect(),
-        missing_caveats_seeds: missing_caveats_seeds.into_iter().collect(),
-        analytics_params_mismatch,
-        analytics_params_mismatch_count,
-        analytics_params_mismatch_seeds: analytics_params_mismatch_seeds.into_iter().collect(),
-        flagged_runs,
-    }
+fn aggregate_caveats(runs: &[&PairedRunAuditInput]) -> PairedCaveatsReport {
+    audit_paired_runs(runs)
 }
 
 fn resolve_candidates(args: &Args, manifest: &Manifest) -> Result<Vec<usize>> {
@@ -386,7 +249,7 @@ fn compare(args: &Args) -> Result<(Value, PairedCaveatsReport)> {
             })
             .collect();
         let stats = compute_summary(&pairs)?;
-        let mut combined_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
+        let mut combined_runs: Vec<&PairedRunAuditInput> = baseline.runs.iter().collect();
         combined_runs.extend(cand.runs.iter());
         let caveats = aggregate_caveats(&combined_runs);
         let report = json!({
@@ -414,7 +277,7 @@ fn compare(args: &Args) -> Result<(Value, PairedCaveatsReport)> {
 
     let mut pending = Vec::with_capacity(candidates.len() * args.metric.len());
     for (cand_idx, cand) in &candidate_data {
-        let mut pair_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
+        let mut pair_runs: Vec<&PairedRunAuditInput> = baseline.runs.iter().collect();
         pair_runs.extend(cand.runs.iter());
         let pair_caveats = aggregate_caveats(&pair_runs);
         for metric in &args.metric {
@@ -477,7 +340,7 @@ fn compare(args: &Args) -> Result<(Value, PairedCaveatsReport)> {
         })
         .collect();
 
-    let mut all_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
+    let mut all_runs: Vec<&PairedRunAuditInput> = baseline.runs.iter().collect();
     for (_, cand) in &candidate_data {
         all_runs.extend(cand.runs.iter());
     }
@@ -952,5 +815,46 @@ mod tests {
             (non_tie["summary"]["sign_test_p_adjusted"].as_f64().unwrap() - 0.25).abs() < 1e-12
         );
         assert!((non_tie["summary"]["sign_test_p_holm"].as_f64().unwrap() - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn kinetic_only_pressure_flagged_and_caught_by_fail_on_caveats() {
+        let dir = TempDir::new().unwrap();
+        write_fixture_sweep(dir.path(), &BTreeMap::new(), &BTreeMap::new());
+
+        // Patch one run file to record trajectory-hydration kinetic-only pressure provenance.
+        let run_path = dir.path().join("run_c001_s42.json");
+        let mut run_json: Value =
+            serde_json::from_str(&fs::read_to_string(&run_path).unwrap()).unwrap();
+        run_json["provenance"]["kinetic_only_pressure_through_step"] = json!(30);
+        fs::write(&run_path, serde_json::to_string(&run_json).unwrap()).unwrap();
+
+        let out_file = dir.path().join("kinetic_pressure_report.json");
+        let args = Args {
+            folder: dir.path().to_path_buf(),
+            baseline: 0,
+            candidate: vec![1],
+            all_conditions: false,
+            metric: vec!["metrics.m1".into()],
+            out: Some(out_file.clone()),
+            fail_on_caveats: true,
+            p_adjust: PAdjustMethod::Holm,
+        };
+        let err = run(args).unwrap_err();
+        assert!(err.to_string().contains("caveats detected"));
+
+        let report: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
+        let caveats = &report["caveats"];
+        assert_eq!(caveats["has_caveats"], json!(true));
+        assert_eq!(caveats["kinetic_only_pressure_runs"], json!(1));
+        assert_eq!(caveats["kinetic_only_pressure_seeds"], json!([42]));
+        let flagged = caveats["flagged_runs"].as_array().unwrap();
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(flagged[0]["condition_index"], json!(1));
+        assert_eq!(flagged[0]["seed"], json!(42));
+        assert_eq!(
+            flagged[0]["reasons"],
+            json!(["kinetic_only_pressure: through step 30"])
+        );
     }
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::too_many_lines))]
 
+pub mod audit;
 pub mod bonds;
 pub mod caveats;
 pub mod clustering;
@@ -29,6 +30,13 @@ pub mod trajectory;
 pub mod transport;
 pub mod velocity;
 
+pub use audit::{
+    analytics_params_differ, audit_comparison, audit_paired_runs, check_compatibility,
+    check_within_ensemble_heterogeneity, extract_materials_metadata, extract_species_label,
+    floats_differ, format_caveat_warnings, format_ensemble_caveat_warnings, format_float_list,
+    unique_floats, ComparisonDiagnostics, CompatibilityWarning, FlaggedRun, MaterialsMetadata,
+    PairedCaveatsReport, PairedRunAuditInput, RunMetadata,
+};
 pub use bonds::{
     detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
     BondSegment,

@@ -1,6 +1,6 @@
+use super::super::sweep::*;
 #[allow(unused_imports)]
 use super::super::*;
-use super::super::{compare::*, sweep::*};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::parse_yaml_config;
@@ -392,7 +392,7 @@ fn write_compare_csv_encodes_untrusted_observable_keys_and_preserves_negative_nu
         make_row("\r=evil,\"q\"", 0.0),
     ];
 
-    write_compare_csv(&path, &rows).unwrap();
+    write_compare_csv(&path, &rows, &ComparisonDiagnostics::empty()).unwrap();
     let text = fs::read_to_string(&path).unwrap();
 
     // Normal alphanumeric observable and negative numeric values remain unquoted/unprefixed.
