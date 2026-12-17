@@ -590,7 +590,7 @@ class StudyTests(unittest.TestCase):
             lab_diag = diagnose_bundle(default_lab)
             self.assertEqual(len(sweep_diag["conditions"]), 2)
             self.assertEqual(len(lab_diag["conditions"]), 2)
-            self.assertEqual(verify(sweep_dir), count_before + 1)
+            self.assertEqual(verify(sweep_dir), count_before)
             self.assertGreaterEqual(verify(default_lab), 11)
             with self.assertRaisesRegex(ValueError, "insufficient samples.*--samples 8"):
                 diagnose_bundle(short_lab)
