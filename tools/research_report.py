@@ -211,13 +211,44 @@ def _warnings(report, lang: str = "en"):
     return "<br>".join(escape(warning_text(key, lang)) for key in report["warnings"])
 
 
-def _observable_rows(observables, ui: dict[str, str], lang: str):
+def _observable_ensemble(obs, runs):
+    means = [_number(r["mean"]) for r in runs if r.get("mean") is not None]
+    if "ensemble_mean" in obs:
+        mean_val = obs["ensemble_mean"]
+    else:
+        mean_val = sum(means) / len(means) if means else None
+
+    if "ensemble_sem" in obs:
+        between_sem = obs["ensemble_sem"]
+    elif len(means) >= 2:
+        avg = sum(means) / len(means)
+        var = sum((m - avg) ** 2 for m in means) / (len(means) - 1)
+        between_sem = math.sqrt(var / len(means))
+    else:
+        between_sem = None
+
+    if "within_chain_sem" in obs:
+        within_sem = obs["within_chain_sem"]
+    elif all(r.get("sem") is not None for r in runs):
+        sems = [_number(r["sem"]) for r in runs]
+        within_sem = math.hypot(*sems) / len(runs)
+    else:
+        within_sem = None
+
+    return mean_val, between_sem, within_sem
+
+
+def _observable_rows(observables, ui: dict[str, str] | None = None, lang: str = "en"):
+    if ui is None:
+        ui, _, _ = _load_locale(lang)
     rows = []
     obs_label = escape(ui["col_observable"], quote=True)
     start_label = escape(ui["start"], quote=True)
     retained_label = escape(ui["col_retained"], quote=True)
     mean_label = escape(ui["col_mean"], quote=True)
     notes_label = escape(ui["col_notes"], quote=True)
+    between_sem_label = escape(ui["col_between_sem"], quote=True)
+    within_sem_label = escape(ui["col_within_sem"], quote=True)
     for name, obs in observables.items():
         runs = obs.get("runs") or []
         if not runs:
@@ -231,15 +262,8 @@ def _observable_rows(observables, ui: dict[str, str], lang: str):
             start = int(runs[0]["t0_step"])
             retained = f"{int(runs[0]['retained'])}/{int(runs[0]['n'])}"
             rhat = "—"
-        means = [_number(r["mean"]) for r in runs if r.get("mean") is not None]
-        mean_val = obs.get("ensemble_mean")
-        if mean_val is None and means:
-            mean_val = sum(means) / len(means)
+        mean_val, between_sem, within_sem = _observable_ensemble(obs, runs)
         neffs = [_number(r["n_eff"]) for r in runs if r.get("n_eff") is not None]
-        sems = [_number(r["sem"]) for r in runs if r.get("sem") is not None]
-        sem_val = obs.get("ensemble_sem")
-        if sem_val is None and sems:
-            sem_val = max(sems)
         warn_keys = []
         for src in [*runs, *([rep] if rep else [])]:
             for key in src.get("warnings") or []:
@@ -252,7 +276,8 @@ def _observable_rows(observables, ui: dict[str, str], lang: str):
             f'<td role="cell" data-label="{retained_label}">{retained}</td>'
             f'<td role="cell" data-label="{mean_label}">{_fmt(mean_val)}</td>'
             f'<td role="cell" data-label="N_eff">{_fmt(min(neffs) if neffs else None)}</td>'
-            f'<td role="cell" data-label="SEM">{_fmt(sem_val)}</td>'
+            f'<td role="cell" data-label="{between_sem_label}">{_fmt(between_sem)}</td>'
+            f'<td role="cell" data-label="{within_sem_label}">{_fmt(within_sem)}</td>'
             f'<td role="cell" data-label="R̂">{rhat}</td>'
             f'<td role="cell" data-label="{notes_label}" class="{"warn" if warn_keys else ""}">{warn_html or "—"}</td></tr>'
         )
@@ -439,7 +464,8 @@ def write_report(directory, *, lang: str = "en", overwrite: bool = False):
                 f'<th scope="col" role="columnheader">{escape(ui["col_retained"])}</th>'
                 f'<th scope="col" role="columnheader">{escape(ui["col_mean"])}</th>'
                 f'<th scope="col" role="columnheader">N<sub>eff</sub></th>'
-                f'<th scope="col" role="columnheader">SEM</th>'
+                f'<th scope="col" role="columnheader">{escape(ui["col_between_sem"])}</th>'
+                f'<th scope="col" role="columnheader">{escape(ui["col_within_sem"])}</th>'
                 f'<th scope="col" role="columnheader">R̂</th>'
                 f'<th scope="col" role="columnheader">{escape(ui["col_notes"])}</th></tr></thead>'
                 f'<tbody role="rowgroup">{obs_rows}</tbody></table></div>'

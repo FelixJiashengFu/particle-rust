@@ -208,7 +208,21 @@ def _parse_observable_diag(obs, seeds, expected_suffix):
         checks = _diagnostic(
             checks, ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
         )
-    return dict(column=obs["column"], detect=obs["detect"], runs=runs, replicas=checks)
+    ens_mean = obs.get("ensemble_mean")
+    ens_sem = obs.get("ensemble_sem")
+    within_sem = obs.get("within_chain_sem")
+    _require(ens_mean is None or _numeric(ens_mean))
+    _require(ens_sem is None or _numeric(ens_sem))
+    _require(within_sem is None or _numeric(within_sem))
+    return dict(
+        column=obs["column"],
+        detect=obs["detect"],
+        runs=runs,
+        replicas=checks,
+        ensemble_mean=ens_mean,
+        ensemble_sem=ens_sem,
+        within_chain_sem=within_sem,
+    )
 
 
 def _short_str(value, max_len=64):
@@ -1190,12 +1204,8 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                     dimensions = dim
                 else:
                     _require(dim == dimensions)
-                ens_mean = obs.get("ensemble_mean")
-                ens_sem = obs.get("ensemble_sem")
                 qf_min = obs.get("qualified_fraction_min")
                 qf_max = obs.get("qualified_fraction_max")
-                _require(ens_mean is None or _numeric(ens_mean))
-                _require(ens_sem is None or _numeric(ens_sem))
                 _require(qf_min is None or (_numeric(qf_min) and 0 <= qf_min <= 1))
                 _require(qf_max is None or (_numeric(qf_max) and 0 <= qf_max <= 1))
                 if qf_min is not None and qf_max is not None:
@@ -1208,8 +1218,9 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                 rep = parsed["replicas"]
                 order_obs[col] = dict(
                     column=col,
-                    ensemble_mean=ens_mean,
-                    ensemble_sem=ens_sem,
+                    ensemble_mean=parsed["ensemble_mean"],
+                    ensemble_sem=parsed["ensemble_sem"],
+                    within_chain_sem=parsed["within_chain_sem"],
                     rhat=rep["rhat"] if rep is not None else None,
                     common_start_step=(
                         rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]

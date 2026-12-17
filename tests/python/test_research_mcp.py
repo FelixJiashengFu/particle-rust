@@ -1255,8 +1255,14 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertEqual(diagnostics["runs"][0]["warnings"], ["low_effective_count"])
                     self.assertIsNone(diagnostics["observables"])
                     self.assertIsNone(diagnostics["sk_start_step"])
+                    self.assertIsNone(diagnostics["ensemble_mean"])
+                    self.assertIsNone(diagnostics["ensemble_sem"])
+                    self.assertIsNone(diagnostics["within_chain_sem"])
                     diag_col = await call("sampling_diagnostics", study=name, column="temperature")
                     self.assertEqual(diag_col["column"], "temperature")
+                    self.assertIsNone(diag_col["ensemble_mean"])
+                    self.assertIsNone(diag_col["ensemble_sem"])
+                    self.assertIsNone(diag_col["within_chain_sem"])
                     bad_col = await session.call_tool(
                         "sampling_diagnostics", dict(study=name, column="pressure")
                     )
@@ -1382,15 +1388,32 @@ class ResearchMCPLegacyTests(unittest.TestCase):
             detect=True,
             runs=pe_runs,
             replicas=pe_rep,
+            ensemble_mean=-2.49,
+            ensemble_sem=0.01,
+            within_chain_sem=0.03201562118716424,
             sk_start_step=40,
             sk_window_mode="auto",
             warnings=[],
             observables={
                 "potential_energy": dict(
-                    column="potential_energy", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                    column="potential_energy",
+                    source="thermo",
+                    detect=True,
+                    runs=pe_runs,
+                    replicas=pe_rep,
+                    ensemble_mean=-2.49,
+                    ensemble_sem=0.01,
+                    within_chain_sem=0.03201562118716424,
                 ),
                 "temperature": dict(
-                    column="temperature", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                    column="temperature",
+                    source="thermo",
+                    detect=True,
+                    runs=pe_runs,
+                    replicas=pe_rep,
+                    ensemble_mean=-2.49,
+                    ensemble_sem=0.01,
+                    within_chain_sem=0.03201562118716424,
                 ),
                 "mean_q6": dict(
                     column="mean_q6",
@@ -1401,6 +1424,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     replicas=q6_rep,
                     ensemble_mean=0.43,
                     ensemble_sem=0.01,
+                    within_chain_sem=None,
                     qualified_fraction_min=0.95,
                     qualified_fraction_max=1.0,
                 ),
@@ -1542,10 +1566,20 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertIn("temperature", all_diag["observables"])
                     self.assertIn("mean_q6", all_diag["observables"])
                     self.assertEqual(all_diag["sk_start_step"], 40)
+                    self.assertAlmostEqual(all_diag["ensemble_mean"], -2.49)
+                    self.assertAlmostEqual(all_diag["ensemble_sem"], 0.01)
+                    self.assertAlmostEqual(all_diag["within_chain_sem"], 0.03201562118716424)
+                    pe_obs = all_diag["observables"]["potential_energy"]
+                    self.assertAlmostEqual(pe_obs["ensemble_mean"], -2.49)
+                    self.assertAlmostEqual(pe_obs["ensemble_sem"], 0.01)
+                    self.assertAlmostEqual(pe_obs["within_chain_sem"], 0.03201562118716424)
 
                     q6_diag = await call("sampling_diagnostics", study="rich-01", column="mean_q6")
                     self.assertEqual(q6_diag["column"], "mean_q6")
                     self.assertEqual(len(q6_diag["runs"]), 2)
+                    self.assertAlmostEqual(q6_diag["ensemble_mean"], 0.43)
+                    self.assertAlmostEqual(q6_diag["ensemble_sem"], 0.01)
+                    self.assertIsNone(q6_diag["within_chain_sem"])
 
                     thermo1 = await call("thermo_curve", study="rich-01", seed=17, limit=1)
                     self.assertEqual(thermo1["rows"][0]["step"], 0)
@@ -1574,6 +1608,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     q6 = os_res["observables"]["mean_q6"]
                     self.assertAlmostEqual(q6["ensemble_mean"], 0.43)
                     self.assertAlmostEqual(q6["ensemble_sem"], 0.01)
+                    self.assertIsNone(q6["within_chain_sem"])
                     self.assertEqual(q6["qualified_fraction"], {"min": 0.95, "max": 1.0})
                     self.assertIn("short_tail", q6["warnings"])
 
@@ -1646,6 +1681,21 @@ class ResearchMCPLegacyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 seed_summary_fn("rich-sec", 17)
             openmm.unlink()
+
+            # Non-finite ensemble fields in diagnostics.json must be rejected.
+            from research_mcp import sampling_diagnostics_data
+
+            diag_path = rich / "diagnostics.json"
+            original_diag = diag_path.read_text(encoding="utf-8")
+            for field in ("ensemble_mean", "ensemble_sem", "within_chain_sem"):
+                for bad_token in ("NaN", "Infinity"):
+                    parsed = json.loads(original_diag)
+                    parsed[field] = 0.123456
+                    corrupted = json.dumps(parsed).replace("0.123456", bad_token, 1)
+                    diag_path.write_text(corrupted, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        sampling_diagnostics_data(root, "rich-sec")
+            diag_path.write_text(original_diag, encoding="utf-8")
 
 
 if __name__ == "__main__":
