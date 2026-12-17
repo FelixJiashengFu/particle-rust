@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use egui::{Rect, ViewportCommand};
+use egui::ViewportCommand;
 use hive_core::MAX_PASSES_PER_FRAME;
-use hive_gpu::{GlassCompositor, SceneRenderer};
+use hive_gpu::{FrameReadbackRing, GlassCompositor, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
 use crate::choices::UiDemo;
@@ -20,6 +20,7 @@ use crate::studio::input::{
 };
 use crate::studio::io_worker::IoWorker;
 use crate::studio::panel_controller::{PanelController, PanelFrame};
+use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
@@ -180,6 +181,7 @@ impl StudioApp {
         rs.renderer.write().callback_resources.insert(StudioGpu {
             scene: SceneRenderer::new(&rs.device, rs.target_format),
             glass: GlassCompositor::new(&rs.device, rs.target_format),
+            frame_ring: FrameReadbackRing::new(),
         });
 
         let is_3d = state.sim.effective_config().simulation.three_dimensions;
@@ -205,6 +207,8 @@ impl StudioApp {
 
         state.runtime.lab_open |= gui_args.lab;
         let _ = gui_args.zao.then(|| state.runtime.open_zao(&cc.egui_ctx));
+        let mut io = IoWorker::new();
+        io.attach_render_state(rs.clone());
         Ok(Self {
             session: StudioSession {
                 sim,
@@ -212,7 +216,7 @@ impl StudioApp {
                 camera,
                 panels: PanelController::default(),
                 analytics,
-                io: IoWorker::new(),
+                io,
                 palette,
                 help_focus,
             },
@@ -396,25 +400,11 @@ impl StudioApp {
         apply_action(ctx, action, &mut self.session);
     }
 
-    fn finish_frame(&mut self, ctx: &egui::Context, screen: Rect) {
+    fn finish_frame(&mut self, ctx: &egui::Context) {
         let export_cam = self
             .session
             .camera
             .export_camera(self.session.panels.layout.as_ref());
-        if self.session.state.runtime.is_recording() {
-            let ppp = ctx.pixels_per_point();
-            let size = [
-                (screen.width().max(0.0) * ppp).round() as u32,
-                (screen.height().max(0.0) * ppp).round() as u32,
-            ];
-            let state = &mut self.session.state;
-            let sim = &self.session.sim;
-            let clusters = self.session.analytics.cache.clusters.as_ref();
-            let viewport = &self.viewport;
-            self.session.io.record_frame(state, size, |st, sz| {
-                viewport.render_scene_rgba(st, sim, export_cam, clusters, sz)
-            });
-        }
         self.session
             .io
             .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
@@ -602,6 +592,7 @@ impl eframe::App for StudioApp {
         self.session
             .analytics
             .poll_async_readbacks_and_worker(&mut self.session.state, &self.session.sim);
+        poll_and_enqueue_recording(&ctx, self.viewport.render_state(), &mut self.session);
         let counters = self.step_simulation(&ctx);
 
         let screen = ui.max_rect();
@@ -627,6 +618,12 @@ impl eframe::App for StudioApp {
         let modal_owns_input =
             modal_was_open || self.session.palette.open || self.session.state.runtime.help_open;
 
+        let capture = next_capture_request(
+            &ctx,
+            screen,
+            self.viewport.render_state(),
+            &mut self.session,
+        );
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.viewport.viewport(
                 ui,
@@ -635,6 +632,7 @@ impl eframe::App for StudioApp {
                 &self.session.sim,
                 &mut self.session.camera,
                 &mut self.session.analytics,
+                capture,
             );
         });
         self.session.analytics.poll_if_needed(
@@ -643,7 +641,7 @@ impl eframe::App for StudioApp {
             &self.session.sim,
             counters.2,
         );
-        self.finish_frame(&ctx, screen);
+        self.finish_frame(&ctx);
     }
 }
 
