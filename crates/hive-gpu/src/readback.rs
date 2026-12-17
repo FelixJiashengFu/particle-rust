@@ -534,6 +534,52 @@ pub(crate) struct SyncSnapshotStaging {
     buffers: Option<SyncSnapshotStagingBuffers>,
 }
 
+fn map_slice_async(
+    slice: wgpu::BufferSlice<'_>,
+) -> std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+fn map_result_to_anyhow(
+    res: Result<Result<(), wgpu::BufferAsyncError>, std::sync::mpsc::RecvError>,
+    label: &str,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    res.with_context(|| format!("GPU readback `{label}` channel closed"))
+        .and_then(|r| r.with_context(|| format!("Failed to map GPU readback buffer `{label}`")))
+}
+
+fn read_mapped_slice<T: bytemuck::Pod>(
+    slice: wgpu::BufferSlice<'_>,
+    label: &str,
+) -> anyhow::Result<Vec<T>> {
+    use anyhow::Context;
+    let view = slice
+        .get_mapped_range()
+        .with_context(|| format!("Failed to get mapped range for `{label}`"))?;
+    Ok(bytemuck::try_cast_slice::<u8, T>(&view)
+        .map_err(|err| anyhow::anyhow!("GPU readback `{label}` cast failed: {err}"))?
+        .to_vec())
+}
+
+fn read_mapped_stats(slice: wgpu::BufferSlice<'_>, s_bytes: u64) -> anyhow::Result<GpuStatsOut> {
+    use anyhow::Context;
+    let view = slice
+        .get_mapped_range()
+        .context("Failed to get mapped range for `sync_snapshot_stats`")?;
+    let bytes = view.get(..s_bytes as usize).with_context(|| {
+        format!(
+            "GPU stats readback truncated: got {} bytes, expected {s_bytes}",
+            view.len()
+        )
+    })?;
+    Ok(*bytemuck::from_bytes::<GpuStatsOut>(bytes))
+}
+
 impl SyncSnapshotStaging {
     pub fn new() -> Self {
         Self {
@@ -576,24 +622,17 @@ impl SyncSnapshotStaging {
             let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
             let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
-            let particles_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_particles"),
-                size: p_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            let aux_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_aux"),
-                size: a_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            let stats_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_stats"),
-                size: s_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
+            let mk = |label, size| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let particles_buf = mk("sync_snapshot_particles", p_bytes);
+            let aux_buf = mk("sync_snapshot_aux", a_bytes);
+            let stats_buf = mk("sync_snapshot_stats", s_bytes);
 
             *particle_cap_slot = cap;
             *generation_slot = generation;
@@ -606,29 +645,27 @@ impl SyncSnapshotStaging {
         })
     }
 
-    /// Copies `particles_src`, `aux_src`, and `stats_src` into reusable staging buffers in one
-    /// command submission and waits once via `PollType::wait_indefinitely()`.
+    /// Copies `particles_src`, `aux_src`, and optionally `stats_src` into reusable staging
+    /// buffers in one command submission and waits once via `PollType::wait_indefinitely()`.
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "legacy function predating workspace too_many_lines gate"
-    )]
     pub fn readback_sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         particles_src: &wgpu::Buffer,
         aux_src: &wgpu::Buffer,
-        stats_src: &wgpu::Buffer,
+        stats_src: Option<&wgpu::Buffer>,
         particle_cap: usize,
         particle_count: u32,
         generation: u64,
-    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, GpuStatsOut)> {
-        use anyhow::Context;
-
+    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, Option<GpuStatsOut>)> {
         let count = particle_count as usize;
         if count == 0 {
-            return Ok((Vec::new(), Vec::new(), GpuStatsOut::default()));
+            return Ok((
+                Vec::new(),
+                Vec::new(),
+                stats_src.map(|_| GpuStatsOut::default()),
+            ));
         }
 
         let staging = self.ensure_allocated(device, particle_cap, generation);
@@ -636,92 +673,54 @@ impl SyncSnapshotStaging {
         let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
         let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("sync_snapshot_with_stats_copy"),
-        });
+        let label = if stats_src.is_some() {
+            "sync_snapshot_with_stats_copy"
+        } else {
+            "sync_snapshot_copy"
+        };
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         encoder.copy_buffer_to_buffer(particles_src, 0, &staging.particles_buf, 0, p_bytes);
         encoder.copy_buffer_to_buffer(aux_src, 0, &staging.aux_buf, 0, a_bytes);
-        encoder.copy_buffer_to_buffer(stats_src, 0, &staging.stats_buf, 0, s_bytes);
+        if let Some(stats_src) = stats_src {
+            encoder.copy_buffer_to_buffer(stats_src, 0, &staging.stats_buf, 0, s_bytes);
+        }
         queue.submit(Some(encoder.finish()));
 
         let p_slice = staging.particles_buf.slice(0..p_bytes);
         let a_slice = staging.aux_buf.slice(0..a_bytes);
-        let s_slice = staging.stats_buf.slice(0..s_bytes);
-
-        let (p_tx, p_rx) = std::sync::mpsc::channel();
-        let (a_tx, a_rx) = std::sync::mpsc::channel();
-        let (s_tx, s_rx) = std::sync::mpsc::channel();
-
-        p_slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = p_tx.send(res);
-        });
-        a_slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = a_tx.send(res);
-        });
-        s_slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = s_tx.send(res);
-        });
+        let s_slice = stats_src.map(|_| staging.stats_buf.slice(0..s_bytes));
+        let (p_rx, a_rx, s_rx) = (
+            map_slice_async(p_slice),
+            map_slice_async(a_slice),
+            s_slice.map(map_slice_async),
+        );
 
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
 
-        let p_res = p_rx.recv();
-        let a_res = a_rx.recv();
-        let s_res = s_rx.recv();
+        let (p_res, a_res, s_res) = (p_rx.recv(), a_rx.recv(), s_rx.map(|rx| rx.recv()));
+        let (p_mapped, a_mapped, s_mapped) = (
+            matches!(p_res, Ok(Ok(()))),
+            matches!(a_res, Ok(Ok(()))),
+            matches!(s_res, Some(Ok(Ok(())))),
+        );
 
-        let p_mapped = matches!(p_res, Ok(Ok(())));
-        let a_mapped = matches!(a_res, Ok(Ok(())));
-        let s_mapped = matches!(s_res, Ok(Ok(())));
-
-        let result = if p_mapped && a_mapped && s_mapped {
-            (|| -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, GpuStatsOut)> {
-                let p_view = p_slice
-                    .get_mapped_range()
-                    .context("Failed to get mapped range for `sync_snapshot_particles`")?;
-                let a_view = a_slice
-                    .get_mapped_range()
-                    .context("Failed to get mapped range for `sync_snapshot_aux`")?;
-                let s_view = s_slice
-                    .get_mapped_range()
-                    .context("Failed to get mapped range for `sync_snapshot_stats`")?;
-
-                let particles = bytemuck::try_cast_slice::<u8, ParticleGpu>(&p_view)
-                    .map_err(|err| {
-                        anyhow::anyhow!("GPU readback `sync_snapshot_particles` cast failed: {err}")
-                    })?
-                    .to_vec();
-                let aux = bytemuck::try_cast_slice::<u8, AuxParticleGpu>(&a_view)
-                    .map_err(|err| {
-                        anyhow::anyhow!("GPU readback `sync_snapshot_aux` cast failed: {err}")
-                    })?
-                    .to_vec();
-                let s_bytes_slice = s_view.get(..s_bytes as usize).with_context(|| {
-                    format!(
-                        "GPU stats readback truncated: got {} bytes, expected {s_bytes}",
-                        s_view.len()
-                    )
-                })?;
-                let stats = *bytemuck::from_bytes::<GpuStatsOut>(s_bytes_slice);
+        let result = if p_mapped && a_mapped && (s_res.is_none() || s_mapped) {
+            (|| {
+                let particles =
+                    read_mapped_slice::<ParticleGpu>(p_slice, "sync_snapshot_particles")?;
+                let aux = read_mapped_slice::<AuxParticleGpu>(a_slice, "sync_snapshot_aux")?;
+                let stats = s_slice
+                    .map(|slice| read_mapped_stats(slice, s_bytes))
+                    .transpose()?;
                 Ok((particles, aux, stats))
             })()
         } else {
-            let err = p_res
-                .context("GPU readback `sync_snapshot_particles` channel closed")
-                .and_then(|r| {
-                    r.context("Failed to map GPU readback buffer `sync_snapshot_particles`")
-                })
-                .and_then(|()| {
-                    a_res
-                        .context("GPU readback `sync_snapshot_aux` channel closed")
-                        .and_then(|r| {
-                            r.context("Failed to map GPU readback buffer `sync_snapshot_aux`")
-                        })
-                })
-                .and_then(|()| {
-                    s_res
-                        .context("GPU readback `sync_snapshot_stats` channel closed")
-                        .and_then(|r| {
-                            r.context("Failed to map GPU readback buffer `sync_snapshot_stats`")
-                        })
+            let err = map_result_to_anyhow(p_res, "sync_snapshot_particles")
+                .and_then(|()| map_result_to_anyhow(a_res, "sync_snapshot_aux"))
+                .and_then(|()| match s_res {
+                    Some(res) => map_result_to_anyhow(res, "sync_snapshot_stats"),
+                    None => Ok(()),
                 })
                 .expect_err("at least one mapping failed");
             Err(err)
@@ -736,7 +735,6 @@ impl SyncSnapshotStaging {
         if s_mapped {
             staging.stats_buf.unmap();
         }
-
         result.inspect_err(|err| log::error!("GPU batched readback failed: {err:#}"))
     }
 }

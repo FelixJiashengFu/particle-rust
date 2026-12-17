@@ -163,18 +163,15 @@ impl StudioApp {
             &gui_args,
         );
 
-        let gpu_sim = GpuSimulation::new_with_device(
+        let mut gpu_sim = GpuSimulation::new_with_device(
             Arc::new(rs.device.clone()),
             Arc::new(rs.queue.clone()),
             state.sim.effective_config(),
             state.sim.seed,
         )?;
-        let snap = gpu_sim
-            .readback_snapshot()
-            .context("initial GPU snapshot readback failed")?;
-        let stats = gpu_sim
-            .readback_stats()
-            .context("initial GPU stats readback failed")?;
+        let (snap, stats) = gpu_sim
+            .readback_snapshot_with_stats()
+            .context("initial GPU snapshot/stats readback failed")?;
         let initial_epoch = gpu_sim.sim_epoch();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.tool.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);

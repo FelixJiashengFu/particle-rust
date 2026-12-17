@@ -247,24 +247,6 @@ impl GpuSimulation {
         max_cap: usize,
         sw_enabled: bool,
     ) -> bool {
-        // Growing reallocates the buffers: without a complete readback every particle
-        // would be lost, so a failed or short readback refuses the spawn instead.
-        let (snap_particles, snap_aux) = match (
-            self.readback_raw_particles(),
-            self.readback_raw_aux(),
-        ) {
-            (Ok(p), Ok(a)) if p.len() == old_count && a.len() == old_count => (p, a),
-            (Err(err), _) | (_, Err(err)) => {
-                log::error!("Failed to read back particles before growing GPU buffers: {err:#}");
-                return false;
-            }
-            _ => {
-                log::error!(
-                        "Particle readback length mismatch before growing GPU buffers (expected {old_count})"
-                    );
-                return false;
-            }
-        };
         let new_cap = (self.buffers.particle_cap.saturating_mul(2))
             .max(new_count)
             .min(max_cap);
@@ -288,15 +270,30 @@ impl GpuSimulation {
                 return false;
             }
         };
-        self.buffers = new_buffers;
+        let old_buffers = std::mem::replace(&mut self.buffers, new_buffers);
+        if old_count > 0 {
+            let p_bytes = (old_count * std::mem::size_of::<ParticleGpu>()) as u64;
+            let a_bytes = (old_count * std::mem::size_of::<AuxParticleGpu>()) as u64;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(
+                &old_buffers.particles_a,
+                0,
+                &self.buffers.particles_a,
+                0,
+                p_bytes,
+            );
+            encoder.copy_buffer_to_buffer(&old_buffers.aux_a, 0, &self.buffers.aux_a, 0, a_bytes);
+            self.queue.submit(Some(encoder.finish()));
+        }
+        drop(old_buffers);
         self.invalidate_readback_rings();
         let species_data = self.effective_config.to_gpu_species();
         let pair_data = self.effective_config.to_gpu_pair_table();
         let sw_triplet_data = self.effective_config.to_gpu_sw_triplets();
         let rxn_data = self.effective_config.to_gpu_reactions();
         self.upload_initial_buffers(
-            &snap_particles,
-            &snap_aux,
+            &[],
+            &[],
             &species_data,
             &pair_data,
             &sw_triplet_data,
