@@ -194,6 +194,28 @@ impl MsdTracker {
         self.history.last()
     }
 
+    /// Returns the sample nearest to `time`, clamping to the first or last retained sample
+    /// when `time` is out of range, or `None` when empty or `time` is non-finite.
+    pub fn at_time(&self, time: f64) -> Option<&MsdPoint> {
+        if !time.is_finite() || self.history.is_empty() {
+            return None;
+        }
+        let idx = self.history.partition_point(|p| p.time < time);
+        if idx == 0 {
+            Some(&self.history[0])
+        } else if idx >= self.history.len() {
+            self.history.last()
+        } else {
+            let prev = &self.history[idx - 1];
+            let next = &self.history[idx];
+            if (time - prev.time) <= (next.time - time) {
+                Some(prev)
+            } else {
+                Some(next)
+            }
+        }
+    }
+
     /// Appends a precomputed [`MsdPoint`] (for example from a background analytics worker)
     /// while respecting the tracker's history capacity, origin time, and monotonic timestamps.
     pub fn push_sample(&mut self, pt: MsdPoint) {
@@ -223,5 +245,66 @@ fn snapshot_unwrapped_or_pos(snapshot: &ParticleSnapshot) -> &[[f32; 3]] {
         &snapshot.unwrapped_positions
     } else {
         &snapshot.positions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MsdPoint, MsdTracker};
+
+    fn msd_at(time: f64, msd: f32) -> MsdPoint {
+        MsdPoint {
+            time,
+            msd,
+            diffusion_coeff: msd * 0.25,
+            per_species_msd: Vec::new(),
+            per_species_diffusion: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn msd_tracker_at_time_handles_empty_matches_ties_bounds_and_non_finite() {
+        let mut tracker = MsdTracker::with_capacity(4);
+        assert_eq!(tracker.at_time(0.0), None);
+        assert_eq!(tracker.at_time(f64::NAN), None);
+
+        tracker.push_sample(msd_at(1.0, 0.1));
+        assert_eq!(tracker.at_time(0.0).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(1.0).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(5.0).map(|p| p.msd), Some(0.1));
+
+        tracker.push_sample(msd_at(2.0, 0.2));
+        tracker.push_sample(msd_at(4.0, 0.4));
+        tracker.push_sample(msd_at(10.0, 1.0));
+
+        // Exact matches
+        assert_eq!(tracker.at_time(1.0).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(2.0).map(|p| p.msd), Some(0.2));
+        assert_eq!(tracker.at_time(4.0).map(|p| p.msd), Some(0.4));
+        assert_eq!(tracker.at_time(10.0).map(|p| p.msd), Some(1.0));
+
+        // Nearest neighbor
+        assert_eq!(tracker.at_time(1.4).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(1.6).map(|p| p.msd), Some(0.2));
+        assert_eq!(tracker.at_time(6.9).map(|p| p.msd), Some(0.4));
+        assert_eq!(tracker.at_time(7.1).map(|p| p.msd), Some(1.0));
+
+        // Exact midpoint tie picks the earlier sample deterministically
+        assert_eq!(tracker.at_time(1.5).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(3.0).map(|p| p.msd), Some(0.2));
+        assert_eq!(tracker.at_time(7.0).map(|p| p.msd), Some(0.4));
+
+        // Out-of-range clamping
+        assert_eq!(tracker.at_time(-10.0).map(|p| p.msd), Some(0.1));
+        assert_eq!(tracker.at_time(99.0).map(|p| p.msd), Some(1.0));
+
+        // Capacity eviction clamps earlier times to the oldest retained sample
+        tracker.push_sample(msd_at(12.0, 1.2));
+        assert_eq!(tracker.at_time(1.0).map(|p| p.msd), Some(0.2));
+
+        // Non-finite inputs return None
+        assert_eq!(tracker.at_time(f64::NAN), None);
+        assert_eq!(tracker.at_time(f64::INFINITY), None);
+        assert_eq!(tracker.at_time(f64::NEG_INFINITY), None);
     }
 }

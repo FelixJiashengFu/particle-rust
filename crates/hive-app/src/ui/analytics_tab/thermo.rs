@@ -74,13 +74,13 @@ pub(super) fn thermo_section(
         !cache.thermo_history.is_empty(),
         action,
     );
-    if let Some(latest) = cache.thermo_history.latest() {
+    if let Some(active) = cache.active_thermo() {
         ui.horizontal_wrapped(|ui| {
             for expression in [
-                format!("T = {:.3}", latest.temperature),
-                format!("⟨v^2⟩ = {:.3}", latest.msqv),
-                format!("P = {:.3}", latest.pressure),
-                format!(r"E_{{\mathrm{{tot}}}} = {:.1}", latest.total_energy),
+                format!("T = {:.3}", active.temperature),
+                format!("⟨v^2⟩ = {:.3}", active.msqv),
+                format!("P = {:.3}", active.pressure),
+                format!(r"E_{{\mathrm{{tot}}}} = {:.1}", active.total_energy),
             ] {
                 formula_styled(ui, &expression, 14.0, accent());
             }
