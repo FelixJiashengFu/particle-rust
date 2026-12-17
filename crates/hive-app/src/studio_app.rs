@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use egui::{Rect, ViewportCommand};
 use hive_core::MAX_PASSES_PER_FRAME;
-use hive_gpu::{GlassCompositor, GpuSimulation, SceneRenderer};
+use hive_gpu::{GlassCompositor, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
 use crate::choices::UiDemo;
@@ -23,6 +23,7 @@ use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
+use crate::studio::startup;
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::ui::glass;
 use crate::ui::i18n::studio_window_title;
@@ -72,7 +73,11 @@ fn initialize_interface(
 }
 
 impl StudioApp {
-    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs) -> Result<()> {
+    pub fn launch(
+        loaded: Option<LoadedConfig>,
+        startup_trajectory: Option<PathBuf>,
+        gui_args: GuiArgs,
+    ) -> Result<()> {
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 620.0])
@@ -103,15 +108,16 @@ impl StudioApp {
             create_new.power_preference = wgpu::PowerPreference::HighPerformance;
         }
 
-        let initial_yaml = loaded.yaml_text;
-        let initial_preset = loaded.preset_id;
-        let initial_file = loaded.file_path;
+        let prepared = startup_trajectory
+            .as_deref()
+            .map(|p| startup::prepare_startup_trajectory(p, loaded.as_ref().map(|l| &l.config)))
+            .transpose()?;
 
         eframe::run_native(
             "particle-hive-rs",
             native_options,
             Box::new(move |cc| {
-                let app = StudioApp::new(cc, &initial_yaml, initial_preset, initial_file, gui_args)
+                let app = StudioApp::new(cc, loaded, prepared, gui_args)
                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
                 Ok(Box::new(app))
             }),
@@ -122,9 +128,8 @@ impl StudioApp {
 
     fn new(
         cc: &eframe::CreationContext<'_>,
-        yaml: &str,
-        preset_id: Option<String>,
-        file_path: Option<PathBuf>,
+        loaded: Option<LoadedConfig>,
+        prepared: Option<replay::PreparedTrajectory>,
         gui_args: GuiArgs,
     ) -> Result<Self> {
         let rs = cc
@@ -144,7 +149,7 @@ impl StudioApp {
             studio_window_title(lang).to_string(),
         ));
 
-        let mut state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
+        let mut state = startup::build_startup_state(loaded, prepared.as_ref(), lang)?;
         if !state.yaml_can_apply() {
             anyhow::bail!(invalid_config_message(&state));
         }
@@ -163,15 +168,7 @@ impl StudioApp {
             &gui_args,
         );
 
-        let gpu_sim = GpuSimulation::new_with_device(
-            Arc::new(rs.device.clone()),
-            Arc::new(rs.queue.clone()),
-            state.sim.effective_config(),
-            state.sim.seed,
-        )?;
-        let snap = gpu_sim
-            .readback_snapshot()
-            .context("initial GPU snapshot readback failed")?;
+        let (gpu_sim, snap) = startup::init_startup_gpu(&rs, &state, prepared.as_ref())?;
         let stats = gpu_sim
             .readback_stats()
             .context("initial GPU stats readback failed")?;
@@ -188,9 +185,16 @@ impl StudioApp {
         let is_3d = state.sim.effective_config().simulation.three_dimensions;
         let box_arr = state.sim.effective_config().simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
+        let mut camera = CameraController::new(box_arr, is_3d);
         let mut analytics = AnalyticsController::new(&state, snap, stats);
         analytics.attach_epoch(initial_epoch);
-        analytics.on_color_mode_changed(&mut state, &sim);
+        startup::finalize_startup_trajectory(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            prepared,
+        );
         if gui_args.ui_demo == Some(UiDemo::Materials) {
             analytics.handle_analytics_action(
                 &mut state,
@@ -205,7 +209,7 @@ impl StudioApp {
             session: StudioSession {
                 sim,
                 state,
-                camera: CameraController::new(box_arr, is_3d),
+                camera,
                 panels: PanelController::default(),
                 analytics,
                 io: IoWorker::new(),
@@ -699,18 +703,15 @@ mod tests {
         write_test_trajectory(&path_a, session.state.sim.effective_config(), 3);
         write_test_trajectory(&path_b, session.state.sim.effective_config(), 5);
 
-        let prepared_a = replay::prepare_trajectory_from_path(
-            &path_a,
+        let (max_b, cap) = (
             session.analytics.history.max_bytes(),
             session.analytics.cache.thermo_history.capacity(),
-        )
-        .unwrap();
-        let prepared_b = replay::prepare_trajectory_from_path(
-            &path_b,
-            session.analytics.history.max_bytes(),
-            session.analytics.cache.thermo_history.capacity(),
-        )
-        .unwrap();
+        );
+        let policy = hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized;
+        let prepared_a =
+            replay::prepare_trajectory_from_path(&path_a, max_b, cap, None, policy).unwrap();
+        let prepared_b =
+            replay::prepare_trajectory_from_path(&path_b, max_b, cap, None, policy).unwrap();
 
         // Simulate load A starting at generation 1, then superseded by load B at generation 2.
         let gen_a = session.io.invalidate_trajectory_loads();
@@ -753,12 +754,8 @@ mod tests {
 
         // Now simulate a trajectory load starting at generation 3, followed by a YAML dialog
         // reload before the trajectory finishes: the stale trajectory result must be ignored.
-        let prepared_c = replay::prepare_trajectory_from_path(
-            &path_a,
-            session.analytics.history.max_bytes(),
-            session.analytics.cache.thermo_history.capacity(),
-        )
-        .unwrap();
+        let prepared_c =
+            replay::prepare_trajectory_from_path(&path_a, max_b, cap, None, policy).unwrap();
         let gen_c = session.io.invalidate_trajectory_loads();
         let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
         let yaml_path = _tmp_dir_3.path().join(format!(

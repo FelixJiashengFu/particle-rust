@@ -636,12 +636,9 @@ mod bundle_tests {
             }
 
             // 1. Studio replay preparation
-            let replay = crate::studio::replay::prepare_trajectory_from_path(
-                &traj_path,
-                64 * 1024 * 1024,
-                512,
-            )
-            .expect("studio replay prepare");
+            use crate::studio::replay::prepare_trajectory_from_path as prep;
+            let fb = hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized;
+            let replay = prep(&traj_path, 64 << 20, 512, None, fb).expect("studio replay prepare");
 
             // 2. Headless `analyze` hydration + JSON bundle
             let analyze_json = dir.join(format!("analyze_{label}.json"));

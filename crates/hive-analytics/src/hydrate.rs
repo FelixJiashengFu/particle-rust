@@ -146,6 +146,17 @@ impl Default for OrderHydrationPolicy {
     }
 }
 
+/// Controls how `hydrate_trajectory` handles a supplied `SimulationConfig` whose species or
+/// geometry do not match the trajectory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfigMismatchPolicy {
+    /// Fail fast with an error (used for explicit CLI `--config` or `--preset`).
+    #[default]
+    Error,
+    /// Fall back to synthesizing a renderable, force-free config from frame zero.
+    FallbackToSynthesized,
+}
+
 /// Options controlling how parsed Extended XYZ frames are filtered and hydrated.
 #[derive(Debug, Clone, Default)]
 pub struct TrajectoryHydrationOptions<'a> {
@@ -153,6 +164,8 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub name: Option<&'a str>,
     /// Optional `SimulationConfig` override (e.g. from `--config run.yml`).
     pub config: Option<&'a SimulationConfig>,
+    /// Policy when `config` is supplied but incompatible with the trajectory.
+    pub config_mismatch_policy: ConfigMismatchPolicy,
     /// Inclusive lower step bound.
     pub start_step: Option<u64>,
     /// Inclusive upper step bound.
@@ -173,6 +186,8 @@ pub struct TrajectoryHydrationOptions<'a> {
 #[derive(Debug, Clone)]
 pub struct HydratedTrajectory {
     pub config: SimulationConfig,
+    /// True when `config` was synthesized via `config_from_trajectory_frame` (force-free fallback).
+    pub used_fallback_config: bool,
     pub frames: Vec<Arc<ParticleSnapshot>>,
     pub thermo_history: ThermoHistory,
     /// Temperature of the first retained frame (preserved even if `thermo_history` evicts it).
@@ -213,14 +228,15 @@ pub fn align_frames_to_config(
     let masses: Arc<[f32]> = cfg.particles.iter().map(|s| s.def.mass).collect();
     let radii: Arc<[f32]> = cfg.particles.iter().map(|s| s.def.radius).collect();
     let mut previous: Option<Arc<[String]>> = None;
-    let mut remap = Vec::new();
-    for frame in frames {
-        let snapshot = &mut frame.snapshot;
+    let mut remaps: Vec<Vec<u32>> = Vec::with_capacity(frames.len());
+    let mut current_remap = Vec::new();
+    for frame in frames.iter() {
+        let snapshot = &frame.snapshot;
         if !previous
             .as_ref()
             .is_some_and(|old| Arc::ptr_eq(old, &snapshot.species_names))
         {
-            remap.clear();
+            current_remap.clear();
             for idx in 0..snapshot.species_names.len().max(1) {
                 let sp_name = snapshot.species_names.get(idx).map_or("A", String::as_str);
                 let Some(cfg_idx) = names.iter().position(|name| name == sp_name) else {
@@ -229,19 +245,25 @@ pub fn align_frames_to_config(
                         snapshot.step, names.join(", ")
                     );
                 };
-                remap.push(cfg_idx as u32);
+                current_remap.push(cfg_idx as u32);
             }
             previous = Some(Arc::clone(&snapshot.species_names));
         }
-        for ty in &mut snapshot.types {
-            let idx = *ty as usize;
-            let Some(&mapped) = remap.get(idx) else {
+        for &ty in &snapshot.types {
+            let idx = ty as usize;
+            if idx >= current_remap.len() {
                 bail!(
                     "Config species mismatch at step {}: particle type index {idx} exceeds trajectory species table ({} species)",
-                    snapshot.step, remap.len()
+                    snapshot.step, current_remap.len()
                 );
-            };
-            *ty = mapped;
+            }
+        }
+        remaps.push(current_remap.clone());
+    }
+    for (frame, remap) in frames.iter_mut().zip(remaps) {
+        let snapshot = &mut frame.snapshot;
+        for ty in &mut snapshot.types {
+            *ty = remap[*ty as usize];
         }
         snapshot.species_names = Arc::clone(&names);
         snapshot.species_masses = Arc::clone(&masses);
@@ -290,24 +312,26 @@ fn filter_step_window(
 fn resolve_hydration_config(
     retained: &mut [ExtendedXyzFrame],
     options: &TrajectoryHydrationOptions<'_>,
-) -> Result<SimulationConfig> {
-    match options.config {
-        Some(cfg) => {
-            let target_snapshot = &retained
-                .last()
-                .expect("retained trajectory is non-empty")
-                .snapshot;
-            let adapted = adapt_config_to_trajectory_frame(cfg, target_snapshot)?;
-            align_frames_to_config(retained, &adapted)?;
-            Ok(adapted)
-        }
-        None => {
-            let name = options.name.unwrap_or("trajectory.xyz").to_string();
-            let cfg = config_from_trajectory_frame(&retained[0].snapshot, name);
-            ensure_valid_config(&cfg)?;
-            Ok(cfg)
+) -> Result<(SimulationConfig, bool)> {
+    if let Some(cfg) = options.config {
+        let target_snapshot = &retained
+            .last()
+            .expect("retained trajectory is non-empty")
+            .snapshot;
+        let matched = adapt_config_to_trajectory_frame(cfg, target_snapshot)
+            .and_then(|adapted| align_frames_to_config(retained, &adapted).map(|()| adapted));
+        match matched {
+            Ok(adapted) => return Ok((adapted, false)),
+            Err(err) if options.config_mismatch_policy == ConfigMismatchPolicy::Error => {
+                return Err(err);
+            }
+            Err(_) => {}
         }
     }
+    let name = options.name.unwrap_or("trajectory.xyz").to_string();
+    let cfg = config_from_trajectory_frame(&retained[0].snapshot, name);
+    ensure_valid_config(&cfg)?;
+    Ok((cfg, true))
 }
 
 fn hydrate_thermo_history(
@@ -398,7 +422,7 @@ pub fn hydrate_trajectory(
         );
         retained.truncate(frame_idx + 1);
     }
-    let config = resolve_hydration_config(&mut retained, options)?;
+    let (config, used_fallback_config) = resolve_hydration_config(&mut retained, options)?;
 
     let frame_count = retained.len();
     let mut frames = Vec::with_capacity(frame_count);
@@ -427,6 +451,7 @@ pub fn hydrate_trajectory(
 
     Ok(HydratedTrajectory {
         config,
+        used_fallback_config,
         frames,
         thermo_history,
         first_temperature,
