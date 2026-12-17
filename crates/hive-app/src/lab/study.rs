@@ -5,6 +5,7 @@ use super::reading::{
 use crate::config_io::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{anyhow, ensure, Context, Result};
+pub use hive_analytics::PowerDiagnostics;
 use hive_analytics::{
     holm_bonferroni, is_drift_significant,
     local::{local_map, LocalMap, Probe, MAX_LAB_PARTICLES},
@@ -164,16 +165,6 @@ pub struct ExampleOutlier {
     pub threshold: f64,
     pub is_outlier: bool,
     pub per_metric_z: BTreeMap<String, Option<f64>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct PowerDiagnostics {
-    pub seed_count: usize,
-    pub min_sign_test_p: Option<f64>,
-    pub low_seed_power: bool,
-    pub comparisons_tested: usize,
-    pub multiple_testing: bool,
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -695,23 +686,7 @@ fn populate_metrics_and_power(conditions: &mut [Condition], plan: &Plan) -> Powe
         }
     }
 
-    let low_seed_power = total_seeds < 6;
-    let multiple_testing = comparisons_tested > 1;
-    let mut warnings = Vec::new();
-    if low_seed_power {
-        warnings.push("low_seed_power".to_owned());
-    }
-    if multiple_testing {
-        warnings.push("multiple_testing".to_owned());
-    }
-    PowerDiagnostics {
-        seed_count: total_seeds,
-        min_sign_test_p: sign_test(total_seeds, 0),
-        low_seed_power,
-        comparisons_tested,
-        multiple_testing,
-        warnings,
-    }
+    PowerDiagnostics::from_counts(total_seeds, comparisons_tested)
 }
 
 struct ProgressSignal {

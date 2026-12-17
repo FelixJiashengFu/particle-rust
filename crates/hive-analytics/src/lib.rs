@@ -14,6 +14,7 @@ pub mod materials;
 pub mod mixing;
 pub mod msd;
 pub mod order;
+pub mod paired_report;
 pub mod pipeline;
 pub mod rdf;
 pub mod replicates;
@@ -36,8 +37,8 @@ pub use bonds::{
 pub use caveats::{summarize_caveats, CaveatsSummary, DriftCounts};
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use comparison::{
-    compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables, ComparisonStats,
-    ObservableComparison, SemSource,
+    classify_observable_tier, compare_ensembles, extract_blocked_thermo_sems,
+    extract_numeric_observables, ComparisonStats, ObservableComparison, ObservableTier, SemSource,
 };
 pub use export::{
     estimate_extended_xyz_frame_bytes, format_csv_field, read_extended_xyz,
@@ -66,6 +67,11 @@ pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, compute_primary_global_order,
     OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
     ORDER_CUTOFF_REFRESH_EVERY,
+};
+pub use paired_report::{
+    aggregate_paired_caveats, format_paired_sweep_csv, format_paired_sweep_markdown, FlaggedRun,
+    PairedCaveatsReport, PairedComparisonEntry, PairedComparisonSummary, PairedSweepV2Report,
+    PowerDiagnostics, RunCaveatRecord, MIN_SEEDS_FOR_SIGN_TEST_POWER, PAIRED_SWEEP_SCHEMA_VERSION,
 };
 pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
