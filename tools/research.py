@@ -100,6 +100,19 @@ def _seal(
             print(sha256(path), relpath, sep="  ", file=stream)
 
 
+def _zao_conformer_files(molecule_path: Path) -> set[str]:
+    try:
+        mol = json.loads(molecule_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("invalid molecule.json") from exc
+    if not isinstance(mol, dict):
+        raise ValueError("invalid molecule.json")
+    count = mol.get("conformers")
+    if type(count) is not int or count < 1 or count > 99:
+        raise ValueError("invalid conformers count in molecule.json")
+    return {f"conformer-{i:02d}.xyz" for i in range(1, count + 1)}
+
+
 def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     """Verify exact local contents, without opening paths taken from a checksum file."""
     directory = Path(directory)
@@ -124,6 +137,8 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     elif schema == SCHEMA_V2:
         meta, _ = validate_manifest_v2(manifest)
         required = required_v2_files(meta["study_kind"], manifest)
+        if meta["study_kind"] == "zao" and "molecule.json" in entries:
+            required |= _zao_conformer_files(directory / "molecule.json")
     else:
         raise ValueError(f"unsupported manifest schema: {schema!r}")
     if not required.issubset(entries):
@@ -174,7 +189,9 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
         raise ValueError("diagnose requires a hive-study/2 bundle")
     kind = manifest.get("study_kind")
     if kind == "zao":
-        raise ValueError("diagnose is not supported for zao conformer bundles")
+        raise ValueError(
+            "PyMBAR time-series diagnostics apply only to MD and lab studies, not zao conformer bundles"
+        )
     seeds = manifest.get("seeds")
     conditions = manifest.get("conditions")
     if not isinstance(seeds, list) or not seeds or not isinstance(conditions, list) or not conditions:

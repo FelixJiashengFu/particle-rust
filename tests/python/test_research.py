@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import _paths
 from openmm_check import audit
-from research import _select_sk_start_step, diagnose_bundle, sha256, study, verify
+from research import _seal, _select_sk_start_step, diagnose_bundle, sha256, study, verify
 
 BIN = os.environ.get("HIVE_BIN")
 EXAMPLE = _paths.TOOLS_DIR / "examples" / "shifted-lj.yml"
@@ -62,6 +62,94 @@ class StudyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 study(**(self.opts | override))
         self.assertFalse(self.out.exists())
+
+    def test_zao_verify_checks_conformers_and_rejects_diagnose(self):
+        zao_dir = self.root / "zao-bundle"
+        zao_dir.mkdir()
+        for idx, z in ((1, 0.74), (2, 0.80)):
+            (zao_dir / f"conformer-{idx:02d}.xyz").write_text(
+                f"2\nH2 conformer {idx}\nH 0.0 0.0 0.0\nH 0.0 0.0 {z}\n",
+                encoding="utf-8",
+            )
+        (zao_dir / "energies.csv").write_text(
+            "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.0,0.0,true\n2,11.0,1.0,true\n",
+            encoding="utf-8",
+        )
+        (zao_dir / "ensemble.sdf").write_text("h2\n$$$$\nh2\n$$$$\n", encoding="utf-8")
+        (zao_dir / "molecule.json").write_text(
+            json.dumps(
+                {
+                    "schema": "particle-dance/zao-1",
+                    "canonical": "[H][H]",
+                    "atoms": 2,
+                    "conformers": 2,
+                    "coordinates": "angstrom",
+                    "method": "MMFF94s",
+                    "energy_unit": "kcal/mol",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (zao_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema": "hive-study/2",
+                    "study_kind": "zao",
+                    "name": "ZAO test",
+                    "backend": "zao",
+                    "seeds": [42],
+                    "steps": 0,
+                    "units": "physical",
+                    "length_unit": "angstrom",
+                    "energy_unit": "kcal/mol",
+                    "binary_version": "0.12.1",
+                    "parameter_axes": [],
+                    "conditions": [],
+                    "artifacts": {
+                        "molecule_json": "molecule.json",
+                        "energies_csv": "energies.csv",
+                        "ensemble_sdf": "ensemble.sdf",
+                        "diagnostics": None,
+                        "ro_crate": "ro-crate-metadata.json",
+                    },
+                    "diagnostics": {"status": "unavailable", "file": None},
+                    "openmm_passed": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        _seal(zao_dir, name="ZAO test", description="ZAO conformer bundle")
+        self.assertEqual(verify(zao_dir), 7)
+
+        # diagnose_bundle rejects ZAO bundles with explicit PyMBAR/MD/lab message
+        with patch.dict("sys.modules", {"sampling": object()}):
+            with self.assertRaisesRegex(ValueError, "PyMBAR.*MD and lab.*zao"):
+                diagnose_bundle(zao_dir)
+
+        # Tampering with a conformer XYZ fails checksum verification
+        (zao_dir / "conformer-01.xyz").write_text("tampered\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            verify(zao_dir)
+
+        # Removing a required conformer XYZ and re-sealing fails completeness verification
+        (zao_dir / "conformer-02.xyz").unlink()
+        (zao_dir / "conformer-01.xyz").write_text(
+            "2\nH2 conformer 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n",
+            encoding="utf-8",
+        )
+        _seal(zao_dir, name="ZAO test", description="ZAO conformer bundle", overwrite=True)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            verify(zao_dir)
+
+        # Removing energies.csv also fails verification
+        (zao_dir / "conformer-02.xyz").write_text(
+            "2\nH2 conformer 2\nH 0.0 0.0 0.0\nH 0.0 0.0 0.80\n",
+            encoding="utf-8",
+        )
+        (zao_dir / "energies.csv").unlink()
+        _seal(zao_dir, name="ZAO test", description="ZAO conformer bundle", overwrite=True)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            verify(zao_dir)
 
     def test_short_sk_window_fallback(self):
         diag = dict(
@@ -560,7 +648,9 @@ class StudyTests(unittest.TestCase):
                 self.assertEqual(by_name["sweep-bundles"]["study_kind"], "sweep")
                 self.assertEqual(by_name["default-lab"]["study_kind"], "lab")
                 self.assertEqual(by_name["native-zao"]["study_kind"], "zao")
-                self.assertEqual(by_name["native-zao"]["units"], "angstrom")
+                self.assertEqual(by_name["native-zao"]["units"], "physical")
+                self.assertEqual(by_name["native-zao"]["length_unit"], "angstrom")
+                self.assertEqual(by_name["native-zao"]["energy_unit"], "kcal/mol")
                 zao_conds = study_conditions_data(root_fd, "native-zao")
                 self.assertEqual(zao_conds["total_conditions"], 0)
                 zao_diag = sampling_diagnostics_data(root_fd, "native-zao")

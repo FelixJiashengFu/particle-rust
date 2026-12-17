@@ -542,12 +542,9 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             .collect(),
     };
 
-    let summary_path = stage_dir.join(SWEEP_SUMMARY_FILENAME);
-    write_finite_json_pretty(&summary_path, &sweep_manifest)?;
-
-    let table_path = stage_dir.join("sweep_table.csv");
+    write_finite_json_pretty(&stage_dir.join(SWEEP_SUMMARY_FILENAME), &sweep_manifest)?;
     write_sweep_table_csv(
-        &table_path,
+        &stage_dir.join("sweep_table.csv"),
         &axes,
         &conditions,
         &condition_stats,
@@ -568,6 +565,8 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         seeds: seeds.clone(),
         steps: args.steps,
         units: "reduced".to_string(),
+        length_unit: None,
+        energy_unit: None,
         binary_version: APP_VERSION.to_string(),
         config_sha256,
         parameter_axes: axes
