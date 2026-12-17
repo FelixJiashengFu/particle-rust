@@ -146,10 +146,7 @@ fn compute_lightweight_observables(
     params: &AnalyticsParams,
     cache_is_fresh: bool,
 ) -> LightweightObservables {
-    let snap = input.snapshot;
-    let cfg = input.config;
-    let is_3d = snap.is_3d;
-
+    let (snap, cfg, is_3d) = (input.snapshot, input.config, input.snapshot.is_3d);
     // Ensure thermo history has at least the latest snapshot point for export.
     let mut thermo_history = input.thermo_history.clone();
     if thermo_history.is_empty() {
@@ -413,10 +410,7 @@ fn compute_summary_statistics(
     omitted_reason: Option<String>,
     omitted_observables: Vec<String>,
 ) -> SummaryStatisticsStage {
-    let snap = input.snapshot;
-    let cfg = input.config;
-    let is_3d = snap.is_3d;
-
+    let (snap, cfg, is_3d) = (input.snapshot, input.config, input.snapshot.is_3d);
     let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
     let diffusion = (!msd_history.is_empty())
         .then(|| {
@@ -428,7 +422,6 @@ fn compute_summary_statistics(
             )
         })
         .flatten();
-
     let species_names = cfg.species_names();
     let per_species_diffusion = if !msd_history.is_empty() {
         per_species_diffusion_fits(
@@ -441,28 +434,33 @@ fn compute_summary_statistics(
     } else {
         BTreeMap::new()
     };
-
     let (ensemble, canonical) = ensemble_of(cfg, provenance.annealing);
     let nc_reason = non_canonical_reason(cfg, provenance.annealing);
-    let thermo_stats = thermo_summary(
-        thermo_history.points(),
-        snap.len(),
-        is_3d,
-        ensemble,
-        params.stats_discard,
-    );
+    let selection_active = provenance.selection.is_some();
+    let thermo_stats = if selection_active {
+        None
+    } else {
+        thermo_summary(
+            thermo_history.points(),
+            snap.len(),
+            is_3d,
+            ensemble,
+            params.stats_discard,
+        )
+    };
     let drift_significant = thermo_stats
         .as_ref()
         .map(DriftSignificance::from_thermo_summary);
-
-    let caveats = ExportCaveats {
+    let mut caveats = ExportCaveats {
         canonical_fluctuations: canonical,
         non_canonical_reason: nc_reason,
         drift_significant,
         omitted_reason,
         omitted_observables,
     };
-
+    if selection_active {
+        caveats.record_active_selection_omissions();
+    }
     SummaryStatisticsStage {
         per_species_diffusion,
         msd_history,

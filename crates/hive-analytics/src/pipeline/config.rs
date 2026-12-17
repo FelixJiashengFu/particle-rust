@@ -373,6 +373,25 @@ pub struct ExportCaveats {
     pub omitted_observables: Vec<String>,
 }
 
+impl ExportCaveats {
+    /// Records omitted full-system time-series datasets when exporting an active selection.
+    pub fn record_active_selection_omissions(&mut self) {
+        for name in ["thermo_stats", "msd", "order_history"] {
+            if !self.omitted_observables.iter().any(|o| o == name) {
+                self.omitted_observables.push(name.to_string());
+            }
+        }
+        let reason = "active selection exports snapshot-only observables; full-system time-series histories (thermo_stats, msd, order_history) are omitted";
+        match self.omitted_reason.as_mut() {
+            Some(existing) => {
+                existing.push_str("; ");
+                existing.push_str(reason);
+            }
+            None => self.omitted_reason = Some(reason.to_string()),
+        }
+    }
+}
+
 /// The ensemble a configuration samples, and whether its energy fluctuations are canonical
 /// enough for a heat capacity: Berendsen damps them, annealing moves the target.
 pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) {

@@ -382,4 +382,71 @@ mod tests {
             .expect_err("NaN wall_seconds must fail validation");
         assert!(err.to_string().contains("wall_seconds"));
     }
+
+    #[test]
+    fn active_selection_skips_thermo_stats_records_caveats_and_omits_history_csvs() {
+        let (cfg, snap, mut history, virial) = make_test_fixture();
+        // Add enough points that thermo_summary would normally be Some.
+        for step in 1..=8 {
+            let mut s = snap.clone();
+            s.step = step;
+            s.sim_time = step as f64 * 0.1;
+            history.push(crate::compute_thermo(&s, &cfg, virial));
+        }
+        let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+        let mut provenance = make_provenance(&cfg, &export_cfg.params);
+        provenance.selection = Some(SelectionProvenance {
+            scope: "active_selection".to_string(),
+            matched_particles: snap.len(),
+            total_particles: snap.len() + 2,
+            visible_species: None,
+            scalar_filter: None,
+            hide_cluster_noise: None,
+            isolate_cluster_id: None,
+            slab_slices: None,
+            plot_brush: None,
+        });
+
+        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: &cfg,
+            snapshot: &snap,
+            thermo_history: &history,
+            virial: 0.0,
+            msd_history: None,
+            msd_origin_time: None,
+            order_history: None,
+            wall_secs: None,
+            export_config: export_cfg,
+            provenance,
+            cached: CachedObservables::default(),
+            force_recompute: true,
+        });
+
+        assert!(bundle.thermo_stats.is_none());
+        assert!(bundle.summary_json["statistics"]["thermo"].is_null());
+        for omitted in ["thermo_stats", "msd", "order_history"] {
+            assert!(
+                bundle
+                    .caveats
+                    .omitted_observables
+                    .iter()
+                    .any(|o| o == omitted),
+                "expected {omitted} in caveats.omitted_observables"
+            );
+        }
+        assert!(bundle
+            .caveats
+            .omitted_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("active selection")));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = bundle.write_bundle_dir(tmp.path()).expect("write bundle");
+        assert!(tmp.path().join("thermodynamics.csv").exists());
+        assert!(!tmp.path().join("msd.csv").exists());
+        assert!(!tmp.path().join("order_history.csv").exists());
+        assert!(!manifest.files.iter().any(|f| f.dataset == "msd"));
+        assert!(!manifest.files.iter().any(|f| f.dataset == "order_history"));
+        assert!(manifest.files.iter().any(|f| f.dataset == "thermodynamics"));
+    }
 }

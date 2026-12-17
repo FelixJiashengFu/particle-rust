@@ -265,3 +265,55 @@ fn selection_filters_respect_the_heavy_limit_and_preserve_large_ids() {
         DEFAULT_MAX_HEAVY_PARTICLES + 1
     ));
 }
+
+#[test]
+fn active_selection_summary_and_bundle_omit_histories_and_record_caveats() {
+    let (mut state, snap) = fixture();
+    let mut cache = AnalyticsCache::new();
+    for step in 0..8u64 {
+        let mut frame = snap.clone();
+        frame.step = step;
+        frame.sim_time = step as f64 * 0.1;
+        cache
+            .thermo_history
+            .push(compute_thermo(&frame, state.sim.effective_config(), 70.0));
+        cache.msd_tracker.sample(&frame);
+        cache.order_history.push([frame.sim_time, 0.75]);
+    }
+    state.filters.export_scope = crate::app_state::ExportScope::ActiveSelection;
+    state.filters.species_visibility_mask = 1; // Only species A (2 of 3 particles)
+
+    let subset = build_studio_export_bundle(&state, &cache, &snap, 70.0, "cpu", false);
+    assert_eq!(subset.summary_json["particle_count"].as_u64(), Some(2));
+    let thermo = &subset.summary_json["thermodynamics"];
+    assert_eq!(thermo["kinetic_energy"], 5.0);
+    assert_eq!(thermo["temperature"], 2.5);
+    assert_eq!(thermo["per_species_counts"], serde_json::json!([2, 0]));
+    assert!(subset.thermo_stats.is_none());
+    assert!(subset.summary_json["statistics"]["thermo"].is_null());
+    for omitted in ["thermo_stats", "msd", "order_history"] {
+        assert!(
+            subset
+                .caveats
+                .omitted_observables
+                .iter()
+                .any(|o| o == omitted),
+            "expected {omitted} in caveats.omitted_observables"
+        );
+    }
+    assert!(subset.caveats.omitted_reason.is_some());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manifest = subset.write_bundle_dir(dir.path()).expect("write bundle");
+    let thermo_csv =
+        std::fs::read_to_string(dir.path().join("thermodynamics.csv")).expect("read thermo csv");
+    assert_eq!(thermo_csv.lines().count(), 2); // header + 1 snapshot row
+    assert!(!dir.path().join("msd.csv").exists());
+    assert!(!dir.path().join("order_history.csv").exists());
+    assert!(!manifest.files.iter().any(|f| f.dataset == "msd"));
+    assert!(!manifest.files.iter().any(|f| f.dataset == "order_history"));
+    assert!(manifest
+        .files
+        .iter()
+        .any(|f| f.dataset == "thermodynamics" && f.rows == Some(1)));
+}

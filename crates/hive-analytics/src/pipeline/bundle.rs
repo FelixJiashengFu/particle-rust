@@ -139,33 +139,35 @@ impl AnalyticsExportBundle {
             });
         }
 
-        let msd_path = dir.join("msd.csv");
-        write_msd_csv_with_header(
-            &msd_path,
-            &self.msd_history,
-            &self.species_names,
-            comment_ref,
-        )?;
-        files.push(ManifestFileEntry {
-            dataset: "msd".to_string(),
-            path: "msd.csv".to_string(),
-            format: "csv".to_string(),
-            rows: Some(self.msd_history.len()),
-        });
+        if self.provenance.selection.is_none() {
+            let msd_path = dir.join("msd.csv");
+            write_msd_csv_with_header(
+                &msd_path,
+                &self.msd_history,
+                &self.species_names,
+                comment_ref,
+            )?;
+            files.push(ManifestFileEntry {
+                dataset: "msd".to_string(),
+                path: "msd.csv".to_string(),
+                format: "csv".to_string(),
+                rows: Some(self.msd_history.len()),
+            });
 
-        let order_path = dir.join("order_history.csv");
-        write_order_history_csv_with_header(
-            &order_path,
-            &self.order_history,
-            self.is_3d,
-            comment_ref,
-        )?;
-        files.push(ManifestFileEntry {
-            dataset: "order_history".to_string(),
-            path: "order_history.csv".to_string(),
-            format: "csv".to_string(),
-            rows: Some(self.order_history.len()),
-        });
+            let order_path = dir.join("order_history.csv");
+            write_order_history_csv_with_header(
+                &order_path,
+                &self.order_history,
+                self.is_3d,
+                comment_ref,
+            )?;
+            files.push(ManifestFileEntry {
+                dataset: "order_history".to_string(),
+                path: "order_history.csv".to_string(),
+                format: "csv".to_string(),
+                rows: Some(self.order_history.len()),
+            });
+        }
 
         if let Some(ref density) = self.density_profile {
             let density_path = dir.join("density_profile.csv");
