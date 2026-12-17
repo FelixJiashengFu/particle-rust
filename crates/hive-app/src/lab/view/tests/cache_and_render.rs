@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::super::*;
 use super::workflow::{count_shapes, synthetic_observation};
 

@@ -1,8 +1,5 @@
-#[allow(unused_imports)]
 use super::super::*;
 use super::super::{compare::*, sweep::*};
-#[allow(unused_imports)]
-use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::{find_preset, parse_yaml_config};
 
 #[test]

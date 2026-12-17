@@ -2,9 +2,11 @@ use std::path::PathBuf;
 
 use crate::cli::{BackendChoice, RunArgs};
 
-mod analyze_and_render;
+mod analyze_xyz;
 mod cmd_run_exports;
+mod observables_and_adapt;
 mod order_and_clusters;
+mod render_and_driver;
 mod thermo_and_driver;
 
 pub(super) fn tiny_yaml_config() -> &'static str {

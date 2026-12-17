@@ -1,6 +1,8 @@
-mod compare;
+mod compare_stats;
+mod compare_validation;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
+mod sweep_provenance;
 mod unit;
 mod validation_and_csv;
 

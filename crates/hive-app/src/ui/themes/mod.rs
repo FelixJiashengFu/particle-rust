@@ -17,9 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::i18n::{Msg, UiLang};
 
-#[allow(unused_imports)]
 pub use catalog::{find_theme, THEMES};
-#[allow(unused_imports)]
 pub use palette::{color32, luminance, pal, rgb, set_pal, Palette};
 
 #[allow(clippy::too_many_arguments)]

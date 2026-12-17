@@ -22,16 +22,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::themes::{pal, Palette};
 
-#[allow(unused_imports)]
-pub use spring::{
-    press_light, spring, spring_kick, Spring, SPRING_PANEL, SPRING_SLIDE, SPRING_STRETCH,
-};
-#[allow(unused_imports)]
+pub use spring::{spring, spring_kick, SPRING_PANEL, SPRING_SLIDE};
+#[cfg(test)]
+pub use spring::{Spring, SPRING_STRETCH};
+#[cfg(test)]
+pub use widgets::focus_ring_colors;
 pub use widgets::{
     a11y_label, a11y_live_region, a11y_live_status, a11y_live_status_debounced, a11y_name,
-    a11y_selected, accessible_popover, accessible_popover_text, card, floating, focus_ring_colors,
+    a11y_selected, accessible_popover, accessible_popover_text, card, floating,
     focusable_popover_group, hairline_v, icon_button, icon_button_labeled, lens_rail, lens_tabs,
-    lerp_color, paint_focus_ring_circle, paint_focus_ring_rect, LIVE_STATUS_DEBOUNCE_SECS,
+    paint_focus_ring_circle, paint_focus_ring_rect, LIVE_STATUS_DEBOUNCE_SECS,
 };
 
 /// How the studio's glass looks (persisted between sessions).

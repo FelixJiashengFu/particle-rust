@@ -16,20 +16,16 @@ pub const MIN_TARGET_SIZE: f32 = 24.0;
 pub(super) const CHROME_EDGE_HALF: f32 = MIN_TARGET_SIZE * 0.5;
 
 #[cfg(test)]
-pub use chrome::chrome;
-#[allow(unused_imports)]
-pub use chrome::{
-    chrome_grip, chrome_grip_rect, chrome_resize_handles, chrome_resize_zones, ChromeEvents,
-};
-#[allow(unused_imports)]
+pub use chrome::{chrome, chrome_grip_rect, chrome_resize_zones};
+pub use chrome::{chrome_grip, chrome_resize_handles, ChromeEvents};
 pub use edges::{drop_target, flick_edge, resize_rect, Edges};
-#[allow(unused_imports)]
-pub use layout::{clamp_onto, float_rect, DockLayout, PanelFrame};
-#[allow(unused_imports)]
+pub use layout::{clamp_onto, float_rect, DockLayout};
 pub use state::{
     panel_action_label, panel_reset_label, DockSide, LayoutPreset, PanelId, PanelPlacement,
-    PanelPrefs, RailSide, MAX_HEIGHT, MAX_WIDTH, MIN_FLOAT, MIN_HEIGHT, MIN_WIDTH, SIZE_STEP,
-    SPLIT_STEP,
+    PanelPrefs, RailSide, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH,
 };
-#[allow(unused_imports)]
-pub use widgets::{divider, divider_hit_rect, paint_drop_preview, peek_tab};
+#[cfg(test)]
+pub use state::{MIN_FLOAT, SIZE_STEP, SPLIT_STEP};
+#[cfg(test)]
+pub use widgets::divider_hit_rect;
+pub use widgets::{divider, paint_drop_preview, peek_tab};

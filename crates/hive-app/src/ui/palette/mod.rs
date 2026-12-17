@@ -10,12 +10,12 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub use catalog::entries;
-#[allow(unused_imports)]
-pub use help::{help_rows, show_help};
+#[cfg(test)]
+pub use help::help_rows;
+pub use help::show_help;
 pub use modal::show_palette;
-#[allow(unused_imports)]
-pub use search::{
-    fuzzy_score, search, trap_modal_focus, ModalFocusState, PaletteEntry, PaletteState,
-};
+#[cfg(test)]
+pub use search::{fuzzy_score, search, PaletteEntry};
+pub use search::{ModalFocusState, PaletteState};

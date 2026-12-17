@@ -24,8 +24,7 @@ use crate::ui::theme::{
     labeled_compact_button_enabled, scientific_notation, text_muted, text_secondary, wash,
 };
 
-#[allow(unused_imports)]
-pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
+pub use cache::AnalyticsCache;
 pub use hive_analytics::ensemble_of;
 
 /// Particle count above which automatic heavy analytics (RDF, S(q), order parameters) are paused

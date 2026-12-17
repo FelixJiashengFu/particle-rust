@@ -1,37 +1,9 @@
-#[allow(unused_imports)]
-use std::fs;
-#[allow(unused_imports)]
-use std::path::PathBuf;
+use hive_core::{builtin_presets, parse_yaml_config, serialize_yaml_config};
 
-#[allow(unused_imports)]
-use hive_analytics::{
-    read_extended_xyz_frames, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    RunProvenance, ThermoHistory,
-};
-#[allow(unused_imports)]
-use hive_core::{
-    builtin_presets, parse_yaml_config, serialize_yaml_config, CpuSimulation, RuntimeOverrides,
-};
-
-#[allow(unused_imports)]
-use super::super::driver::{expected_thermo_samples, resolve_thermo_stride};
-#[allow(unused_imports)]
-use super::super::export::ComputedObservables;
-#[allow(unused_imports)]
-use super::super::{
-    cmd_analyze, cmd_bench, cmd_render, cmd_run, drive_headless_simulation, HeadlessDriverOptions,
-    SimBackend,
-};
-#[allow(unused_imports)]
-use super::{cpu_run_args, gzip_stored, tiny_yaml_config, SMALL_TEST_CONFIG_YAML};
-#[allow(unused_imports)]
-use crate::choices::{BackdropChoice, CameraPresetChoice, ColorModeChoice, ColormapChoice};
-#[allow(unused_imports)]
-use crate::cli::{
-    AnalyzeArgs, BackendChoice, BenchArgs, ConfigSourceArgs, FrameSelector, RenderArgs, RunArgs,
-};
-#[allow(unused_imports)]
-use crate::export_helpers::{APP_VERSION, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
+use super::super::{cmd_run, drive_headless_simulation, HeadlessDriverOptions, SimBackend};
+use super::{cpu_run_args, SMALL_TEST_CONFIG_YAML};
+use crate::cli::{BackendChoice, RunArgs};
+use crate::export_helpers::{EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
 
 #[test]
 fn drive_headless_simulation_decimates_order_and_caches_estimated_cutoff() {

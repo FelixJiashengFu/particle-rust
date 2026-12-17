@@ -32,6 +32,15 @@ def main() -> int:
             ceiling = allowlist[rel]
             if lines > ceiling:
                 errors.append(f"{rel}: {lines} lines exceeds allowlisted ceiling of {ceiling}")
+            elif lines <= max_lines:
+                errors.append(
+                    f"{rel}: {lines} lines is <= {max_lines}; remove it from {ALLOWLIST_PATH.name}"
+                )
+            elif lines < ceiling:
+                errors.append(
+                    f"{rel}: {lines} lines is below allowlisted ceiling of {ceiling}; "
+                    f"ratchet {ALLOWLIST_PATH.name} down to {lines}"
+                )
         elif lines > max_lines:
             errors.append(f"{rel}: {lines} lines exceeds limit of {max_lines}")
 
