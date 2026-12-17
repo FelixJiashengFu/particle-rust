@@ -1,7 +1,9 @@
 //! Separate Studio workspace. No network traffic until a generation/encoding
 //! request, and no replacement of a simulation when returning to Studio.
+mod cards;
 mod scene;
 
+use super::analysis::{boltzmann_weights_pct, kabsch_rmsd, EmbeddingStats};
 use super::{client::Workbench, Query, Study};
 use crate::ui::{
     file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec},
@@ -11,29 +13,89 @@ use crate::ui::{
     workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
 };
 use anyhow::Result;
-use egui::{Align, Button, Layout, RichText, Ui};
-use std::path::PathBuf;
+use egui::{Align, Button, Key, Layout, RichText, Ui};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const HISTOGRAM_BINS: usize = 16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ZaoDialog {
     ExportBundle,
+    OpenBundle,
+    OpenFile,
 }
 
 pub(super) enum Output {
     Geometry(Study),
-    Vector(Vec<f32>),
+    Vector { study_id: u64, values: Vec<f32> },
     Exported(PathBuf),
 }
 
+pub(super) struct ShelfEntry {
+    pub id: u64,
+    pub study: Arc<Study>,
+    pub is_example: bool,
+    pub boltzmann_pct: Vec<f64>,
+    pub rmsds_angstrom: Vec<f64>,
+    pub embedding_stats: Option<EmbeddingStats>,
+}
+
+impl ShelfEntry {
+    fn new(id: u64, study: Study, is_example: bool) -> Self {
+        let rel_energies: Vec<f64> = study
+            .ensemble
+            .conformers
+            .iter()
+            .map(|c| c.relative_energy)
+            .collect();
+        let boltzmann_pct = boltzmann_weights_pct(&rel_energies);
+        let rmsds_angstrom = if let Some(ref_mol) = study.molecules.first() {
+            study
+                .molecules
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    if i == 0 {
+                        0.0
+                    } else {
+                        kabsch_rmsd(&m.positions, &ref_mol.positions)
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let embedding_stats = study
+            .embedding
+            .as_deref()
+            .map(|v| EmbeddingStats::compute(v, HISTOGRAM_BINS));
+        Self {
+            id,
+            study: Arc::new(study),
+            is_example,
+            boltzmann_pct,
+            rmsds_angstrom,
+            embedding_stats,
+        }
+    }
+
+    fn set_embedding(&mut self, values: Vec<f32>) {
+        self.embedding_stats = Some(EmbeddingStats::compute(&values, HISTOGRAM_BINS));
+        Arc::make_mut(&mut self.study).embedding = Some(values);
+    }
+}
+
 pub(crate) struct Panel {
-    input: Query,
-    result: Arc<Study>,
-    example: bool,
-    active: usize,
-    scene: scene::Scene,
+    pub(super) input: Query,
+    pub(super) studies: Vec<ShelfEntry>,
+    pub(super) active_study: usize,
+    pub(super) compare_study_id: Option<u64>,
+    next_id: u64,
+    pub(super) active: usize,
+    pub(super) scene: scene::Scene,
     pub(super) job: Option<Receiver<Result<Output>>>,
     pub(super) dialogs: AsyncDialogRunner<ZaoDialog>,
     pub(super) error: Option<String>,
@@ -42,6 +104,20 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub fn new(smiles: Option<&str>, port: Option<u16>) -> Self {
+        Self::with_bundle(smiles, port, None)
+    }
+
+    pub fn from_gui_args(args: &crate::cli::GuiArgs) -> Option<Self> {
+        (args.zao || args.zao_bundle.is_some()).then(|| {
+            Self::with_bundle(
+                args.zao_smiles.as_deref(),
+                args.zao_port,
+                args.zao_bundle.as_deref(),
+            )
+        })
+    }
+
+    pub fn with_bundle(smiles: Option<&str>, port: Option<u16>, bundle: Option<&Path>) -> Self {
         let mut input = Query {
             smiles: "CC(=O)Oc1ccccc1C(=O)O".into(),
             count: 6,
@@ -52,14 +128,16 @@ impl Panel {
         // This offline example includes only RDKit coordinates and energies.
         let ensemble =
             serde_json::from_str(include_str!("aspirin.json")).expect("bundled conformers");
-        let result = Arc::new(Study::new(input.clone(), ensemble).expect("valid bundled geometry"));
+        let demo = Study::new(input.clone(), ensemble).expect("valid bundled geometry");
         if let Some(s) = smiles {
             input.smiles = s.to_owned();
         }
         let mut panel = Self {
             input,
-            result,
-            example: true,
+            studies: vec![ShelfEntry::new(1, demo, true)],
+            active_study: 0,
+            compare_study_id: None,
+            next_id: 2,
             active: 0,
             scene: scene::Scene::default(),
             job: None,
@@ -67,10 +145,61 @@ impl Panel {
             error: None,
             message: String::new(),
         };
-        if smiles.is_some() {
+        if let Some(path) = bundle {
+            match Study::load_path(path) {
+                Ok(study) => panel.push_study(study),
+                Err(e) => panel.error = Some(format!("{e:#}")),
+            }
+        } else if smiles.is_some() {
             panel.start(false, None);
         }
         panel
+    }
+
+    pub(super) fn active_entry(&self) -> &ShelfEntry {
+        &self.studies[self.active_study]
+    }
+
+    pub(super) fn push_study(&mut self, study: Study) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.input = study.query.clone();
+        self.studies.push(ShelfEntry::new(id, study, false));
+        self.active_study = self.studies.len() - 1;
+        self.active = 0;
+        self.scene.reset();
+        self.scene.clear_selection();
+    }
+
+    pub(super) fn select_study(&mut self, index: usize) {
+        if index < self.studies.len() && index != self.active_study {
+            self.active_study = index;
+            self.active = 0;
+            self.input = self.studies[index].study.query.clone();
+            self.scene.clear_selection();
+        }
+    }
+
+    pub(super) fn remove_study(&mut self, index: usize) {
+        if self.studies.len() <= 1 || index >= self.studies.len() {
+            return;
+        }
+        let removed_id = self.studies[index].id;
+        self.studies.remove(index);
+        if self.compare_study_id == Some(removed_id) {
+            self.compare_study_id = None;
+        }
+        if self.active_study >= self.studies.len() {
+            self.active_study = self.studies.len() - 1;
+            self.active = 0;
+            self.scene.clear_selection();
+        } else if index < self.active_study {
+            self.active_study -= 1;
+        } else if index == self.active_study {
+            self.active = 0;
+            self.scene.clear_selection();
+        }
+        self.input = self.studies[self.active_study].study.query.clone();
     }
 
     pub fn busy(&self) -> bool {
@@ -102,8 +231,9 @@ impl Panel {
     }
 
     fn start(&mut self, encode: bool, ctx: Option<egui::Context>) {
+        let study_id = self.active_entry().id;
         let q = if encode {
-            self.result.query.clone()
+            self.active_entry().study.query.clone()
         } else {
             self.input.clone()
         };
@@ -111,7 +241,7 @@ impl Panel {
             if encode {
                 Workbench::connect(q.port)
                     .and_then(|api| api.encode(&q))
-                    .map(Output::Vector)
+                    .map(|values| Output::Vector { study_id, values })
             } else {
                 q.run().map(Output::Geometry)
             }
@@ -119,26 +249,35 @@ impl Panel {
     }
 
     fn start_export(&mut self, out: PathBuf, ctx: &egui::Context) {
-        let study = Arc::clone(&self.result);
+        let study = Arc::clone(&self.active_entry().study);
         self.spawn_job(Some(ctx.clone()), move || {
             study.export(&out)?;
             Ok(Output::Exported(out))
         });
     }
 
+    fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.spawn_job(Some(ctx.clone()), move || {
+            Study::load_path(&path).map(Output::Geometry)
+        });
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context, lang: UiLang) {
         for result in self.dialogs.poll() {
-            if let DialogResult::Selected {
-                key: ZaoDialog::ExportBundle,
-                path,
-            } = result
-            {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis();
-                let out = path.join(format!("Particle-Dance-ZAO-{now}"));
-                self.start_export(out, ctx);
+            if let DialogResult::Selected { key, path } = result {
+                match key {
+                    ZaoDialog::ExportBundle => {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis();
+                        let out = path.join(format!("Particle-Dance-ZAO-{now}"));
+                        self.start_export(out, ctx);
+                    }
+                    ZaoDialog::OpenBundle | ZaoDialog::OpenFile => {
+                        self.start_load(path, ctx);
+                    }
+                }
             }
         }
 
@@ -153,13 +292,12 @@ impl Panel {
             Err(TryRecvError::Disconnected) => self.error = Some("ZAO worker stopped".into()),
             Ok(Err(e)) => self.error = Some(format!("{e:#}")),
             Ok(Ok(Output::Geometry(study))) => {
-                self.result = Arc::new(study);
-                self.active = 0;
-                self.example = false;
-                self.scene.reset();
+                self.push_study(study);
             }
-            Ok(Ok(Output::Vector(values))) => {
-                Arc::make_mut(&mut self.result).embedding = Some(values);
+            Ok(Ok(Output::Vector { study_id, values })) => {
+                if let Some(entry) = self.studies.iter_mut().find(|e| e.id == study_id) {
+                    entry.set_embedding(values);
+                }
             }
             Ok(Ok(Output::Exported(out))) => {
                 self.error = None;
@@ -169,8 +307,26 @@ impl Panel {
         self.job = None;
     }
 
+    fn handle_conformer_keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let len = self.active_entry().study.molecules.len();
+        if len <= 1 {
+            return;
+        }
+        let (up, down) =
+            ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if up && self.active > 0 {
+            self.active -= 1;
+        } else if down && self.active + 1 < len {
+            self.active += 1;
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, lang: &mut UiLang) -> bool {
         self.poll(ui.ctx(), *lang);
+        self.handle_conformer_keys(ui.ctx());
         let mut back = false;
         egui::CentralPanel::no_frame()
             .frame(
@@ -195,7 +351,7 @@ impl Panel {
                 ui.add_space(8.);
                 let height = ui.available_height();
                 ui.horizontal_top(|ui| {
-                    let w = (ui.available_width() * 0.305).clamp(314., 405.);
+                    let w = (ui.available_width() * 0.305).clamp(324., 420.);
                     ui.allocate_ui_with_layout(
                         egui::vec2(w, height),
                         Layout::top_down(Align::Min),
@@ -227,154 +383,28 @@ impl Panel {
     }
 
     fn controls(&mut self, ui: &mut Ui, l: UiLang) {
-        if self.show_input_card(ui, l) {
+        cards::show_shelf_card(self, ui, l);
+        ui.add_space(10.);
+        if cards::show_input_card(self, ui, l) {
             self.start(false, Some(ui.ctx().clone()));
         }
         ui.add_space(10.);
-        self.show_conformers_card(ui, l);
+        cards::show_conformers_card(self, ui, l);
         ui.add_space(10.);
-        if self.show_embedding_card(ui, l) {
+        if cards::show_embedding_card(self, ui, l) {
             self.start(true, Some(ui.ctx().clone()));
         }
     }
 
-    fn show_input_card(&mut self, ui: &mut Ui, l: UiLang) -> bool {
-        let busy = self.busy();
-        let mut generate = false;
-        card_frame(false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(l.tr(Msg::ZaoInput));
-            ui.weak(l.tr(Msg::ZaoLocal));
-            if cfg!(target_os = "macos") {
-                let app = "/Applications/ZAO Workbench.app";
-                if !busy
-                    && std::path::Path::new(app).is_dir()
-                    && ui.button(l.tr(Msg::ZaoLaunch)).clicked()
-                {
-                    match std::process::Command::new("/usr/bin/open").arg(app).spawn() {
-                        Ok(_child) => self.error = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-            }
-            ui.add_space(8.);
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.label("SMILES");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.input.smiles)
-                        .font(egui::TextStyle::Monospace)
-                        .char_limit(2048)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(l.tr(Msg::ZaoCount));
-                    ui.add(egui::DragValue::new(&mut self.input.count).range(1..=8));
-                    ui.add_space(12.);
-                    ui.label(l.tr(Msg::ZaoPort));
-                    ui.add(egui::DragValue::new(&mut self.input.port).range(1..=65535));
-                });
-                ui.add_space(5.);
-                generate = ui
-                    .add_sized(
-                        [ui.available_width(), 32.],
-                        Button::new(RichText::new(l.tr(Msg::ZaoGenerate)).strong())
-                            .fill(accent_dim()),
-                    )
-                    .clicked();
-            });
-            if busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(l.tr(Msg::ZaoWorking));
-                });
-            }
-            if self.input != self.result.query && !busy {
-                ui.colored_label(amber(), l.tr(Msg::ZaoStale));
-            }
-            if let Some(e) = &self.error {
-                ui.colored_label(rose(), e);
-            }
-        });
-        generate
-    }
-
-    fn show_conformers_card(&mut self, ui: &mut Ui, l: UiLang) {
-        let e = &self.result.ensemble;
-        card_frame(false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.heading(l.tr(Msg::ZaoModels));
-                pill_badge(ui, &e.method, emerald(), emerald_dim());
-            });
-            ui.weak(l.tr(Msg::ZaoUnits));
-            ui.add_space(6.);
-            egui::Grid::new("zao-energies")
-                .spacing([12., 6.])
-                .show(ui, |ui| {
-                    ui.weak("#");
-                    ui.weak("E");
-                    ui.weak("ΔE");
-                    ui.end_row();
-                    for (i, c) in e.conformers.iter().enumerate() {
-                        ui.selectable_value(&mut self.active, i, format!("{:02}", i + 1));
-                        ui.monospace(format!("{:.4}", c.energy));
-                        ui.monospace(format!("{:.4}", c.relative_energy));
-                        if !c.converged {
-                            ui.colored_label(amber(), l.tr(Msg::ZaoNotConverged));
-                        }
-                        ui.end_row();
-                    }
-                });
-            if e.unspecified_stereo > 0 {
-                ui.colored_label(
-                    amber(),
-                    format!("{} · {}", l.tr(Msg::ZaoStereo), e.unspecified_stereo),
-                );
-            }
-        });
-    }
-
-    fn show_embedding_card(&self, ui: &mut Ui, l: UiLang) -> bool {
-        let mut encode = false;
-        card_frame(false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(l.tr(Msg::ZaoEmbedding));
-            if let Some(v) = &self.result.embedding {
-                let norm = v
-                    .iter()
-                    .fold(0_f64, |a, b| a + f64::from(*b).powi(2))
-                    .sqrt();
-                ui.colored_label(
-                    emerald(),
-                    format!(
-                        "{} {}   ·   L2 {norm:.4}",
-                        v.len(),
-                        l.tr(Msg::ZaoDimensions)
-                    ),
-                );
-                ui.monospace(format!(
-                    "{:.4}  {:.4}  {:.4}  {:.4} …",
-                    v[0], v[1], v[2], v[3]
-                ));
-            } else {
-                ui.weak(l.tr(Msg::ZaoNotice));
-                ui.add_space(5.);
-                encode = ui
-                    .add_enabled(
-                        !self.busy() && self.input == self.result.query,
-                        Button::new(l.tr(Msg::ZaoEncode)),
-                    )
-                    .clicked();
-            }
-        });
-        encode
-    }
-
     fn viewer(&mut self, ui: &mut Ui, l: UiLang) {
-        let mol = &self.result.molecules[self.active];
-        let e = &self.result.ensemble;
+        let entry = &self.studies[self.active_study];
+        let study = Arc::clone(&entry.study);
+        let is_example = entry.is_example;
+        let mol = &study.molecules[self.active];
+        let ref_mol = (self.active > 0).then(|| &study.molecules[0]);
+        let e = &study.ensemble;
         ui.horizontal_wrapped(|ui| {
-            if self.example {
+            if is_example {
                 pill_badge(ui, l.tr(Msg::ZaoDemo), accent(), accent_dim());
             }
             ui.label(RichText::new(&e.canonical).monospace().size(16.).strong())
@@ -388,18 +418,37 @@ impl Panel {
             ));
         });
         ui.add_space(8.);
-        self.scene.show(ui, mol, l);
+        self.scene.show(ui, mol, ref_mol, l);
         ui.add_space(7.);
+        let can_dialog = !self.busy() && !self.dialogs.has_active();
         ui.horizontal_wrapped(|ui| {
             if ui.button(l.tr(Msg::ZaoCopy)).clicked() {
-                ui.ctx().copy_text(self.result.xyz(self.active));
+                ui.ctx().copy_text(study.xyz(self.active));
                 self.message = l.tr(Msg::ZaoCopied).to_string();
             }
             if ui
-                .add_enabled(
-                    !self.busy() && !self.dialogs.has_active(),
-                    Button::new(l.tr(Msg::ZaoExport)),
-                )
+                .add_enabled(can_dialog, Button::new(l.tr(Msg::ZaoOpenBundle)))
+                .clicked()
+            {
+                self.dialogs.open(
+                    ZaoDialog::OpenBundle,
+                    FileDialogSpec::pick_folder(),
+                    ui.ctx(),
+                );
+            }
+            if ui
+                .add_enabled(can_dialog, Button::new(l.tr(Msg::ZaoOpenFile)))
+                .clicked()
+            {
+                self.dialogs.open(
+                    ZaoDialog::OpenFile,
+                    FileDialogSpec::pick_file()
+                        .with_filter("Molecular files", &["sdf", "mol", "xyz"]),
+                    ui.ctx(),
+                );
+            }
+            if ui
+                .add_enabled(can_dialog, Button::new(l.tr(Msg::ZaoExport)))
                 .clicked()
             {
                 self.dialogs.open(
@@ -408,7 +457,7 @@ impl Panel {
                     ui.ctx(),
                 );
             }
-            ui.weak(if self.result.embedding.is_some() {
+            ui.weak(if study.embedding.is_some() {
                 "XYZ  /  SDF  /  CSV  /  JSON  /  ZAO 2048"
             } else {
                 "XYZ  /  SDF  /  CSV  /  JSON"

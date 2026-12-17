@@ -21,6 +21,10 @@ pub struct GuiArgs {
     #[arg(long, requires = "zao", value_parser = clap::value_parser!(u16).range(1..))]
     pub zao_port: Option<u16>,
 
+    /// Open ZAO Workbench offline with an exported bundle directory or local .sdf/.xyz file
+    #[arg(long, value_name = "PATH", conflicts_with = "lab")]
+    pub zao_bundle: Option<PathBuf>,
+
     /// Optional YAML configuration file to open at startup
     #[arg(value_name = "FILE_YML")]
     pub file: Option<PathBuf>,

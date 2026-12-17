@@ -1,9 +1,13 @@
 //! Local ZAO Workbench integration. Molecular coordinates stay in Å and never
 //! replace the simulation's reduced-unit coordinates.
+mod analysis;
 mod client;
+mod loader;
 mod molecule;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_inspector;
 pub(crate) mod view;
 
 use std::fs;
@@ -105,7 +109,7 @@ impl Study {
     fn new(query: Query, ensemble: Ensemble) -> Result<Self> {
         ensure!(
             (1..=query.count as usize).contains(&ensemble.conformers.len())
-                && matches!(ensemble.method.as_str(), "MMFF94s" | "UFF")
+                && matches!(ensemble.method.as_str(), "MMFF94s" | "UFF" | "SDF" | "XYZ")
                 && ensemble.energy_unit == "kcal/mol"
                 && !ensemble.canonical.is_empty()
                 && ensemble.canonical.len() <= 4096
@@ -238,6 +242,10 @@ impl Study {
         write_manifest_json(dir, &manifest)?;
         seal_bundle(dir, "Particle/Dance · ZAO Workbench", "RDKit conformers in angstrom, force-field energies in kcal/mol. Any 4D embedding comes from a separate ZAO SMILES job.")?;
         publish_staged_dir(dir, out, false).context("publish ZAO bundle")
+    }
+
+    pub(crate) fn load_path(path: &Path) -> Result<Self> {
+        loader::load_path(path)
     }
 }
 

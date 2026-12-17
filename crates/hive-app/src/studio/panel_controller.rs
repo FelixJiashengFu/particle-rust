@@ -641,10 +641,10 @@ impl PanelController {
         ui.add_space(6.0);
         match chrome.left_tab {
             LeftTab::Presets => {
-                let key = if cfg!(target_os = "macos") {
-                    "⌘ L"
+                let (key, zao_key) = if cfg!(target_os = "macos") {
+                    ("⌘ L", "⇧⌘ Z")
                 } else {
-                    "Ctrl L"
+                    ("Ctrl L", "Ctrl+Shift+Z")
                 };
                 let button = egui::Button::new(
                     egui::RichText::new(format!("{}     {key}", lang.tr(Msg::LabName)))
@@ -657,13 +657,9 @@ impl PanelController {
                     runtime.lab_open = true;
                     ui.ctx().request_repaint();
                 }
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 30.],
-                        egui::Button::new(lang.tr(Msg::ZaoOpen)).corner_radius(9.),
-                    )
-                    .clicked()
-                {
+                let zao_btn = egui::Button::new(format!("{}     {zao_key}", lang.tr(Msg::ZaoOpen)))
+                    .corner_radius(9.);
+                if ui.add_sized([ui.available_width(), 30.], zao_btn).clicked() {
                     runtime.zao_open = true;
                     ui.ctx().request_repaint();
                 }
