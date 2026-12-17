@@ -119,26 +119,26 @@ pub fn cpk_element_color(symbol: &str) -> Color32 {
     if pal().dark {
         match symbol {
             "H" => Color32::from_rgb(215, 232, 240),
-            "C" => Color32::from_rgb(87, 122, 159),
-            "O" => Color32::from_rgb(229, 78, 78),
-            "N" => Color32::from_rgb(58, 107, 244),
-            "F" | "Cl" => Color32::from_rgb(47, 192, 130),
+            "C" => Color32::from_rgb(74, 106, 140),
+            "O" => Color32::from_rgb(196, 50, 50),
+            "N" => Color32::from_rgb(48, 94, 224),
+            "F" | "Cl" => Color32::from_rgb(52, 198, 136),
             "S" => Color32::from_rgb(245, 195, 44),
-            "P" => Color32::from_rgb(249, 142, 54),
+            "P" => Color32::from_rgb(250, 148, 60),
             "Br" => Color32::from_rgb(170, 79, 54),
-            _ => Color32::from_rgb(148, 107, 190),
+            _ => Color32::from_rgb(124, 84, 168),
         }
     } else {
         match symbol {
             "H" => Color32::from_rgb(196, 212, 224),
-            "C" => Color32::from_rgb(72, 104, 138),
-            "O" => Color32::from_rgb(212, 62, 62),
-            "N" => Color32::from_rgb(48, 92, 218),
-            "F" | "Cl" => Color32::from_rgb(34, 162, 108),
+            "C" => Color32::from_rgb(68, 98, 132),
+            "O" => Color32::from_rgb(188, 46, 46),
+            "N" => Color32::from_rgb(44, 86, 210),
+            "F" | "Cl" => Color32::from_rgb(50, 194, 132),
             "S" => Color32::from_rgb(218, 165, 20),
-            "P" => Color32::from_rgb(224, 118, 32),
+            "P" => Color32::from_rgb(248, 150, 58),
             "Br" => Color32::from_rgb(154, 68, 46),
-            _ => Color32::from_rgb(128, 88, 172),
+            _ => Color32::from_rgb(118, 78, 162),
         }
     }
 }
@@ -377,15 +377,10 @@ pub fn labeled_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, egui::
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(108.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(label)
-                                .size(12.5)
-                                .color(text_secondary()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(label)
+                    let txt = egui::RichText::new(label)
+                        .size(12.5)
+                        .color(text_secondary());
+                    crate::ui::glass::focusable_truncated_label_popover(ui, txt, label)
                 },
             )
             .inner;
@@ -471,9 +466,8 @@ pub fn labeled_compact_button_enabled(
 ) -> egui::Response {
     let response = compact_button_sized_enabled(ui, enabled, text, min_size);
     crate::ui::glass::a11y_label(&response, egui::Role::Button, a11y_name);
+    crate::ui::glass::accessible_popover_text(ui, &response, a11y_name);
     response
-        .on_hover_text(a11y_name)
-        .on_disabled_hover_text(a11y_name)
 }
 
 /// A compact action button with an explicit AccessKit button label and hover tooltip
@@ -497,7 +491,8 @@ pub fn labeled_selectable(
 ) -> egui::Response {
     let response = ui.selectable_label(selected, text);
     crate::ui::glass::a11y_name(&response, a11y_name);
-    response.on_hover_text(a11y_name)
+    crate::ui::glass::accessible_popover_text(ui, &response, a11y_name);
+    response
 }
 
 /// A compact pill badge (`2D`, `3D`, `(*)`, `PBC`, …).

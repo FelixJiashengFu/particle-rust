@@ -211,8 +211,8 @@ fn pipeline_multi_species_vs_single_species_exports_and_order_options() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &snap,
-        thermo_history: &thermo,
-        virial: 0.0,
+        thermo_history: Some(&thermo),
+        virial: Some(0.0),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,
@@ -279,8 +279,8 @@ fn pipeline_single_species_omits_per_species_exports() {
     let single_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &single_cfg,
         snapshot: &single_snap,
-        thermo_history: &single_thermo,
-        virial: 0.0,
+        thermo_history: Some(&single_thermo),
+        virial: Some(0.0),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,

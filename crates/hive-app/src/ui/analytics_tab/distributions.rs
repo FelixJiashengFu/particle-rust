@@ -280,10 +280,13 @@ fn rdf_controls(
         ui.checkbox(&mut analytics_sim.rdf_show_pairs, lang.tr(Msg::PerPair));
     });
     ui.vertical(|ui| {
-        if compact_button(ui, lang.tr(Msg::ComputeRdf))
-            .on_hover_text(lang.tr(Msg::RefreshTheRadialDistributionAndStatic))
-            .clicked()
-        {
+        let resp = compact_button(ui, lang.tr(Msg::ComputeRdf));
+        crate::ui::glass::accessible_popover_text(
+            ui,
+            &resp,
+            lang.tr(Msg::RefreshTheRadialDistributionAndStatic),
+        );
+        if resp.clicked() {
             *action = AnalyticsAction::RefreshDistribution {
                 target: DistributionTarget::Rdf,
                 debounced: false,

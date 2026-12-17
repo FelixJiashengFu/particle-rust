@@ -1,7 +1,7 @@
 use super::*;
 use hive_core::{init_particles, parse_yaml_config};
 
-fn test_config(count: u32) -> SimulationConfig {
+pub(super) fn test_config(count: u32) -> SimulationConfig {
     let yaml = format!(
         r#"
 simulation:
@@ -17,13 +17,13 @@ particles:
   A: {{ color: "38bdf8", radius: 1.0, distribution: 1 }}
 interactions:
   lennardJones:
-A-A: {{ sigma: 2.0, epsilon: 1.0 }}
+    A-A: {{ sigma: 2.0, epsilon: 1.0 }}
 "#
     );
     parse_yaml_config(&yaml).expect("valid yaml")
 }
 
-fn default_options() -> AnalyticsJobOptions {
+pub(super) fn default_options() -> AnalyticsJobOptions {
     AnalyticsJobOptions {
         analytics_visible: true,
         velocity_bins: 24,
@@ -83,7 +83,7 @@ fn targeted_slider_job_only_computes_requested_distribution() {
     ));
 
     let worker = AnalyticsWorker::new();
-    worker.reset_for_epoch(1, Arc::clone(&snap));
+    worker.reset_for_epoch(1, 1, Arc::clone(&snap));
     worker.submit(AnalyticsJob::Targeted {
         sim_epoch: 1,
         snapshot: Arc::clone(&snap),
@@ -140,7 +140,7 @@ fn worker_discards_stale_generation_and_coalesces_pending_jobs() {
         options: default_options(),
         extra_targets: TargetedFlags::default(),
     });
-    worker.reset_for_epoch(2, Arc::clone(&snap));
+    worker.reset_for_epoch(2, 1, Arc::clone(&snap));
 
     // Burst 20 jobs for epoch 2; single-slot coalescing keeps memory bounded.
     for step in 1..=20u64 {
@@ -295,7 +295,7 @@ fn worker_isolates_job_panic_and_keeps_msd_reference_for_subsequent_jobs() {
         execute_job(job)
     });
 
-    worker.reset_for_epoch(1, Arc::clone(&snap));
+    worker.reset_for_epoch(1, 1, Arc::clone(&snap));
     worker.submit(AnalyticsJob::Targeted {
         sim_epoch: 1,
         snapshot: Arc::clone(&snap),
@@ -389,7 +389,7 @@ fn worker_preserves_msd_reference_across_particle_spawn_in_same_epoch() {
     ));
 
     let worker = AnalyticsWorker::new();
-    worker.reset_for_epoch(1, Arc::clone(&snap0));
+    worker.reset_for_epoch(1, 1, Arc::clone(&snap0));
 
     // Frame 1: all 96 original particles displace by +1.0 along X (MSD = 1.0).
     for aux in &mut init.aux {

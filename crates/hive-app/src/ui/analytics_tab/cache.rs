@@ -9,6 +9,7 @@ use hive_analytics::{
 };
 use hive_core::ParticleSnapshot;
 
+use super::mixing_history::MixingHistoryPoint;
 pub use super::plot_buffers::{PlotBufferCache, PlotBufferId};
 use super::robust_range_series;
 
@@ -32,6 +33,7 @@ pub struct AnalyticsCache {
     pub clusters: Option<ClusterResult>,
     pub materials: Option<hive_analytics::MaterialMorphology>,
     pub mixing: Option<crate::analytics_worker::MixingResult>,
+    pub mixing_history: Vec<MixingHistoryPoint>,
     pub materials_pending: Option<u64>,
     pub materials_error: Option<String>,
     pub last_sample_step: u64,
@@ -62,6 +64,7 @@ pub struct AnalyticsCache {
     pub rdf_gen: u64,
     pub density_gen: u64,
     pub cluster_gen: u64,
+    pub mixing_gen: u64,
     /// Plot point buffers derived from the series above, rebuilt only when their key changes.
     pub plot_buffers: PlotBufferCache,
     pub(super) cached_robust_range: Option<(RobustRangeKey, Option<(f64, f64)>)>,
@@ -91,6 +94,7 @@ impl AnalyticsCache {
             clusters: None,
             materials: None,
             mixing: None,
+            mixing_history: Vec::new(),
             materials_pending: None,
             materials_error: None,
             last_sample_step: 0,
@@ -111,6 +115,7 @@ impl AnalyticsCache {
             rdf_gen: 0,
             density_gen: 0,
             cluster_gen: 0,
+            mixing_gen: 0,
             plot_buffers: PlotBufferCache::default(),
             cached_robust_range: None,
             cached_thermo_summary: None,
@@ -119,26 +124,48 @@ impl AnalyticsCache {
         }
     }
 
-    /// Appends a thermodynamic sample and invalidates derived thermo caches.
-    pub fn push_thermo(&mut self, point: ThermoPoint) {
-        let restarted = self
-            .thermo_history
-            .latest()
-            .is_some_and(|p| point.step < p.step || point.time < p.time);
-        self.thermo_history.push(point);
-        if restarted
-            || self.kinetic_only_pressure_through_step.is_some_and(|step| {
-                self.thermo_history
-                    .points()
-                    .first()
-                    .is_some_and(|p| p.step > step)
-            })
-        {
-            self.kinetic_only_pressure_through_step = None;
-        }
+    /// Returns the thermodynamic sample nearest to `active_sim_time`, falling back to `latest()`.
+    pub fn active_thermo(&self) -> Option<&ThermoPoint> {
+        self.active_sim_time
+            .and_then(|t| self.thermo_history.at_time(t))
+            .or_else(|| self.thermo_history.latest())
+    }
+
+    /// Returns the MSD sample nearest to `active_sim_time`, falling back to `latest()`.
+    pub fn active_msd(&self) -> Option<&MsdPoint> {
+        self.active_sim_time
+            .and_then(|t| self.msd_tracker.at_time(t))
+            .or_else(|| self.msd_tracker.latest())
+    }
+
+    fn invalidate_thermo_cache(&mut self) {
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
+    }
+
+    fn invalidate_msd_cache(&mut self) {
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
+    }
+
+    /// Appends a thermodynamic sample monotonically and invalidates derived thermo caches.
+    /// Out-of-order or duplicate samples are ignored; explicit resets call `clear_thermo`
+    /// or `clear_all`.
+    pub fn push_thermo(&mut self, point: ThermoPoint) {
+        if !self.thermo_history.push_monotonic(point) {
+            return;
+        }
+        if self.kinetic_only_pressure_through_step.is_some_and(|step| {
+            self.thermo_history
+                .points()
+                .first()
+                .is_some_and(|p| p.step > step)
+        }) {
+            self.kinetic_only_pressure_through_step = None;
+        }
+        self.invalidate_thermo_cache();
     }
 
     /// Clears the thermodynamic history and invalidates derived thermo caches.
@@ -146,9 +173,7 @@ impl AnalyticsCache {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
         self.energy_reference = None;
-        self.thermo_gen = self.thermo_gen.wrapping_add(1);
-        self.cached_robust_range = None;
-        self.cached_thermo_summary = None;
+        self.invalidate_thermo_cache();
     }
 
     /// Drops thermodynamic samples after `max_step` (branching live from a historical frame)
@@ -165,17 +190,13 @@ impl AnalyticsCache {
                     .find(|p| p.step <= step)
                     .map(|p| p.step)
             });
-        self.thermo_gen = self.thermo_gen.wrapping_add(1);
-        self.cached_robust_range = None;
-        self.cached_thermo_summary = None;
+        self.invalidate_thermo_cache();
     }
 
     /// Samples MSD from `snapshot` and invalidates the cached diffusion fit.
     pub fn sample_msd(&mut self, snapshot: &ParticleSnapshot) -> MsdPoint {
         let pt = self.msd_tracker.sample(snapshot);
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_diffusion_fit = None;
-        self.cached_per_species_diffusion_fits = None;
+        self.invalidate_msd_cache();
         pt
     }
 
@@ -183,26 +204,20 @@ impl AnalyticsCache {
     /// diffusion fit.
     pub fn push_msd_sample(&mut self, point: MsdPoint) {
         self.msd_tracker.push_sample(point);
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_diffusion_fit = None;
-        self.cached_per_species_diffusion_fits = None;
+        self.invalidate_msd_cache();
     }
 
     /// Resets the MSD reference frame to `snapshot` and invalidates the cached diffusion fit.
     pub fn reset_msd(&mut self, snapshot: &ParticleSnapshot) {
         self.msd_tracker.reset(snapshot);
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_diffusion_fit = None;
-        self.cached_per_species_diffusion_fits = None;
+        self.invalidate_msd_cache();
     }
 
     /// Replaces the MSD tracker with a precomputed tracker (e.g. hydrated on a background
     /// trajectory load) and invalidates the cached diffusion fit.
     pub fn replace_msd_tracker(&mut self, tracker: MsdTracker) {
         self.msd_tracker = tracker;
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_diffusion_fit = None;
-        self.cached_per_species_diffusion_fits = None;
+        self.invalidate_msd_cache();
     }
 
     /// Cached robust y-range for the enabled thermodynamic series bitmask.
@@ -460,32 +475,19 @@ impl AnalyticsCache {
         &mut self,
         hydrated: HydratedTrajectory,
     ) -> Vec<std::sync::Arc<ParticleSnapshot>> {
-        let HydratedTrajectory {
-            frames,
-            thermo_history,
-            kinetic_only_pressure_through_step,
-            msd_tracker,
-            order_history,
-            first_order,
-            first_order_complete,
-            ..
-        } = hydrated;
-
-        self.thermo_history = thermo_history;
-        self.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+        self.thermo_history = hydrated.thermo_history;
+        self.kinetic_only_pressure_through_step = hydrated.kinetic_only_pressure_through_step;
         self.energy_reference = None;
-        self.thermo_gen = self.thermo_gen.wrapping_add(1);
-        self.cached_robust_range = None;
-        self.cached_thermo_summary = None;
-
-        self.replace_msd_tracker(msd_tracker);
-
-        if !order_history.is_empty() {
-            self.order_history = order_history;
+        self.invalidate_thermo_cache();
+        self.replace_msd_tracker(hydrated.msd_tracker);
+        if !hydrated.order_history.is_empty() {
+            self.order_history = hydrated.order_history;
             self.order_gen = self.order_gen.wrapping_add(1);
         }
-        if first_order_complete {
-            if let (Some(ord), Some(first_frame)) = (first_order, frames.first()) {
+        self.replace_mixing_history(&hydrated.mixing_history, hydrated.mixing_cutoff);
+        if hydrated.first_order_complete {
+            if let (Some(ord), Some(first_frame)) = (hydrated.first_order, hydrated.frames.first())
+            {
                 self.set_order_precomputed(
                     ord,
                     first_frame.orig_ids.clone(),
@@ -495,24 +497,22 @@ impl AnalyticsCache {
                 );
             }
         }
-        frames
+        hydrated.frames
     }
 
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
         self.msd_tracker.clear();
+        self.mixing_history.clear();
         self.last_sample_step = 0;
         self.energy_reference = None;
         self.order_history.clear();
         self.active_sim_time = None;
         self.last_heavy_step = None;
-        self.thermo_gen = self.thermo_gen.wrapping_add(1);
-        self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.cached_robust_range = None;
-        self.cached_thermo_summary = None;
-        self.cached_diffusion_fit = None;
-        self.cached_per_species_diffusion_fits = None;
+        self.invalidate_thermo_cache();
+        self.invalidate_msd_cache();
+        self.mixing_gen = self.mixing_gen.wrapping_add(1);
         self.clear_stale_distributions(false, false);
     }
 

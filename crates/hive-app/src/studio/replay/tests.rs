@@ -1,8 +1,9 @@
 use super::*;
 use crate::studio::sim_backend::mock::MockSimBackend;
+use crate::ui::i18n::UiLang;
 use hive_core::builtin_presets;
 
-use crate::ui::i18n::UiLang;
+mod config_preservation;
 
 fn setup() -> (StudioState, MockSimBackend, AnalyticsController) {
     let preset = &builtin_presets()[0];
@@ -661,15 +662,11 @@ fn trajectory_exceeding_history_budget_is_rejected_without_mutating_run() {
     let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
     // A previously accepted file must still be rejected if the user reduced the
     // history budget while the background worker was running.
-    let prepared = prepare_trajectory_from_path(&path, 1024 * 1024, 64).unwrap();
-    assert!(!commit_prepared_trajectory(
-        &mut state,
-        &sim,
-        &mut camera,
-        &mut analytics,
-        None,
-        prepared
-    ));
+    let fb = ConfigMismatchPolicy::FallbackToSynthesized;
+    let prep = prepare_trajectory_from_path(&path, 1 << 20, 64, None, fb).unwrap();
+    let committed =
+        commit_prepared_trajectory(&mut state, &sim, &mut camera, &mut analytics, None, prep);
+    assert!(!committed);
     assert_eq!(sim.log_snapshot_reloads(), 0);
     assert_eq!(analytics.history.len(), before_len);
     let ok = load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);

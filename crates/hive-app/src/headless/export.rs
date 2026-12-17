@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use hive_analytics::mixing::{mixing_snapshot, MixingFrame};
 use hive_analytics::{
     compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
     dbscan_clusters, density_profile, number_density, pair_structure_factors, structure_factor,
@@ -30,6 +31,7 @@ pub(crate) struct ComputedObservables {
     pub structure_factor: Option<StructureFactor>,
     pub pair_structure_factors: Option<BTreeMap<String, StructureFactor>>,
     pub density_profile: Option<DensityProfile>,
+    pub mixing: Option<MixingFrame>,
 }
 
 impl ComputedObservables {
@@ -102,6 +104,14 @@ impl ComputedObservables {
             None
         };
 
+        let mixing = if args.out_mixing.is_some() {
+            params
+                .materials
+                .and_then(|opts| mixing_snapshot(snap, opts.cutoff).ok())
+        } else {
+            None
+        };
+
         Self {
             rdf,
             order,
@@ -110,6 +120,7 @@ impl ComputedObservables {
             structure_factor,
             pair_structure_factors,
             density_profile,
+            mixing,
         }
     }
 
@@ -135,6 +146,7 @@ impl ComputedObservables {
             order: heavy_allowed.then_some(self.order.as_ref()).flatten(),
             clusters: heavy_allowed.then_some(self.clusters.as_ref()).flatten(),
             materials: None,
+            mixing: heavy_allowed.then_some(self.mixing.as_ref()).flatten(),
             bonds: None,
         }
     }
@@ -148,6 +160,7 @@ impl ComputedObservables {
             density_profile: self.density_profile.as_ref(),
             order: self.order.as_ref(),
             clusters: self.clusters.as_ref(),
+            mixing: self.mixing.as_ref(),
         }
     }
 }

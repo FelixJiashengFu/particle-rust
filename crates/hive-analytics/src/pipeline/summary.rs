@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::clustering::ClusterResult;
 use crate::materials::MaterialMorphology;
+use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
@@ -17,7 +18,7 @@ use crate::velocity::VelocityHistogram;
 use super::config::{AnalyticsParams, ExportCaveats, RunProvenance, ANALYTICS_SCHEMA_VERSION};
 use super::summary_types::{
     SummaryBonds, SummaryClusterCurves, SummaryClusters, SummaryCurves, SummaryDensityProfile,
-    SummaryMaterials, SummaryMsd, SummaryOrderHistory, SummaryOrderHistoryPoint,
+    SummaryMaterials, SummaryMixing, SummaryMsd, SummaryOrderHistory, SummaryOrderHistoryPoint,
     SummaryOrderParameters, SummaryPeak, SummaryRdf, SummaryReport, SummarySpeciesVelocity,
     SummaryStatistics, SummaryStructureFactor, SummaryThermodynamics, SummaryVelocityHistogram,
 };
@@ -49,6 +50,7 @@ pub(super) struct SummaryReportInputs<'a> {
     pub density_profile: Option<&'a DensityProfile>,
     pub clusters: Option<&'a ClusterResult>,
     pub materials: Option<&'a MaterialMorphology>,
+    pub mixing: Option<&'a MixingFrame>,
     pub thermo_stats: Option<&'a ThermoSummary>,
     pub rho: f64,
     pub ensemble: Ensemble,
@@ -125,6 +127,7 @@ fn summarize_curves<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryCurves<'a> {
         }),
         materials: ctx.materials,
         materials_pairs: ctx.materials_pairs,
+        mixing: ctx.mixing,
     }
 }
 
@@ -290,6 +293,19 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
             .iter()
             .map(summarize_materials)
             .collect(),
+        mixing: ctx.mixing.map(|m| SummaryMixing {
+            cutoff: ctx.params.materials.map_or(0.0, |o| o.cutoff),
+            contacts: m.contacts,
+            unlike: m.unlike,
+            unlike_fraction: m.unlike_fraction,
+            random_unlike: m.random_unlike,
+            mixing_ratio: m.mixing_ratio,
+            domains: m.domains,
+            largest_domain: m.largest_domain,
+            species_counts: &m.species_counts,
+            largest_by_species: &m.largest_by_species,
+            pairs: &m.pairs,
+        }),
         curves: ctx.include_curves.then(|| summarize_curves(ctx)),
     }
 }

@@ -200,6 +200,8 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
         seeds: study.plan.seeds.clone(),
         steps: study.plan.steps as u64,
         units: "reduced".to_string(),
+        length_unit: None,
+        energy_unit: None,
         binary_version: APP_VERSION.to_string(),
         config_sha256: Some(study.provenance.input_config_sha256.clone()),
         parameter_axes,

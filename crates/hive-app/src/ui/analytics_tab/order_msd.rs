@@ -101,7 +101,7 @@ fn order_msd_summary_card(
 }
 
 fn msd_latest_summary(ui: &mut Ui, lang: UiLang, species_names: &[String], cache: &AnalyticsCache) {
-    let Some(msd) = cache.msd_tracker.latest() else {
+    let Some(msd) = cache.active_msd() else {
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -260,7 +260,7 @@ fn msd_diffusion_fits_ui(
     cache: &mut AnalyticsCache,
 ) -> Option<DiffusionFit> {
     ui.vertical(|ui| {
-        labeled_slider(
+        let resp = labeled_slider(
             ui,
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
@@ -268,8 +268,8 @@ fn msd_diffusion_fits_ui(
             Slider::new(&mut analytics.msd_fit_skip, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(parse_percent_fraction),
-        )
-        .on_hover_ui(|ui| {
+        );
+        crate::ui::glass::accessible_popover(ui, &resp, |ui| {
             ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));
             formula(ui, r"\mathrm{MSD} ∝ t^2");
         });

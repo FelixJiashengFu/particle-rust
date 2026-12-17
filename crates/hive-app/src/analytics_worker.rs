@@ -152,6 +152,13 @@ impl AnalyticsJob {
         }
     }
 
+    fn step(&self) -> u64 {
+        match self {
+            Self::FullSnapshot { step, .. } => *step,
+            Self::Targeted { snapshot, .. } => snapshot.step,
+        }
+    }
+
     fn materials_requested(&self) -> bool {
         match self {
             Self::FullSnapshot { extra_targets, .. } => extra_targets.materials.is_some(),
@@ -219,6 +226,7 @@ pub fn analyze_materials(
 #[derive(Debug, Clone)]
 pub struct AnalyticsWorkerResult {
     pub sim_epoch: u64,
+    pub msd_gen: Option<u64>,
     pub snapshot: Option<Arc<ParticleSnapshot>>,
     pub thermo: Option<(ThermoPoint, u64, usize)>,
     pub msd_point: Option<MsdPoint>,
@@ -258,8 +266,9 @@ enum WorkerMessage {
 
 struct MailboxState {
     pending_job: Option<AnalyticsJob>,
-    pending_msd_reset: Option<(u64, Arc<ParticleSnapshot>)>,
+    pending_msd_reset: Option<(u64, u64, Arc<ParticleSnapshot>)>,
     min_epoch: u64,
+    min_msd_gen: u64,
     pending_events: usize,
     shutdown: bool,
 }
@@ -289,6 +298,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_epoch: 0,
+                min_msd_gen: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -335,6 +345,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_epoch: 0,
+                min_msd_gen: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -378,11 +389,17 @@ impl AnalyticsWorker {
     }
 
     /// Discards any queued jobs from older simulation epochs and schedules an MSD reference reset
-    /// on the worker thread for `sim_epoch`.
-    pub fn reset_for_epoch(&self, sim_epoch: u64, initial_snapshot: Arc<ParticleSnapshot>) {
+    /// on the worker thread for `sim_epoch` and `msd_gen`.
+    pub fn reset_for_epoch(
+        &self,
+        sim_epoch: u64,
+        msd_gen: u64,
+        initial_snapshot: Arc<ParticleSnapshot>,
+    ) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         guard.min_epoch = sim_epoch;
+        guard.min_msd_gen = guard.min_msd_gen.max(msd_gen);
         if guard
             .pending_job
             .as_ref()
@@ -390,15 +407,16 @@ impl AnalyticsWorker {
         {
             guard.pending_job = None;
         }
-        guard.pending_msd_reset = Some((sim_epoch, initial_snapshot));
+        guard.pending_msd_reset = Some((sim_epoch, msd_gen, initial_snapshot));
         cvar.notify_one();
     }
 
     /// Resets the worker's MSD origin without changing the simulation epoch.
-    pub fn reset_msd(&self, sim_epoch: u64, snapshot: Arc<ParticleSnapshot>) {
+    pub fn reset_msd(&self, sim_epoch: u64, msd_gen: u64, snapshot: Arc<ParticleSnapshot>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.pending_msd_reset = Some((sim_epoch, snapshot));
+        guard.min_msd_gen = guard.min_msd_gen.max(msd_gen);
+        guard.pending_msd_reset = Some((sim_epoch, msd_gen, snapshot));
         cvar.notify_one();
     }
 
@@ -459,7 +477,11 @@ impl Drop for AnalyticsWorker {
 fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
     // Newer epoch always replaces older epoch completely.
     if existing.sim_epoch() != incoming.sim_epoch() {
-        return incoming;
+        return if incoming.sim_epoch() >= existing.sim_epoch() {
+            incoming
+        } else {
+            existing
+        };
     }
 
     match incoming {
@@ -469,33 +491,73 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
 }
 
 fn coalesce_incoming_full_snapshot(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
+    let AnalyticsJob::FullSnapshot {
+        sim_epoch,
+        step,
+        sim_time,
+        stats,
+        particles,
+        aux,
+        config,
+        options,
+        extra_targets,
+    } = incoming
+    else {
+        return incoming;
+    };
+    // An older FullSnapshot must never supersede a newer FullSnapshot or Targeted job.
+    if step < existing.step() {
+        return match existing {
+            AnalyticsJob::FullSnapshot {
+                sim_epoch,
+                step,
+                sim_time,
+                stats,
+                particles,
+                aux,
+                config,
+                options,
+                extra_targets: old_targets,
+            } => AnalyticsJob::FullSnapshot {
+                sim_epoch,
+                step,
+                sim_time,
+                stats,
+                particles,
+                aux,
+                config,
+                options,
+                extra_targets: old_targets.merge(extra_targets),
+            },
+            AnalyticsJob::Targeted {
+                sim_epoch,
+                snapshot,
+                config,
+                options,
+                targets,
+            } => AnalyticsJob::Targeted {
+                sim_epoch,
+                snapshot,
+                config,
+                options,
+                targets: targets.merge(extra_targets),
+            },
+        };
+    }
     let old_targets = match existing {
         AnalyticsJob::FullSnapshot { extra_targets, .. } => extra_targets,
         AnalyticsJob::Targeted { targets, .. } => targets,
     };
-    match incoming {
-        AnalyticsJob::FullSnapshot {
-            sim_epoch,
-            step,
-            sim_time,
-            stats,
-            particles,
-            aux,
-            config,
-            options,
-            extra_targets,
-        } => AnalyticsJob::FullSnapshot {
-            sim_epoch,
-            step,
-            sim_time,
-            stats,
-            particles,
-            aux,
-            config,
-            options,
-            extra_targets: old_targets.merge(extra_targets),
-        },
-        other => other,
+    AnalyticsJob::FullSnapshot {
+        sim_epoch,
+        step,
+        sim_time,
+        stats,
+        particles,
+        aux,
+        config,
+        options,
+        extra_targets: old_targets.merge(extra_targets),
     }
 }
 
@@ -511,8 +573,20 @@ fn coalesce_incoming_targeted(existing: AnalyticsJob, incoming: AnalyticsJob) ->
         return incoming;
     };
     match existing {
-        // Targeted job arriving while a full snapshot is queued: keep the full snapshot and
-        // fold the targeted request + updated slider options into it.
+        // Newer Targeted job (e.g. step_once at S+1) supersedes an older queued FullSnapshot (S).
+        AnalyticsJob::FullSnapshot {
+            step,
+            extra_targets,
+            ..
+        } if snapshot.step > step => AnalyticsJob::Targeted {
+            sim_epoch,
+            snapshot,
+            config,
+            options,
+            targets: extra_targets.merge(targets),
+        },
+        // Targeted job at the same or older step than a queued FullSnapshot: keep the FullSnapshot
+        // and fold the targeted request + updated slider options into it.
         AnalyticsJob::FullSnapshot {
             sim_epoch,
             step,
@@ -533,7 +607,20 @@ fn coalesce_incoming_targeted(existing: AnalyticsJob, incoming: AnalyticsJob) ->
             options,
             extra_targets: extra_targets.merge(targets),
         },
-        // Two targeted jobs for the same epoch: merge their target flags and keep latest options/snapshot.
+        // Two targeted jobs for the same epoch: merge their target flags and keep the newer snapshot.
+        AnalyticsJob::Targeted {
+            snapshot: old_snap,
+            config: old_cfg,
+            options: old_opts,
+            targets: old_targets,
+            ..
+        } if snapshot.step < old_snap.step => AnalyticsJob::Targeted {
+            sim_epoch,
+            snapshot: old_snap,
+            config: old_cfg,
+            options: old_opts,
+            targets: old_targets.merge(targets),
+        },
         AnalyticsJob::Targeted {
             targets: old_targets,
             ..
@@ -584,6 +671,28 @@ fn panic_payload_summary(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+fn sample_worker_msd(
+    result: &mut AnalyticsWorkerResult,
+    job_epoch: u64,
+    min_msd_gen: u64,
+    msd_tracker: &mut MsdTracker,
+    msd_epoch: &mut Option<u64>,
+    msd_gen: &mut u64,
+) {
+    let Some(snapshot) = &result.snapshot else {
+        return;
+    };
+    if *msd_epoch != Some(job_epoch) {
+        msd_tracker.reset(snapshot);
+        *msd_epoch = Some(job_epoch);
+        *msd_gen = min_msd_gen;
+    }
+    if snapshot.sim_time >= msd_tracker.origin_time() {
+        result.msd_point = Some(msd_tracker.sample(snapshot));
+        result.msd_gen = Some(*msd_gen);
+    }
+}
+
 fn worker_loop<F>(
     shared: Arc<(Mutex<MailboxState>, Condvar)>,
     busy: Arc<AtomicBool>,
@@ -596,9 +705,10 @@ fn worker_loop<F>(
     let _alive_guard = ThreadAliveGuard { alive };
     let mut msd_tracker = MsdTracker::new();
     let mut msd_epoch: Option<u64> = None;
+    let mut msd_gen: u64 = 0;
 
     loop {
-        let (job, busy_guard, msd_reset, min_epoch) = {
+        let (job, busy_guard, msd_reset, min_epoch, min_msd_gen) = {
             let (lock, cvar) = &*shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !guard.shutdown
@@ -613,13 +723,15 @@ fn worker_loop<F>(
             let reset = guard.pending_msd_reset.take();
             let job = guard.pending_job.take();
             let min_epoch = guard.min_epoch;
+            let min_msd_gen = guard.min_msd_gen;
             let busy_guard = BusyGuard::acquire(&busy);
-            (job, busy_guard, reset, min_epoch)
+            (job, busy_guard, reset, min_epoch, min_msd_gen)
         };
 
-        if let Some((epoch, snap)) = msd_reset {
+        if let Some((epoch, gen, snap)) = msd_reset {
             msd_tracker.reset(&snap);
             msd_epoch = Some(epoch);
+            msd_gen = gen;
         }
 
         let Some(job) = job else {
@@ -636,13 +748,14 @@ fn worker_loop<F>(
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| exec(job))).map(|mut result| {
             // Only a completed snapshot job can advance MSD. If a computation panics,
             // keep the reference used by the already-published samples.
-            if let Some(snapshot) = &result.snapshot {
-                if msd_epoch != Some(job_epoch) {
-                    msd_tracker.reset(snapshot);
-                    msd_epoch = Some(job_epoch);
-                }
-                result.msd_point = Some(msd_tracker.sample(snapshot));
-            }
+            sample_worker_msd(
+                &mut result,
+                job_epoch,
+                min_msd_gen,
+                &mut msd_tracker,
+                &mut msd_epoch,
+                &mut msd_gen,
+            );
             result
         });
 
@@ -653,7 +766,13 @@ fn worker_loop<F>(
             continue;
         }
         let msg = match outcome {
-            Ok(res) => WorkerMessage::Result(Box::new(res)),
+            Ok(mut res) => {
+                if res.msd_gen.is_some_and(|gen| gen < mailbox.min_msd_gen) {
+                    res.msd_point = None;
+                    res.msd_gen = None;
+                }
+                WorkerMessage::Result(Box::new(res))
+            }
             Err(ref payload) => WorkerMessage::JobPanicked(AnalyticsJobFault {
                 sim_epoch: job_epoch,
                 panic_summary: panic_payload_summary(payload.as_ref()),
@@ -770,6 +889,7 @@ fn execute_targeted_job(
 
     AnalyticsWorkerResult {
         sim_epoch,
+        msd_gen: None,
         materials: targets
             .materials
             .map(|mat_opts| analyze_materials(snapshot, mat_opts)),
@@ -924,5 +1044,6 @@ impl DistributionDebouncer {
 }
 
 #[cfg(test)]
-#[path = "analytics_worker_tests.rs"]
 mod tests;
+#[cfg(test)]
+mod watermark_tests;

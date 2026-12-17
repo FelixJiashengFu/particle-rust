@@ -50,6 +50,7 @@ fn standalone_reports_start_in_english_enforce_strict_csp_and_use_shared_placeho
     for html in [
         include_str!("../src/lab/report.html"),
         include_str!("../src/trajectory/mixing.html"),
+        include_str!("../src/experiment/report.html"),
     ] {
         assert!(html.contains(r#"<html lang="en">"#));
         assert!(!html.contains("navigator.language"));
@@ -88,7 +89,7 @@ fn shared_report_catalog_translates_all_five_locales_and_normalizes_warning_alia
         .collect();
     assert_eq!(locales, EXPECTED_LOCALES);
 
-    for section in ["warnings", "lab", "mixing", "research"] {
+    for section in ["warnings", "lab", "mixing", "research", "sweep"] {
         let entries = catalog[section].as_object().unwrap();
         assert!(!entries.is_empty(), "section `{section}` must not be empty");
         for (key, value) in entries {

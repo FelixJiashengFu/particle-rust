@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::bonds::BondPairSummary;
 use crate::materials::MaterialMorphology;
+use crate::mixing::{MixingFrame, PairMix};
 use crate::msd::MsdPoint;
 use crate::rdf::RdfResult;
 use crate::stats::{
@@ -177,6 +178,21 @@ pub(super) struct SummaryMaterials<'a> {
 }
 
 #[derive(Serialize)]
+pub(super) struct SummaryMixing<'a> {
+    pub cutoff: f32,
+    pub contacts: u64,
+    pub unlike: u64,
+    pub unlike_fraction: Option<f64>,
+    pub random_unlike: Option<f64>,
+    pub mixing_ratio: Option<f64>,
+    pub domains: usize,
+    pub largest_domain: usize,
+    pub species_counts: &'a [usize],
+    pub largest_by_species: &'a [usize],
+    pub pairs: &'a [PairMix],
+}
+
+#[derive(Serialize)]
 pub(super) struct SummaryClusterCurves<'a> {
     pub sizes: &'a [usize],
     pub size_histogram: &'a [(usize, usize)],
@@ -202,6 +218,8 @@ pub(super) struct SummaryCurves<'a> {
     pub materials: Option<&'a MaterialMorphology>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     pub materials_pairs: &'a [MaterialMorphology],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixing: Option<&'a MixingFrame>,
 }
 
 #[derive(Serialize)]
@@ -236,6 +254,8 @@ pub(super) struct SummaryReport<'a> {
     pub materials: Option<SummaryMaterials<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub materials_pairs: Vec<SummaryMaterials<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixing: Option<SummaryMixing<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub curves: Option<SummaryCurves<'a>>,
 }
