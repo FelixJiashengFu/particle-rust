@@ -216,6 +216,14 @@ def _require_artifacts(
             check_file(filename, limit)
 
 
+def _check_sweep_condition_files(conditions: list[dict[str, Any]], check_file: FileChecker) -> None:
+    for cond in conditions:
+        for fname in cond["run_files"] or ():
+            check_file(fname, MAX_JSON)
+        for fname in cond["thermo_files"] or ():
+            check_file(fname, MAX_CSV)
+
+
 def _check_v2_kind_files(
     artifacts: dict[str, Any],
     kind: str,
@@ -224,9 +232,11 @@ def _check_v2_kind_files(
     check_file: FileChecker,
 ) -> None:
     if kind == "sweep":
-        for cond in conditions:
-            for fname in cond["run_files"] or ():
-                check_file(fname, MAX_JSON)
+        _check_sweep_condition_files(conditions, check_file)
+    elif kind == "lab":
+        modes_csv = artifacts.get("modes_csv")
+        if modes_csv is not None:
+            check_file(modes_csv, MAX_CSV)
     elif kind == "research":
         check_file("config.yml", MAX_JSON)
         for seed in seeds:
