@@ -815,3 +815,50 @@ class StudyTests(unittest.TestCase):
                 self.assertEqual(zao_conds["total_conditions"], 0)
                 zao_diag = sampling_diagnostics_data(root_fd, "native-zao")
                 self.assertEqual(zao_diag["status"], "unavailable")
+
+    @unittest.skipUnless(BIN, "requires HIVE_BIN")
+    def test_default_lab_args_use_uniform_stride_and_pass_diagnose(self):
+        import csv
+
+        from research import _lab_condition_series
+        from sampling import _read as read_series
+
+        default_args_lab = self.root / "default-args-lab"
+        subprocess.run(
+            [
+                BIN,
+                "lab",
+                "--preset",
+                "21",
+                "--seeds",
+                "17,42",
+                "--order",
+                "4",
+                "--out",
+                str(default_args_lab),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        count_before = verify(default_args_lab)
+        self.assertGreaterEqual(count_before, 9)
+
+        grouped = _lab_condition_series(default_args_lab / "samples.csv", "potential_per_site")
+        expected_steps = [341, 378, 415, 452, 489, 526, 563, 600]
+        for seed in (17, 42):
+            rows = grouped[(0, seed)]
+            series_csv = self.root / f"default-args-seed-{seed}.csv"
+            with series_csv.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["step", "time", "potential_per_site"])
+                writer.writerows(rows)
+            steps, _, _ = read_series(series_csv, "potential_per_site", 0, None)
+            self.assertEqual(steps, expected_steps)
+
+        if find_spec("pymbar"):
+            diag = diagnose_bundle(default_args_lab)
+            self.assertEqual(len(diag["conditions"]), 1)
+            self.assertEqual(len(diag["conditions"][0]["runs"]), 2)
+            for run in diag["conditions"][0]["runs"]:
+                self.assertEqual(run["step_stride"], 37)
+            self.assertEqual(verify(default_args_lab), count_before + 1)
