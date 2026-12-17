@@ -28,10 +28,10 @@ fn stat_tile(ui: &mut Ui, label: &str, value: String, color: Color32) {
         .inner_margin(11)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.add(
+            let resp = ui.add(
                 egui::Label::new(RichText::new(label).size(12.).color(text_secondary())).truncate(),
-            )
-            .on_hover_text(label);
+            );
+            crate::ui::glass::accessible_popover_text(ui, &resp, label);
             ui.label(RichText::new(value).strong().size(19.).color(color));
         });
 }

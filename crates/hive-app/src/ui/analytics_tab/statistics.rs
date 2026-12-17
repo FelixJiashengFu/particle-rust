@@ -27,7 +27,7 @@ pub(super) fn statistics_card(
     let is_3d = sim.effective_config().simulation.three_dimensions;
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.vertical(|ui| {
-        labeled_slider(
+        let resp = labeled_slider(
             ui,
             RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)
@@ -36,8 +36,12 @@ pub(super) fn statistics_card(
             Slider::new(&mut analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(parse_percent_fraction),
-        )
-        .on_hover_text(lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd));
+        );
+        glass::accessible_popover_text(
+            ui,
+            &resp,
+            lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd),
+        );
     });
     let (ensemble, canonical) = ensemble_of(sim.effective_config(), sim.annealing_enabled);
     let n_particles = cache.n_particles.max(1);
@@ -167,10 +171,9 @@ fn statistics_samples_and_copy(
             formula(ui, r"n_{\mathrm{eff}} = \frac{n}{g}");
         },
     );
-    if compact_button(ui, lang.tr(Msg::CopyAsTable))
-        .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
-        .clicked()
-    {
+    let copy_resp = compact_button(ui, lang.tr(Msg::CopyAsTable));
+    glass::accessible_popover_text(ui, &copy_resp, lang.tr(Msg::AMarkdownTableForNotesOrDrafts));
+    if copy_resp.clicked() {
         let export_cfg =
             crate::export_helpers::export_config_from_ui(analytics, analytics_sim, false);
         let provenance = crate::export_helpers::provenance_from_studio(

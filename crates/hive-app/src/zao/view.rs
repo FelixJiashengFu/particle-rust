@@ -394,8 +394,12 @@ impl Panel {
             if self.example {
                 pill_badge(ui, l.tr(Msg::ZaoDemo), accent(), accent_dim());
             }
-            ui.label(RichText::new(&e.canonical).monospace().size(16.).strong())
-                .on_hover_text(&e.canonical);
+            crate::ui::glass::focusable_label_popover(
+                ui,
+                RichText::new(&e.canonical).monospace().size(16.).strong(),
+                &e.canonical,
+                &e.canonical,
+            );
             ui.weak(format!(
                 "{} {}   ·   #{:02} / {:02}",
                 mol.elements.len(),

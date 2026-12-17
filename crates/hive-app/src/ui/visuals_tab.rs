@@ -11,7 +11,7 @@ use crate::app_state::{
 };
 use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::studio::analytics_controller::SelectionCounts;
-use crate::ui::glass;
+use crate::ui::glass::{self, accessible_popover_text as tip};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -203,8 +203,8 @@ fn cluster_filter_controls(
     filters: &mut VisualFilterState,
     clusters: Option<&ClusterResult>,
 ) {
-    ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise))
-        .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
+    let r = ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise));
+    tip(ui, &r, lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
     let mut iso_on = filters.isolate_cluster_id.is_some();
     let max_cid = clusters
         .map(|cl| cl.num_clusters.saturating_sub(1) as u32)
@@ -246,11 +246,10 @@ fn scalar_filter_controls(
 ) {
     let mut filter_on = filters.scalar_filter_mode != ScalarFilterMode::Off;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
-            .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
-            .changed()
-        {
+        let r = ui.checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange));
+        let t = lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls);
+        tip(ui, &r, t);
+        if r.changed() {
             filters.scalar_filter_mode = if filter_on {
                 if ColorModeChoice::SCALAR_MODES.contains(&color_mode) {
                     filters.scalar_filter_metric = color_mode;
@@ -337,8 +336,8 @@ fn scalar_colormap_controls(
     };
     colormap_legend_bar(ui, visuals.colormap, lang, range);
     let was_locked = filters.range_lock;
-    ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange))
-        .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
+    let r = ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange));
+    tip(ui, &r, lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
     if filters.range_lock && !was_locked {
         if let LegendRange::Auto(lo, hi) = legend {
             filters.range_min = lo;
@@ -438,11 +437,12 @@ fn bonds_and_trails_section(
             }
         }
     }
-    ui.checkbox(
+    let r = ui.checkbox(
         &mut visuals.show_hidden_sites,
         lang.tr(Msg::ShowZeroRadiusSites),
-    )
-    .on_hover_text(lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater));
+    );
+    let t = lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater);
+    tip(ui, &r, t);
     ui.checkbox(&mut visuals.show_trails, lang.tr(Msg::MotionTrails));
     if visuals.show_trails {
         slider_row(
@@ -461,11 +461,11 @@ fn viewport_section(ui: &mut Ui, visuals: &mut VisualSettingsState, chrome: &mut
     let ortho_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::OrthographicProjectionO).to_string()
     } else {
-        let ortho_base = lang.tr(Msg::OrthoProjection);
-        shortcut_mode.format_tooltip(ortho_base, "O")
+        shortcut_mode.format_tooltip(lang.tr(Msg::OrthoProjection), "O")
     };
-    ui.checkbox(&mut visuals.orthographic, ortho_label)
-        .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
+    let r = ui.checkbox(&mut visuals.orthographic, &ortho_label);
+    let t = lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal);
+    tip(ui, &r, t);
     ui.checkbox(&mut visuals.show_box, lang.tr(Msg::SimulationBox));
     ui.checkbox(&mut visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
     let auto_rotate_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
