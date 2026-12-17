@@ -378,10 +378,18 @@ def _validate_v2_optional_meta(raw: dict[str, Any], kind: str, meta: dict[str, A
     if "preset" in raw and raw["preset"] is not None:
         _require(isinstance(raw["preset"], str) and 1 <= len(raw["preset"]) <= 128)
         meta["preset"] = raw["preset"]
-    if "units" in raw:
-        expected_units = "angstrom" if kind == "zao" else "reduced"
-        _require(raw["units"] == expected_units, f"unexpected units for {kind} bundle")
-        meta["units"] = raw["units"]
+    if kind == "zao":
+        _require(raw.get("units") == "physical", "unexpected units for zao bundle")
+        _require(raw.get("length_unit") == "angstrom", "invalid length_unit for zao bundle")
+        _require(raw.get("energy_unit") == "kcal/mol", "invalid energy_unit for zao bundle")
+        meta["units"] = "physical"
+        meta["length_unit"] = "angstrom"
+        meta["energy_unit"] = "kcal/mol"
+    else:
+        _require(raw.get("units") == "reduced", f"unexpected units for {kind} bundle")
+        _require(raw.get("length_unit") is None, f"unexpected length_unit for {kind} bundle")
+        _require(raw.get("energy_unit") is None, f"unexpected energy_unit for {kind} bundle")
+        meta["units"] = "reduced"
     if "config_sha256" in raw and raw["config_sha256"] is not None:
         _require(isinstance(raw["config_sha256"], str) and bool(SHA256_RE.fullmatch(raw["config_sha256"])))
         meta["config_sha256"] = raw["config_sha256"]
@@ -416,7 +424,7 @@ def validate_manifest_v2(
     seeds = validate_seeds(raw.get("seeds"))
     steps = raw.get("steps")
     if kind == "zao":
-        _require(type(steps) is int and 0 <= steps < 2**64, "invalid steps for zao bundle")
+        _require(type(steps) is int and steps == 0, "invalid steps for zao bundle")
     else:
         _require(type(steps) is int and 0 < steps < 2**64, "invalid steps in manifest")
 

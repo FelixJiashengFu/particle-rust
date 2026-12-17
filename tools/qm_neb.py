@@ -32,6 +32,7 @@ def endpoints(args):
         **{
             **vars(args),
             "input": args.product,
+            "conformer": None,
             "step": None,
             "element": None,
             "ids": None,

@@ -288,17 +288,46 @@ def make_lab_bundle(root, name):
 def make_zao_bundle(root, name, *, with_embedding=True):
     folder = root / name
     folder.mkdir()
+    (folder / "conformer-01.xyz").write_text(
+        "2\nParticle/Dance | CC(=O)Oc1ccccc1C(=O)O | conformer 1 | angstrom | MMFF94s 10.50000000 kcal/mol\n"
+        "H 0.0000 0.0000 0.0000\nH 0.0000 0.0000 0.7400\n",
+        encoding="utf-8",
+    )
+    (folder / "conformer-02.xyz").write_text(
+        "2\nParticle/Dance | CC(=O)Oc1ccccc1C(=O)O | conformer 2 | angstrom | MMFF94s 11.75000000 kcal/mol\n"
+        "H 0.0000 0.0000 0.0000\nH 0.0000 0.0000 0.8000\n",
+        encoding="utf-8",
+    )
     (folder / "molecule.json").write_text(
-        json.dumps({"schema": "particle-dance/zao-1", "canonical": "CC(=O)Oc1ccccc1C(=O)O"}),
+        json.dumps(
+            {
+                "schema": "particle-dance/zao-1",
+                "version": "0.12.1",
+                "source": "ZAO Workbench",
+                "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+                "canonical": "CC(=O)Oc1ccccc1C(=O)O",
+                "atoms": 2,
+                "requested": 6,
+                "conformers": 2,
+                "coordinates": "angstrom",
+                "method": "MMFF94s",
+                "energy_unit": "kcal/mol",
+                "seed": 42,
+                "unspecified_stereo": 0,
+                "embedding_dimensions": 2 if with_embedding else None,
+                "embedding_input": "SMILES (ZAO samples its own conformers)" if with_embedding else None,
+                "secret": "do not expose this",
+            }
+        ),
         encoding="utf-8",
     )
     (folder / "energies.csv").write_text(
-        "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.5,0.0,true\n",
+        "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.5,0.0,true\n2,11.75,1.25,true\n",
         encoding="utf-8",
     )
-    (folder / "ensemble.sdf").write_text("aspirin\n$$$$\n", encoding="utf-8")
+    (folder / "ensemble.sdf").write_text("aspirin\n$$$$\naspirin2\n$$$$\n", encoding="utf-8")
     if with_embedding:
-        (folder / "embedding.csv").write_text("dimension,value\nzao0,-0.25\n", encoding="utf-8")
+        (folder / "embedding.csv").write_text("dimension,value\nzao0,-0.25\nzao1,0.5\n", encoding="utf-8")
     (folder / "ro-crate-metadata.json").write_text(
         json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
     )
@@ -309,8 +338,10 @@ def make_zao_bundle(root, name, *, with_embedding=True):
         backend="zao",
         seeds=[42],
         steps=0,
-        units="angstrom",
-        binary_version="0.12.0",
+        units="physical",
+        length_unit="angstrom",
+        energy_unit="kcal/mol",
+        binary_version="0.12.1",
         parameter_axes=[],
         conditions=[],
         artifacts=dict(
@@ -548,10 +579,12 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
     def test_list_studies_and_multi_format_tools(self):
         from research_mcp import (
             _directory,
+            _thermo_curve,
             list_studies_data,
             paired_comparison_data,
             sampling_diagnostics_data,
             study_conditions_data,
+            zao_conformer_summary_data,
         )
 
         with _directory(self.root) as root_fd:
@@ -568,7 +601,9 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertTrue(by_name["c-sweep-diag"]["diagnostics_available"])
             self.assertEqual(by_name["d-lab"]["study_kind"], "lab")
             self.assertEqual(by_name["e-zao"]["study_kind"], "zao")
-            self.assertEqual(by_name["e-zao"]["units"], "angstrom")
+            self.assertEqual(by_name["e-zao"]["units"], "physical")
+            self.assertEqual(by_name["e-zao"]["length_unit"], "angstrom")
+            self.assertEqual(by_name["e-zao"]["energy_unit"], "kcal/mol")
             self.assertNotIn("note", by_name["e-zao"])
             self.assertFalse(by_name["e-zao"]["diagnostics_available"])
 
@@ -578,6 +613,33 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(zao_conds["conditions"], [])
             zao_diag = sampling_diagnostics_data(root_fd, "e-zao")
             self.assertEqual(zao_diag["status"], "unavailable")
+
+            # zao_conformer_summary returns allowlisted molecule metadata, energies, and embedding dims
+            zao_summary = zao_conformer_summary_data(root_fd, "e-zao")
+            self.assertEqual(zao_summary["study_kind"], "zao")
+            self.assertEqual(zao_summary["units"], "physical")
+            self.assertEqual(zao_summary["length_unit"], "angstrom")
+            self.assertEqual(zao_summary["energy_unit"], "kcal/mol")
+            self.assertEqual(zao_summary["molecule"]["canonical"], "CC(=O)Oc1ccccc1C(=O)O")
+            self.assertEqual(zao_summary["molecule"]["method"], "MMFF94s")
+            self.assertNotIn("secret", zao_summary["molecule"])
+            self.assertEqual(len(zao_summary["conformers"]), 2)
+            self.assertEqual(zao_summary["conformers"][0]["energy_kcal_mol"], 10.5)
+            self.assertEqual(zao_summary["conformers"][1]["relative_kcal_mol"], 1.25)
+            self.assertEqual(zao_summary["embedding"], {"available": True, "dimensions": 2})
+
+            # ZAO bundle without embedding.csv reports available=False
+            make_zao_bundle(self.root, "f-zao-no-emb", with_embedding=False)
+            zao_no_emb = zao_conformer_summary_data(root_fd, "f-zao-no-emb")
+            self.assertEqual(zao_no_emb["embedding"], {"available": False, "dimensions": None})
+
+            # thermo_curve and paired_comparison reject ZAO bundles with clear ValueErrors
+            with self.assertRaisesRegex(ValueError, "zao"):
+                _thermo_curve(root_fd, "e-zao", 42, 0, 10)
+            with self.assertRaisesRegex(ValueError, "sweep or lab"):
+                paired_comparison_data(root_fd, "e-zao", 0, 1, "energy_kcal_mol")
+            with self.assertRaisesRegex(ValueError, "zao"):
+                zao_conformer_summary_data(root_fd, "b-sweep")
 
             # Paginated study_conditions on sweep
             page1 = study_conditions_data(root_fd, "b-sweep", offset=0, limit=2)
@@ -715,6 +777,35 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
                         self.fail("linked ZAO artifact was followed")
                 mol_file.unlink()
             outside_mol.rename(mol_file)
+
+            # Strict unit and step isolation between physical ZAO and reduced MD/lab bundles
+            for bad_name, mutator in (
+                ("zao-reduced", lambda m: m.update(units="reduced")),
+                ("zao-steps", lambda m: m.update(steps=10)),
+                ("zao-bad-length", lambda m: m.update(length_unit="nm")),
+                ("zao-bad-energy", lambda m: m.update(energy_unit="eV")),
+                ("zao-bad-backend", lambda m: m.update(backend="cpu")),
+            ):
+                bad_zao = make_zao_bundle(self.root, bad_name)
+                manifest = json.loads((bad_zao / "manifest.json").read_text(encoding="utf-8"))
+                mutator(manifest)
+                (bad_zao / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    with _bundle(root_fd, bad_name):
+                        self.fail(f"invalid ZAO manifest accepted: {bad_name}")
+
+            for bad_name, mutator in (
+                ("sweep-physical", lambda m: m.update(units="physical")),
+                ("sweep-zero-steps", lambda m: m.update(steps=0)),
+                ("sweep-length-unit", lambda m: m.update(length_unit="angstrom")),
+            ):
+                bad_sweep = make_sweep_bundle(self.root, bad_name)
+                manifest = json.loads((bad_sweep / "manifest.json").read_text(encoding="utf-8"))
+                mutator(manifest)
+                (bad_sweep / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    with _bundle(root_fd, bad_name):
+                        self.fail(f"invalid sweep manifest accepted: {bad_name}")
 
             # Invalid metric name rejected
             with self.assertRaises(ValueError):
@@ -967,6 +1058,7 @@ class ResearchMCPTests(unittest.TestCase):
                             "seed_summary",
                             "order_summary",
                             "qm_results",
+                            "zao_conformer_summary",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
@@ -1138,6 +1230,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                             "study_conditions",
                             "paired_comparison",
                             "qm_results",
+                            "zao_conformer_summary",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
