@@ -664,8 +664,7 @@ impl PanelController {
                     )
                     .clicked()
                 {
-                    runtime.zao_open = true;
-                    ui.ctx().request_repaint();
+                    runtime.open_zao(ui.ctx());
                 }
                 if let Some(p) = show_presets_tab(ui, lang, sim.active_preset_id.as_deref()) {
                     out.load_preset = Some(p);

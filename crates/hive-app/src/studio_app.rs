@@ -200,7 +200,7 @@ impl StudioApp {
         }
 
         state.runtime.lab_open |= gui_args.lab;
-        state.runtime.zao_open = gui_args.zao;
+        let _ = gui_args.zao.then(|| state.runtime.open_zao(&cc.egui_ctx));
         Ok(Self {
             session: StudioSession {
                 sim,
@@ -525,10 +525,9 @@ impl eframe::App for StudioApp {
                 .get_or_insert_with(|| crate::zao::view::Panel::new(None, None));
             let state = &mut self.session.state;
             let lang = state.chrome.lang;
-            if panel.show(ui, &mut state.chrome.lang) {
-                state.runtime.zao_open = false;
+            if panel.show_with_focus(ui, &mut state.chrome.lang, &mut state.runtime.zao_focus) {
+                state.runtime.close_zao(&ctx);
                 state.timing.reset_frame_timer();
-                ctx.request_repaint();
             }
             if lang != state.chrome.lang {
                 ctx.send_viewport_cmd(ViewportCommand::Title(

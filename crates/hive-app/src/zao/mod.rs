@@ -1,5 +1,7 @@
 //! Local ZAO Workbench integration. Molecular coordinates stay in Å and never
 //! replace the simulation's reduced-unit coordinates.
+#[cfg(test)]
+mod a11y_tests;
 mod client;
 mod molecule;
 #[cfg(test)]

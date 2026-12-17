@@ -5,10 +5,12 @@ mod scene;
 use super::{client::Workbench, Query, Study};
 use crate::ui::{
     file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec},
+    glass,
     i18n::{Msg, UiLang},
+    palette::ModalFocusState,
     theme::*,
     themes::{color32, pal},
-    workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
+    workspace_header::{show_workspace_header_with_focus, WorkspaceHeaderConfig},
 };
 use anyhow::Result;
 use egui::{Align, Button, Layout, RichText, Ui};
@@ -29,15 +31,16 @@ pub(super) enum Output {
 }
 
 pub(crate) struct Panel {
-    input: Query,
-    result: Arc<Study>,
+    pub(super) input: Query,
+    pub(super) result: Arc<Study>,
     example: bool,
     active: usize,
-    scene: scene::Scene,
+    pub(super) scene: scene::Scene,
     pub(super) job: Option<Receiver<Result<Output>>>,
     pub(super) dialogs: AsyncDialogRunner<ZaoDialog>,
     pub(super) error: Option<String>,
     pub(super) message: String,
+    was_text_edit_focused: bool,
 }
 
 impl Panel {
@@ -66,6 +69,7 @@ impl Panel {
             dialogs: AsyncDialogRunner::new(),
             error: None,
             message: String::new(),
+            was_text_edit_focused: false,
         };
         if smiles.is_some() {
             panel.start(false, None);
@@ -169,8 +173,21 @@ impl Panel {
         self.job = None;
     }
 
+    #[cfg(test)]
     pub fn show(&mut self, ui: &mut Ui, lang: &mut UiLang) -> bool {
+        let mut focus = ModalFocusState::default();
+        self.show_with_focus(ui, lang, &mut focus)
+    }
+
+    pub fn show_with_focus(
+        &mut self,
+        ui: &mut Ui,
+        lang: &mut UiLang,
+        focus: &mut ModalFocusState,
+    ) -> bool {
         self.poll(ui.ctx(), *lang);
+        let text_edit_active = self.was_text_edit_focused || ui.ctx().text_edit_focused();
+        let focus_back = focus.take_pending();
         let mut back = false;
         egui::CentralPanel::no_frame()
             .frame(
@@ -180,7 +197,7 @@ impl Panel {
             )
             .show(ui, |ui| {
                 let current_lang = *lang;
-                back = show_workspace_header(
+                back = show_workspace_header_with_focus(
                     ui,
                     lang,
                     WorkspaceHeaderConfig {
@@ -188,6 +205,7 @@ impl Panel {
                         back_enabled: true,
                         right_note: None,
                     },
+                    focus_back,
                     |_| {},
                 );
                 ui.add_space(8.);
@@ -220,6 +238,17 @@ impl Panel {
                     );
                 });
             });
+        if !back
+            && !text_edit_active
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            back = true;
+        }
+        self.was_text_edit_focused = ui.ctx().text_edit_focused();
         if self.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -259,19 +288,30 @@ impl Panel {
             }
             ui.add_space(8.);
             ui.add_enabled_ui(!busy, |ui| {
-                ui.label("SMILES");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.input.smiles)
-                        .font(egui::TextStyle::Monospace)
-                        .char_limit(2048)
-                        .desired_width(f32::INFINITY),
-                );
+                let smiles_label = ui.label("SMILES");
+                let smiles_resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.input.smiles)
+                            .font(egui::TextStyle::Monospace)
+                            .char_limit(2048)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(smiles_label.id);
+                glass::a11y_name(&smiles_resp, "SMILES");
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(l.tr(Msg::ZaoCount));
-                    ui.add(egui::DragValue::new(&mut self.input.count).range(1..=8));
+                    let count_text = l.tr(Msg::ZaoCount);
+                    let count_label = ui.label(count_text);
+                    let count_resp = ui
+                        .add(egui::DragValue::new(&mut self.input.count).range(1..=8))
+                        .labelled_by(count_label.id);
+                    glass::a11y_name(&count_resp, count_text);
                     ui.add_space(12.);
-                    ui.label(l.tr(Msg::ZaoPort));
-                    ui.add(egui::DragValue::new(&mut self.input.port).range(1..=65535));
+                    let port_text = l.tr(Msg::ZaoPort);
+                    let port_label = ui.label(port_text);
+                    let port_resp = ui
+                        .add(egui::DragValue::new(&mut self.input.port).range(1..=65535))
+                        .labelled_by(port_label.id);
+                    glass::a11y_name(&port_resp, port_text);
                 });
                 ui.add_space(5.);
                 generate = ui
@@ -282,15 +322,24 @@ impl Panel {
                     )
                     .clicked();
             });
+            let busy_msg = if busy { l.tr(Msg::ZaoWorking) } else { "" };
+            glass::a11y_live_status(ui, ui.make_persistent_id("zao-busy-status"), busy_msg);
             if busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(l.tr(Msg::ZaoWorking));
+                    ui.label(busy_msg);
                 });
             }
-            if self.input != self.result.query && !busy {
-                ui.colored_label(amber(), l.tr(Msg::ZaoStale));
+            let stale_msg = if self.input != self.result.query && !busy {
+                l.tr(Msg::ZaoStale)
+            } else {
+                ""
+            };
+            glass::a11y_live_status(ui, ui.make_persistent_id("zao-stale-status"), stale_msg);
+            if !stale_msg.is_empty() {
+                ui.colored_label(amber(), stale_msg);
             }
+            mount_live_alert(ui, "zao-error-alert", self.error.as_deref().unwrap_or(""));
             if let Some(e) = &self.error {
                 ui.colored_label(rose(), e);
             }
@@ -325,11 +374,14 @@ impl Panel {
                         ui.end_row();
                     }
                 });
-            if e.unspecified_stereo > 0 {
-                ui.colored_label(
-                    amber(),
-                    format!("{} · {}", l.tr(Msg::ZaoStereo), e.unspecified_stereo),
-                );
+            let stereo_msg = if e.unspecified_stereo > 0 {
+                format!("{} · {}", l.tr(Msg::ZaoStereo), e.unspecified_stereo)
+            } else {
+                String::new()
+            };
+            mount_live_alert(ui, "zao-stereo-alert", &stereo_msg);
+            if !stereo_msg.is_empty() {
+                ui.colored_label(amber(), &stereo_msg);
             }
         });
     }
@@ -414,8 +466,21 @@ impl Panel {
                 "XYZ  /  SDF  /  CSV  /  JSON"
             });
         });
+        glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id("zao-message-status"),
+            &self.message,
+        );
         if !self.message.is_empty() {
             ui.colored_label(emerald(), &self.message);
         }
     }
+}
+
+/// Mounts a persistent assertive AccessKit `Role::Alert` (`Live::Assertive`) node across frames
+/// without moving focus or taking visual layout space.
+fn mount_live_alert(ui: &mut Ui, id_salt: &str, message: &str) {
+    let rect = egui::Rect::from_min_size(ui.next_widget_position(), egui::Vec2::splat(1.0));
+    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::empty());
+    glass::a11y_live_region(&resp, true, message);
 }
