@@ -64,10 +64,106 @@ struct DetectedBond {
     wraps_periodic: bool,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "legacy function predating workspace too_many_lines gate"
-)]
+fn build_pair_rules(
+    rules: &[ResolvedBondRule],
+    num_species: usize,
+) -> (Vec<Vec<&ResolvedBondRule>>, f32) {
+    let mut pair_rules: Vec<Vec<&ResolvedBondRule>> = vec![Vec::new(); num_species * num_species];
+    let mut max_cutoff = 0.0f32;
+    for rule in rules {
+        if rule.cutoff <= 0.0 || rule.species_a >= num_species || rule.species_b >= num_species {
+            continue;
+        }
+        max_cutoff = max_cutoff.max(rule.cutoff);
+        pair_rules[rule.species_a * num_species + rule.species_b].push(rule);
+        if rule.species_a != rule.species_b {
+            pair_rules[rule.species_b * num_species + rule.species_a].push(rule);
+        }
+    }
+    (pair_rules, max_cutoff)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_bond_candidate(
+    snapshot: &ParticleSnapshot,
+    i: usize,
+    j: usize,
+    pos_a: [f32; 3],
+    type_a: usize,
+    num_species: usize,
+    pair_rules: &[Vec<&ResolvedBondRule>],
+    skip_periodic_wrap: bool,
+) -> Option<DetectedBond> {
+    let pos_b = snapshot.positions[j];
+    if !is_finite_pos(pos_b, snapshot.is_3d) {
+        return None;
+    }
+    let type_b = snapshot.types.get(j).copied().unwrap_or(0) as usize;
+    if type_b >= num_species {
+        return None;
+    }
+    let candidates = &pair_rules[type_a * num_species + type_b];
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let mic = snapshot.min_image_delta(pos_b, pos_a);
+    let dist_sq =
+        mic[0] * mic[0] + mic[1] * mic[1] + if snapshot.is_3d { mic[2] * mic[2] } else { 0.0 };
+    if dist_sq <= 1e-12 || !dist_sq.is_finite() {
+        return None;
+    }
+    let dist = dist_sq.sqrt();
+    let rule = candidates.iter().find(|r| dist <= r.cutoff)?;
+
+    let wraps_periodic = if snapshot.boundary == BoundaryMode::Periodic {
+        let raw_dx = pos_b[0] - pos_a[0];
+        let raw_dy = pos_b[1] - pos_a[1];
+        let raw_dz = if snapshot.is_3d {
+            pos_b[2] - pos_a[2]
+        } else {
+            0.0
+        };
+        (raw_dx - mic[0]).abs() > 1e-3
+            || (raw_dy - mic[1]).abs() > 1e-3
+            || (raw_dz - mic[2]).abs() > 1e-3
+    } else {
+        false
+    };
+
+    // Skip drawing bonds that wrap across periodic box edges when rendering.
+    if skip_periodic_wrap && wraps_periodic {
+        return None;
+    }
+
+    let pa = if snapshot.is_3d {
+        pos_a
+    } else {
+        [pos_a[0], pos_a[1], 0.0]
+    };
+    let pb = if snapshot.is_3d {
+        pos_b
+    } else {
+        [pos_b[0], pos_b[1], 0.0]
+    };
+
+    Some(DetectedBond {
+        segment: BondSegment {
+            a: i,
+            b: j,
+            pos_a: pa,
+            pos_b: pb,
+            kind: rule.style,
+            length: dist,
+            color: rule.color,
+            radius: rule.radius,
+        },
+        type_a,
+        type_b,
+        wraps_periodic,
+    })
+}
+
 fn detect_bonds_inner(
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,
@@ -90,19 +186,7 @@ fn detect_bonds_inner(
         .len()
         .max(config.species_count())
         .max(1);
-    let mut pair_rules: Vec<Vec<&ResolvedBondRule>> = vec![Vec::new(); num_species * num_species];
-    let mut max_cutoff = 0.0f32;
-    for rule in &rules {
-        if rule.cutoff <= 0.0 || rule.species_a >= num_species || rule.species_b >= num_species {
-            continue;
-        }
-        max_cutoff = max_cutoff.max(rule.cutoff);
-        pair_rules[rule.species_a * num_species + rule.species_b].push(rule);
-        if rule.species_a != rule.species_b {
-            pair_rules[rule.species_b * num_species + rule.species_a].push(rule);
-        }
-    }
-
+    let (pair_rules, max_cutoff) = build_pair_rules(&rules, num_species);
     if max_cutoff <= 0.0 {
         return Vec::new();
     }
@@ -124,79 +208,18 @@ fn detect_bonds_inner(
             if j <= i {
                 return;
             }
-            let pos_b = snapshot.positions[j];
-            if !is_finite_pos(pos_b, snapshot.is_3d) {
-                return;
-            }
-            let type_b = snapshot.types.get(j).copied().unwrap_or(0) as usize;
-            if type_b >= num_species {
-                return;
-            }
-
-            let candidates = &pair_rules[type_a * num_species + type_b];
-            if candidates.is_empty() {
-                return;
-            }
-
-            let mic = snapshot.min_image_delta(pos_b, pos_a);
-            let dist_sq = mic[0] * mic[0]
-                + mic[1] * mic[1]
-                + if snapshot.is_3d { mic[2] * mic[2] } else { 0.0 };
-            if dist_sq <= 1e-12 || !dist_sq.is_finite() {
-                return;
-            }
-            let dist = dist_sq.sqrt();
-
-            let Some(rule) = candidates.iter().find(|r| dist <= r.cutoff) else {
-                return;
-            };
-
-            let wraps_periodic = if snapshot.boundary == BoundaryMode::Periodic {
-                let raw_dx = pos_b[0] - pos_a[0];
-                let raw_dy = pos_b[1] - pos_a[1];
-                let raw_dz = if snapshot.is_3d {
-                    pos_b[2] - pos_a[2]
-                } else {
-                    0.0
-                };
-                (raw_dx - mic[0]).abs() > 1e-3
-                    || (raw_dy - mic[1]).abs() > 1e-3
-                    || (raw_dz - mic[2]).abs() > 1e-3
-            } else {
-                false
-            };
-
-            // Skip drawing bonds that wrap across periodic box edges when rendering.
-            if skip_periodic_wrap && wraps_periodic {
-                return;
-            }
-
-            let pa = if snapshot.is_3d {
-                pos_a
-            } else {
-                [pos_a[0], pos_a[1], 0.0]
-            };
-            let pb = if snapshot.is_3d {
-                pos_b
-            } else {
-                [pos_b[0], pos_b[1], 0.0]
-            };
-
-            bonds.push(DetectedBond {
-                segment: BondSegment {
-                    a: i,
-                    b: j,
-                    pos_a: pa,
-                    pos_b: pb,
-                    kind: rule.style,
-                    length: dist,
-                    color: rule.color,
-                    radius: rule.radius,
-                },
+            if let Some(bond) = evaluate_bond_candidate(
+                snapshot,
+                i,
+                j,
+                pos_a,
                 type_a,
-                type_b,
-                wraps_periodic,
-            });
+                num_species,
+                &pair_rules,
+                skip_periodic_wrap,
+            ) {
+                bonds.push(bond);
+            }
         });
     }
 

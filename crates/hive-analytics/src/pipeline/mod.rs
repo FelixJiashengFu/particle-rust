@@ -4,6 +4,7 @@ mod bundle;
 mod compute;
 mod config;
 mod guard;
+mod heavy;
 mod markdown;
 mod summary;
 

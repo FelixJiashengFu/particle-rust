@@ -1,13 +1,6 @@
 {
   "max_lines": 500,
   "allowlist": {
-    "crates/hive-analytics/src/export/csv.rs": 590,
-    "crates/hive-analytics/src/export/json.rs": 687,
-    "crates/hive-analytics/src/export/xyz_read.rs": 1986,
-    "crates/hive-analytics/src/order.rs": 1206,
-    "crates/hive-analytics/src/pipeline/compute.rs": 569,
-    "crates/hive-analytics/src/silicon.rs": 532,
-    "crates/hive-analytics/src/stats.rs": 1782,
     "crates/hive-app/src/analytics_worker.rs": 1353,
     "crates/hive-app/src/app_state/mod.rs": 598,
     "crates/hive-app/src/cli/tests/sweep_and_compare.rs": 578,
