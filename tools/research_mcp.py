@@ -27,10 +27,15 @@ MAX_SEEDS = _contract.MAX_SEEDS
 MAX_CONDITIONS = _contract.MAX_CONDITIONS
 SCHEMA_V1 = _contract.SCHEMA_V1
 SCHEMA_V2 = _contract.SCHEMA_V2
+QM_SCHEMA = _contract.QM_SCHEMA
+SHA256_RE = _contract.SHA256_RE
+QM_TOOL_RE = _contract.QM_TOOL_RE
+QM_KEY_RE = _contract.QM_KEY_RE
 _numeric = _contract.is_numeric
 _safe_filename = _contract.is_safe_flat_filename
 _validate_params = _contract.validate_params
 _validate_seeds = _contract.validate_seeds
+_validate_qm_results = _contract.validate_qm_results
 validate_legacy_v1_manifest = _contract.validate_legacy_v1_manifest
 validate_manifest_v2 = _contract.validate_manifest_v2
 ORDER = (
@@ -345,6 +350,133 @@ def _project_openmm(raw):
         signal_frames=raw["signal_frames"],
         reason=reason,
     )
+
+
+def _project_qm_input(raw_input: Any) -> dict[str, Any]:
+    _require(isinstance(raw_input, dict))
+    projected: dict[str, Any] = {}
+    file_val = raw_input.get("file")
+    _require(file_val is None or (isinstance(file_val, str) and 1 <= len(file_val) <= 128))
+    projected["file"] = file_val
+    sha_val = raw_input.get("sha256")
+    _require(sha_val is None or (isinstance(sha_val, str) and bool(SHA256_RE.fullmatch(sha_val))))
+    projected["sha256"] = sha_val
+    for int_key in ("step", "seed"):
+        if int_key in raw_input and raw_input[int_key] is not None:
+            val = raw_input[int_key]
+            _require(type(val) is int and 0 <= val < 2**64)
+            projected[int_key] = val
+    for list_key in ("steps", "ids"):
+        if list_key in raw_input and raw_input[list_key] is not None:
+            vals = raw_input[list_key]
+            _require(
+                isinstance(vals, list)
+                and len(vals) <= 256
+                and all(type(v) is int and 0 <= v < 2**64 for v in vals)
+            )
+            projected[list_key] = list(vals)
+    study_schema = raw_input.get("study_schema")
+    if study_schema is not None:
+        _require(study_schema in (SCHEMA_V1, SCHEMA_V2))
+        projected["study_schema"] = study_schema
+    return projected
+
+
+def _project_qm_solver(raw_solver: Any) -> dict[str, Any]:
+    _require(isinstance(raw_solver, dict))
+    raw_pkgs = raw_solver.get("packages", {})
+    _require(isinstance(raw_pkgs, dict) and len(raw_pkgs) <= 32)
+    packages: dict[str, str] = {}
+    for pkg, ver in raw_pkgs.items():
+        packages[_short_str(pkg, 64)] = _short_str(ver, 64)
+    method = _short_str(raw_solver.get("method"), 64)
+    basis = _opt_str(raw_solver.get("basis"), 64)
+    conv_tol = raw_solver.get("conv_tol")
+    _require(conv_tol is None or (_numeric(conv_tol) and conv_tol > 0))
+    grid_level = raw_solver.get("dft_grid_level")
+    _require(grid_level is None or (type(grid_level) is int and 0 <= grid_level <= 9))
+    device = _short_str(raw_solver.get("device", "cpu"), 32)
+    density_fit = raw_solver.get("density_fit", False)
+    _require(type(density_fit) is bool)
+    return {
+        "packages": packages,
+        "method": method,
+        "basis": basis,
+        "conv_tol": conv_tol,
+        "dft_grid_level": grid_level,
+        "device": device,
+        "density_fit": density_fit,
+    }
+
+
+def _project_qm_summary(raw_summary: Any) -> dict[str, int | float | bool | None]:
+    _require(isinstance(raw_summary, dict) and len(raw_summary) <= 32)
+    clean: dict[str, int | float | bool | None] = {}
+    for key, val in raw_summary.items():
+        _require(isinstance(key, str) and bool(QM_KEY_RE.fullmatch(key)))
+        _require(val is None or type(val) is bool or _numeric(val))
+        clean[key] = val
+    return clean
+
+
+def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[str, Any]:
+    _require(isinstance(raw, dict) and raw.get("schema") == QM_SCHEMA)
+    tool = raw.get("tool")
+    _require(isinstance(tool, str) and bool(QM_TOOL_RE.fullmatch(tool)) and tool == descriptor["tool"])
+    script_sha = raw.get("script_sha256")
+    _require(isinstance(script_sha, str) and bool(SHA256_RE.fullmatch(script_sha)))
+    return {
+        "file": descriptor["file"],
+        "schema": QM_SCHEMA,
+        "tool": tool,
+        "label": descriptor["label"],
+        "seed": descriptor["seed"],
+        "script_sha256": script_sha,
+        "input": _project_qm_input(raw.get("input")),
+        "solver": _project_qm_solver(raw.get("solver")),
+        "summary": _project_qm_summary(raw.get("summary")),
+    }
+
+
+def _load_validated_qm_entries(directory: int, seeds: list[int]) -> list[dict[str, Any]]:
+    raw_manifest = _json(directory, "manifest.json")
+    return _validate_qm_results(raw_manifest.get("qm_results"), seeds, _check_regular_fd(directory))
+
+
+def qm_results_data(
+    root: int,
+    study: str,
+    tool: str | None = None,
+    seed: int | None = None,
+    offset: int = 0,
+    limit: int = 20,
+) -> dict[str, Any]:
+    _page(offset, limit)
+    if tool is not None and (not isinstance(tool, str) or not QM_TOOL_RE.fullmatch(tool)):
+        raise ValueError("invalid QM tool name")
+    if seed is not None and (type(seed) is not int or not 0 <= seed < 2**64):
+        raise ValueError("invalid seed")
+    with _bundle(root, study) as (directory, meta):
+        if seed is not None:
+            _require(seed in meta["seeds"])
+        entries = _load_validated_qm_entries(directory, meta["seeds"])
+        filtered = [
+            entry
+            for entry in entries
+            if (tool is None or entry["tool"] == tool) and (seed is None or entry["seed"] == seed)
+        ]
+        page_entries = filtered[offset : offset + limit]
+        results = [
+            _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry) for entry in page_entries
+        ]
+        next_offset = offset + limit if offset + limit < len(filtered) else None
+        return {
+            "study": study,
+            "total": len(filtered),
+            "offset": offset,
+            "results": results,
+            "next_offset": next_offset,
+        }
 
 
 def _thermo_curve(root, study, seed, offset, limit):
@@ -883,7 +1015,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def seed_summary(study: str, seed: int) -> dict[str, object]:
-        """Read allowlisted provenance, summary stats, caveats, and OpenMM error magnitudes for one seed."""
+        """Read allowlisted provenance, summary stats, caveats, OpenMM checks, and linked QM summaries for one seed."""
         with _bundle(root, study) as (directory, meta):
             _require(seed in meta["seeds"])
             summary = _project_seed_summary(_json(directory, f"seed-{seed}.json"), seed)
@@ -894,7 +1026,23 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
                 openmm = None
             else:
                 openmm = _project_openmm(_json(directory, openmm_name))
-            return dict(study=study, seed=seed, **summary, openmm=openmm)
+            linked_qm = [
+                _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry)
+                for entry in _load_validated_qm_entries(directory, meta["seeds"])
+                if entry["seed"] == seed
+            ]
+            return dict(study=study, seed=seed, **summary, openmm=openmm, qm_results=linked_qm)
+
+    @mcp.tool(annotations=read_only)
+    def qm_results(
+        study: str,
+        tool: str | None = None,
+        seed: int | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> dict[str, object]:
+        """Read validated, paginated hive-qm/1 records attached to a study bundle. Limit 1..50."""
+        return qm_results_data(root, study, tool=tool, seed=seed, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
     def order_summary(study: str) -> dict[str, object]:

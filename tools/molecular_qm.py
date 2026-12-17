@@ -2,7 +2,6 @@
 
 import argparse
 import errno
-import json
 import os
 import shutil
 from pathlib import Path
@@ -11,6 +10,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from hive_xyz import frames
+from qm_envelope import add_output_arguments, run_qm_cli
 
 _HARDLINK_FALLBACK_ERRNOS = frozenset(
     code
@@ -263,6 +263,8 @@ def metadata(args, ids, mf):
         pyscf_version=pyscf.__version__,
         method=args.method,
         basis=args.basis,
+        conv_tol=float(mf.conv_tol),
+        dft_grid_level=int(mf.grids.level) if args.method != "hf" else None,
         charge=args.charge,
         multiplicity=args.multiplicity,
         step=args.step,
@@ -276,8 +278,6 @@ def metadata(args, ids, mf):
 
 
 def calculate(args):
-    import pyscf
-
     ids, symbols, xyz = geometry(args)
     if args.modes and (args.multiplicity != 1 or len(ids) < 2):
         raise ValueError("modes require a closed-shell molecule with at least two atoms")
@@ -293,17 +293,9 @@ def calculate(args):
         else {"restricted": frontier(mf.mo_energy, mf.mo_occ)}
     )
     max_force = float(np.linalg.norm(force, axis=1).max())
-    result = dict(
-        pyscf_version=pyscf.__version__,
-        method=args.method,
-        basis=args.basis,
-        charge=args.charge,
-        multiplicity=args.multiplicity,
+    result = metadata(args, ids, mf)
+    result.update(
         electrons=mol.nelectron,
-        step=args.step,
-        angstrom_per_unit=args.angstrom_per_unit,
-        boundary="isolated",
-        total_energy_eh=float(mf.e_tot),
         dipole_debye=mf.dip_moment(unit="Debye", verbose=0).tolist(),
         frontier=orbitals,
         max_force_eh_per_bohr=max_force,
@@ -346,14 +338,12 @@ def parser(description=__doc__, *, modes=True):
     cli.add_argument("--multiplicity", type=int, default=1)
     if modes:
         cli.add_argument("--modes", action="store_true", help="stationary closed-shell molecules only")
+    add_output_arguments(cli)
     return cli
 
 
 def run_cli(command, compute):
-    try:
-        print(json.dumps(compute(command.parse_args()), indent=2, allow_nan=False))
-    except (ImportError, OSError, ValueError, RuntimeError, ArithmeticError) as error:
-        command.error(str(error))
+    return run_qm_cli(command, compute)
 
 
 if __name__ == "__main__":
