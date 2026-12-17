@@ -1,4 +1,4 @@
-# Particle/Dance v0.12.0 user guide
+# Particle/Dance v0.12.1 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
@@ -431,6 +431,10 @@ The file and decoded trajectory each have a 256 MiB loading limit. The in-memory
 | Scene PNG | Offscreen particle scene, normally `1920 × 1080` from the GUI Save PNG action. |
 | Studio screenshot | The full interface including panels. |
 | PNG recording | A sequence of scene images, not an encoded video or restart file. |
+
+**Export scope.** Choose **Active selection** for Extended XYZ snapshots and trajectories, JSON summaries and analytics bundles. Each trajectory frame is filtered separately. Summary and bundle exports describe the selected particles in the current frame. Pressure uses only the kinetic term in the full box volume. Potential energy sums the selected particles’ stored contributions, which can include interactions with their surroundings. No system-wide MSD or diffusion fit is copied into that selection. Order and DBSCAN filters require at most 20,000 particles per input frame. For larger frames use a species, position or speed filter, or select **All particles**.
+
+With **All particles**, summary and bundle histories end at the displayed frame. Exporting leaves later frames available for replay. Cluster CSVs contain one row per particle, including noise, sorted by original ID.
 
 GUI analytics bundle/JSON export refreshes missing or stale observables subject to size guards, even when Analytics is closed. Individual CSV exports use their currently computed curves. Snapshot observables and history statistics have different time coverage; inspect provenance and sample counts.
 

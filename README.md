@@ -1,6 +1,10 @@
 # Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.12.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.12.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.1) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
+
+## v0.12.1 · Selection and replay exports
+
+Export selected particles from Studio, keep replay statistics aligned with the displayed frame, and preserve non-contiguous particle IDs in cluster tables. [Release notes](docs/release-notes/v0.12.1.md)
 
 ## v0.12.0 · French and German interfaces
 
@@ -24,7 +28,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 
 Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
-**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.12.0.md)
+**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.12.1.md)
 
 Run three seeds from one YAML, check forces and energies with OpenMM and inspect sampling uncertainty, local order and scattering in an offline report. Direct [S(k)](docs/SCATTERING.md) runs in the native executable. The optional Python 3.12 workflow includes a [reproducible LJ example](tools/examples/shifted-lj.yml) and three project skills.
 
@@ -63,17 +67,17 @@ Use `gui --lang` with `en`, `zh`, `uk`, `fr` or `de` to set the language for one
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.12.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.0)
+Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.12.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.1)
 
 On macOS, open `Particle-Dance.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.12.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.12.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.12.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`Particle-Dance-v0.12.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/Particle-Dance-v0.12.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`Particle-Dance-v0.12.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.1/Particle-Dance-v0.12.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`Particle-Dance-v0.12.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.1/Particle-Dance-v0.12.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`Particle-Dance-v0.12.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.1/Particle-Dance-v0.12.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`Particle-Dance-v0.12.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.1/Particle-Dance-v0.12.1-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.12.1/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -81,15 +85,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\Particle-Dance-v0.12.0-windows-x86_64.zip -DestinationPath .
-cd .\Particle-Dance-v0.12.0-windows-x86_64
+Expand-Archive .\Particle-Dance-v0.12.1-windows-x86_64.zip -DestinationPath .
+cd .\Particle-Dance-v0.12.1-windows-x86_64
 .\particle-dance.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf Particle-Dance-v0.12.0-macos-aarch64.tar.gz
-cd Particle-Dance-v0.12.0-macos-aarch64
+tar -xzf Particle-Dance-v0.12.1-macos-aarch64.tar.gz
+cd Particle-Dance-v0.12.1-macos-aarch64
 ./particle-dance
 ```
 
@@ -719,7 +723,7 @@ Open **Presets → ZAO Workbench · Molecules** to rotate the offline aspirin ex
 
 ![Aspirin conformers in the Particle/Dance molecular workbench](docs/assets/zao-en.webp)
 
-Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.12.0.md)
+Compare contact enrichment and same-species domains in **Analytics → Material morphology**. Try an interactive offline report from the bundled trajectory. [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/release-notes/v0.12.1.md)
 
 ```sh
 ./particle-dance gui --zao
@@ -733,7 +737,7 @@ Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercel
 
 ![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
 
-Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.12.0.md)
+Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.12.1.md)
 
 ```sh
 ./particle-hive-rs gui --lab --preset 21
