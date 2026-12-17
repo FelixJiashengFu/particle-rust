@@ -10,6 +10,7 @@ use hive_core::{
 };
 
 use crate::export::ExtendedXyzFrame;
+use crate::mixing::MixingFrame;
 use crate::msd::MsdTracker;
 use crate::order::{OrderCutoffCache, OrderMetrics};
 use crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES;
@@ -180,6 +181,10 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub msd_capacity: Option<usize>,
     /// Optional capacity cap for `order_history` (unbounded when `None`).
     pub order_history_capacity: Option<usize>,
+    /// Optional contact cutoff override for mixing history hydration (defaults to `AnalyticsParams::for_config`).
+    pub mixing_cutoff: Option<f32>,
+    /// Optional capacity cap for `mixing_history` (unbounded when `None`).
+    pub mixing_history_capacity: Option<usize>,
     /// Policy governing embedded-only vs fallback-recomputed order hydration.
     pub order_policy: OrderHydrationPolicy,
 }
@@ -198,6 +203,8 @@ pub struct HydratedTrajectory {
     pub kinetic_only_pressure_through_step: Option<u64>,
     pub msd_tracker: MsdTracker,
     pub order_history: Vec<[f64; 2]>,
+    pub mixing_history: Vec<MixingFrame>,
+    pub mixing_cutoff: Option<f32>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
     /// Embedded per-frame order metrics aligned with `frames`.
@@ -448,12 +455,11 @@ pub fn hydrate_trajectory(
         options.order_policy,
         options.order_history_capacity,
     );
-
+    let (mixing_history, mixing_cutoff) = mixing::hydrate_mixing_history(&frames, &config, options);
     let first_order = frame_orders.first().cloned().flatten();
     let first_order_complete = frame_order_complete.first().copied().unwrap_or(false);
     let last_order = frame_orders.last().cloned().flatten();
     let last_order_complete = frame_order_complete.last().copied().unwrap_or(false);
-
     Ok(HydratedTrajectory {
         config,
         used_fallback_config,
@@ -463,6 +469,8 @@ pub fn hydrate_trajectory(
         kinetic_only_pressure_through_step,
         msd_tracker,
         order_history,
+        mixing_history,
+        mixing_cutoff,
         first_order,
         first_order_complete,
         frame_orders,
@@ -472,5 +480,6 @@ pub fn hydrate_trajectory(
     })
 }
 
+mod mixing;
 #[cfg(test)]
 mod tests;

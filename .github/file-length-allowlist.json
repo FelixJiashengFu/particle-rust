@@ -32,7 +32,7 @@
     "crates/hive-app/src/studio/io_worker.rs": 1140,
     "crates/hive-app/src/studio/panel_controller.rs": 1581,
     "crates/hive-app/src/studio/replay/tests.rs": 762,
-    "crates/hive-app/src/studio/replay.rs": 534,
+    "crates/hive-app/src/studio/replay.rs": 536,
     "crates/hive-app/src/studio/viewport_controller.rs": 1135,
     "crates/hive-app/src/studio_app.rs": 956,
     "crates/hive-app/src/study_bundle.rs": 507,

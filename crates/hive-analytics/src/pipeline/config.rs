@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::bonds::BondAnalysis;
 use crate::clustering::{default_cluster_radius, ClusterResult};
 use crate::materials::{MaterialMorphology, MaterialsOptions};
+use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
@@ -437,6 +438,7 @@ pub struct CachedObservables<'a> {
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
     pub materials: Option<&'a MaterialMorphology>,
+    pub mixing: Option<&'a MixingFrame>,
     pub bonds: Option<&'a BondAnalysis>,
 }
 

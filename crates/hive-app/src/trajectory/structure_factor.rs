@@ -191,6 +191,9 @@ pub(super) fn run(
                 )
             })?;
         }
+        OutputFormat::Html => {
+            anyhow::bail!("--format html is only supported by `trajectory mixing`")
+        }
     }
     Ok(())
 }

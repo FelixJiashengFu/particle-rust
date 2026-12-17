@@ -15,7 +15,6 @@ use super::{run, Analysis, BundleArgs, OutputFormat, Window};
 mod subcommand_tests {
     use super::*;
     use tempfile::TempDir;
-
     fn write_2d_ions(path: &Path, shift: f64) {
         let mut s = String::new();
         for t in 0..4 {
@@ -35,7 +34,6 @@ mod subcommand_tests {
         }
         fs::write(path, s).unwrap();
     }
-
     fn write_3d_silicon(path: &Path, jitter: f64) {
         let mut s = String::new();
         let base = [
@@ -71,7 +69,6 @@ mod subcommand_tests {
         let traj = dir.path().join("ions.xyz");
         let out = dir.path().join("out.csv");
         write_2d_ions(&traj, 0.0);
-
         run(Analysis::ContactSurvival {
             window: Window {
                 trajectories: vec![traj],
@@ -88,7 +85,6 @@ mod subcommand_tests {
             max_lag: Some(2),
         })
         .unwrap();
-
         let text = fs::read_to_string(&out).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[0].starts_with("# command: particle-hive-rs trajectory contact-survival"));
@@ -344,6 +340,7 @@ mod bundle_tests {
                 out_sq: None,
                 out_density: None,
                 out_materials: None,
+                out_mixing: None,
                 out_dir: None,
                 include_curves: false,
                 analysis: WindowFractionArgs::default(),
@@ -657,6 +654,7 @@ mod bundle_tests {
                 out_sq: None,
                 out_density: None,
                 out_materials: None,
+                out_mixing: None,
                 materials: MaterialsCliArgs::default(),
                 analysis: WindowFractionArgs::default(),
                 analytics: Default::default(),

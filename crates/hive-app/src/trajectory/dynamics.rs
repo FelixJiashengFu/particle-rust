@@ -98,6 +98,9 @@ pub(super) fn run(window: Window, target_species: String, max_lag: Option<usize>
                 )
             })?;
         }
+        OutputFormat::Html => {
+            anyhow::bail!("--format html is only supported by `trajectory mixing`")
+        }
     }
     Ok(())
 }

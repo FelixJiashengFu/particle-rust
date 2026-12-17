@@ -22,6 +22,7 @@ fn base_analyze_args(trajectory: PathBuf) -> AnalyzeArgs {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),

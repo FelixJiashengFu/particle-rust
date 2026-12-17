@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 use crate::export::to_finite_json_value;
 use crate::materials::{materials_morphology, MaterialMorphology};
+use crate::mixing::{mixing_snapshot, MixingFrame};
 use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
@@ -24,6 +25,7 @@ use super::config::{
     ExportCaveats, RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use super::guard::{append_subset_omissions, HeavyObservableGuard};
+use super::reconcile_order_history;
 use super::summary::{build_summary_report, SummaryReportInputs};
 
 struct LightweightObservables {
@@ -46,6 +48,7 @@ struct HeavyObservables {
     order_history: Vec<[f64; 2]>,
     clusters: Option<ClusterResult>,
     materials: Option<MaterialMorphology>,
+    mixing: Option<MixingFrame>,
     omitted_reason: Option<String>,
     omitted_observables: Vec<String>,
 }
@@ -125,34 +128,6 @@ fn compute_lightweight_observables(
         velocity_hist,
         density_prof,
     }
-}
-
-fn reconcile_order_history(
-    input_history: Option<&[[f64; 2]]>,
-    order: Option<&OrderMetrics>,
-    sim_time: f64,
-    is_3d: bool,
-) -> Vec<[f64; 2]> {
-    let mut order_history: Vec<[f64; 2]> = input_history.map(|h| h.to_vec()).unwrap_or_default();
-    if let Some(ord) = order {
-        let primary = if is_3d {
-            ord.q6_global as f64
-        } else {
-            ord.psi6_global as f64
-        };
-        if primary.is_finite() {
-            match order_history.last_mut() {
-                Some(last) if (sim_time - last[0]).abs() <= 1e-12 => {
-                    *last = [sim_time, primary];
-                }
-                Some(last) if sim_time <= last[0] + 1e-12 => {}
-                _ => {
-                    order_history.push([sim_time, primary]);
-                }
-            }
-        }
-    }
-    order_history
 }
 
 #[expect(
@@ -322,6 +297,14 @@ fn compute_heavy_observables(
         }
     }
 
+    let mixing = params
+        .materials
+        .filter(|_| snap.species_names.len() > 1)
+        .and_then(|opts| {
+            let cached = input.cached.mixing.filter(|m| m.step == snap.step);
+            guard.resolve_fallible("mixing", cached, || mixing_snapshot(snap, opts.cutoff))
+        });
+
     HeavyObservables {
         pair_rdf_shells,
         order_stats,
@@ -335,6 +318,7 @@ fn compute_heavy_observables(
         order_history,
         clusters,
         materials,
+        mixing,
         omitted_reason: guard.omitted_reason,
         omitted_observables: guard.omitted_observables,
     }
@@ -488,6 +472,7 @@ impl AnalyticsExportPipeline {
             density_profile: light.density_prof.as_ref(),
             clusters: heavy.clusters.as_ref(),
             materials: heavy.materials.as_ref(),
+            mixing: heavy.mixing.as_ref(),
             thermo_stats: stats.thermo_stats.as_ref(),
             rho: heavy.rho,
             ensemble: stats.ensemble,
@@ -516,6 +501,7 @@ impl AnalyticsExportPipeline {
             density_profile: light.density_prof,
             clusters: heavy.clusters,
             materials: heavy.materials,
+            mixing: heavy.mixing,
             thermo_stats: stats.thermo_stats,
             provenance,
             caveats: stats.caveats,

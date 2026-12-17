@@ -250,6 +250,7 @@ pub fn return_to_live(
     }
     analytics.cache.truncate_thermo_after_step(snap.step);
     analytics.cache.truncate_order_after_time(snap.sim_time);
+    analytics.cache.truncate_mixing_after_step(snap.step);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
     analytics.bump_msd_gen();
@@ -327,6 +328,7 @@ pub fn prepare_trajectory_from_path(
             config_mismatch_policy: mismatch_policy,
             thermo_capacity: Some(thermo_capacity),
             order_history_capacity: Some(1024),
+            mixing_history_capacity: Some(1024),
             ..Default::default()
         },
     )

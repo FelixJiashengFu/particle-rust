@@ -96,6 +96,7 @@ pub(super) fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> Ru
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,
