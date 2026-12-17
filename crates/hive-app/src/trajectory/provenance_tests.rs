@@ -183,9 +183,11 @@ fn csv_with_provenance_blocks_param_line_break_injection() {
         let injected = "=1+1,MARKER";
         let out = dir.path().join(format!("param_{idx}.csv"));
 
-        // `contact-survival` writes provenance before evaluating species matches,
-        // and even if a species name contains line breaks, provenance must remain single-line.
-        let _ = run(Analysis::ContactSurvival {
+        // A species name with line breaks matches nothing, so the run fails. Outputs are
+        // published atomically, so a failed run must leave no file; if one is written, its
+        // provenance must still stay single-line. `write_csv_provenance_sanitizes_subcommand_inputs_and_params`
+        // covers the sanitizer directly.
+        let result = run(Analysis::ContactSurvival {
             window: Window {
                 trajectories: vec![traj.clone()],
                 start_step: 0,
@@ -200,6 +202,10 @@ fn csv_with_provenance_blocks_param_line_break_injection() {
             cutoff: 2.5,
             max_lag: Some(1),
         });
+        if !out.exists() {
+            assert!(result.is_err(), "a successful run must publish its output");
+            continue;
+        }
 
         let raw = fs::read_to_string(&out).unwrap();
         assert!(!raw.as_bytes().contains(&b'\r'));
