@@ -365,6 +365,11 @@ pub(super) fn apply_analytics_export<B: SimulationBackend>(
             .materials_to_export
             .take()
             .map(|morphology| ExportTask::ExportMaterialsCsv { path, morphology }),
+        DialogKind::ExportMixingCsv => session
+            .io
+            .mixing_to_export
+            .take()
+            .map(|snapshot| ExportTask::ExportMixingCsv { path, snapshot }),
         _ => session
             .analytics
             .cache

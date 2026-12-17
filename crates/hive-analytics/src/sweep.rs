@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::caveats::CaveatsSummary;
 use crate::pipeline::AnalyticsParams;
-use crate::stats::EnsembleStats;
+use crate::stats::{paired_t_ci95, student_t_two_sided_p_value, EnsembleStats};
 
 /// Canonical filename for a sweep manifest inside a sweep output directory.
 pub const SWEEP_SUMMARY_FILENAME: &str = "sweep_summary.json";
@@ -110,6 +110,10 @@ pub struct PairedSummary {
     pub median_delta: f64,
     pub sd_delta: f64,
     pub sem_delta: f64,
+    pub ci95: Option<[f64; 2]>,
+    pub t_stat: Option<f64>,
+    pub t_df: usize,
+    pub t_test_p: Option<f64>,
     pub positive: usize,
     pub negative: usize,
     pub ties: usize,
@@ -189,13 +193,27 @@ pub fn paired_summary(pairs: &[PairedObservation]) -> Result<PairedSummary> {
     let mean = deltas.iter().sum::<f64>() / n as f64;
     let sd = (deltas.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
     ensure!(sd.is_finite(), "non-finite paired statistics");
+    let sem = sd / (n as f64).sqrt();
+    let t_df = n - 1;
+    let ci95 = paired_t_ci95(mean, sem, n);
+    let t_stat = if sem > 0.0 {
+        let t = mean / sem;
+        t.is_finite().then_some(t)
+    } else {
+        None
+    };
+    let t_test_p = t_stat.and_then(|t| student_t_two_sided_p_value(t, t_df as f64));
     let p = sign_test(positive, negative);
     Ok(PairedSummary {
         n,
         mean_delta: mean,
         median_delta: median,
         sd_delta: sd,
-        sem_delta: sd / (n as f64).sqrt(),
+        sem_delta: sem,
+        ci95,
+        t_stat,
+        t_df,
+        t_test_p,
         positive,
         negative,
         ties: n - positive - negative,

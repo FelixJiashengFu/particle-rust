@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths  # noqa: F401
-from research_report import SUPPORTED_LOCALES, _links, warning_text, write_report
+from research_report import SUPPORTED_LOCALES, _links, _observable_rows, warning_text, write_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -175,12 +175,112 @@ class ResearchReportTests(unittest.TestCase):
         }
         page = self.render()
         self.assertIn("Multi-observable summary", page)
+        self.assertIn('<th scope="col" role="columnheader">Between-replica SEM</th>', page)
+        self.assertIn('<th scope="col" role="columnheader">Pooled within-chain SEM</th>', page)
+        self.assertIn("Between-replica SEM measures spread across replica means", page)
+        self.assertIn("Pooled within-chain SEM combines per-seed SEMs", page)
         self.assertIn("mean_q6", page)
         self.assertIn("step ≥ 200", page)
         self.assertIn("6 frames", page)
         self.assertNotIn("Full window, k ≠ 0", page)
         self.assertIn("fell back to latest frame", page)
         self.assertNotIn("http", page.replace("http-equiv", ""))
+
+    def test_observable_rows_trapped_converged_single_and_legacy(self):
+        # Trapped replicas: means differ by 2.0, within-chain SEM = 0.01 each.
+        trapped_runs = [
+            dict(
+                file="seed-1.csv",
+                t0_step=0,
+                n=100,
+                retained=100,
+                mean=-2.0,
+                n_eff=50.0,
+                sem=0.01,
+                warnings=[],
+            ),
+            dict(
+                file="seed-2.csv",
+                t0_step=0,
+                n=100,
+                retained=100,
+                mean=0.0,
+                n_eff=50.0,
+                sem=0.01,
+                warnings=[],
+            ),
+        ]
+        trapped_rep = dict(rhat=2.5, common_start_step=0, common_n=100, warnings=["check_replica_agreement"])
+        for obs in (
+            # Explicit new schema
+            dict(
+                runs=trapped_runs,
+                replicas=trapped_rep,
+                ensemble_mean=-1.0,
+                ensemble_sem=1.0,
+                within_chain_sem=0.007071067811865475,
+            ),
+            # Legacy diagnostics.json omitting ensemble fields
+            dict(runs=trapped_runs, replicas=trapped_rep),
+        ):
+            html = _observable_rows({"potential_energy": obs})
+            self.assertIn('<td role="cell" data-label="Between-replica SEM">1</td>', html)
+            self.assertIn('<td role="cell" data-label="Pooled within-chain SEM">0.007071</td>', html)
+
+        # Converged 4-replica ensemble with one noisy chain (SEMs: 0.05, 0.05, 0.05, 0.20).
+        conv_means = (-1.005, -1.005, -0.995, -0.995)
+        conv_sems = (0.05, 0.05, 0.05, 0.20)
+        conv_runs = [
+            dict(
+                file=f"seed-{i}.csv",
+                t0_step=0,
+                n=100,
+                retained=100,
+                mean=m,
+                n_eff=40.0,
+                sem=s,
+                warnings=[],
+            )
+            for i, (m, s) in enumerate(zip(conv_means, conv_sems), start=1)
+        ]
+        conv_rep = dict(rhat=1.002, common_start_step=0, common_n=100, warnings=[])
+        for obs in (
+            dict(
+                runs=conv_runs,
+                replicas=conv_rep,
+                ensemble_mean=-1.0,
+                ensemble_sem=0.002886751345948129,
+                within_chain_sem=0.05448623679425842,
+            ),
+            dict(runs=conv_runs, replicas=conv_rep),
+        ):
+            html = _observable_rows({"potential_energy": obs})
+            self.assertIn('<td role="cell" data-label="Between-replica SEM">0.002887</td>', html)
+            self.assertIn('<td role="cell" data-label="Pooled within-chain SEM">0.05449</td>', html)
+            self.assertNotIn(">0.2<", html)
+
+        # Single replica: between-replica SEM is "—", pooled within-chain SEM equals runs[0]["sem"].
+        single_run = [
+            dict(
+                file="seed-1.csv",
+                t0_step=10,
+                n=100,
+                retained=90,
+                mean=-1.5,
+                n_eff=45.0,
+                sem=0.02,
+                warnings=[],
+            )
+        ]
+        for obs in (
+            dict(
+                runs=single_run, replicas=None, ensemble_mean=-1.5, ensemble_sem=None, within_chain_sem=0.02
+            ),
+            dict(runs=single_run, replicas=None),
+        ):
+            html = _observable_rows({"temperature": obs})
+            self.assertIn('<td role="cell" data-label="Between-replica SEM">—</td>', html)
+            self.assertIn('<td role="cell" data-label="Pooled within-chain SEM">0.02</td>', html)
 
     def test_renders_all_five_locales_with_strict_csp(self):
         expected_headings = {
@@ -266,6 +366,106 @@ class ResearchReportTests(unittest.TestCase):
         page = write_report(self.directory).read_text(encoding="utf-8")
         self.assertEqual(page.count('role="img"'), 4)
         self.assertIn("Seed 17", page)
+
+    def test_table_aria_roles_captions_scope_and_data_labels(self):
+        self.add_run(17, dim=3)
+        self.add_run(42, dim=3)
+        self.diagnostics["observables"] = {
+            "potential_energy": dict(
+                column="potential_energy",
+                source="thermo",
+                detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=dict(rhat=1.01, common_start_step=0, common_n=8, warnings=["short_tail"]),
+            ),
+            "mean_q6": dict(
+                column="mean_q6",
+                source="order",
+                dimensions=3,
+                detect=True,
+                runs=[
+                    dict(
+                        file="seed-17-order.csv",
+                        t0_step=0,
+                        n=3,
+                        retained=3,
+                        mean=0.9,
+                        g=None,
+                        n_eff=None,
+                        sem=None,
+                        warnings=[],
+                    )
+                ],
+                replicas=None,
+            ),
+        }
+        page = self.render(lang="en")
+        self.assertEqual(page.count('<table role="table">'), 2)
+        self.assertIn("<caption>Sampling diagnostics</caption>", page)
+        self.assertIn("<caption>Multi-observable summary</caption>", page)
+        self.assertEqual(page.count('<thead role="rowgroup">'), 2)
+        self.assertEqual(page.count('<tbody role="rowgroup">'), 2)
+        self.assertEqual(page.count('<th scope="col" role="columnheader">'), 17)
+        self.assertIn('<th scope="row" role="rowheader" data-label="Seed">17</th>', page)
+        self.assertIn('<th scope="row" role="rowheader" data-label="Observable">potential_energy</th>', page)
+        self.assertIn('<td role="cell" data-label="Notes" class="warn">', page)
+        self.assertIn('<td role="cell" data-label="Notes" class="">—</td>', page)
+        self.assertIn('tbody th[data-label]::before{content:attr(data-label) "  ";font-weight:600}', page)
+
+    def test_fieldset_grouping_top_level_header_and_focus_styles(self):
+        self.add_run(17)
+        self.add_run(42)
+        page = self.render(lang="en")
+        self.assertNotIn('<div class="legend">', page)
+        self.assertIn('<fieldset class="legend"><legend>Observables</legend>', page)
+        self.assertIn("</fieldset>", page)
+        self.assertIn('<body data-theme="light"><header>', page)
+        self.assertIn("</header>\n<main>", page)
+        self.assertIn("a:focus-visible,.scroll:focus-visible,.legend input:focus-visible{", page)
+
+    def test_lang_en_tags_for_non_english_locales_and_plain_attributes(self):
+        self.add_run(17, dim=3)
+        self.diagnostics["sk_start_step"] = 100
+        self.diagnostics["observables"] = {
+            "<script>bad</script>": dict(
+                column="<script>bad</script>",
+                source="thermo",
+                detect=True,
+                runs=self.diagnostics["runs"],
+                replicas=None,
+            )
+        }
+        (self.directory / "seed-17-openmm.json").write_text(
+            json.dumps(dict(max_abs_force_error=0.001, max_abs_energy_error=0.002, passed=True)),
+            encoding="utf-8",
+        )
+        zh_page = self.render(lang="zh")
+        self.assertIn('<html lang="zh">', zh_page)
+        self.assertIn('<span lang="en">Particle/Dance</span>', zh_page)
+        self.assertIn('<span lang="en">rad / model length</span>', zh_page)
+        self.assertIn('<span lang="en">step</span> ≥ 100', zh_page)
+        self.assertIn('<h2><span lang="en">OpenMM</span> 单点对照</h2>', zh_page)
+        self.assertIn('<span lang="en">max</span> |ΔFᵢ|', zh_page)
+        self.assertIn(
+            '<th scope="row" role="rowheader" data-label="观测量"><span lang="en">&lt;script&gt;bad&lt;/script&gt;</span></th>',
+            zh_page,
+        )
+        self.assertIn('<td role="cell" data-label="提示" class="warn">', zh_page)
+        self.assertNotIn("<script>bad</script>", zh_page)
+        # Ensure aria-label, data-label, and SVG <title> contain plain text without embedded <span>.
+        for attr_val in re.findall(r'(?:aria-label|data-label)="([^"]*)"', zh_page):
+            self.assertNotIn("<span", attr_val)
+        for svg_title in re.findall(r"<svg[^>]*><title>([^<]*)</title>", zh_page):
+            self.assertNotIn("<span", svg_title)
+
+        # English reports should not emit redundant <span lang="en"> wrappers.
+        td = TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.directory = Path(td.name)
+        self.diagnostics = dict(column="potential_energy", detect=True, runs=[], replicas=None)
+        self.add_run(17)
+        en_page = self.render(lang="en")
+        self.assertNotIn('<span lang="en">', en_page)
 
 
 if __name__ == "__main__":

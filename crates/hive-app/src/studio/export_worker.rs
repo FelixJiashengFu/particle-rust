@@ -17,6 +17,7 @@ use crate::export_helpers::selection::ExportSelectionContext;
 use crate::export_helpers::{
     save_clusters_csv, save_density_profile_csv, save_msd_csv, save_order_history_csv,
     save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    MixingExportSnapshot,
 };
 use crate::png_worker::{encode_and_write_png, PngEncodeJob};
 use crate::studio::io_worker::DialogKind;
@@ -61,6 +62,7 @@ pub struct BundleCacheSnapshot {
     pub order: Option<OrderMetrics>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<MaterialMorphology>,
+    pub mixing: Option<hive_analytics::mixing::MixingFrame>,
 }
 
 impl BundleCacheSnapshot {
@@ -79,6 +81,11 @@ impl BundleCacheSnapshot {
             order: cache.order.clone(),
             clusters: cache.clusters.clone(),
             materials: cache.materials.clone(),
+            mixing: cache
+                .mixing
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|r| r.frame.clone()),
         }
     }
 }
@@ -187,6 +194,10 @@ pub enum ExportTask {
     ExportMaterialsCsv {
         path: PathBuf,
         morphology: MaterialMorphology,
+    },
+    ExportMixingCsv {
+        path: PathBuf,
+        snapshot: MixingExportSnapshot,
     },
 }
 
@@ -431,6 +442,9 @@ fn run_export_job(job: ExportJob) -> ExportOutcome {
             path.clone(),
             hive_analytics::export::write_materials_csv(&path, &morphology),
         ),
+        ExportTask::ExportMixingCsv { path, snapshot } => {
+            simple_file_outcome(kind, sim_epoch, path.clone(), snapshot.write_csv(&path))
+        }
     }
 }
 

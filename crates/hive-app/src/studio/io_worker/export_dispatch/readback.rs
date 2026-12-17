@@ -107,6 +107,7 @@ pub(in crate::studio::io_worker) fn error_msg_for_kind(kind: DialogKind) -> Msg 
         DialogKind::ExportOrderHistoryCsv => Msg::OrderHistoryCsvFailed,
         DialogKind::ExportStructureFactorCsv => Msg::SQCsvFailed,
         DialogKind::ExportMaterialsCsv => Msg::MaterialsCsvFailed,
+        DialogKind::ExportMixingCsv => Msg::MixingCsvFailed,
         _ => Msg::DensityCsvFailed,
     }
 }

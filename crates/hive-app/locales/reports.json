@@ -509,11 +509,144 @@
       "de": "Schnitt im reziproken Raum"
     },
     "hover": {
-      "en": "Hover for intensity. Origin excluded. ±k shown symmetrically.",
-      "zh": "移动指针读取峰值。已排除零模，±k 镜像显示。",
-      "uk": "Наведіть вказівник, щоб переглянути інтенсивність. Початок координат виключено, ±k показано симетрично.",
-      "fr": "Survolez un pic pour lire son intensité. L’origine est exclue et ±k sont affichés symétriquement.",
-      "de": "Bewegen Sie den Mauszeiger über ein Maximum, um die Intensität abzulesen. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."
+      "en": "Hover, click, or focus and use arrow keys, Page Up/Down, Home/End, or Escape to inspect peaks (or use the peak selector). Origin excluded. ±k shown symmetrically.",
+      "zh": "移动指针、点击，或聚焦后使用方向键、Page Up/Down、Home/End、Escape 或上方峰选择器查看峰值。已排除零模，±k 镜像显示。",
+      "uk": "Наведіть вказівник, натисніть або сфокусуйтеся та скористайтеся стрілками, Page Up/Down, Home/End, Escape чи списком піків. Початок координат виключено, ±k показано симетрично.",
+      "fr": "Survolez, cliquez, ou utilisez les flèches, Page préc./suiv., Début/Fin, Échap ou le sélecteur de pics. L’origine est exclue et ±k sont affichés symétriquement.",
+      "de": "Bewegen Sie den Zeiger, klicken Sie oder nutzen Sie nach Fokussierung Pfeiltasten, Bild auf/ab, Pos1/Ende, Escape oder die Maximum-Auswahl. Der Ursprung ist ausgeschlossen, ±k werden symmetrisch dargestellt."
+    },
+    "navLabel": {
+      "en": "Study conditions",
+      "zh": "实验条件",
+      "uk": "Умови дослідження",
+      "fr": "Conditions de l’étude",
+      "de": "Studienbedingungen"
+    },
+    "switchLang": {
+      "en": "Switch language",
+      "zh": "切换语言",
+      "uk": "Змінити мову",
+      "fr": "Changer de langue",
+      "de": "Sprache wechseln"
+    },
+    "summaryCaption": {
+      "en": "Condition summary for {metric}",
+      "zh": "{metric} 的各条件汇总表",
+      "uk": "Зведення умов для величини «{metric}»",
+      "fr": "Résumé des conditions pour {metric}",
+      "de": "Bedingungsübersicht für {metric}"
+    },
+    "colorBy": {
+      "en": "Color by",
+      "zh": "着色方式",
+      "uk": "Колір за",
+      "fr": "Colorer par",
+      "de": "Färbung nach"
+    },
+    "siteLabel": {
+      "en": "Site",
+      "zh": "粒子",
+      "uk": "Частинка",
+      "fr": "Site",
+      "de": "Platz"
+    },
+    "peakLabel": {
+      "en": "Top peaks",
+      "zh": "主要峰",
+      "uk": "Головні піки",
+      "fr": "Pics principaux",
+      "de": "Stärkste Maxima"
+    },
+    "siteControls": {
+      "en": "Site selection",
+      "zh": "粒子选择",
+      "uk": "Вибір частинки",
+      "fr": "Sélection du site",
+      "de": "Platzauswahl"
+    },
+    "peakControls": {
+      "en": "Reciprocal peak selection",
+      "zh": "倒空间峰选择",
+      "uk": "Вибір піка в оберненому просторі",
+      "fr": "Sélection du pic réciproque",
+      "de": "Auswahl des reziproken Maximums"
+    },
+    "none": {
+      "en": "None",
+      "zh": "无",
+      "uk": "Немає",
+      "fr": "Aucun",
+      "de": "Keiner"
+    },
+    "prev": {
+      "en": "Previous",
+      "zh": "上一个",
+      "uk": "Попередній",
+      "fr": "Précédent",
+      "de": "Zurück"
+    },
+    "next": {
+      "en": "Next",
+      "zh": "下一个",
+      "uk": "Наступний",
+      "fr": "Suivant",
+      "de": "Weiter"
+    },
+    "spaceHelp": {
+      "en": "Click a site, use the site selector, or focus the map and press arrow keys, Page Up/Down, Home/End, or Escape.",
+      "zh": "点击粒子、使用上方粒子选择器，或聚焦实空间图后按方向键、Page Up/Down、Home/End 或 Escape 键查看近邻与局部形变。",
+      "uk": "Натисніть на частинку, скористайтеся списком частинок або сфокусуйте карту та натискайте стрілки, Page Up/Down, Home/End чи Escape.",
+      "fr": "Cliquez sur un site, utilisez le sélecteur ou focalisez la carte avec les flèches, Page préc./suiv., Début/Fin ou Échap.",
+      "de": "Klicken Sie auf einen Platz, nutzen Sie die Auswahl oder fokussieren Sie die Karte und drücken Sie Pfeiltasten, Bild auf/ab, Pos1/Ende oder Escape."
+    },
+    "selectPeak": {
+      "en": "No peak selected. Choose a peak or press Home for the strongest Bragg peak.",
+      "zh": "未选择峰。请选择倒空间峰，或按 Home 键定位最强布拉格峰。",
+      "uk": "Пік не вибрано. Оберіть пік або натисніть Home для найсильнішого бреггівського піка.",
+      "fr": "Aucun pic sélectionné. Choisissez un pic ou appuyez sur Début pour le pic de Bragg le plus intense.",
+      "de": "Kein Maximum ausgewählt. Wählen Sie ein Maximum oder drücken Sie Pos1 für das stärkste Bragg-Maximum."
+    },
+    "scalarCues": {
+      "en": "Larger ringed markers = higher values · hollow dashed = missing",
+      "zh": "较大带内环标记 = 较高值 · 空心虚线 = 缺失值",
+      "uk": "Більші маркери з кільцем = вищі значення · порожні пунктирні = пропуски",
+      "fr": "Marqueurs plus grands cerclés = valeurs élevées · contour pointillé vide = valeur manquante",
+      "de": "Größere beringte Marker = höhere Werte · hohl gestrichelt = fehlend"
+    },
+    "plotSummary": {
+      "en": "Parameter response chart for {metric} across {count} conditions; active condition {active} mean {mean}.",
+      "zh": "{metric} 跨 {count} 组条件的参数响应图；当前条件 {active} 均值为 {mean}。",
+      "uk": "Графік відгуку величини «{metric}» для {count} умов; активна умова {active}, середнє {mean}.",
+      "fr": "Graphique de réponse pour {metric} sur {count} conditions ; condition active {active}, moyenne {mean}.",
+      "de": "Parameterantwort-Diagramm für {metric} über {count} Bedingungen; aktive Bedingung {active}, Mittelwert {mean}."
+    },
+    "spaceSummary": {
+      "en": "Real-space map of {count} sites colored by {mode}. {detail}",
+      "zh": "包含 {count} 个粒子的实空间图，按{mode}着色。{detail}",
+      "uk": "Карта реального простору з {count} частинок, забарвлених за «{mode}». {detail}",
+      "fr": "Carte en espace réel de {count} sites colorés selon {mode}. {detail}",
+      "de": "Realraumkarte mit {count} Plätzen, gefärbt nach {mode}. {detail}"
+    },
+    "fourierSummary": {
+      "en": "Reciprocal section ({axes}, ±{order}, {count} symmetry-reduced peaks, {scale} scale). {detail}",
+      "zh": "倒空间截面（{axes}，±{order}，{count} 个对称约化峰，{scale}刻度）。{detail}",
+      "uk": "Переріз оберненого простору ({axes}, ±{order}, {count} симетрично зведених піків, шкала: {scale}). {detail}",
+      "fr": "Coupe de l’espace réciproque ({axes}, ±{order}, {count} pics réduits par symétrie, échelle {scale}). {detail}",
+      "de": "Schnitt im reziproken Raum ({axes}, ±{order}, {count} symmetriereduzierte Maxima, Skala: {scale}). {detail}"
+    },
+    "scaleLog": {
+      "en": "logarithmic",
+      "zh": "对数",
+      "uk": "логарифмічна",
+      "fr": "logarithmique",
+      "de": "logarithmisch"
+    },
+    "scaleLinear": {
+      "en": "linear",
+      "zh": "线性",
+      "uk": "лінійна",
+      "fr": "linéaire",
+      "de": "linear"
     },
     "interpret": {
       "en": "Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.",
@@ -598,6 +731,20 @@
       "uk": "Збагачення",
       "fr": "Enrichissement",
       "de": "Anreicherung"
+    },
+    "pairEnrichment": {
+      "en": "Pair enrichment",
+      "zh": "物种对富集倍数",
+      "uk": "Збагачення пар",
+      "fr": "Enrichissement par paire",
+      "de": "Paaranreicherung"
+    },
+    "speciesDomains": {
+      "en": "Largest domain by species",
+      "zh": "各物种最大同类畴",
+      "uk": "Найбільший домен за видом",
+      "fr": "Plus grand domaine par espèce",
+      "de": "Größte Domäne je Art"
     },
     "species": {
       "en": "Composition",
@@ -824,6 +971,20 @@
       "fr": "Moyenne",
       "de": "Mittelwert"
     },
+    "col_between_sem": {
+      "en": "Between-replica SEM",
+      "zh": "副本间 SEM",
+      "uk": "Міжреплікова SEM",
+      "fr": "SEM inter-répliques",
+      "de": "Zwischen-Replikat-SEM"
+    },
+    "col_within_sem": {
+      "en": "Pooled within-chain SEM",
+      "zh": "合并链内 SEM",
+      "uk": "Об’єднана внутрішньоланцюгова SEM",
+      "fr": "SEM intra-chaîne combinée",
+      "de": "Gepoolter Intra-Ketten-SEM"
+    },
     "col_notes": {
       "en": "Notes",
       "zh": "提示",
@@ -832,11 +993,11 @@
       "de": "Hinweise"
     },
     "diagnostics_note": {
-      "en": "t₀ is the first retained step. g measures statistical inefficiency. SEM uses the effective sample count. Short runs can understate uncertainty.",
-      "zh": "t₀ 为保留区间起始步。g 为统计低效因子，N_eff 为有效样本数，SEM 已校正自相关。短轨迹可能低估误差。",
-      "uk": "t₀ — перший збережений крок. g вимірює статистичну неефективність. SEM враховує ефективну кількість вибірок. Короткі запуски можуть занижувати похибку.",
-      "fr": "t₀ est le premier pas conservé. g mesure l’inefficacité statistique. Le SEM utilise le nombre effectif d’échantillons. Les trajectoires courtes peuvent sous-estimer l’incertitude.",
-      "de": "t₀ ist der erste beibehaltene Schritt. g misst die statistische Ineffizienz. Der SEM nutzt die effektive Stichprobenanzahl. Kurze Läufe können die Unsicherheit unterschätzen."
+      "en": "t₀ is the first retained step. g measures statistical inefficiency. Per-seed SEM is the autocorrelation-adjusted within-chain SEM using N_eff. Between-replica SEM measures spread across replica means (defined for ≥2 replicas). Pooled within-chain SEM combines per-seed SEMs as √(Σ SEMᵢ²) / K. Short runs can understate uncertainty.",
+      "zh": "t₀ 为保留区间起始步。g 为统计低效因子，N_eff 为有效样本数。单种子 SEM 为经自相关校正的链内标准误；副本间 SEM 衡量各副本均值之间的离散度（至少 2 个副本时定义）；合并链内 SEM 按 √(Σ SEMᵢ²) / K 合并各链内标准误。短轨迹可能低估误差。",
+      "uk": "t₀ — перший збережений крок. g вимірює статистичну неефективність. SEM для кожного запуску — скоригована на автокореляцію внутрішньоланцюгова SEM за N_eff. Міжреплікова SEM оцінює розкид середніх реплік (визначена для ≥2 реплік). Об’єднана внутрішньоланцюгова SEM поєднує SEM запусків як √(Σ SEMᵢ²) / K. Короткі запуски можуть занижувати похибку.",
+      "fr": "t₀ est le premier pas conservé. g mesure l’inefficacité statistique. Le SEM par graine est le SEM intra-chaîne corrigé de l’autocorrélation à partir de N_eff. Le SEM inter-répliques mesure la dispersion des moyennes entre répliques (défini pour ≥2 répliques). Le SEM intra-chaîne combiné agrège les SEM par graine selon √(Σ SEMᵢ²) / K. Les trajectoires courtes peuvent sous-estimer l’incertitude.",
+      "de": "t₀ ist der erste beibehaltene Schritt. g misst die statistische Ineffizienz. Der SEM pro Startwert ist der autokorrelationskorrigierte Intra-Ketten-SEM mit N_eff. Der Zwischen-Replikat-SEM misst die Streuung der Replikat-Mittelwerte (definiert ab ≥2 Replikaten). Der gepoolte Intra-Ketten-SEM fasst die Einzel-SEMs als √(Σ SEMᵢ²) / K zusammen. Kurze Läufe können die Unsicherheit unterschätzen."
     },
     "observables_aria": {
       "en": "Observables",
@@ -963,6 +1124,429 @@
       "uk": "Файли експерименту",
       "fr": "Fichiers de l’expérience",
       "de": "Experimentdateien"
+    }
+  },
+  "sweep": {
+    "title": {
+      "en": "Parameter sweep",
+      "zh": "参数扫描",
+      "uk": "Параметричне сканування",
+      "fr": "Balayage paramétrique",
+      "de": "Parameterstudie"
+    },
+    "protocol": {
+      "en": "{conditions} conditions × {seeds} seeds = {runs} runs · {backend} · {steps} steps · {wall}s",
+      "zh": "{conditions} 组条件 × {seeds} 个种子 = {runs} 次运行 · {backend} · {steps} 步 · {wall}s",
+      "uk": "Умови: {conditions} × початкові значення: {seeds} = {runs} запусків · {backend} · {steps} кроків · {wall} с",
+      "fr": "{conditions} conditions × {seeds} graines = {runs} exécutions · {backend} · {steps} pas · {wall} s",
+      "de": "{conditions} Bedingungen × {seeds} Startwerte = {runs} Läufe · {backend} · {steps} Schritte · {wall} s"
+    },
+    "conditions": {
+      "en": "Conditions",
+      "zh": "条件数",
+      "uk": "Умови",
+      "fr": "Conditions",
+      "de": "Bedingungen"
+    },
+    "runs": {
+      "en": "Total runs",
+      "zh": "总运行次数",
+      "uk": "Усього запусків",
+      "fr": "Total des exécutions",
+      "de": "Läufe gesamt"
+    },
+    "selectedMean": {
+      "en": "Selected mean ± SEM",
+      "zh": "所选均值 ± SEM",
+      "uk": "Вибране середнє ± SEM",
+      "fr": "Moyenne sélectionnée ± SEM",
+      "de": "Gewählter Mittelwert ± SEM"
+    },
+    "observableRange": {
+      "en": "Observable range",
+      "zh": "观测量范围",
+      "uk": "Діапазон величини",
+      "fr": "Plage de la grandeur",
+      "de": "Wertebereich"
+    },
+    "caveats": {
+      "en": "Caveats",
+      "zh": "注意事项",
+      "uk": "Застереження",
+      "fr": "Avertissements",
+      "de": "Hinweise"
+    },
+    "canonicalOk": {
+      "en": "Canonical fluctuations",
+      "zh": "正则涨落正常",
+      "uk": "Канонічні флуктуації",
+      "fr": "Fluctuations canoniques",
+      "de": "Kanonische Fluktuationen"
+    },
+    "nonCanonical": {
+      "en": "Non-canonical ({count}/{total})",
+      "zh": "非正则运行（{count}/{total}）",
+      "uk": "Неканонічні ({count}/{total})",
+      "fr": "Non canoniques ({count}/{total})",
+      "de": "Nicht-kanonisch ({count}/{total})"
+    },
+    "noDrift": {
+      "en": "No significant drift",
+      "zh": "无显著漂移",
+      "uk": "Значного дрейфу немає",
+      "fr": "Aucune dérive significative",
+      "de": "Keine signifikante Drift"
+    },
+    "driftDetected": {
+      "en": "Drift in {count}/{total} runs",
+      "zh": "{count}/{total} 次运行存在漂移",
+      "uk": "Дрейф у {count}/{total} запусках",
+      "fr": "Dérive dans {count}/{total} exécutions",
+      "de": "Drift in {count}/{total} Läufen"
+    },
+    "omitted": {
+      "en": "Omitted: {list}",
+      "zh": "已省略：{list}",
+      "uk": "Пропущено: {list}",
+      "fr": "Omis : {list}",
+      "de": "Ausgelassen: {list}"
+    },
+    "chartTitle": {
+      "en": "Parameter response",
+      "zh": "参数响应",
+      "uk": "Відгук на зміну параметра",
+      "fr": "Réponse au paramètre",
+      "de": "Parameterverlauf"
+    },
+    "observable": {
+      "en": "Observable",
+      "zh": "观测量",
+      "uk": "Спостережувана величина",
+      "fr": "Grandeur observée",
+      "de": "Messgröße"
+    },
+    "viewMode": {
+      "en": "View",
+      "zh": "视图",
+      "uk": "Вигляд",
+      "fr": "Vue",
+      "de": "Ansicht"
+    },
+    "mode1d": {
+      "en": "1D curve",
+      "zh": "一维曲线",
+      "uk": "1D крива",
+      "fr": "Courbe 1D",
+      "de": "1D-Kurve"
+    },
+    "mode2d": {
+      "en": "2D heatmap",
+      "zh": "二维热图",
+      "uk": "2D теплова карта",
+      "fr": "Carte thermique 2D",
+      "de": "2D-Heatmap"
+    },
+    "xAxis": {
+      "en": "X axis",
+      "zh": "X 轴",
+      "uk": "Вісь X",
+      "fr": "Axe X",
+      "de": "X-Achse"
+    },
+    "yAxis": {
+      "en": "Y axis",
+      "zh": "Y 轴",
+      "uk": "Вісь Y",
+      "fr": "Axe Y",
+      "de": "Y-Achse"
+    },
+    "sliceLabel": {
+      "en": "Slice",
+      "zh": "切片",
+      "uk": "Зріз",
+      "fr": "Tranche",
+      "de": "Schnitt"
+    },
+    "singleCondition": {
+      "en": "Single condition (no swept axes)",
+      "zh": "单条件（无扫描轴）",
+      "uk": "Одна умова (без осей сканування)",
+      "fr": "Condition unique (aucun axe balayé)",
+      "de": "Einzelbedingung (keine variierten Achsen)"
+    },
+    "noObservables": {
+      "en": "No numeric observables available",
+      "zh": "没有可用的数值观测量",
+      "uk": "Немає доступних числових величин",
+      "fr": "Aucune grandeur numérique disponible",
+      "de": "Keine numerischen Messgrößen verfügbar"
+    },
+    "noSliceMatch": {
+      "en": "No conditions match the selected slice",
+      "zh": "没有符合当前切片的条件",
+      "uk": "Жодна умова не відповідає вибраному зрізу",
+      "fr": "Aucune condition ne correspond à la tranche sélectionnée",
+      "de": "Keine Bedingung entspricht dem gewählten Schnitt"
+    },
+    "errorsNote": {
+      "en": "Error bars show SEM across independent seeds (n ≥ 2). Amber rings mark conditions with drift or non-canonical caveats.",
+      "zh": "误差线为独立种子间的标准误（n ≥ 2）。琥珀色外圈标出存在漂移或非正则警示的条件。",
+      "uk": "Смуги похибок показують SEM за незалежними запусками (n ≥ 2). Бурштинові кільця позначають умови з дрейфом або неканонічними застереженнями.",
+      "fr": "Les barres d’erreur indiquent la SEM entre graines indépendantes (n ≥ 2). Les anneaux ambre signalent une dérive ou un régime non canonique.",
+      "de": "Fehlerbalken zeigen den SEM über unabhängige Startwerte (n ≥ 2). Bernsteinfarbene Ringe markieren Bedingungen mit Drift- oder Nicht-Kanonisch-Hinweisen."
+    },
+    "heatmapNote": {
+      "en": "Cells show condition mean; amber dots mark conditions with caveats. Click any cell to inspect condition details.",
+      "zh": "色块显示条件均值，琥珀色圆点标出存在警示的条件。点击任意色块查看条件详情。",
+      "uk": "Клітинки показують середнє для умови; бурштинові крапки позначають умови із застереженнями. Натисніть клітинку для деталей.",
+      "fr": "Les cellules affichent la moyenne par condition ; les points ambre signalent des avertissements. Cliquez sur une cellule pour voir les détails.",
+      "de": "Zellen zeigen den Bedingungsmittelwert; bernsteinfarbene Punkte markieren Hinweise. Klicken Sie auf eine Zelle für Details."
+    },
+    "tableTitle": {
+      "en": "Condition summary",
+      "zh": "条件汇总",
+      "uk": "Зведення за умовами",
+      "fr": "Synthèse des conditions",
+      "de": "Bedingungsübersicht"
+    },
+    "sortHint": {
+      "en": "Click any column header to sort.",
+      "zh": "点击任意列标题排序。",
+      "uk": "Натисніть заголовок стовпця для сортування.",
+      "fr": "Cliquez sur un en-tête de colonne pour trier.",
+      "de": "Zum Sortieren auf eine Spaltenüberschrift klicken."
+    },
+    "colCondition": {
+      "en": "Condition",
+      "zh": "条件",
+      "uk": "Умова",
+      "fr": "Condition",
+      "de": "Bedingung"
+    },
+    "colSeeds": {
+      "en": "Seeds",
+      "zh": "种子数",
+      "uk": "Запуски",
+      "fr": "Graines",
+      "de": "Startwerte"
+    },
+    "colMean": {
+      "en": "Mean",
+      "zh": "均值",
+      "uk": "Середнє",
+      "fr": "Moyenne",
+      "de": "Mittelwert"
+    },
+    "colStd": {
+      "en": "Std",
+      "zh": "标准差",
+      "uk": "СКВ",
+      "fr": "Écart-type",
+      "de": "Std.-Abw."
+    },
+    "colSem": {
+      "en": "SEM",
+      "zh": "标准误",
+      "uk": "SEM",
+      "fr": "SEM",
+      "de": "SEM"
+    },
+    "colMin": {
+      "en": "Min",
+      "zh": "最小值",
+      "uk": "Мін.",
+      "fr": "Min.",
+      "de": "Min."
+    },
+    "colMax": {
+      "en": "Max",
+      "zh": "最大值",
+      "uk": "Макс.",
+      "fr": "Max.",
+      "de": "Max."
+    },
+    "colCaveats": {
+      "en": "Caveats",
+      "zh": "警示",
+      "uk": "Застереження",
+      "fr": "Avertissements",
+      "de": "Hinweise"
+    },
+    "statusOk": {
+      "en": "OK",
+      "zh": "正常",
+      "uk": "Гаразд",
+      "fr": "Conforme",
+      "de": "In Ordnung"
+    },
+    "statusDrift": {
+      "en": "Drift",
+      "zh": "漂移",
+      "uk": "Дрейф",
+      "fr": "Dérive",
+      "de": "Drift-Hinweis"
+    },
+    "statusNonCanonical": {
+      "en": "Non-canonical",
+      "zh": "非正则",
+      "uk": "Неканонічно",
+      "fr": "Non canonique",
+      "de": "Nicht-kanonisch"
+    },
+    "detailTitle": {
+      "en": "Selected condition",
+      "zh": "已选条件",
+      "uk": "Вибрана умова",
+      "fr": "Condition sélectionnée",
+      "de": "Gewählte Bedingung"
+    },
+    "conditionLabel": {
+      "en": "Condition #{index}",
+      "zh": "条件 #{index}",
+      "uk": "Умова №{index}",
+      "fr": "Condition nº {index}",
+      "de": "Bedingung Nr. {index}"
+    },
+    "runFiles": {
+      "en": "Per-run files",
+      "zh": "单次运行文件",
+      "uk": "Файли запусків",
+      "fr": "Fichiers par exécution",
+      "de": "Einzellauf-Dateien"
+    },
+    "seed": "@studio:lab_seed",
+    "summaryFile": {
+      "en": "Summary JSON",
+      "zh": "汇总 JSON",
+      "uk": "Зведення JSON",
+      "fr": "Résumé JSON",
+      "de": "JSON-Zusammenfassung"
+    },
+    "thermoFile": {
+      "en": "Thermo CSV",
+      "zh": "热力学 CSV",
+      "uk": "Термодинаміка CSV",
+      "fr": "Thermo CSV",
+      "de": "Thermo-CSV"
+    },
+    "bundleDir": {
+      "en": "Bundle",
+      "zh": "数据包",
+      "uk": "Пакет",
+      "fr": "Dossier",
+      "de": "Paket"
+    },
+    "wallTime": {
+      "en": "Wall time",
+      "zh": "耗时",
+      "uk": "Час виконання",
+      "fr": "Durée",
+      "de": "Laufzeit"
+    },
+    "bundleFiles": {
+      "en": "Bundle files",
+      "zh": "扫描数据包文件",
+      "uk": "Файли пакета",
+      "fr": "Fichiers du lot",
+      "de": "Paketdateien"
+    },
+    "provenance": {
+      "en": "Execution provenance",
+      "zh": "运行溯源",
+      "uk": "Відомості про запуск",
+      "fr": "Détails de l’exécution",
+      "de": "Angaben zum Programmlauf"
+    },
+    "schema": {
+      "en": "Schema",
+      "zh": "模式版本",
+      "uk": "Схема",
+      "fr": "Schéma",
+      "de": "Schema"
+    },
+    "binary": {
+      "en": "App version",
+      "zh": "程序版本",
+      "uk": "Версія програми",
+      "fr": "Version du programme",
+      "de": "Programmversion"
+    },
+    "backend": {
+      "en": "Backend",
+      "zh": "计算后端",
+      "uk": "Бекенд",
+      "fr": "Moteur",
+      "de": "Rechen-Backend"
+    },
+    "source": {
+      "en": "Preset / config",
+      "zh": "预设 / 配置",
+      "uk": "Пресет / конфіг",
+      "fr": "Préréglage / config",
+      "de": "Vorlage / Konfig"
+    },
+    "dt": {
+      "en": "Timestep dt",
+      "zh": "时间步长 dt",
+      "uk": "Крок часу dt",
+      "fr": "Pas de temps dt",
+      "de": "Zeitschritt dt"
+    },
+    "dtVaries": {
+      "en": "varies across conditions",
+      "zh": "随条件变化",
+      "uk": "змінюється між умовами",
+      "fr": "varie selon les conditions",
+      "de": "variiert je Bedingung"
+    },
+    "annealing": {
+      "en": "Annealing",
+      "zh": "退火",
+      "uk": "Відпал",
+      "fr": "Recuit",
+      "de": "Tempern"
+    },
+    "yes": {
+      "en": "Yes",
+      "zh": "是",
+      "uk": "Так",
+      "fr": "Oui",
+      "de": "Ja"
+    },
+    "no": {
+      "en": "No",
+      "zh": "否",
+      "uk": "Ні",
+      "fr": "Non",
+      "de": "Nein"
+    },
+    "fixedOverrides": {
+      "en": "Fixed overrides",
+      "zh": "固定覆盖参数",
+      "uk": "Фіксовані перевизначення",
+      "fr": "Paramètres fixés",
+      "de": "Feste Überschreibungen"
+    },
+    "none": {
+      "en": "None",
+      "zh": "无",
+      "uk": "Немає",
+      "fr": "Aucun",
+      "de": "Keine"
+    },
+    "seedsList": {
+      "en": "Seeds",
+      "zh": "随机种子",
+      "uk": "Початкові значення",
+      "fr": "Graines",
+      "de": "Startwerte"
+    },
+    "about": {
+      "en": "Reduced units. Generated directly from native hive sweep ensemble statistics; works completely offline.",
+      "zh": "数据使用约化单位。由原生 hive sweep 系综统计直接生成，可完全离线查看。",
+      "uk": "Зведені одиниці. Згенеровано безпосередньо з ансамблевої статистики hive sweep; працює повністю офлайн.",
+      "fr": "Unités réduites. Généré directement à partir des statistiques d’ensemble natives de hive sweep ; fonctionne entièrement hors ligne.",
+      "de": "Reduzierte Einheiten. Direkt aus den nativen hive-sweep-Ensemblestatistiken erzeugt; vollständig offline nutzbar."
     }
   }
 }
