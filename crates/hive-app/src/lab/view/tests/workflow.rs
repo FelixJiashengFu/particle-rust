@@ -46,7 +46,7 @@ fn lab_is_usable_at_minimum_and_wide_sizes_in_all_locales() {
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(input, |ui| {
-                    lab.show(ui, &mut lang, false);
+                    lab.show(ui, &mut lang, false, false);
                 });
                 out.textures_delta.clear();
             }
@@ -70,7 +70,7 @@ fn draw(
         events,
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| action = lab.show(ui, &mut lang, dirty));
+    let mut output = ctx.run_ui(input, |ui| action = lab.show(ui, &mut lang, dirty, false));
     output.textures_delta.clear();
     (action, output)
 }
@@ -522,7 +522,7 @@ fn model_override_notice_renders_at_minimum_and_wide_sizes_in_all_locales() {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                lab.show(ui, &mut lang, false);
+                lab.show(ui, &mut lang, false, false);
             });
             out.textures_delta.clear();
         }

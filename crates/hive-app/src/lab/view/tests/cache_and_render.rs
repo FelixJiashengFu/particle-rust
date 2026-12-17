@@ -19,7 +19,7 @@ fn benchmark_structure_view_100_frames() {
             ..Default::default()
         };
         let mut warm = ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         });
         warm.textures_delta.clear();
 
@@ -36,7 +36,7 @@ fn benchmark_structure_view_100_frames() {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                lab.show(ui, &mut lang, false);
+                lab.show(ui, &mut lang, false, false);
             });
             last_shapes = count_shapes(&out.shapes);
             out.textures_delta.clear();
@@ -90,7 +90,7 @@ fn cache_stays_warm_across_hover_clicks_and_repaints() {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         })
     };
 
@@ -187,7 +187,7 @@ fn cache_invalidates_on_mode_axes_viewport_dpi_and_observation_changes() {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let mut out = ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         });
         out.textures_delta.clear();
     };

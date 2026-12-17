@@ -42,7 +42,47 @@ fn wide(ui: &mut Ui, label: &str, primary: bool) -> bool {
         .clicked()
 }
 
+pub(super) fn progress_bucket_percent(fraction: f32) -> u8 {
+    let pct = if fraction.is_finite() {
+        (fraction.clamp(0.0, 1.0) * 100.0).floor() as u8
+    } else {
+        0
+    };
+    (pct / 10) * 10
+}
+
 impl Laboratory {
+    pub(super) fn show_banners(&self, ui: &mut Ui, l: UiLang) {
+        if let Some((kind, job)) = &self.job {
+            ui.horizontal(|ui| {
+                if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
+                    job.cancel();
+                }
+                let text = l.tr(if *kind == Work::Save {
+                    Msg::LabArchive
+                } else {
+                    Msg::LabBusy
+                });
+                let frac = job.fraction();
+                let resp = ui.add(egui::ProgressBar::new(frac).text(text).animate(true));
+                let bucket = progress_bucket_percent(frac);
+                glass::a11y_live_region(&resp, false, &format!("{text} {bucket}%"));
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(35));
+        }
+        if let Some(e) = &self.error {
+            glass::a11y_live_region(&ui.colored_label(rose(), e), true, e);
+        }
+        if !self.status.is_empty() {
+            glass::a11y_live_region(
+                &ui.colored_label(emerald(), &self.status),
+                false,
+                &self.status,
+            );
+        }
+    }
+
     pub(super) fn choose(&mut self, ui: &mut Ui, l: UiLang) {
         let title = self.title(l);
         let mut change = None;
@@ -194,11 +234,13 @@ impl Laboratory {
         self.analysis_changed |= prev != *probe;
         if self.cfg.simulation.three_dimensions {
             ui.horizontal_wrapped(|ui| {
-                ui.label(l.tr(Msg::LabPlane));
+                let plane_label = ui.label(l.tr(Msg::LabPlane));
                 for (name, axes) in [("XY", [0, 1]), ("XZ", [0, 2]), ("YZ", [1, 2])] {
-                    self.analysis_changed |= ui
+                    let r = ui
                         .selectable_value(&mut self.plan.axes, axes, name)
-                        .changed();
+                        .labelled_by(plane_label.id);
+                    glass::a11y_name(&r, format!("{} {name}", l.tr(Msg::LabPlane)));
+                    self.analysis_changed |= r.changed();
                 }
             });
         }
@@ -247,14 +289,14 @@ impl Laboratory {
                 self.range = [p.min, p.max];
             }
             ui.horizontal(|ui| {
-                let t = ui.label(l.tr(Msg::LabRange));
-                for x in &mut self.range {
-                    ui.add(
+                ui.label(l.tr(Msg::LabRange));
+                for (x, bound) in self.range.iter_mut().zip([Msg::StatMin, Msg::StatMax]) {
+                    let r = ui.add(
                         DragValue::new(x)
                             .range(p.min..=p.max)
                             .speed((p.max - p.min) / 160.),
-                    )
-                    .labelled_by(t.id);
+                    );
+                    glass::a11y_name(&r, format!("{} {}", l.tr(Msg::LabRange), l.tr(bound)));
                 }
             });
             ui.add(Slider::new(&mut self.points, 2..=9).text(l.tr(Msg::LabConditions)));
@@ -396,11 +438,15 @@ impl Laboratory {
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
-            ui.small(l.tr(if dirty {
+            let note = l.tr(if dirty {
                 Msg::LabDirty
             } else {
                 Msg::LabRebuild
-            }));
+            });
+            let resp = ui.small(note);
+            if dirty {
+                glass::a11y_live_region(&resp, false, note);
+            }
         }
         if ui.link(l.tr(Msg::LabReset)).clicked() {
             let scan = self.scan;

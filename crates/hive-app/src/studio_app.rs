@@ -11,26 +11,30 @@ use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
-use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::automation::{apply_startup_overrides, AutomationController};
-use crate::studio::camera_controller::{CameraController, FollowSources};
-use crate::studio::input::{
-    apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
-    sync_overrides_to_gpu,
+use crate::studio::{
+    analytics_controller::AnalyticsController,
+    automation::{apply_startup_overrides, AutomationController},
+    camera_controller::{CameraController, FollowSources},
+    input::{
+        apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
+        sync_overrides_to_gpu,
+    },
+    io_worker::IoWorker,
+    panel_controller::{PanelController, PanelFrame},
+    replay,
+    session::StudioSession,
+    sim_backend::{GpuSimHandle, SimulationBackend},
+    viewport_controller::{StudioGpu, ViewportController},
 };
-use crate::studio::io_worker::IoWorker;
-use crate::studio::panel_controller::{PanelController, PanelFrame};
-use crate::studio::replay;
-use crate::studio::session::StudioSession;
-use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
-use crate::studio::viewport_controller::{StudioGpu, ViewportController};
-use crate::ui::glass;
-use crate::ui::i18n::studio_window_title;
 #[cfg(test)]
 use crate::ui::i18n::UiLang;
-use crate::ui::palette::{ModalFocusState, PaletteState};
-use crate::ui::theme::{apply_palette, install_fonts};
-use crate::ui::themes::Palette;
+use crate::ui::{
+    glass,
+    i18n::studio_window_title,
+    palette::{ModalFocusState, PaletteState},
+    theme::{apply_palette, install_fonts},
+    themes::Palette,
+};
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
@@ -50,6 +54,7 @@ fn load_app_icon() -> Result<egui::IconData> {
 pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
+    lab_focus: ModalFocusState,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
@@ -213,6 +218,7 @@ impl StudioApp {
                 help_focus,
             },
             laboratory: None,
+            lab_focus: ModalFocusState::default(),
             zao: gui_args.zao.then(|| {
                 crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
             }),
@@ -229,6 +235,7 @@ impl StudioApp {
         use crate::lab::view::{Action, Laboratory};
         let ctx = ui.ctx().clone();
         if self.laboratory.is_none() {
+            self.lab_focus.on_open(&ctx);
             if self.session.state.runtime.is_recording() {
                 self.session.io.stop_recording(&mut self.session.state);
             }
@@ -265,6 +272,7 @@ impl StudioApp {
             ui,
             &mut self.session.state.chrome.lang,
             self.session.state.yaml.is_dirty(),
+            self.lab_focus.take_pending(),
         );
         if self.session.state.chrome.lang != old_lang {
             ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -301,6 +309,7 @@ impl StudioApp {
             self.session.state.runtime.lab_open = false;
             self.session.state.timing.reset_frame_timer();
             self.laboratory = None;
+            self.lab_focus.on_close(&ctx);
             ctx.request_repaint();
         }
     }
@@ -658,13 +667,12 @@ mod tests {
         hive_analytics::write_extended_xyz_trajectory(path, &frames, cfg).unwrap();
     }
 
-    #[test]
-    fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload() {
-        use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
+    fn mock_test_session() -> (
+        &'static str,
+        StudioSession<crate::studio::sim_backend::mock::MockSimBackend>,
+    ) {
         use crate::studio::sim_backend::mock::MockSimBackend;
-        use hive_core::builtin_presets;
-
-        let preset = &builtin_presets()[0];
+        let preset = &hive_core::builtin_presets()[0];
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
                 .unwrap();
@@ -672,7 +680,7 @@ mod tests {
         let sim = MockSimBackend::new(snap.clone());
         let camera = CameraController::new([20.0, 20.0, 1.0], false);
         let analytics = AnalyticsController::new(&state, snap, Default::default());
-        let mut session = StudioSession {
+        let session = StudioSession {
             state,
             sim,
             camera,
@@ -682,6 +690,14 @@ mod tests {
             palette: Default::default(),
             help_focus: Default::default(),
         };
+        (preset.yaml, session)
+    }
+
+    #[test]
+    fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload() {
+        use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
+
+        let (preset_yaml, mut session) = mock_test_session();
         let ctx = egui::Context::default();
 
         let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
@@ -766,7 +782,7 @@ mod tests {
             std::process::id(),
             line!()
         ));
-        std::fs::write(&yaml_path, preset.yaml).unwrap();
+        std::fs::write(&yaml_path, preset_yaml).unwrap();
 
         IoWorker::apply_dialog_outcome(
             DialogOutcome::Selected {
@@ -809,28 +825,9 @@ mod tests {
 
     #[test]
     fn dropped_trajectory_loads_asynchronously_and_commits_via_direct_snapshot_reload() {
-        use crate::studio::sim_backend::mock::MockSimBackend;
-        use hive_core::builtin_presets;
         use std::time::{Duration, Instant};
 
-        let preset = &builtin_presets()[0];
-        let state =
-            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
-                .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
-        let sim = MockSimBackend::new(snap.clone());
-        let camera = CameraController::new([20.0, 20.0, 1.0], false);
-        let analytics = AnalyticsController::new(&state, snap, Default::default());
-        let mut session = StudioSession {
-            state,
-            sim,
-            camera,
-            analytics,
-            io: IoWorker::new(),
-            panels: Default::default(),
-            palette: Default::default(),
-            help_focus: Default::default(),
-        };
+        let (_, mut session) = mock_test_session();
         let ctx = egui::Context::default();
 
         let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
@@ -890,29 +887,10 @@ mod tests {
     #[test]
     fn background_trajectory_error_reports_toast_and_leaves_simulation_untouched() {
         use crate::studio::io_worker::{DialogKind, DialogOutcome};
-        use crate::studio::sim_backend::mock::MockSimBackend;
         use crate::ui::toasts::ToastKind;
-        use hive_core::builtin_presets;
         use std::time::{Duration, Instant};
 
-        let preset = &builtin_presets()[0];
-        let state =
-            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
-                .unwrap();
-        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, 0);
-        let sim = MockSimBackend::new(snap.clone());
-        let camera = CameraController::new([20.0, 20.0, 1.0], false);
-        let analytics = AnalyticsController::new(&state, snap, Default::default());
-        let mut session = StudioSession {
-            state,
-            sim,
-            camera,
-            analytics,
-            io: IoWorker::new(),
-            panels: Default::default(),
-            palette: Default::default(),
-            help_focus: Default::default(),
-        };
+        let (_, mut session) = mock_test_session();
         let ctx = egui::Context::default();
 
         IoWorker::apply_dialog_outcome(

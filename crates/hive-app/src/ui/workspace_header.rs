@@ -2,6 +2,7 @@
 
 use egui::{Align, Button, Layout, RichText, Ui};
 
+use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::accent;
 
@@ -40,11 +41,14 @@ pub fn show_workspace_header(
             {
                 back = true;
             }
-            if ui
+            let lang_resp = ui
                 .button(lang.toggle_label())
-                .on_hover_text(UiLang::SWITCH_HINT)
-                .clicked()
-            {
+                .on_hover_text(UiLang::SWITCH_HINT);
+            glass::a11y_name(
+                &lang_resp,
+                format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label()),
+            );
+            if lang_resp.clicked() {
                 *lang = lang.toggle();
             }
             if let Some(note) = config.right_note {
@@ -93,7 +97,8 @@ mod tests {
             assert!(has_text("Particle/Dance"));
             assert!(has_text(lang.tr(Msg::ZaoOpen)));
             assert!(has_text(lang.tr(Msg::LabBack)));
-            assert!(has_text(lang.toggle_label()));
+            let expected_lang = format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label());
+            assert!(has_text(&expected_lang));
             assert!(has_text(lang.tr(Msg::LabUnits)));
         }
     }

@@ -355,7 +355,13 @@ impl Laboratory {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        l: &mut UiLang,
+        dirty: bool,
+        focus_initial: bool,
+    ) -> Action {
         self.poll_dialogs(ui.ctx());
         self.poll(*l);
         let busy = self.job.is_some();
@@ -364,7 +370,7 @@ impl Laboratory {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(fg).inner_margin(18))
             .show(ui, |ui| {
-                let header_action = self.show_header(ui, l, busy);
+                let header_action = self.show_header(ui, l, busy, focus_initial);
                 if !matches!(header_action, Action::Stay) {
                     action = header_action;
                 }
@@ -378,7 +384,8 @@ impl Laboratory {
                 }
             });
         if !busy
-            && !ui.ctx().egui_wants_keyboard_input()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
             && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))
         {
             action = Action::Return;
@@ -386,7 +393,13 @@ impl Laboratory {
         action
     }
 
-    fn show_header(&mut self, ui: &mut Ui, l: &mut UiLang, busy: bool) -> Action {
+    fn show_header(
+        &mut self,
+        ui: &mut Ui,
+        l: &mut UiLang,
+        busy: bool,
+        focus_initial: bool,
+    ) -> Action {
         let lang = *l;
         let back = show_workspace_header(
             ui,
@@ -398,7 +411,10 @@ impl Laboratory {
             },
             |ui| {
                 ui.add_space(18.);
-                ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
+                let map = ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
+                if focus_initial {
+                    map.request_focus();
+                }
                 ui.selectable_value(&mut self.scan, true, lang.tr(Msg::LabScan));
             },
         );
@@ -406,33 +422,6 @@ impl Laboratory {
             Action::Return
         } else {
             Action::Stay
-        }
-    }
-
-    fn show_banners(&self, ui: &mut Ui, l: UiLang) {
-        if let Some((kind, job)) = &self.job {
-            ui.horizontal(|ui| {
-                if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
-                    job.cancel();
-                }
-                ui.add(
-                    egui::ProgressBar::new(job.fraction())
-                        .text(l.tr(if *kind == Work::Save {
-                            Msg::LabArchive
-                        } else {
-                            Msg::LabBusy
-                        }))
-                        .animate(true),
-                );
-            });
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(35));
-        }
-        if let Some(e) = &self.error {
-            ui.colored_label(rose(), e);
-        }
-        if !self.status.is_empty() {
-            ui.colored_label(emerald(), &self.status);
         }
     }
 

@@ -36,6 +36,10 @@ fn stat_tile(ui: &mut Ui, label: &str, value: String, color: Color32) {
         });
 }
 
+fn live_amber_notice(ui: &mut Ui, text: &str) {
+    glass::a11y_live_region(&ui.colored_label(amber(), text), false, text);
+}
+
 fn uncertainty(s: Option<Estimate>) -> String {
     s.map_or_else(
         || "—".into(),
@@ -44,41 +48,23 @@ fn uncertainty(s: Option<Estimate>) -> String {
 }
 
 fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
+    let mismatch = s
+        .mismatches
+        .and_then(|n| (s.centers > 0).then(|| 100. * n as f64 / s.centers as f64));
+    let (fourth_msg, fourth_val) = if s.angle_rms_deg.is_some() {
+        (Msg::LabAngleError, s.angle_rms_deg)
+    } else {
+        (Msg::LabSpread, s.distance_sd)
+    };
+    let tiles = [
+        (Msg::LabCoord, num(Some(s.mean_coordination)), emerald()),
+        (Msg::LabMismatch, num(mismatch), amber()),
+        (Msg::LabDistance, num(s.mean_distance), strong()),
+        (fourth_msg, num(fourth_val), accent()),
+    ];
     ui.columns(4, |cols| {
-        stat_tile(
-            &mut cols[0],
-            l.tr(Msg::LabCoord),
-            num(Some(s.mean_coordination)),
-            emerald(),
-        );
-        stat_tile(
-            &mut cols[1],
-            l.tr(Msg::LabMismatch),
-            num(s
-                .mismatches
-                .and_then(|n| (s.centers > 0).then(|| 100. * n as f64 / s.centers as f64))),
-            amber(),
-        );
-        stat_tile(
-            &mut cols[2],
-            l.tr(Msg::LabDistance),
-            num(s.mean_distance),
-            strong(),
-        );
-        if s.angle_rms_deg.is_some() {
-            stat_tile(
-                &mut cols[3],
-                l.tr(Msg::LabAngleError),
-                num(s.angle_rms_deg),
-                accent(),
-            );
-        } else {
-            stat_tile(
-                &mut cols[3],
-                l.tr(Msg::LabSpread),
-                num(s.distance_sd),
-                accent(),
-            );
+        for (col, (msg, val, color)) in cols.iter_mut().zip(tiles) {
+            stat_tile(col, l.tr(msg), val, color);
         }
     });
 }
@@ -216,10 +202,10 @@ impl Laboratory {
                 ));
             }
             if self.analysis_changed || self.model_changed {
-                ui.colored_label(amber(), l.tr(Msg::LabChanged));
+                live_amber_notice(ui, l.tr(Msg::LabChanged));
             }
             if cond.is_some() && self.model_changed {
-                ui.colored_label(amber(), l.tr(Msg::LabModelOverride));
+                live_amber_notice(ui, l.tr(Msg::LabModelOverride));
             }
         });
     }
@@ -376,15 +362,13 @@ impl Laboratory {
             ));
         });
         if let Some(peak) = study.peak_mismatch() {
-            ui.colored_label(
-                amber(),
-                format!(
-                    "{}  ·  {} {:.3}%",
-                    l.tr(Msg::LabShellWarning),
-                    l.tr(Msg::LabMismatch).trim_end_matches([' ', '%']),
-                    peak
-                ),
+            let text = format!(
+                "{}  ·  {} {:.3}%",
+                l.tr(Msg::LabShellWarning),
+                l.tr(Msg::LabMismatch).trim_end_matches([' ', '%']),
+                peak
             );
+            live_amber_notice(ui, &text);
         }
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
@@ -478,11 +462,15 @@ impl Laboratory {
             {
                 action = Action::Load(c.yaml.clone(), c.trials[0].seed);
             }
-            ui.small(l.tr(if dirty {
+            let note = l.tr(if dirty {
                 Msg::LabDirty
             } else {
                 Msg::LabRebuild
-            }));
+            });
+            let resp = ui.small(note);
+            if dirty {
+                glass::a11y_live_region(&resp, false, note);
+            }
         });
         action
     }
