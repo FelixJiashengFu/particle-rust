@@ -131,6 +131,8 @@ pub fn adapt_config_to_trajectory_frame(
 /// Controls how `order_history` is populated when hydrating an Extended XYZ trajectory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderHydrationPolicy {
+    /// Skip populating `order_history` altogether (leaving it empty).
+    Skip,
     /// Populate `order_history` only from embedded per-frame order columns.
     EmbeddedOnly,
     /// Use embedded per-frame order columns when present; otherwise recompute primary
@@ -350,6 +352,9 @@ fn hydrate_order_history(
     policy: OrderHydrationPolicy,
     capacity: Option<usize>,
 ) -> Vec<[f64; 2]> {
+    if matches!(policy, OrderHydrationPolicy::Skip) {
+        return Vec::new();
+    }
     let mut order_history: Vec<[f64; 2]> = Vec::new();
     let mut order_cache = OrderCutoffCache::new();
     for (frame, maybe_ord) in frames.iter().zip(frame_orders) {

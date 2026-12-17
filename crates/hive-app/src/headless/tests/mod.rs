@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::cli::{BackendChoice, RunArgs};
 
 mod analyze_and_render;
+mod analyze_order_gating;
 mod cmd_run_exports;
 mod order_and_clusters;
 mod thermo_and_driver;
