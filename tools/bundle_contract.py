@@ -18,6 +18,7 @@ from typing import Any
 
 SCHEMA_V2 = "hive-study/2"
 SCHEMA_V1 = "hive-research/1"
+QM_SCHEMA = "hive-qm/1"
 STUDY_KINDS = frozenset({"research", "sweep", "lab", "zao"})
 MD_STUDY_KINDS = frozenset({"research", "sweep", "lab"})
 
@@ -27,10 +28,14 @@ MAX_CSV = 64 * MAX_JSON
 MAX_SEEDS = 64
 MAX_CONDITIONS = 256
 MAX_AXES = 16
+MAX_QM_RESULTS = 64
 
 FILENAME_RE = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 VERSION_RE = re.compile(r"[0-9A-Za-z._+-]{1,64}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
+QM_TOOL_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+QM_LABEL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
+QM_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 LEGACY_V1_MANIFEST_KEYS = ("seeds", "steps", "backend", "cutoff", "thermo_every", "xyz_every")
 
@@ -266,6 +271,9 @@ def _validate_v2_artifacts(
 
     if check_file is not None:
         _check_v2_kind_files(artifacts, kind, seeds, conditions, check_file)
+        report_html = artifacts.get("report_html")
+        if report_html is not None:
+            check_file(report_html, MAX_STUDY_JSON)
         ro_crate = artifacts.get("ro_crate")
         if ro_crate is not None:
             check_file(ro_crate, MAX_JSON)
@@ -294,6 +302,75 @@ def _validate_v2_diagnostics(
     return False
 
 
+def _validate_qm_summary(raw_summary: Any) -> dict[str, int | float | bool | None]:
+    _require(isinstance(raw_summary, dict) and len(raw_summary) <= 32, "invalid qm summary")
+    assert isinstance(raw_summary, dict)
+    clean: dict[str, int | float | bool | None] = {}
+    for key, val in raw_summary.items():
+        _require(isinstance(key, str) and bool(QM_KEY_RE.fullmatch(key)), "invalid qm summary key")
+        _require(val is None or type(val) is bool or is_numeric(val), "invalid qm summary value")
+        clean[key] = val
+    return clean
+
+
+def validate_qm_results(
+    raw_qm: Any,
+    seeds: list[int],
+    check_file: FileChecker | None = None,
+) -> list[dict[str, Any]]:
+    """Validate optional manifest['qm_results'] descriptors and check referenced files."""
+    if raw_qm is None:
+        return []
+    _require(isinstance(raw_qm, list) and len(raw_qm) <= MAX_QM_RESULTS, "invalid qm_results list")
+    assert isinstance(raw_qm, list)
+    seen_files: set[str] = set()
+    clean: list[dict[str, Any]] = []
+    for item in raw_qm:
+        _require(isinstance(item, dict), "invalid qm_results entry")
+        fname = item.get("file")
+        _require(
+            is_safe_flat_filename(fname) and isinstance(fname, str) and fname.endswith(".json"),
+            "invalid qm result filename",
+        )
+        assert isinstance(fname, str)
+        _require(fname not in seen_files, "duplicate qm result filename")
+        seen_files.add(fname)
+        _require(item.get("schema") == QM_SCHEMA, "unsupported qm result schema")
+        tool = item.get("tool")
+        _require(isinstance(tool, str) and bool(QM_TOOL_RE.fullmatch(tool)), "invalid qm tool name")
+        method = item.get("method")
+        _require(isinstance(method, str) and 1 <= len(method) <= 64, "invalid qm method")
+        basis = item.get("basis")
+        _require(basis is None or (isinstance(basis, str) and 1 <= len(basis) <= 64), "invalid qm basis")
+        seed = item.get("seed")
+        _require(seed is None or (type(seed) is int and seed in seeds), "invalid qm seed")
+        label = item.get("label")
+        _require(
+            label is None or (isinstance(label, str) and bool(QM_LABEL_RE.fullmatch(label))),
+            "invalid qm label",
+        )
+        digest = item.get("sha256")
+        if digest is not None:
+            _require(isinstance(digest, str) and bool(SHA256_RE.fullmatch(digest)), "invalid qm sha256")
+        summary = _validate_qm_summary(item.get("summary", {}))
+        if check_file is not None:
+            check_file(fname, MAX_JSON)
+        clean.append(
+            {
+                "file": fname,
+                "schema": QM_SCHEMA,
+                "tool": tool,
+                "method": method,
+                "basis": basis,
+                "seed": seed,
+                "label": label,
+                "sha256": digest,
+                "summary": summary,
+            }
+        )
+    return clean
+
+
 def _validate_v2_optional_meta(raw: dict[str, Any], kind: str, meta: dict[str, Any]) -> None:
     if "name" in raw and raw["name"] is not None:
         _require(isinstance(raw["name"], str) and 1 <= len(raw["name"]) <= 256)
@@ -301,10 +378,18 @@ def _validate_v2_optional_meta(raw: dict[str, Any], kind: str, meta: dict[str, A
     if "preset" in raw and raw["preset"] is not None:
         _require(isinstance(raw["preset"], str) and 1 <= len(raw["preset"]) <= 128)
         meta["preset"] = raw["preset"]
-    if "units" in raw:
-        expected_units = "angstrom" if kind == "zao" else "reduced"
-        _require(raw["units"] == expected_units, f"unexpected units for {kind} bundle")
-        meta["units"] = raw["units"]
+    if kind == "zao":
+        _require(raw.get("units") == "physical", "unexpected units for zao bundle")
+        _require(raw.get("length_unit") == "angstrom", "invalid length_unit for zao bundle")
+        _require(raw.get("energy_unit") == "kcal/mol", "invalid energy_unit for zao bundle")
+        meta["units"] = "physical"
+        meta["length_unit"] = "angstrom"
+        meta["energy_unit"] = "kcal/mol"
+    else:
+        _require(raw.get("units") == "reduced", f"unexpected units for {kind} bundle")
+        _require(raw.get("length_unit") is None, f"unexpected length_unit for {kind} bundle")
+        _require(raw.get("energy_unit") is None, f"unexpected energy_unit for {kind} bundle")
+        meta["units"] = "reduced"
     if "config_sha256" in raw and raw["config_sha256"] is not None:
         _require(isinstance(raw["config_sha256"], str) and bool(SHA256_RE.fullmatch(raw["config_sha256"])))
         meta["config_sha256"] = raw["config_sha256"]
@@ -339,7 +424,7 @@ def validate_manifest_v2(
     seeds = validate_seeds(raw.get("seeds"))
     steps = raw.get("steps")
     if kind == "zao":
-        _require(type(steps) is int and 0 <= steps < 2**64, "invalid steps for zao bundle")
+        _require(type(steps) is int and steps == 0, "invalid steps for zao bundle")
     else:
         _require(type(steps) is int and 0 < steps < 2**64, "invalid steps in manifest")
 
@@ -361,6 +446,7 @@ def validate_manifest_v2(
     _validate_v2_artifacts(artifacts, kind, seeds, conditions, check_file)
     assert isinstance(artifacts, dict)
     diag_available = _validate_v2_diagnostics(raw, artifacts, check_file)
+    qm_entries = validate_qm_results(raw.get("qm_results"), seeds, check_file)
 
     meta: dict[str, Any] = {
         "schema": SCHEMA_V2,
@@ -372,6 +458,8 @@ def validate_manifest_v2(
         "parameter_axes": axes,
         "condition_count": len(conditions),
         "diagnostics_available": diag_available,
+        "qm_count": len(qm_entries),
+        "qm_tools": sorted({entry["tool"] for entry in qm_entries}),
     }
     _validate_v2_optional_meta(raw, kind, meta)
     return meta, conditions
@@ -382,9 +470,21 @@ def validate_manifest_v2(
 # ---------------------------------------------------------------------------
 
 
-def required_legacy_v1_files() -> set[str]:
+def required_legacy_v1_files(manifest: dict[str, Any] | None = None) -> set[str]:
     """Return required files for archived read-only ``hive-research/1`` bundles."""
-    return {"manifest.json", "config.yml", "index.html", "diagnostics.json", "ro-crate-metadata.json"}
+    required = {"manifest.json", "config.yml", "index.html", "diagnostics.json", "ro-crate-metadata.json"}
+    if isinstance(manifest, dict):
+        artifacts = manifest.get("artifacts")
+        if isinstance(artifacts, dict):
+            for value in artifacts.values():
+                if isinstance(value, str):
+                    required.add(value)
+        qm_results = manifest.get("qm_results")
+        if isinstance(qm_results, list):
+            for entry in qm_results:
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str):
+                    required.add(entry["file"])
+    return required
 
 
 def validate_legacy_v1_manifest(
@@ -417,6 +517,9 @@ def validate_legacy_v1_manifest(
     if "sk_window_mode" in raw:
         _require(raw["sk_window_mode"] in ("auto", "manual"))
         meta["sk_window_mode"] = raw["sk_window_mode"]
+    qm_entries = validate_qm_results(raw.get("qm_results"), seeds, check_file)
+    meta["qm_count"] = len(qm_entries)
+    meta["qm_tools"] = sorted({entry["tool"] for entry in qm_entries})
     if check_file is not None:
         check_file("diagnostics.json", MAX_JSON)
         for seed in seeds:

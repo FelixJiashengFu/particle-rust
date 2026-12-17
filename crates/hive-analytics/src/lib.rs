@@ -15,6 +15,7 @@ pub mod materials;
 pub mod mixing;
 pub mod msd;
 pub mod order;
+pub mod paired_report;
 pub mod pipeline;
 pub mod rdf;
 pub mod replicates;
@@ -44,8 +45,8 @@ pub use bonds::{
 pub use caveats::{summarize_caveats, CaveatsSummary, DriftCounts};
 pub use clustering::{dbscan_clusters, default_cluster_radius, ClusterOptions, ClusterResult};
 pub use comparison::{
-    compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables, ComparisonStats,
-    ObservableComparison, SemSource,
+    classify_observable_tier, compare_ensembles, extract_blocked_thermo_sems,
+    extract_numeric_observables, ComparisonStats, ObservableComparison, ObservableTier, SemSource,
 };
 pub use export::{
     estimate_extended_xyz_frame_bytes, format_csv_field, read_extended_xyz,
@@ -55,17 +56,20 @@ pub use export::{
     write_bonds_csv_with_header, write_clusters_csv, write_clusters_csv_with_header,
     write_density_profile_csv, write_density_profile_csv_with_header, write_extended_xyz,
     write_extended_xyz_trajectory, write_finite_json_pretty, write_materials_csv,
-    write_materials_csv_with_header, write_materials_pairs_csv_with_header, write_msd_csv,
-    write_msd_csv_with_header, write_order_history_csv, write_order_history_csv_with_header,
-    write_rdf_csv, write_rdf_csv_with_header, write_structure_factor_csv,
-    write_structure_factor_csv_with_header, write_summary_json, write_thermo_csv,
-    write_thermo_csv_with_header, write_velocity_csv, write_velocity_histogram_csv_with_header,
-    ExtendedXyzFrame, FiniteJsonSerializer, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
-    MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
+    write_materials_csv_with_header, write_materials_pairs_csv_with_header,
+    write_mixing_frames_csv, write_mixing_frames_csv_with_header, write_mixing_frames_rows,
+    write_mixing_pairs_csv, write_mixing_pairs_csv_with_header, write_mixing_pairs_rows,
+    write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
+    write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
+    write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
+    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
+    write_velocity_histogram_csv_with_header, ExtendedXyzFrame, FiniteJsonSerializer,
+    MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES, MAX_TRAJECTORY_FRAMES,
+    MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use hydrate::{
     adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
-    reconcile_config_to_snapshot, HydratedTrajectory, OrderHydrationPolicy,
+    reconcile_config_to_snapshot, ConfigMismatchPolicy, HydratedTrajectory, OrderHydrationPolicy,
     TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
@@ -74,6 +78,11 @@ pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, compute_primary_global_order,
     OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
     ORDER_CUTOFF_REFRESH_EVERY,
+};
+pub use paired_report::{
+    format_paired_sweep_csv, format_paired_sweep_markdown, PairedComparisonEntry,
+    PairedComparisonSummary, PairedSweepV2Report, PowerDiagnostics, MIN_SEEDS_FOR_SIGN_TEST_POWER,
+    PAIRED_SWEEP_SCHEMA_VERSION,
 };
 pub use pipeline::{
     ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,

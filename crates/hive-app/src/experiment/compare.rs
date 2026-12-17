@@ -15,8 +15,13 @@ pub(super) fn load_ensemble_observables(
     let mut valid_files = Vec::new();
     let mut metadata = Vec::new();
     let mut seen = BTreeSet::new();
-    for CompareInputFile { path, required } in files {
-        let text = read_json_file_bounded(&path, label)?;
+    for input in files {
+        let text = if input.no_follow {
+            read_json_file_bounded_no_follow(&input.path, label)?
+        } else {
+            read_json_file_bounded(&input.path, label)?
+        };
+        let CompareInputFile { path, required, .. } = input;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if !val.get("thermodynamics").is_some_and(Value::is_object) {
@@ -218,16 +223,7 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             sweep_dir.display()
         );
     }
-    let manifest_path = sweep_dir.join(SWEEP_SUMMARY_FILENAME);
-    if !manifest_path.try_exists()? {
-        bail!(
-            "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.",
-            sweep_dir.display()
-        );
-    }
-    let manifest_text = read_json_file_bounded(&manifest_path, "sweep manifest")?;
-    let manifest: SweepManifest = serde_json::from_str(&manifest_text)
-        .with_context(|| format!("Invalid sweep manifest `{}`", manifest_path.display()))?;
+    let (manifest_path, manifest) = load_required_sweep_manifest(sweep_dir, "`--all-conditions`")?;
     let mut ids = BTreeSet::new();
     for cond in &manifest.conditions {
         if !ids.insert(cond.condition_index) {

@@ -263,13 +263,26 @@ impl AnchorScanner {
         }
         if ch == ':' {
             let next_is_ws_or_eol = matches!(next_ch, None | Some(' ' | '\t'));
-            if self.flow_depth > 0 || state.just_closed_quote || next_is_ws_or_eol {
+            let next_is_flow_indicator = matches!(next_ch, Some(',' | '[' | ']' | '{' | '}'));
+            if state.just_closed_quote
+                || next_is_ws_or_eol
+                || (self.flow_depth > 0 && next_is_flow_indicator)
+            {
                 state.can_start_quote = true;
                 state.block_scalar_allowed = self.flow_depth == 0;
                 state.can_start_anchor = true;
                 state.prev_was_ws = false;
                 state.just_closed_quote = false;
                 self.plain_scalar_indent = None;
+                state.expecting_struct_token = false;
+                return true;
+            }
+            if self.flow_depth > 0 && matches!(next_ch, Some('&' | '*')) {
+                state.can_start_quote = false;
+                state.block_scalar_allowed = false;
+                state.can_start_anchor = true;
+                state.prev_was_ws = false;
+                state.just_closed_quote = false;
                 state.expecting_struct_token = false;
                 return true;
             }

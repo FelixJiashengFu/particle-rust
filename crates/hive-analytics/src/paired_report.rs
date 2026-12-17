@@ -1,0 +1,286 @@
+//! Shared power diagnostics, versioned paired-sweep report schema, and table formatters.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::audit::PairedCaveatsReport;
+use crate::comparison::ObservableTier;
+use crate::export::format_csv_field;
+use crate::stats::sign_test;
+use crate::sweep::{PairedObservation, PairedSummary, SweepParams};
+
+/// Current JSON schema version for unified `paired-sweep` reports.
+pub const PAIRED_SWEEP_SCHEMA_VERSION: u32 = 2;
+
+/// Minimum seed count required for a two-sided exact sign test to reach `p < 0.05` (`2^(1-6) = 0.03125`).
+pub const MIN_SEEDS_FOR_SIGN_TEST_POWER: usize = 6;
+
+/// Sample-size and multiple-testing power diagnostics shared across `lab` and `paired-sweep`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PowerDiagnostics {
+    pub seed_count: usize,
+    pub min_sign_test_p: Option<f64>,
+    pub low_seed_power: bool,
+    pub comparisons_tested: usize,
+    pub multiple_testing: bool,
+    pub warnings: Vec<String>,
+}
+
+impl PowerDiagnostics {
+    /// Builds power diagnostics from the replicate seed count and number of tested comparisons.
+    pub fn from_counts(seed_count: usize, comparisons_tested: usize) -> Self {
+        let low_seed_power = seed_count < MIN_SEEDS_FOR_SIGN_TEST_POWER;
+        let multiple_testing = comparisons_tested > 1;
+        let mut warnings = Vec::new();
+        if low_seed_power {
+            warnings.push("low_seed_power".to_owned());
+        }
+        if multiple_testing {
+            warnings.push("multiple_testing".to_owned());
+        }
+        Self {
+            seed_count,
+            min_sign_test_p: sign_test(seed_count, 0),
+            low_seed_power,
+            comparisons_tested,
+            multiple_testing,
+            warnings,
+        }
+    }
+}
+
+/// Paired summary statistics enriched with Holm-Bonferroni and Benjamini-Hochberg adjusted p-values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairedComparisonSummary {
+    #[serde(flatten)]
+    pub stats: PairedSummary,
+    pub sign_test_p_adjusted: Option<f64>,
+    pub sign_test_p_holm: Option<f64>,
+    pub sign_test_p_bh: Option<f64>,
+    pub t_test_p_adjusted: Option<f64>,
+    pub t_test_p_holm: Option<f64>,
+    pub t_test_p_bh: Option<f64>,
+}
+
+/// One condition-metric comparison entry inside a v2 paired-sweep report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairedComparisonEntry {
+    pub metric: String,
+    pub observable_tier: ObservableTier,
+    pub steps: u64,
+    pub baseline_condition: usize,
+    pub candidate_condition: usize,
+    pub baseline_params: SweepParams,
+    pub candidate_params: SweepParams,
+    pub summary: PairedComparisonSummary,
+    pub pairs: Vec<PairedObservation>,
+    pub caveats: PairedCaveatsReport,
+}
+
+/// Unified versioned (v2) JSON report emitted by both single and batch `paired-sweep` runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairedSweepV2Report {
+    pub schema_version: u32,
+    pub steps: u64,
+    pub baseline_condition: usize,
+    pub baseline_params: SweepParams,
+    pub metrics: Vec<String>,
+    pub candidate_conditions: Vec<usize>,
+    pub comparison_count: usize,
+    pub p_adjust_method: String,
+    pub power: PowerDiagnostics,
+    pub caveats: PairedCaveatsReport,
+    pub skipped_metrics: Vec<String>,
+    pub comparisons: Vec<PairedComparisonEntry>,
+}
+
+fn format_params_inline(params: &SweepParams) -> String {
+    params
+        .iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}={s}"),
+            other => format!("{k}={other}"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn format_opt_f64(val: Option<f64>, precision: usize) -> String {
+    val.filter(|v| v.is_finite())
+        .map(|v| format!("{v:.precision$}"))
+        .unwrap_or_default()
+}
+
+fn format_opt_p_md(val: Option<f64>) -> String {
+    match val.filter(|v| v.is_finite()) {
+        Some(v) if v < 1e-4 && v > 0.0 => format!("{v:.2e}"),
+        Some(v) => format!("{v:.4}"),
+        None => "—".to_owned(),
+    }
+}
+
+fn summarize_caveat_reasons(caveats: &PairedCaveatsReport) -> String {
+    if !caveats.has_caveats {
+        return String::new();
+    }
+    let mut unique = BTreeSet::new();
+    for flagged in &caveats.flagged_runs {
+        for reason in &flagged.reasons {
+            unique.insert(reason.as_str());
+        }
+    }
+    unique.into_iter().collect::<Vec<_>>().join("; ")
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace(['\n', '\r'], " ")
+}
+
+/// Renders a v2 paired-sweep report as an RFC 4180 CSV table with formula neutralization.
+pub fn format_paired_sweep_csv(report: &PairedSweepV2Report) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "baseline_condition,candidate_condition,candidate_params,metric,observable_tier,n,mean_delta,median_delta,sd_delta,sem_delta,ci95_low,ci95_high,t_stat,t_df,t_test_p,t_test_p_adjusted,t_test_p_holm,t_test_p_bh,positive,negative,ties,sign_test_p,sign_test_p_adjusted,sign_test_p_holm,sign_test_p_bh,has_caveats,caveat_reasons\n",
+    );
+    for comp in &report.comparisons {
+        let s = &comp.summary;
+        let st = &s.stats;
+        let params_cell = format_csv_field(&format_params_inline(&comp.candidate_params));
+        let metric_cell = format_csv_field(&comp.metric);
+        let caveat_reasons = format_csv_field(&summarize_caveat_reasons(&comp.caveats));
+        let ci_low = format_opt_f64(st.ci95.map(|c| c[0]), 8);
+        let ci_high = format_opt_f64(st.ci95.map(|c| c[1]), 8);
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{:.8},{:.8},{:.8},{:.8},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            comp.baseline_condition,
+            comp.candidate_condition,
+            params_cell,
+            metric_cell,
+            comp.observable_tier.as_str(),
+            st.n,
+            st.mean_delta,
+            st.median_delta,
+            st.sd_delta,
+            st.sem_delta,
+            ci_low,
+            ci_high,
+            format_opt_f64(st.t_stat, 6),
+            st.t_df,
+            format_opt_f64(st.t_test_p, 8),
+            format_opt_f64(s.t_test_p_adjusted, 8),
+            format_opt_f64(s.t_test_p_holm, 8),
+            format_opt_f64(s.t_test_p_bh, 8),
+            st.positive,
+            st.negative,
+            st.ties,
+            format_opt_f64(st.sign_test_p, 8),
+            format_opt_f64(s.sign_test_p_adjusted, 8),
+            format_opt_f64(s.sign_test_p_holm, 8),
+            format_opt_f64(s.sign_test_p_bh, 8),
+            comp.caveats.has_caveats,
+            caveat_reasons,
+        ));
+    }
+    out
+}
+
+/// Renders a v2 paired-sweep report as a GitHub-flavored Markdown report with an escaped summary table.
+pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
+    let mut md = String::new();
+    md.push_str("# Paired Sweep Comparison\n\n");
+    md.push_str(&format!(
+        "- **Schema version**: `{}`\n",
+        report.schema_version
+    ));
+    md.push_str(&format!("- **Steps**: `{}`\n", report.steps));
+    let base_params = format_params_inline(&report.baseline_params);
+    if base_params.is_empty() {
+        md.push_str(&format!(
+            "- **Baseline condition**: `{}`\n",
+            report.baseline_condition
+        ));
+    } else {
+        md.push_str(&format!(
+            "- **Baseline condition**: `{}` ({})\n",
+            report.baseline_condition,
+            escape_md_cell(&base_params)
+        ));
+    }
+    md.push_str(&format!(
+        "- **Comparisons**: `{}` (`p_adjust={}`)\n",
+        report.comparison_count, report.p_adjust_method
+    ));
+    let min_p = format_opt_p_md(report.power.min_sign_test_p);
+    let warnings = if report.power.warnings.is_empty() {
+        "none".to_owned()
+    } else {
+        report.power.warnings.join(", ")
+    };
+    md.push_str(&format!(
+        "- **Power**: `seed_count={}`, `min_sign_test_p={min_p}`, `low_seed_power={}`, `warnings=[{warnings}]`\n",
+        report.power.seed_count, report.power.low_seed_power
+    ));
+    md.push_str(&format!(
+        "- **Caveats**: `has_caveats={}`, `flagged_runs={}`\n",
+        report.caveats.has_caveats,
+        report.caveats.flagged_runs.len()
+    ));
+    if !report.skipped_metrics.is_empty() {
+        md.push_str(&format!(
+            "- **Skipped metrics** (partial availability): {}\n",
+            report
+                .skipped_metrics
+                .iter()
+                .map(|m| format!("`{}`", escape_md_cell(m)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    md.push('\n');
+    md.push_str("| Candidate | Metric | Tier | n | Mean Δ | SEM | 95% CI | t (df) | t p | t p (adj) | Sign p | Sign p (adj) | Caveats |\n");
+    md.push_str(
+        "| --- | --- | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | --- |\n",
+    );
+    for comp in &report.comparisons {
+        let s = &comp.summary;
+        let st = &s.stats;
+        let ci_str = match st.ci95 {
+            Some([lo, hi]) => format!("[{lo:+.4}, {hi:+.4}]"),
+            None => "—".to_owned(),
+        };
+        let t_str = match st.t_stat {
+            Some(t) => format!("{t:+.3} ({})", st.t_df),
+            None => format!("— ({})", st.t_df),
+        };
+        let caveat_cell = if comp.caveats.has_caveats {
+            let reasons = summarize_caveat_reasons(&comp.caveats);
+            if reasons.is_empty() {
+                "flagged".to_owned()
+            } else {
+                escape_md_cell(&reasons)
+            }
+        } else {
+            "clean".to_owned()
+        };
+        md.push_str(&format!(
+            "| `{}` | `{}` | `{}` | {} | {:+.4} | {:.4} | {} | {} | {} | {} | {} | {} | {} |\n",
+            comp.candidate_condition,
+            escape_md_cell(&comp.metric),
+            comp.observable_tier.as_str(),
+            st.n,
+            st.mean_delta,
+            st.sem_delta,
+            ci_str,
+            t_str,
+            format_opt_p_md(st.t_test_p),
+            format_opt_p_md(s.t_test_p_adjusted),
+            format_opt_p_md(st.sign_test_p),
+            format_opt_p_md(s.sign_test_p_adjusted),
+            caveat_cell,
+        ));
+    }
+    md
+}

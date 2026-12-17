@@ -54,6 +54,7 @@ mod compare;
 mod compare_report;
 mod grid;
 mod manifest;
+mod report;
 mod sweep;
 use caveats::*;
 pub use compare::cmd_compare;
@@ -77,9 +78,29 @@ fn ensure_parent_dir(path: &Path) -> Result<()> {
 /// Reads a JSON summary or sweep manifest file from disk while enforcing `MAX_SUMMARY_JSON_BYTES`,
 /// rejecting non-regular files and oversized inputs without exhausting memory.
 fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
-    let meta = fs::metadata(path)
-        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?;
-    if !meta.is_file() {
+    read_json_file_bounded_inner(path, label, true)
+}
+
+/// Reads a directory-scoped JSON file without following symlinks, enforcing `MAX_SUMMARY_JSON_BYTES`
+/// and rejecting non-regular files.
+fn read_json_file_bounded_no_follow(path: &Path, label: &str) -> Result<String> {
+    read_json_file_bounded_inner(path, label, false)
+}
+
+fn read_json_file_bounded_inner(path: &Path, label: &str, follow_symlinks: bool) -> Result<String> {
+    let meta = if follow_symlinks {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    }
+    .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?;
+    if !follow_symlinks && meta.file_type().is_symlink() {
+        bail!(
+            "{label} JSON `{}` must be a regular file, not a symlink.",
+            path.display()
+        );
+    }
+    if !meta.file_type().is_file() {
         bail!("{label} JSON `{}` is not a regular file.", path.display());
     }
     let mut options = std::fs::OpenOptions::new();
@@ -87,7 +108,11 @@ fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        let mut flags = libc::O_NONBLOCK;
+        if !follow_symlinks {
+            flags |= libc::O_NOFOLLOW;
+        }
+        options.custom_flags(flags);
     }
     let file = options
         .open(path)

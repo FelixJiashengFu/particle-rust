@@ -229,10 +229,10 @@ pub fn step_once(
             analytics.last_stats.sum_virial,
         ));
         analytics.cache.sample_msd(&snap);
-        let n_particles = snap.len();
-        analytics.set_cached_snapshot(snap);
+        analytics.record_committed_step(snap.step);
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
-        let targets = AnalyticsController::step_refresh_targets(state, n_particles);
+        let targets = AnalyticsController::step_refresh_targets(state, snap.len());
+        analytics.set_cached_snapshot(snap);
         analytics.dispatch_step_refresh(state, sim, targets);
     }
 }
@@ -830,15 +830,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
                 session.help_focus.on_open(ctx);
             }
         }
-        StudioAction::OpenLab => {
-            session.state.tool.clear_brush_actuation();
-            if session.state.runtime.is_recording() {
-                session.io.stop_recording(&mut session.state);
-            }
-            let runtime = &mut session.state.runtime;
-            runtime.lab_open = true;
-            ctx.request_repaint();
-        }
+        StudioAction::OpenLab => session.open_lab(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);
@@ -1009,6 +1001,12 @@ pub fn apply_panel_events<B: SimulationBackend>(
             .io
             .open_dialog(DialogKind::SaveYaml, ctx, session.state.chrome.lang);
     }
+    if events.open_lab {
+        session.open_lab(ctx);
+    }
+    if events.open_zao {
+        session.open_zao(ctx);
+    }
     if events.color_mode_changed {
         session
             .analytics
@@ -1033,10 +1031,8 @@ pub fn apply_panel_events<B: SimulationBackend>(
         AnalyticsAction::SeekTime(time) => replay::seek_to_time(state, sim, analytics, time),
         other => {
             if let Some(kind) = analytics.handle_analytics_action(state, sim, other) {
-                if io.open_dialog(kind, ctx, state.chrome.lang)
-                    && kind == DialogKind::ExportMaterialsCsv
-                {
-                    io.materials_to_export = analytics.cache.materials.clone();
+                if io.open_dialog(kind, ctx, state.chrome.lang) {
+                    io.stage_export_snapshot(kind, &analytics.cache, state);
                 }
             }
         }

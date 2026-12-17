@@ -61,6 +61,79 @@ class MoleculeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "step"):
             geometry(self.args())
 
+    def test_zao_bundle_conformer_loading(self):
+        import json
+
+        import qm_engine
+
+        bundle = self.path.parent / "zao-bundle"
+        bundle.mkdir()
+        (bundle / "conformer-01.xyz").write_text(
+            "2\nH2 conformer 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n", encoding="utf-8"
+        )
+        (bundle / "conformer-02.xyz").write_text(
+            "2\nH2 conformer 2\nH 0.0 0.0 0.0\nH 0.0 0.0 0.82\n", encoding="utf-8"
+        )
+        (bundle / "molecule.json").write_text(
+            json.dumps(
+                {
+                    "schema": "particle-dance/zao-1",
+                    "canonical": "[H][H]",
+                    "atoms": 2,
+                    "conformers": 2,
+                    "coordinates": "angstrom",
+                    "method": "MMFF94s",
+                    "energy_unit": "kcal/mol",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (bundle / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema": "hive-study/2",
+                    "study_kind": "zao",
+                    "name": "ZAO test",
+                    "backend": "zao",
+                    "seeds": [42],
+                    "steps": 0,
+                    "units": "physical",
+                    "length_unit": "angstrom",
+                    "energy_unit": "kcal/mol",
+                    "binary_version": "0.12.1",
+                    "parameter_axes": [],
+                    "conditions": [],
+                    "artifacts": {
+                        "molecule_json": "molecule.json",
+                        "energies_csv": "energies.csv",
+                        "ensemble_sdf": "ensemble.sdf",
+                        "diagnostics": None,
+                        "ro_crate": "ro-crate-metadata.json",
+                    },
+                    "diagnostics": {"status": "unavailable", "file": None},
+                    "openmm_passed": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        parsed = qm_engine.command().parse_args([str(bundle), "--conformer", "2", "--basis", "sto-3g"])
+        ids, symbols, xyz = geometry(parsed)
+        self.assertEqual((ids, symbols), ([0, 1], ["H", "H"]))
+        np.testing.assert_allclose(xyz[1], [0.0, 0.0, 0.82])
+
+        # Missing --conformer, out-of-range --conformer, or invalid flag combos fail clearly
+        with self.assertRaisesRegex(ValueError, "--conformer"):
+            geometry(parser().parse_args([str(bundle)]))
+        with self.assertRaisesRegex(ValueError, "out of range"):
+            geometry(parser().parse_args([str(bundle), "--conformer", "3"]))
+        with self.assertRaisesRegex(ValueError, "positive"):
+            geometry(parser().parse_args([str(bundle), "--conformer", "0"]))
+        with self.assertRaisesRegex(ValueError, "HIVE trajectory"):
+            geometry(parser().parse_args([str(bundle), "--conformer", "1", "--step", "1"]))
+        self.path.write_text("2\nH2\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "directory"):
+            geometry(parser().parse_args([str(self.path), "--conformer", "1"]))
+
     @unittest.skipUnless(find_spec("pyscf"), "install PySCF for electronic structure")
     def test_rhf_reference_and_energy_derivative(self):
         def point(z):

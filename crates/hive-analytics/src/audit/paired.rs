@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::caveats::{summarize_caveats, CaveatsSummary};
@@ -19,7 +19,7 @@ pub struct PairedRunAuditInput {
 }
 
 /// A single run flagged with one or more caveat or provenance issues.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlaggedRun {
     pub condition_index: usize,
     pub seed: u64,
@@ -28,7 +28,7 @@ pub struct FlaggedRun {
 }
 
 /// Aggregated caveat and provenance audit report for paired-sweep comparisons.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedCaveatsReport {
     #[serde(flatten)]
     pub summary: CaveatsSummary,
@@ -38,8 +38,11 @@ pub struct PairedCaveatsReport {
     pub drift_significant_by_observable: BTreeMap<String, Vec<u64>>,
     pub omitted_observables_count: usize,
     pub omitted_observables_seeds: Vec<u64>,
+    pub missing_caveats_count: usize,
     pub missing_caveats_seeds: Vec<u64>,
+    #[serde(default)]
     pub kinetic_only_pressure_runs: usize,
+    #[serde(default)]
     pub kinetic_only_pressure_seeds: Vec<u64>,
     pub analytics_params_mismatch: bool,
     pub analytics_params_mismatch_count: usize,
@@ -170,6 +173,7 @@ pub fn audit_paired_runs(runs: &[&PairedRunAuditInput]) -> PairedCaveatsReport {
         state.audit_run(run, reference_analytics);
     }
 
+    let missing_caveats_count = summary.missing_caveats_runs;
     let analytics_params_mismatch = state.analytics_params_mismatch_count > 0;
     let has_caveats = !state.flagged_runs.is_empty();
 
@@ -185,6 +189,7 @@ pub fn audit_paired_runs(runs: &[&PairedRunAuditInput]) -> PairedCaveatsReport {
             .collect(),
         omitted_observables_count: state.omitted_observables_count,
         omitted_observables_seeds: state.omitted_observables_seeds.into_iter().collect(),
+        missing_caveats_count,
         missing_caveats_seeds: state.missing_caveats_seeds.into_iter().collect(),
         kinetic_only_pressure_runs: state.kinetic_only_pressure_runs,
         kinetic_only_pressure_seeds: state.kinetic_only_pressure_seeds.into_iter().collect(),

@@ -381,6 +381,7 @@ fn compare_markdown_csv_and_terminal_preserve_diagnostics_and_stats_columns() {
     let req = |p: PathBuf| CompareInputFile {
         path: p,
         required: true,
+        no_follow: false,
     };
     let base_ens = load_ensemble_observables(vec![req(b1), req(b2)], "baseline").unwrap();
     let cand_ens = load_ensemble_observables(vec![req(c1), req(c2)], "candidate").unwrap();
