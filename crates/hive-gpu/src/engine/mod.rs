@@ -4,6 +4,9 @@ mod readback_ops;
 mod step;
 #[cfg(test)]
 mod tests;
+mod visual_cache;
+#[cfg(test)]
+mod visual_cache_tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -20,6 +23,9 @@ use crate::readback::{InspectReadbackRing, SnapshotReadbackRing, SyncSnapshotSta
 use crate::types::BrushState;
 
 use lifecycle::pack_snapshot_particles;
+use visual_cache::VisualCacheState;
+#[cfg(test)]
+pub use visual_cache::VisualPassStats;
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -75,6 +81,9 @@ pub struct GpuSimulation {
     pub(super) rng_seed: u32,
     pub(super) grid_dirty: bool,
     pub(super) local_count_fresh: bool,
+    visual_cache: VisualCacheState,
+    #[cfg(test)]
+    visual_pass_stats: VisualPassStats,
 }
 
 struct InitialPackedState {
@@ -217,6 +226,9 @@ impl GpuSimulation {
             rng_seed: state.rng_seed,
             grid_dirty: true,
             local_count_fresh: false,
+            visual_cache: VisualCacheState::default(),
+            #[cfg(test)]
+            visual_pass_stats: VisualPassStats::default(),
         };
 
         sim.upload_initial_buffers(

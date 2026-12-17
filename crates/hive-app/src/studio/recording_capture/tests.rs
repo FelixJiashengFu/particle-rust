@@ -61,6 +61,7 @@ fn fast_path_runs_one_render_pass_and_zero_per_frame_allocations() {
             sim: &sim,
             camera: &camera,
             visual: &visual,
+            replay_trail_seed: None,
             capture: Some(FrameCaptureRequest {
                 export_camera: camera,
             }),
@@ -146,6 +147,7 @@ fn fallback_path_triggers_on_export_camera_or_brush_preview() {
         sim: &sim,
         camera: &viewport_cam,
         visual: &VisualOptions::default(),
+        replay_trail_seed: None,
         capture: Some(FrameCaptureRequest {
             export_camera: export_cam,
         }),
@@ -177,6 +179,7 @@ fn fallback_path_triggers_on_export_camera_or_brush_preview() {
         sim: &sim,
         camera: &viewport_cam,
         visual: &visual_with_brush,
+        replay_trail_seed: None,
         capture: Some(FrameCaptureRequest {
             export_camera: viewport_cam,
         }),
@@ -309,6 +312,7 @@ fn benchmark_1080p_sync_vs_staging_ring() {
             sim: &sim,
             camera: &camera,
             visual: &visual,
+            replay_trail_seed: None,
             capture: None,
             width: w,
             height: h,
@@ -343,6 +347,7 @@ fn benchmark_1080p_sync_vs_staging_ring() {
             sim: &sim,
             camera: &camera,
             visual: &visual,
+            replay_trail_seed: None,
             capture: Some(FrameCaptureRequest {
                 export_camera: camera,
             }),

@@ -113,15 +113,13 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
         (CameraAction::Xz, "XZ", lang.tr(Msg::FrontViewOfTheXzPlane)),
         (CameraAction::Yz, "YZ", lang.tr(Msg::SideViewOfTheYzPlane)),
     ] {
-        if ui
-            .add(
-                egui::Button::new(RichText::new(label).size(12.0))
-                    .frame(false)
-                    .min_size(Vec2::new(30.0, 28.0)),
-            )
-            .on_hover_text(tip)
-            .clicked()
-        {
+        let resp = ui.add(
+            egui::Button::new(RichText::new(label).size(12.0))
+                .frame(false)
+                .min_size(Vec2::new(30.0, 28.0)),
+        );
+        glass::accessible_popover_text(ui, &resp, tip);
+        if resp.clicked() {
             *action = StudioAction::Camera(cam);
         }
     }
@@ -152,7 +150,8 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
                 .single_key_shortcuts
                 .format_tooltip(lang.tr(Msg::CameraToggleOrthographic), "O")
         };
-    let ortho_resp = ui.add(ortho_btn).on_hover_text(ortho_tip);
+    let ortho_resp = ui.add(ortho_btn);
+    glass::accessible_popover_text(ui, &ortho_resp, &ortho_tip);
     glass::a11y_selected(&ortho_resp, egui::Role::Button, ortho_active, ortho_label);
     if ortho_resp.clicked() {
         *action = StudioAction::Camera(CameraAction::ToggleOrthographic);
@@ -167,11 +166,9 @@ fn camera_action_buttons(
 ) {
     let lang = state.chrome.lang;
     let small = |ui: &mut Ui, which: Icon, active: bool, tip: &str| {
-        glass::icon_button(ui, 28.0, active, tip, |p, r, c| {
+        glass::icon_button_labeled(ui, 28.0, active, tip, |p, r, c| {
             icons::paint(p, which, r, c)
         })
-        .on_hover_text(tip)
-        .on_disabled_hover_text(tip)
         .clicked()
     };
     let shortcut_mode = state.chrome.single_key_shortcuts;
@@ -203,10 +200,9 @@ fn step_btn(ui: &mut Ui, label: &str, tip: &str) -> bool {
 fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
     let lang = state.chrome.lang;
     let nav_tip = lang.tr(Msg::NavigateSingleClickOrbitPanZoomParticle);
-    let nav_resp = glass::icon_button(ui, 28.0, false, nav_tip, |p, r, c| {
+    let nav_resp = glass::icon_button_labeled(ui, 28.0, false, nav_tip, |p, r, c| {
         icons::paint(p, Icon::Navigate, r, c)
-    })
-    .on_hover_text(nav_tip);
+    });
     let is_3d = state.sim.effective_config().simulation.three_dimensions;
     egui::Popup::menu(&nav_resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

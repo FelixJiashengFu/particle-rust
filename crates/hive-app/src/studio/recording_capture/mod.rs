@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use hive_gpu::{
-    Camera3D, CompletedFrame, GlassFrame, GlassShape, OffscreenRenderContext, VisualOptions,
+    Camera3D, CompletedFrame, GlassFrame, GlassShape, OffscreenRenderContext, TrailReplaySeed,
+    VisualOptions,
 };
 
 use crate::app_state::StudioState;
@@ -39,6 +40,7 @@ pub struct ScenePrepareParams<'a> {
     pub sim: &'a GpuSimHandle,
     pub camera: &'a Camera3D,
     pub visual: &'a VisualOptions,
+    pub replay_trail_seed: Option<&'a TrailReplaySeed>,
     pub capture: Option<FrameCaptureRequest>,
     pub width: u32,
     pub height: u32,
@@ -64,6 +66,7 @@ pub fn prepare_scene_with_capture(params: ScenePrepareParams<'_>) {
         sim,
         camera,
         visual,
+        replay_trail_seed,
         capture,
         width,
         height,
@@ -94,6 +97,7 @@ pub fn prepare_scene_with_capture(params: ScenePrepareParams<'_>) {
                         visual: &clean_visual,
                         width,
                         height,
+                        replay_trail_seed,
                     });
                 })
                 .is_ok();
@@ -124,6 +128,7 @@ pub fn prepare_scene_with_capture(params: ScenePrepareParams<'_>) {
                 visual,
                 width,
                 height,
+                replay_trail_seed,
             });
         })
         .is_ok();
@@ -178,6 +183,7 @@ pub fn prepare_scene_callback(
             sim: &cb.sim,
             camera: &cb.camera,
             visual: &cb.visual,
+            replay_trail_seed: cb.replay_trail_seed.as_deref(),
             capture: cb.capture,
             width: w,
             height: h,

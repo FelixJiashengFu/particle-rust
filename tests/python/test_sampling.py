@@ -234,15 +234,27 @@ class SamplingTests(unittest.TestCase):
         bundle = diagnose_bundle([t1, t2], [o1, o2])
         self.assertEqual(bundle["column"], "potential_energy")
         self.assertEqual(bundle["runs"], bundle["observables"]["potential_energy"]["runs"])
+        self.assertEqual(bundle["ensemble_mean"], bundle["observables"]["potential_energy"]["ensemble_mean"])
+        self.assertEqual(bundle["ensemble_sem"], bundle["observables"]["potential_energy"]["ensemble_sem"])
+        self.assertEqual(
+            bundle["within_chain_sem"], bundle["observables"]["potential_energy"]["within_chain_sem"]
+        )
         for col in ("potential_energy", "temperature", "pressure", "kinetic_energy", "mean_q6", "global_q6"):
             self.assertIn(col, bundle["observables"])
-            self.assertIsNotNone(bundle["observables"][col]["replicas"]["rhat"])
+            obs = bundle["observables"][col]
+            self.assertIsNotNone(obs["replicas"]["rhat"])
+            self.assertIsNotNone(obs["ensemble_mean"])
+            self.assertIsNotNone(obs["ensemble_sem"])
+            self.assertIsNotNone(obs["within_chain_sem"])
+            means = [r["mean"] for r in obs["runs"]]
+            sems = [r["sem"] for r in obs["runs"]]
+            self.assertAlmostEqual(obs["ensemble_mean"], float(np.mean(means)))
+            self.assertAlmostEqual(obs["ensemble_sem"], float(np.std(means, ddof=1) / math.sqrt(len(means))))
+            self.assertAlmostEqual(obs["within_chain_sem"], math.hypot(*sems) / len(sems))
         q6 = bundle["observables"]["mean_q6"]
         self.assertEqual(q6["dimensions"], 3)
         self.assertGreaterEqual(q6["qualified_fraction_min"], 0.9)
         self.assertLessEqual(q6["qualified_fraction_max"], 1.0)
-        self.assertIsNotNone(q6["ensemble_mean"])
-        self.assertIsNotNone(q6["ensemble_sem"])
         json.dumps(bundle, allow_nan=False)
 
         # 2D short order trajectory with a missing frame should not crash
@@ -256,7 +268,46 @@ class SamplingTests(unittest.TestCase):
         self.assertIn("missing_values", psi6["runs"][0]["warnings"])
         self.assertIn("short_tail", psi6["runs"][0]["warnings"])
         self.assertEqual(psi6["qualified_fraction_min"], 0.0)
+        self.assertIsNotNone(psi6["ensemble_mean"])
+        self.assertIsNotNone(psi6["ensemble_sem"])
+        self.assertIsNone(psi6["within_chain_sem"])
         json.dumps(bundle_2d, allow_nan=False)
+
+    def test_ensemble_and_within_chain_sem_single_trapped_and_missing(self):
+        # Single replica: ensemble_sem is None, within_chain_sem equals runs[0]["sem"]
+        t1 = self._write_thermo("single-1.csv")
+        o1 = self._write_order("single-1-order.csv", dim=3, n=16)
+        single = diagnose([t1], detect=False)
+        self.assertAlmostEqual(single["ensemble_mean"], single["runs"][0]["mean"])
+        self.assertIsNone(single["ensemble_sem"])
+        self.assertAlmostEqual(single["within_chain_sem"], single["runs"][0]["sem"])
+
+        single_bundle = diagnose_bundle([t1], [o1], detect=False)
+        self.assertIsNone(single_bundle["ensemble_sem"])
+        self.assertAlmostEqual(single_bundle["within_chain_sem"], single_bundle["runs"][0]["sem"])
+        q6_single = single_bundle["observables"]["mean_q6"]
+        self.assertIsNone(q6_single["ensemble_sem"])
+        self.assertAlmostEqual(q6_single["within_chain_sem"], q6_single["runs"][0]["sem"])
+        json.dumps(single_bundle, allow_nan=False)
+
+        # Trapped replicas: means differ by 2.0 while within-chain noise is tiny
+        noise = self.rng.normal(0.0, 0.05, size=200)
+        noise -= noise.mean()
+        a = self.write(-1.0 + noise, "trap-a.csv")
+        b = self.write(1.0 + noise, "trap-b.csv")
+        trapped = diagnose([a, b], detect=False)
+        self.assertAlmostEqual(trapped["ensemble_mean"], 0.0)
+        self.assertAlmostEqual(trapped["ensemble_sem"], 1.0)
+        expected_within = math.hypot(trapped["runs"][0]["sem"], trapped["runs"][1]["sem"]) / 2
+        self.assertAlmostEqual(trapped["within_chain_sem"], expected_within)
+        self.assertGreater(trapped["ensemble_sem"], 50 * trapped["within_chain_sem"])
+
+        # One constant replica (sem=None): ensemble_sem still defined, within_chain_sem is None
+        c = self.write(np.full(200, 1.0), "const-c.csv")
+        mixed = diagnose([a, c], detect=False)
+        self.assertAlmostEqual(mixed["ensemble_sem"], 1.0)
+        self.assertIsNone(mixed["within_chain_sem"])
+        json.dumps(mixed, allow_nan=False)
 
 
 if __name__ == "__main__":

@@ -281,7 +281,7 @@ macOS 压缩包中有可双击打开的 `Particle-Dance.app` 和独立命令行�
 
 `trajectory` 读取一个或多个带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ（支持 gzip）。提供 `mixing`、`contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。添加 `--with-provenance` 可在 CSV 表头前写入 `# ` 溯源注释；传入 `--format json --out summary.json` 和多个重复轨迹文件可输出完整溯源、派生标量以及跨种子均值、标准差和标准误。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
 
-`paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。支持可重复的 `--metric` 和 `--candidate`（或 `--all-conditions`）进行批量比较与 Holm-Bonferroni / Benjamini-Hochberg 多重检验校正，支持 `--out report.json` 写盘与 `--fail-on-caveats` 在存在非正则涨落、显著漂移、省略观测量或 `analytics_params` 不一致时返回非零退出码。实验室导出的 `summary.csv` 已包含同种子差异。
+`paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。支持可重复的 `--metric` 或 `--all-metrics`（自动发现所有运行共有的有限数值观测量，并将仅部分运行可用的指标记录在 `skipped_metrics` 中），并可搭配 `--candidate` 或 `--all-conditions`。单条件与批量调用均输出统一的 `schema_version: 2` JSON 结构，顶层包含 `steps`、`baseline_condition`、`baseline_params`、`metrics`、`candidate_conditions`、`comparison_count`、`p_adjust_method`、`power`（种子数小于 6 时标记 `low_seed_power`）、`caveats`、`skipped_metrics` 和 `comparisons`（每条比较包含 `observable_tier`、配对 95% 置信区间 `ci95`、Student-t 统计量 `t_stat`/`t_df`/`t_test_p`、精确符号检验 `sign_test_p`，以及两者的 Holm-Bonferroni / Benjamini-Hochberg 多重检验校正 p 值）。支持 `--out report.json`、`--out-csv report.csv` 和 `--out-md report.md` 一次导出 JSON、CSV 与 GitHub 风格 Markdown 表格；启用 `--fail-on-caveats` 时会在写出所有请求文件后，若任一运行存在非正则涨落、显著漂移、省略观测量、缺失 `caveats` 元数据（`missing_caveats`）或 `analytics_params` 不一致，返回非零退出码。实验室导出的 `summary.csv` 已包含同种子差异。
 
 ```sh
 ./particle-dance trajectory structure-factor \

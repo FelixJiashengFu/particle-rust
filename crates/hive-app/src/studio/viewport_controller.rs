@@ -1,11 +1,12 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, FrameReadbackRing, GlassCompositor, GlassShape,
-    SceneRenderer, VisualOptions,
+    SceneRenderer, TrailReplaySeed, VisualOptions,
 };
 
 use crate::app_state::{InteractiveTool, RuntimeStatusState, StudioState, ToolState};
@@ -15,21 +16,21 @@ use crate::orchestration::{
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::recording_capture::{prepare_scene_callback, FrameCaptureRequest};
+use crate::studio::replay::ReplayTrailSeedCache;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::ui::glass;
 
-/// GPU objects of the studio, kept in egui_wgpu's callback resources.
 pub struct StudioGpu {
     pub scene: SceneRenderer,
     pub glass: GlassCompositor,
     pub frame_ring: FrameReadbackRing,
 }
 
-/// Renders the scene to the whole window, then the liquid glass of this frame over it.
 pub struct ScenePaintCallback {
     pub(crate) sim: GpuSimHandle,
     pub(crate) camera: Camera3D,
     pub(crate) visual: VisualOptions,
+    pub(crate) replay_trail_seed: Option<Arc<TrailReplaySeed>>,
     pub(crate) capture: Option<FrameCaptureRequest>,
     pub(crate) glass: Vec<GlassShape>,
     pub(crate) pixels_per_point: f32,
@@ -224,16 +225,12 @@ impl CameraDrag {
 /// Owns `egui_wgpu` render state, viewport interaction, visual options, and offscreen PNG export.
 pub struct ViewportController {
     render_state: Option<egui_wgpu::RenderState>,
-    /// Of the last frame: the backdrop's patterns are drawn in physical pixels.
     pub pixels_per_point: f32,
     last_spawn_time: Instant,
-    /// Latch camera modifiers at mouse-down so releasing one cannot start painting mid-drag.
     primary_override: Option<CameraDrag>,
-    /// A button held during a modal must be released before the scene can use it again.
     suspend_until_release: bool,
-    /// Last pointer position observed over the viewport, so a stationary cursor does not
-    /// overwrite keyboard or popover reticle nudges on subsequent frames.
     last_pointer_pos: Option<egui::Pos2>,
+    replay_trail_cache: ReplayTrailSeedCache,
 }
 
 impl ViewportController {
@@ -245,6 +242,7 @@ impl ViewportController {
             primary_override: None,
             suspend_until_release: false,
             last_pointer_pos: None,
+            replay_trail_cache: ReplayTrailSeedCache::default(),
         }
     }
 
@@ -385,16 +383,16 @@ impl ViewportController {
         }
         let glass_layer = glass::take_layer(ui.ctx());
         let ppp = ui.ctx().pixels_per_point();
+        let replay_trail_seed = self.replay_trail_cache.resolve(state, &analytics.history);
+        let visual =
+            self.build_visual_options(state, brush_preview, analytics.cache.clusters.as_ref());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ScenePaintCallback {
                 sim: sim.clone(),
                 camera: camera.camera,
-                visual: self.build_visual_options(
-                    state,
-                    brush_preview,
-                    analytics.cache.clusters.as_ref(),
-                ),
+                visual,
+                replay_trail_seed,
                 capture,
                 glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
                 pixels_per_point: ppp,

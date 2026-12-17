@@ -190,8 +190,12 @@ pub fn chrome_grip(
     };
     let resp = ui
         .interact(grip, base.with("grip"), Sense::click_and_drag())
-        .on_hover_cursor(CursorIcon::Grab)
-        .on_hover_text(lang.tr(Msg::DragToDockToAnyEdgeDoubleClickToFloat));
+        .on_hover_cursor(CursorIcon::Grab);
+    glass::accessible_popover_text_no_ring(
+        ui,
+        &resp,
+        lang.tr(Msg::DragToDockToAnyEdgeDoubleClickToFloat),
+    );
     glass::a11y_label(&resp, Role::Button, grip_label);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     let bar = Rect::from_center_size(
