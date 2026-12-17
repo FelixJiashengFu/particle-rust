@@ -49,10 +49,18 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
         FrameSelector::Index(idx) => Some(idx),
         FrameSelector::Last => None,
     };
-    let max_heavy_particles = args
-        .analytics
-        .max_heavy_particles
-        .unwrap_or(DEFAULT_MAX_HEAVY_PARTICLES);
+    let need_bundle = ExportTargets::from_analyze_args(args).needs_bundle();
+    let order_policy = if need_bundle {
+        let max_heavy_particles = args
+            .analytics
+            .max_heavy_particles
+            .unwrap_or(DEFAULT_MAX_HEAVY_PARTICLES);
+        OrderHydrationPolicy::EmbeddedOrRecompute {
+            max_heavy_particles,
+        }
+    } else {
+        OrderHydrationPolicy::Skip
+    };
     let mut hydrated = hydrate_trajectory(
         parsed_frames,
         &TrajectoryHydrationOptions {
@@ -61,9 +69,7 @@ pub(crate) fn hydrate_analysis_trajectory(args: &AnalyzeArgs) -> Result<Hydrated
             start_step: args.start_step,
             stop_step: args.stop_step,
             max_frame_index,
-            order_policy: OrderHydrationPolicy::EmbeddedOrRecompute {
-                max_heavy_particles,
-            },
+            order_policy,
             ..Default::default()
         },
     )?;

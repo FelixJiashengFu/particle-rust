@@ -85,3 +85,36 @@ pub fn press_light(ctx: &egui::Context, id: Id, pressed_now: bool) -> f32 {
     let v = spring(ctx, pid, 0.0, (9.0, 1.0));
     (v * 0.45).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_settles_on_target_and_overshoots_when_underdamped() {
+        let mut s = Spring::at(0.0);
+        let mut peak: f32 = 0.0;
+        for _ in 0..240 {
+            peak = peak.max(s.step(1.0, SPRING_STRETCH, 1.0 / 60.0));
+        }
+        assert!(peak > 1.05, "ζ = 0.42 should overshoot, peak {peak}");
+        assert_eq!(s.value, 1.0);
+        assert!(s.is_settled(1.0));
+
+        let mut slide = Spring::at(0.0);
+        let mut slide_peak: f32 = 0.0;
+        for _ in 0..240 {
+            slide_peak = slide_peak.max(slide.step(1.0, SPRING_SLIDE, 1.0 / 60.0));
+        }
+        assert!(slide_peak < peak, "ζ = 0.75 overshoots less than ζ = 0.42");
+    }
+
+    #[test]
+    fn spring_survives_huge_and_invalid_steps() {
+        let mut s = Spring::at(0.0);
+        let v = s.step(10.0, SPRING_SLIDE, 5.0);
+        assert!(v.is_finite());
+        let v = s.step(f32::NAN, SPRING_SLIDE, 0.016);
+        assert_eq!(v, 0.0);
+    }
+}

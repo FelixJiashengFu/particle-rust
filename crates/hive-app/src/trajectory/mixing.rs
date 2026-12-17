@@ -1,60 +1,46 @@
-//! Native mixing analysis for one periodic trajectory. All output formats
+//! Native mixing analysis for one or more periodic trajectories. All output formats
 //! use the same sampled frames and the same without-replacement reference.
-use anyhow::{ensure, Context, Result};
-use hive_analytics::format_csv_field;
-use hive_analytics::mixing::{mixing_scalars, mixing_series, MixingFrame, MixingSeries};
-use hive_analytics::replicates::{aggregate_scalars, validate_replicates};
-use hive_analytics::trajectory::{Fields, Trajectory};
-use serde_json::json;
+use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use anyhow::{ensure, Context, Result};
+use hive_analytics::mixing::{
+    mixing_scalars as equilibrated_mixing_scalars, mixing_series, MixingFrame, MixingSeries,
+};
+use hive_analytics::replicates::{
+    aggregate_scalars, mean_finite, validate_replicates, ValidatedReplicates,
+};
+use hive_analytics::trajectory::{Fields, Trajectory};
+use hive_analytics::{write_mixing_frames_rows, write_mixing_pairs_rows};
+use serde_json::{json, Value};
 
 use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
-use super::ReplicateOutput;
+use super::{write_csv_provenance, OutputFormat, ReplicateOutput, Window};
 
-#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
-enum Format {
-    Csv,
-    Json,
-    Html,
-}
+const SCALAR_KEYS: &[&str] = &[
+    "mean_unlike_fraction",
+    "mean_mixing_ratio",
+    "final_unlike_fraction",
+    "final_mixing_ratio",
+    "mean_largest_domain",
+    "final_largest_domain",
+    "mean_domains",
+];
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Args {
-    /// One or more periodic Extended XYZ files with stable IDs and species, optionally gzip compressed
-    #[arg(required_unless_present = "sweep_dir", conflicts_with = "sweep_dir")]
-    pub(super) trajectories: Vec<PathBuf>,
-    /// Enrich an existing sweep output directory in place using its recorded per-run trajectories
-    #[arg(long, value_name = "DIR", conflicts_with = "trajectories")]
-    pub(super) sweep_dir: Option<PathBuf>,
+    #[command(flatten)]
+    pub window: Window,
     /// Strict contact radius in model units (at most half the shortest periodic side)
     #[arg(long)]
-    cutoff: f64,
-    /// First step to include
-    #[arg(long, default_value_t = 0)]
-    start_step: u64,
-    /// Last step to include
-    #[arg(long)]
-    stop_step: Option<u64>,
+    pub cutoff: f64,
     /// Sample every Nth frame, starting with the first retained frame
     #[arg(long, default_value = "1")]
-    every: std::num::NonZeroUsize,
-    /// Per-frame summary CSV, complete JSON or a standalone interactive HTML report
-    #[arg(long, value_enum, default_value = "csv")]
-    format: Format,
+    pub every: std::num::NonZeroUsize,
     /// Write CSV rows for every unordered pair of species, including like pairs
     #[arg(long)]
-    pairs: bool,
-    /// Omit per-replicate curve arrays from multi-replicate JSON output
-    #[arg(long)]
-    omit_curves: bool,
-    /// Create a new output file (default stdout)
-    #[arg(long)]
-    out: Option<PathBuf>,
-}
-
-fn number(x: Option<f64>) -> String {
-    x.map(|v| v.to_string()).unwrap_or_default()
+    pub pairs: bool,
 }
 
 pub(crate) fn pair_csv(
@@ -64,54 +50,16 @@ pub(crate) fn pair_csv(
     f: &MixingFrame,
     header: bool,
 ) -> Result<()> {
-    if header {
-        writeln!(w,"step,time,cutoff,species_a,species_b,n_a,n_b,pair_contacts,all_contacts,fraction,random_fraction,enrichment")?;
-    }
-    for p in &f.pairs {
-        writeln!(
-            w,
-            "{},{},{},{},{},{},{},{},{},{},{},{}",
-            f.step,
-            f.time,
-            cutoff,
-            format_csv_field(&names[p.a]),
-            format_csv_field(&names[p.b]),
-            f.species_counts[p.a],
-            f.species_counts[p.b],
-            p.contacts,
-            f.contacts,
-            number(p.fraction),
-            number(p.random_fraction),
-            number(p.enrichment)
-        )?;
-    }
-    Ok(())
+    write_mixing_pairs_rows(w, names, cutoff, f, header)
 }
 
 fn write_csv(w: &mut impl Write, report: &MixingSeries, pairs: bool) -> Result<()> {
-    if !pairs {
-        writeln!(w,"step,time,cutoff,particles,contacts,unlike_contacts,unlike_fraction,random_unlike,mixing_ratio,domains,largest_domain")?;
-    }
-    for (idx, f) in report.frames.iter().enumerate() {
-        if pairs {
+    if pairs {
+        for (idx, f) in report.frames.iter().enumerate() {
             pair_csv(w, &report.species, report.cutoff, f, idx == 0)?;
-        } else {
-            writeln!(
-                w,
-                "{},{},{},{},{},{},{},{},{},{},{}",
-                f.step,
-                f.time,
-                report.cutoff,
-                f.species_counts.iter().sum::<usize>(),
-                f.contacts,
-                f.unlike,
-                number(f.unlike_fraction),
-                number(f.random_unlike),
-                number(f.mixing_ratio),
-                f.domains,
-                f.largest_domain
-            )?;
         }
+    } else {
+        write_mixing_frames_rows(w, report.cutoff, &report.frames, true)?;
     }
     Ok(())
 }
@@ -125,7 +73,7 @@ fn write_html(w: &mut impl Write, report: &MixingSeries) -> Result<()> {
         .zip(&report.frames)
     {
         // Preserve steps larger than Number.MAX_SAFE_INTEGER in the HTML viewer.
-        item["step"] = serde_json::Value::String(frame.step.to_string());
+        item["step"] = Value::String(frame.step.to_string());
     }
     let html = crate::report::render_html(
         include_str!("mixing.html"),
@@ -136,43 +84,50 @@ fn write_html(w: &mut impl Write, report: &MixingSeries) -> Result<()> {
     Ok(())
 }
 
-fn render(writer: impl Write, args: &Args, report: &MixingSeries) -> Result<()> {
-    let mut w = BufWriter::new(writer);
-    match args.format {
-        Format::Csv => write_csv(&mut w, report, args.pairs)?,
-        Format::Json => {
-            serde_json::to_writer_pretty(&mut w, report)?;
-            writeln!(w)?;
-        }
-        Format::Html => write_html(&mut w, report)?,
-    }
-    w.flush()?;
-    Ok(())
+fn mixing_scalars(report: &MixingSeries) -> BTreeMap<String, Option<f64>> {
+    let unlike_vals: Vec<Option<f64>> = report.frames.iter().map(|f| f.unlike_fraction).collect();
+    let ratio_vals: Vec<Option<f64>> = report.frames.iter().map(|f| f.mixing_ratio).collect();
+    let largest_vals: Vec<Option<f64>> = report
+        .frames
+        .iter()
+        .map(|f| Some(f.largest_domain as f64))
+        .collect();
+    let domains_vals: Vec<Option<f64>> = report
+        .frames
+        .iter()
+        .map(|f| Some(f.domains as f64))
+        .collect();
+    let last = report.frames.last();
+    let mut scalars = BTreeMap::new();
+    scalars.insert("mean_unlike_fraction".into(), mean_finite(&unlike_vals));
+    scalars.insert("mean_mixing_ratio".into(), mean_finite(&ratio_vals));
+    scalars.insert(
+        "final_unlike_fraction".into(),
+        last.and_then(|f| f.unlike_fraction),
+    );
+    scalars.insert(
+        "final_mixing_ratio".into(),
+        last.and_then(|f| f.mixing_ratio),
+    );
+    scalars.insert("mean_largest_domain".into(), mean_finite(&largest_vals));
+    scalars.insert(
+        "final_largest_domain".into(),
+        last.map(|f| f.largest_domain as f64),
+    );
+    scalars.insert("mean_domains".into(), mean_finite(&domains_vals));
+    scalars
 }
 
-const MIXING_SCALAR_KEYS: &[&str] = &[
-    "mean_mixing_ratio",
-    "mean_unlike_fraction",
-    "mean_largest_domain",
-    "mean_domains",
-    "final_mixing_ratio",
-    "final_unlike_fraction",
-    "final_largest_domain",
-];
-
-fn write_multi_replicate_json(writer: impl Write, args: &Args) -> Result<()> {
-    let mut loaded = Vec::with_capacity(args.trajectories.len());
-    for path in &args.trajectories {
-        let traj = Trajectory::read(path, Fields::Positions, args.start_step, args.stop_step)
-            .with_context(|| format!("read {}", path.display()))?;
-        loaded.push((path.clone(), traj));
-    }
-    let validated = validate_replicates(&loaded, false, None)?;
-    let mut replicates = Vec::with_capacity(loaded.len());
-    for (path, traj) in &loaded {
-        let report = mixing_series(traj, args.cutoff, args.every.get())?;
-        let scalars = mixing_scalars(&report.frames);
-        let curve = (!args.omit_curves).then(|| {
+fn write_json(
+    w: &mut impl Write,
+    args: &Args,
+    validated: ValidatedReplicates,
+    reports: &[(String, MixingSeries)],
+) -> Result<()> {
+    let mut replicates = Vec::with_capacity(reports.len());
+    for (path, report) in reports {
+        let scalars = mixing_scalars(report);
+        let curve = (!args.window.omit_curves).then(|| {
             report
                 .frames
                 .iter()
@@ -180,47 +135,60 @@ fn write_multi_replicate_json(writer: impl Write, args: &Args) -> Result<()> {
                 .collect()
         });
         replicates.push(ReplicateOutput {
-            path: path.display().to_string(),
+            path: path.clone(),
             frames: report.frames.len(),
             scalars,
             curve,
         });
     }
-    let summary = aggregate_scalars(MIXING_SCALAR_KEYS, replicates.iter().map(|r| &r.scalars));
+    let summary = aggregate_scalars(SCALAR_KEYS, replicates.iter().map(|r| &r.scalars));
     let inputs: Vec<String> = args
+        .window
         .trajectories
         .iter()
         .map(|p| p.display().to_string())
         .collect();
-    let payload = json!({
-        "analysis": "mixing",
-        "provenance": {
-            "tool": "particle-hive-rs",
-            "version": env!("CARGO_PKG_VERSION"),
-            "subcommand": "trajectory mixing",
-            "inputs": inputs,
-            "replicate_count": replicates.len(),
-            "start_step": args.start_step,
-            "stop_step": args.stop_step,
-            "dimensions": validated.dimensions,
-            "species": validated.species,
-            "params": {
-                "cutoff": args.cutoff,
-                "every": args.every.get(),
-            },
+    let provenance = json!({
+        "tool": "particle-hive-rs",
+        "version": env!("CARGO_PKG_VERSION"),
+        "subcommand": "trajectory mixing",
+        "inputs": inputs,
+        "replicate_count": replicates.len(),
+        "start_step": args.window.start_step,
+        "stop_step": args.window.stop_step,
+        "dimensions": validated.dimensions,
+        "species": validated.species,
+        "params": {
+            "cutoff": args.cutoff,
+            "every": args.every.get(),
         },
+    });
+    let mut payload = json!({
+        "analysis": "mixing",
+        "provenance": provenance,
         "summary": summary,
         "replicates": replicates,
     });
-    let mut w = BufWriter::new(writer);
-    writeln!(w, "{}", serde_json::to_string_pretty(&payload)?)?;
-    w.flush()?;
+    // Preserve single-file MixingSeries top-level fields for backwards compatibility.
+    if let [(_, single)] = reports {
+        if !args.window.omit_curves {
+            let obj = payload.as_object_mut().expect("payload is object");
+            obj.insert("schema".into(), json!(single.schema));
+            obj.insert("dimensions".into(), json!(single.dimensions));
+            obj.insert("cutoff".into(), json!(single.cutoff));
+            obj.insert("every".into(), json!(single.every));
+            obj.insert("species".into(), json!(single.species));
+            obj.insert("frames".into(), serde_json::to_value(&single.frames)?);
+        }
+    }
+    serde_json::to_writer_pretty(&mut *w, &payload)?;
+    writeln!(w)?;
     Ok(())
 }
 
 fn write_output(
     out: Option<&Path>,
-    write_fn: impl FnOnce(Box<dyn Write>) -> Result<()>,
+    render: impl FnOnce(&mut BufWriter<&mut dyn Write>) -> Result<()>,
 ) -> Result<()> {
     if let Some(path) = out {
         let parent = path
@@ -228,13 +196,19 @@ fn write_output(
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent)?;
-        let tmp = tempfile::NamedTempFile::new_in(parent)?;
-        let file = tmp.reopen()?;
-        write_fn(Box::new(file))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        {
+            let mut w = BufWriter::new(&mut tmp as &mut dyn Write);
+            render(&mut w)?;
+            w.flush()?;
+        }
         tmp.persist_noclobber(path)
             .with_context(|| format!("publish {}", path.display()))?;
     } else {
-        write_fn(Box::new(io::stdout().lock()))?;
+        let mut stdout = io::stdout().lock();
+        let mut w = BufWriter::new(&mut stdout as &mut dyn Write);
+        render(&mut w)?;
+        w.flush()?;
     }
     Ok(())
 }
@@ -244,16 +218,16 @@ pub(super) fn run(args: Args) -> Result<()> {
         args.cutoff.is_finite() && args.cutoff > 0.,
         "cutoff must be positive and finite"
     );
-    if let Some(ref sweep_dir) = args.sweep_dir {
+    if let Some(ref sweep_dir) = args.window.sweep_dir {
         ensure!(
-            args.out.is_none(),
+            args.window.out.is_none(),
             "--out cannot be combined with --sweep-dir"
         );
         ensure!(!args.pairs, "--pairs cannot be combined with --sweep-dir");
         let cutoff = args.cutoff;
         let every = args.every.get();
-        let start_step = args.start_step;
-        let stop_step = args.stop_step;
+        let start_step = args.window.start_step;
+        let stop_step = args.window.stop_step;
         let spec = SweepEnrichSpec {
             analysis_key: "mixing",
             params: json!({
@@ -266,43 +240,59 @@ pub(super) fn run(args: Args) -> Result<()> {
         return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
             let tr = Trajectory::read(xyz_path, Fields::Positions, start_step, stop_step)?;
             let report = mixing_series(&tr, cutoff, every)?;
-            Ok(mixing_scalars(&report.frames))
+            Ok(equilibrated_mixing_scalars(&report.frames))
         });
     }
     ensure!(
-        args.format == Format::Csv || !args.pairs,
+        args.window.format == OutputFormat::Csv || !args.pairs,
         "--pairs is only for CSV; JSON and HTML already include all pairs"
     );
-    ensure!(
-        !args.trajectories.is_empty(),
-        "provide at least one trajectory path or --sweep-dir"
-    );
-    if let Some(path) = &args.out {
+    if let Some(path) = &args.window.out {
         ensure!(
             !path.try_exists()? && !path.is_symlink(),
             "output already exists: {}",
             path.display()
         );
     }
-    if args.trajectories.len() > 1 {
-        ensure!(
-            args.format == Format::Json,
-            "multiple replicate trajectories require --format json"
-        );
-        return write_output(args.out.as_deref(), |w| {
-            write_multi_replicate_json(w, &args)
-        });
+    match args.window.format {
+        OutputFormat::Csv => {
+            let trajectory = args.window.read_single(Fields::Positions)?;
+            let report = mixing_series(&trajectory, args.cutoff, args.every.get())?;
+            let params = format!(
+                "cutoff={} every={} pairs={}",
+                args.cutoff,
+                args.every.get(),
+                args.pairs
+            );
+            write_output(args.window.out.as_deref(), |w| {
+                write_csv_provenance(w, "mixing", &args.window, &params)?;
+                write_csv(w, &report, args.pairs)
+            })?;
+        }
+        OutputFormat::Html => {
+            ensure!(
+                args.window.trajectories.len() == 1,
+                "HTML output requires a single trajectory file; pass --format json for multiple replicates"
+            );
+            let trajectory = args.window.read_single(Fields::Positions)?;
+            let report = mixing_series(&trajectory, args.cutoff, args.every.get())?;
+            write_output(args.window.out.as_deref(), |w| write_html(w, &report))?;
+        }
+        OutputFormat::Json => {
+            let loaded = args.window.read_all(Fields::Positions)?;
+            let validated = validate_replicates(&loaded, false, None)?;
+            let mut reports = Vec::with_capacity(loaded.len());
+            for (path, traj) in &loaded {
+                let series = mixing_series(traj, args.cutoff, args.every.get())
+                    .with_context(|| format!("compute mixing for {}", path.display()))?;
+                reports.push((path.display().to_string(), series));
+            }
+            write_output(args.window.out.as_deref(), |w| {
+                write_json(w, &args, validated, &reports)
+            })?;
+        }
     }
-    let traj_path = &args.trajectories[0];
-    let trajectory = Trajectory::read(
-        traj_path,
-        Fields::Positions,
-        args.start_step,
-        args.stop_step,
-    )
-    .with_context(|| format!("read {}", traj_path.display()))?;
-    let report = mixing_series(&trajectory, args.cutoff, args.every.get())?;
-    write_output(args.out.as_deref(), |w| render(w, &args, &report))
+    Ok(())
 }
 
 #[cfg(test)]

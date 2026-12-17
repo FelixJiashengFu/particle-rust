@@ -3,6 +3,8 @@ mod pipelines;
 mod targets;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trail_visibility_tests;
 mod trails;
 
 use std::path::Path;
@@ -17,6 +19,7 @@ use overlays::OverlayLineBuffer;
 use pipelines::{background_uniforms, RenderPipelineBundle};
 use targets::{save_rgba_png, validate_png_dimensions, OffscreenTargets};
 use trails::{TrailPrepareContext, TrailRendererState};
+pub use trails::{TrailReplaySeed, TrailSeedKey};
 
 /// Parameters required to render a frame into [`SceneRenderer`]'s offscreen color and depth targets.
 pub struct OffscreenRenderContext<'a> {
@@ -28,12 +31,14 @@ pub struct OffscreenRenderContext<'a> {
     pub visual: &'a VisualOptions,
     pub width: u32,
     pub height: u32,
+    pub replay_trail_seed: Option<&'a TrailReplaySeed>,
 }
 
 /// Lightweight per-renderer telemetry recorded cleanly for diagnostics and tests.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderFrameStats {
     pub trail_update_dispatch_count: u64,
+    pub trail_seed_upload_count: u64,
     pub last_line_vbuf_upload_bytes: usize,
     pub trails_allocated: bool,
 }
@@ -152,6 +157,7 @@ impl SceneRenderer {
             visual,
             width,
             height,
+            replay_trail_seed,
         } = ctx;
         self.ensure_offscreen_size(device, width, height);
         self.ensure_sim_bind_groups(device, sim);
@@ -165,7 +171,7 @@ impl SceneRenderer {
         queue.write_buffer(&self.background_buf, 0, bytemuck::bytes_of(&bg_u));
 
         sim.encode_color_and_bonds(encoder, visual, camera.distance);
-        let dispatched = self.trails.prepare(TrailPrepareContext {
+        let trail_res = self.trails.prepare(TrailPrepareContext {
             device,
             queue,
             encoder,
@@ -173,9 +179,13 @@ impl SceneRenderer {
             visual,
             camera_buf: &self.camera_buf,
             pipelines: &self.pipelines,
+            replay_trail_seed,
         });
-        if dispatched {
+        if trail_res.update_dispatched {
             self.frame_stats.trail_update_dispatch_count += 1;
+        }
+        if trail_res.seed_uploaded {
+            self.frame_stats.trail_seed_upload_count += 1;
         }
         self.frame_stats.last_line_vbuf_upload_bytes =
             self.overlays.rebuild(device, queue, sim, camera, visual);
@@ -261,6 +271,19 @@ impl SceneRenderer {
         width: u32,
         height: u32,
     ) -> anyhow::Result<Vec<u8>> {
+        self.render_to_rgba_with_trail_seed(sim, camera, visual, width, height, None)
+    }
+
+    /// Renders the simulation with an optional replay trail seed and reads back RGBA8 pixels.
+    pub fn render_to_rgba_with_trail_seed(
+        &mut self,
+        sim: &mut GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+        width: u32,
+        height: u32,
+        replay_trail_seed: Option<&TrailReplaySeed>,
+    ) -> anyhow::Result<Vec<u8>> {
         validate_png_dimensions(width, height)?;
         let device = sim.device().clone();
         // Oversized exports are refused before any texture or staging buffer is allocated.
@@ -278,6 +301,7 @@ impl SceneRenderer {
             visual,
             width,
             height,
+            replay_trail_seed,
         });
         self.targets
             .readback_rgba(&device, &queue, encoder, width, height)

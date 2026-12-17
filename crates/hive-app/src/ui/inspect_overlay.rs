@@ -240,17 +240,16 @@ fn inspector_header(
         };
         let buttons_w = 4.0 * 24.0 + 28.0;
         let title_w = (ui.available_width() - buttons_w).max(40.0);
-        ui.add_sized(
+        let title_resp = ui.add_sized(
             Vec2::new(title_w, 22.0),
             egui::Label::new(RichText::new(&title).strong().size(13.5).color(strong())).truncate(),
-        )
-        .on_hover_text(&title);
+        );
+        glass::accessible_popover_text(ui, &title_resp, &title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let close_tip = lang.tr(Msg::DeselectEsc);
-            if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
+            if glass::icon_button_labeled(ui, 24.0, false, close_tip, |p, r, c| {
                 icons::paint(p, Icon::Close, r, c)
             })
-            .on_hover_text(close_tip)
             .clicked()
             {
                 action = InspectAction::Close;
@@ -260,10 +259,9 @@ fn inspector_header(
             } else {
                 shortcut_mode.format_tooltip(lang.tr(Msg::FollowTheSelectedParticle), "G")
             };
-            if glass::icon_button(ui, 24.0, follow_selected, &follow_tip, |p, r, c| {
+            if glass::icon_button_labeled(ui, 24.0, follow_selected, &follow_tip, |p, r, c| {
                 icons::paint(p, Icon::Follow, r, c)
             })
-            .on_hover_text(&follow_tip)
             .clicked()
             {
                 action = InspectAction::ToggleFollow;
@@ -273,10 +271,9 @@ fn inspector_header(
             } else {
                 shortcut_mode.format_tooltip(lang.tr(Msg::SelectNextParticle), "N")
             };
-            if glass::icon_button(ui, 24.0, false, &next_tip, |p, r, c| {
+            if glass::icon_button_labeled(ui, 24.0, false, &next_tip, |p, r, c| {
                 icons::paint(p, Icon::ChevronRight, r, c)
             })
-            .on_hover_text(&next_tip)
             .clicked()
             {
                 action = InspectAction::NextParticle;
@@ -286,10 +283,9 @@ fn inspector_header(
             } else {
                 shortcut_mode.format_tooltip(lang.tr(Msg::SelectPreviousParticle), "Shift+N")
             };
-            if glass::icon_button(ui, 24.0, false, &prev_tip, |p, r, c| {
+            if glass::icon_button_labeled(ui, 24.0, false, &prev_tip, |p, r, c| {
                 icons::paint(p, Icon::ChevronLeft, r, c)
             })
-            .on_hover_text(&prev_tip)
             .clicked()
             {
                 action = InspectAction::PrevParticle;
@@ -358,7 +354,8 @@ fn inspector_grid(
                     } else {
                         compact_button(ui, lang.tr(Msg::IsolateClusterShort))
                     };
-                    if resp.on_hover_text(lang.tr(Msg::IsolateCluster)).clicked() {
+                    glass::accessible_popover_text(ui, &resp, lang.tr(Msg::IsolateCluster));
+                    if resp.clicked() {
                         action = InspectAction::IsolateCluster(cid);
                     }
                 });

@@ -1,0 +1,7 @@
+disallowed-methods = [
+    { path = "egui::Response::on_hover_text", reason = "Use `glass::accessible_popover_text` (or `glass::accessible_popover` / `glass::focusable_popover_group`) for WCAG 2.2 SC 1.4.13 accessible popovers." },
+    { path = "egui::Response::on_hover_ui", reason = "Use `glass::accessible_popover` (or `glass::focusable_popover_group`) for WCAG 2.2 SC 1.4.13 accessible popovers." },
+    { path = "egui::Response::on_hover_text_at_pointer", reason = "Use `glass::accessible_popover_text` (or `glass::accessible_popover`) for WCAG 2.2 SC 1.4.13 accessible popovers." },
+    { path = "egui::Response::on_disabled_hover_text", reason = "Use `glass::accessible_popover_text` (or `glass::accessible_popover`); it already supports disabled trigger hover." },
+    { path = "egui::Response::on_disabled_hover_ui", reason = "Use `glass::accessible_popover`; it already supports disabled trigger hover." },
+]

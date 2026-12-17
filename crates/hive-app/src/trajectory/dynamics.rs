@@ -11,11 +11,11 @@ use serde_json::json;
 
 use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
-    fmt_opt_f64, open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta,
+    fmt_opt_f64, write_csv_provenance, write_json_summary, write_output, JsonSummaryMeta,
     OutputFormat, ReplicateOutput, Window,
 };
 
-fn write_dynamics_csv(rows: &[DynamicsRow], out: &mut impl Write) -> Result<()> {
+fn write_dynamics_csv(rows: &[DynamicsRow], out: &mut (impl Write + ?Sized)) -> Result<()> {
     writeln!(
         out,
         "lag_frames,lag_time,origins,particles,dimensions,msd,fourth_moment,alpha2,vacf,normalized_vacf,diffusion_vacf_running,diffusion_msd_lag"
@@ -69,17 +69,18 @@ pub(super) fn run(window: Window, target_species: String, max_lag: Option<usize>
             Ok(dynamics_scalars(&rows))
         });
     }
-    let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {
             let data = window.read_single(Fields::UnwrappedAndVelocity)?;
+            let rows = compute_dynamics(&data, &target_species, max_lag)?;
             let params = format!(
                 "species={target_species} max_lag={}",
                 max_lag.map_or_else(|| "auto".into(), |v| v.to_string())
             );
-            write_csv_provenance(&mut out, "tracer-dynamics", &window, &params)?;
-            let rows = compute_dynamics(&data, &target_species, max_lag)?;
-            write_dynamics_csv(&rows, &mut out)?;
+            write_output(window.out.as_deref(), |out| {
+                write_csv_provenance(out, "tracer-dynamics", &window, &params)?;
+                write_dynamics_csv(&rows, out)
+            })?;
         }
         OutputFormat::Json => {
             let loaded = window.read_all(Fields::UnwrappedAndVelocity)?;
@@ -102,28 +103,32 @@ pub(super) fn run(window: Window, target_species: String, max_lag: Option<usize>
                     curve,
                 });
             }
-            write_json_summary(
-                &mut out,
-                JsonSummaryMeta {
-                    analysis: "tracer-dynamics",
-                    window: &window,
-                    validated,
-                    params: json!({
-                        "species": target_species,
-                        "max_lag": resolved_max_lag,
-                        "dt": dt,
-                    }),
-                    plateau_window: pw,
-                    scalar_keys: &[
-                        "plateau_diffusion_msd",
-                        "vacf_running_diffusion",
-                        "peak_alpha2",
-                    ],
-                },
-                replicates,
-            )?;
+            write_output(window.out.as_deref(), |out| {
+                write_json_summary(
+                    out,
+                    JsonSummaryMeta {
+                        analysis: "tracer-dynamics",
+                        window: &window,
+                        validated,
+                        params: json!({
+                            "species": target_species,
+                            "max_lag": resolved_max_lag,
+                            "dt": dt,
+                        }),
+                        plateau_window: pw,
+                        scalar_keys: &[
+                            "plateau_diffusion_msd",
+                            "vacf_running_diffusion",
+                            "peak_alpha2",
+                        ],
+                    },
+                    replicates,
+                )
+            })?;
+        }
+        OutputFormat::Html => {
+            anyhow::bail!("--format html is only supported by `trajectory mixing`")
         }
     }
-    out.flush()?;
     Ok(())
 }

@@ -2,11 +2,12 @@
 
 import argparse
 import csv
-import json
 import re
 from pathlib import Path
 
 import numpy as np
+
+from qm_envelope import add_output_arguments, run_qm_cli
 
 HARTREE_EV = 27.211386245988
 DISTANCES = (
@@ -162,19 +163,22 @@ def report(args):
     )
 
 
-if __name__ == "__main__":
+def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--basis", choices=["sto-3g", "cc-pvdz"], default="cc-pvdz")
     cli.add_argument("--csv", type=Path, help="r_angstrom,interaction_ev with separated limit zero")
     cli.add_argument("--pair", help="HIVE species pair for the fitted curve")
     cli.add_argument("--angstrom-per-unit", type=float, required=True)
     cli.add_argument("--ev-per-energy-unit", type=float, required=True)
+    add_output_arguments(cli)
+    return cli
+
+
+if __name__ == "__main__":
+    cli = parser()
     args = cli.parse_args()
     if args.csv and not args.pair:
         cli.error("name the species explicitly with --pair for CSV input")
     if args.pair is None:
         args.pair = "H-H"
-    try:
-        print(json.dumps(report(args), indent=2, allow_nan=False))
-    except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
-        cli.error(str(exc))
+    run_qm_cli(cli, report, tool="quantum_morse", script_path=Path(__file__), args=args)

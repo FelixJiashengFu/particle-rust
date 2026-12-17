@@ -69,6 +69,7 @@ fn draw(rig: &mut Rig, visual: &VisualOptions, shapes: &[GlassShape]) -> Vec<u8>
         visual,
         width: W,
         height: H,
+        replay_trail_seed: None,
     });
     let frame = GlassFrame {
         target_px: [W, H],

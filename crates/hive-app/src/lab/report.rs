@@ -129,4 +129,41 @@ mod tests {
         assert!(report.contains("\\u003c/script\\u003e\\u003cscript\\u003ealert('xss')"));
         assert!(report.contains("\\u003cimg src=x onerror=alert(1)\\u003e\\u0026foo.yml"));
     }
+
+    #[test]
+    fn rendered_report_includes_accessibility_landmarks_controls_and_contrast_tokens() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut p = Plan::new(&cfg);
+        p.steps = 2;
+        p.samples = 1;
+        p.discard = 0;
+        p.order = 5;
+        p.seeds = vec![17];
+        let report = render(&run(&cfg, p, |_, _| true).unwrap()).unwrap();
+        // Top-level landmarks: header and footer outside main.
+        let header_end = report.find("</header>").unwrap();
+        let main_start = report.find("<main>").unwrap();
+        let main_end = report.find("</main>").unwrap();
+        let footer_start = report.find("<footer>").unwrap();
+        assert!(header_end < main_start);
+        assert!(main_end < footer_start);
+        // Canvas accessibility attributes and paired native controls.
+        assert!(report.contains(
+            r#"id="plot" role="img" aria-labelledby="charttitle" aria-describedby="summary""#
+        ));
+        assert!(report.contains(r#"id="space" role="img" tabindex="0" aria-labelledby="real" aria-describedby="spacehelp""#));
+        assert!(report.contains(r#"id="fourier" role="img" tabindex="0" aria-labelledby="reciprocal" aria-describedby="fourierhelp""#));
+        assert!(report.contains(r#"<label for="paint">"#));
+        assert!(report.contains(r#"id="site-select""#));
+        assert!(report.contains(r#"id="peak-select""#));
+        assert!(report.contains(r#"id="warning" role="status" aria-live="polite""#));
+        assert!(report.contains(r#"id="outlier" role="status" aria-live="polite""#));
+        assert!(report.contains(r#"id="details" role="status" aria-live="polite""#));
+        assert!(report.contains(r#"id="peak" role="status" aria-live="polite""#));
+        // Contrast tokens and canvas graphic colors (>= 3:1).
+        assert!(report.contains("--hive-border-strong: #7c98be;"));
+        assert!(report.contains("#5f86a8"));
+        assert!(report.contains("#6b7d99"));
+        assert!(report.contains("46+norm*45"));
+    }
 }

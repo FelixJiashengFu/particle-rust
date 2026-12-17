@@ -62,6 +62,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_materials: Option<PathBuf>,
 
+    /// Export contact mixing pairs CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_mixing: Option<PathBuf>,
+
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
@@ -171,6 +175,10 @@ pub struct AnalyzeArgs {
     #[arg(long, value_name = "PATH")]
     pub out_materials: Option<PathBuf>,
 
+    /// Export contact mixing pairs CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_mixing: Option<PathBuf>,
+
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
@@ -215,6 +223,7 @@ impl Default for AnalyzeArgs {
             out_sq: None,
             out_density: None,
             out_materials: None,
+            out_mixing: None,
             out_dir: None,
             include_curves: false,
             seed: None,

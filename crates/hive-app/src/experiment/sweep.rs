@@ -135,8 +135,8 @@ fn execute_sweep_job_with_gpu(
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &run.final_snap,
-        thermo_history: &run.history,
-        virial: run.final_virial,
+        thermo_history: Some(&run.history),
+        virial: Some(run.final_virial),
         msd_history: Some(run.msd.history()),
         msd_origin_time: Some(run.msd.origin_time()),
         order_history: Some(&run.order_history),
@@ -518,18 +518,16 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             .collect(),
     };
 
-    let summary_path = stage_dir.join(SWEEP_SUMMARY_FILENAME);
-    write_finite_json_pretty(&summary_path, &sweep_manifest)?;
-
-    let table_path = stage_dir.join("sweep_table.csv");
+    write_finite_json_pretty(&stage_dir.join(SWEEP_SUMMARY_FILENAME), &sweep_manifest)?;
     write_sweep_table_csv(
-        &table_path,
+        &stage_dir.join("sweep_table.csv"),
         &axes,
         &conditions,
         &condition_stats,
         &condition_caveats,
         &seed_counts,
     )?;
+    report::write_sweep_report_html(&stage_dir.join("index.html"), &sweep_manifest)?;
 
     let config_sha256 = loaded.file_path.as_deref().map(sha256_file).transpose()?;
     let manifest = StudyManifestV2 {
@@ -537,13 +535,12 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         study_kind: StudyKind::Sweep,
         name: base_cfg.name.clone(),
         preset: preset_id.map(str::to_string),
-        backend: match args.backend {
-            BackendChoice::Cpu => "cpu".to_string(),
-            BackendChoice::Gpu => "gpu".to_string(),
-        },
+        backend: backend_str.to_string(),
         seeds: seeds.clone(),
         steps: args.steps,
         units: "reduced".to_string(),
+        length_unit: None,
+        energy_unit: None,
         binary_version: APP_VERSION.to_string(),
         config_sha256,
         parameter_axes: axes
@@ -568,6 +565,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         artifacts: StudyArtifacts {
             sweep_summary: Some("sweep_summary.json".to_string()),
             sweep_table: Some("sweep_table.csv".to_string()),
+            report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
             diagnostics: None,
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
@@ -584,11 +582,12 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     publish_staged_dir(stage_dir, &abs_out_dir, true)?;
 
     println!(
-        "Sweep complete: {} runs in {:.2}s -> {}, {}",
+        "Sweep complete: {} runs in {:.2}s -> {}, {}, {}",
         outcomes.len(),
         total_wall_secs,
         args.out_dir.join(SWEEP_SUMMARY_FILENAME).display(),
-        args.out_dir.join("sweep_table.csv").display()
+        args.out_dir.join("sweep_table.csv").display(),
+        args.out_dir.join(report::SWEEP_REPORT_FILENAME).display()
     );
     Ok(())
 }
