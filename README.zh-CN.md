@@ -150,7 +150,7 @@ flowchart LR
     K --> M["命令行与导出<br/>模拟、参数扫描、比较、基准测试<br/>XYZ、CSV、JSON、PNG"]
 ```
 
-[配置与物理](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/src/lib.rs) · [GPU 调度](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-gpu/src/engine.rs) · [分析流水线](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/pipeline.rs) · [程序入口](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-app/src/main.rs)
+[配置与物理](crates/hive-core/src/lib.rs) · [GPU 调度](crates/hive-gpu/src/engine/mod.rs) · [分析流水线](crates/hive-analytics/src/pipeline/mod.rs) · [程序入口](crates/hive-app/src/main.rs)
 
 
 ## 展示画廊
@@ -411,7 +411,7 @@ V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{
 +2C(c-\cos\theta_0)\frac{\hat{\mathbf v}-c\hat{\mathbf u}}{r_u}.
 ```
 
-交换两条臂可得另一梯度。限幅前，顶点受力是两臂受力之和的相反数。维里为 $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$，每个粒子分得势能 $V_3/3$。使用一套全局参数可在两套后端得到同一模型。混合物种规则按前两个名称打包，因此无法为任意三元组独立设定参数。CPU 测试把力与有限差分梯度对照，并对特定 NVE 轨迹检验 0.3% 的漂移容差。[物理测试](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs)
+交换两条臂可得另一梯度。限幅前，顶点受力是两臂受力之和的相反数。维里为 $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$，每个粒子分得势能 $V_3/3$。使用一套全局参数可在两套后端得到同一模型。混合物种规则按前两个名称打包，因此无法为任意三元组独立设定参数。CPU 测试把力与有限差分梯度对照，并对特定 NVE 轨迹检验 0.3% 的漂移容差。[物理测试](crates/hive-core/tests/physics_and_yaml/stillinger_weber.rs)
 
 ### 4. 五种个体外力
 
@@ -457,11 +457,11 @@ Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{
 
   - **Langevin**：在 Verlet 步末施加 OU 速度控温更新。
 
-粒子对反应的能垒与相对运动动能比较。令约化质量 $\mu=(1/m_i+1/m_j)^{-1}$，则 $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$。回归测试令质量分别为 2 和 8 的粒子在反应范围内以相对速率 2 运动。能垒为 2 时能反应，能垒为 4 时物种保持原样，与 $K_{\rm rel}=3.2$ 一致。[CPU 回归测试](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs#L2179)
+粒子对反应的能垒与相对运动动能比较。令约化质量 $\mu=(1/m_i+1/m_j)^{-1}$，则 $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$。回归测试令质量分别为 2 和 8 的粒子在反应范围内以相对速率 2 运动。能垒为 2 时能反应，能垒为 4 时物种保持原样，与 $K_{\rm rel}=3.2$ 一致。[CPU 回归测试](crates/hive-core/tests/physics_and_yaml/reactions_and_thermostat.rs)
 
 ### 6. 统计物理与结构分析
 
-- **热力学与维里压强**（[thermo.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/thermo.rs)）：
+- **热力学与维里压强**（[thermo.rs](crates/hive-analytics/src/thermo.rs)）：
 
 ```math
 K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}
@@ -469,26 +469,26 @@ K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \
 
   这里的 $W$ 为粒子对和角势的维里，未计入壁面应力或外场贡献。自由度取 $dN$，保留质心运动贡献。
 
-- **麦克斯韦–玻尔兹曼速率分布**（[velocity.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/velocity.rs)）：对质量为 $`m_s`$ 的物种（ $`T_{\text{eff}} = T / m_s`$ ）：
+- **麦克斯韦–玻尔兹曼速率分布**（[velocity.rs](crates/hive-analytics/src/velocity.rs)）：对质量为 $`m_s`$ 的物种（ $`T_{\text{eff}} = T / m_s`$ ）：
 
 ```math
 f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right)
 ```
 
-- **径向分布函数 $`g(r)`$**（[rdf.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/rdf.rs)）：基于 MIC 空间网格直方图，按精确 2D 圆环 $`2\pi r_{\text{mid}}\Delta r`$ 或 3D 球壳 $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ 体积归一化（当 $`N \gt 8,000`$ 时均匀采样 `8,000` 个参考中心）。 归一化时把有向粒子对计数除以参考中心数、整体数密度和壳体测度三者的乘积。对周期盒，半径不超过最短边的一半时壳完整，非周期盒没有边缘校正。
-- **均方位移与扩散系数**（[msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
+- **径向分布函数 $`g(r)`$**（[rdf.rs](crates/hive-analytics/src/rdf.rs)）：基于 MIC 空间网格直方图，按精确 2D 圆环 $`2\pi r_{\text{mid}}\Delta r`$ 或 3D 球壳 $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ 体积归一化（当 $`N \gt 8,000`$ 时均匀采样 `8,000` 个参考中心）。 归一化时把有向粒子对计数除以参考中心数、整体数密度和壳体测度三者的乘积。对周期盒，半径不超过最短边的一半时壳完整，非周期盒没有边缘校正。
+- **均方位移与扩散系数**（[msd.rs](crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
 
 ```math
 \mathrm{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\mathrm{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **取向序参量**（[order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$ ：
+- **取向序参量**（[order.rs](crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$ ：
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$。最小二乘斜率超过经验误差 $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$。最小二乘斜率超过经验误差 $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](crates/hive-analytics/src/stats.rs)
 - **由涨落求热容**。第一式来自正则系综平均能量对温度的导数，第二式来自微正则 Lebowitz–Percus–Verlet 动能涨落关系。解读估计值时要满足相应系综假设。导出会标记 Berendsen 控温、退火、最小化和零摩擦 Langevin 等配置。
 
 ```math
@@ -503,7 +503,7 @@ S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r
 ```
 
 - **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 的时间序列可用于跟踪退火过程中取向有序度的变化。汇总 JSON 中的 `density_profile` 和 `order_history` 分别记录密度剖面和有序度摘要。添加 `--include-curves` 可在 `curves` 中导出采样值。
-- **通用 DBSCAN 聚类**（[clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
+- **通用 DBSCAN 聚类**（[clustering.rs](crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
 
 ---
 

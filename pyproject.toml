@@ -114,3 +114,19 @@ mypy_path = "tools"
 check_untyped_defs = true
 ignore_missing_imports = true
 warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# Legacy test modules tracked for incremental typing cleanup.
+module = [
+    "test_lab_cli",
+    "test_local_order",
+    "test_molecular_qm",
+    "test_native_cli",
+    "test_native_scattering",
+    "test_paired_sweep",
+    "test_qm_aimd",
+    "test_research",
+    "test_research_mcp",
+    "test_research_report",
+]
+ignore_errors = true

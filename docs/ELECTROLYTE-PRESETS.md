@@ -13,7 +13,7 @@ In lithium battery electrolytes, increasing salt concentration changes the mix o
 | 15 Dilute / 稀盐 | 16 | 16 | 480 | 6.25% |
 | 16 Concentrated / 浓盐 | 64 | 64 | 384 | 25% |
 
-The concentrated case replaces neutral solvent beads with equal numbers of positive and negative ions. Both systems are neutral and start from seeded random placements of 512 unit-mass beads in a periodic $18^3$ box. The number density, masses, force parameters, step size ($0.002$), and BAOAB Langevin friction ($\gamma=1$) are shared. The target is $k_BT=0.5$ in model units, implemented with `targetVelocity: 1.5` because the 3D Langevin kick uses `targetVelocity / 3` as $k_BT$. [CPU integrator](../crates/hive-core/src/cpu_sim.rs) · [GPU integrator](../crates/hive-gpu/src/shaders/verlet_half.wgsl)
+The concentrated case replaces neutral solvent beads with equal numbers of positive and negative ions. Both systems are neutral and start from seeded random placements of 512 unit-mass beads in a periodic $18^3$ box. The number density, masses, force parameters, step size ($0.002$), and BAOAB Langevin friction ($\gamma=1$) are shared. The target is $k_BT=0.5$ in model units, implemented with `targetVelocity: 1.5` because the 3D Langevin kick uses `targetVelocity / 3` as $k_BT$. [CPU integrator](../crates/hive-core/src/cpu_sim/integrator.rs) · [GPU integrator](../crates/hive-gpu/src/shaders/verlet_half.wgsl)
 
 浓盐组以等量的阳离子和阴离子替换一部分中性溶剂珠。两组电中性，512 个单位质量粒子随机初始化于边长 18 的三维周期盒中。数密度、质量、相互作用、步长（0.002）和 BAOAB Langevin 摩擦系数（$\gamma=1$）相同。代码在三维中以 `targetVelocity / 3` 为 Langevin 更新的 $k_BT$，因此用 `targetVelocity: 1.5` 实现约化目标温度 0.5。
 
