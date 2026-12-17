@@ -7,6 +7,8 @@ mod structure_factor;
 mod transport;
 
 #[cfg(test)]
+mod provenance_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -182,6 +184,23 @@ pub(super) fn open_writer(out: Option<&PathBuf>) -> Result<Box<dyn Write>> {
     }
 }
 
+fn sanitize_csv_comment_value(raw: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\n' => sanitized.push_str("\\n"),
+            '\r' => sanitized.push_str("\\r"),
+            '\t' => sanitized.push_str("\\t"),
+            '\0' => sanitized.push_str("\\0"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                sanitized.extend(c.escape_unicode());
+            }
+            c => sanitized.push(c),
+        }
+    }
+    sanitized
+}
+
 pub(super) fn write_csv_provenance(
     out: &mut impl Write,
     subcommand: &str,
@@ -191,14 +210,16 @@ pub(super) fn write_csv_provenance(
     if !window.with_provenance {
         return Ok(());
     }
+    let subcommand = sanitize_csv_comment_value(subcommand);
     let inputs: Vec<String> = window
         .trajectories
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|p| sanitize_csv_comment_value(&p.display().to_string()))
         .collect();
     let stop = window
         .stop_step
         .map_or_else(|| "none".to_string(), |s| s.to_string());
+    let params = sanitize_csv_comment_value(params);
     writeln!(out, "# command: particle-hive-rs trajectory {subcommand}")?;
     writeln!(out, "# version: {}", env!("CARGO_PKG_VERSION"))?;
     writeln!(out, "# inputs: {}", inputs.join(", "))?;
