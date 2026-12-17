@@ -376,3 +376,121 @@ interactions:
         }
     }
 }
+
+#[test]
+fn cpu_langevin_keeps_state_finite_under_overflowed_force_and_large_velocity() {
+    for boundary in ["periodic", "softWall", "reflect"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 8
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: {boundary}
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.0
+  targetVelocity: 2.0
+  initTemperature: 0.8
+  size: {{ width: 40, height: 40, depth: 40 }}
+particles:
+  A: {{ color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }}
+interactions:
+  lennardJones:
+    A-A: {{ sigma: 2.0, epsilon: 1.0 }}
+"#
+        );
+        let cfg = parse_yaml_config(&yaml).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 42);
+
+        // Particle 0: force * inv_mass overflows f32::MAX to +inf.
+        sim.particles[0].force_pot[0] = f32::MAX * 0.5;
+        sim.particles[0].vel_inv_mass[3] = 10.0;
+        // Particle 1: large finite velocity whose squared length overflows f32::MAX.
+        sim.particles[1].vel_inv_mass[0] = 3e25;
+        sim.particles[1].vel_inv_mass[1] = 4e25;
+        // Particle 2: mixed-sign force overflow.
+        sim.particles[2].force_pot[0] = -f32::MAX * 0.5;
+        sim.particles[2].force_pot[1] = f32::MAX * 0.5;
+        sim.particles[2].vel_inv_mass[3] = 10.0;
+
+        sim.step(5);
+
+        let stats = sim.stats();
+        assert!(
+            stats.sum_v2.is_finite()
+                && stats.sum_ke.is_finite()
+                && stats.sum_pe.is_finite()
+                && stats.sum_virial.is_finite(),
+            "non-finite stats under {boundary}: {stats:?}"
+        );
+        let snap = sim.snapshot();
+        for i in 0..snap.len() {
+            for d in 0..3 {
+                assert!(
+                    snap.positions[i][d].is_finite(),
+                    "{boundary}: non-finite pos at {i}[{d}]"
+                );
+                assert!(
+                    snap.velocities[i][d].is_finite(),
+                    "{boundary}: non-finite vel at {i}[{d}]"
+                );
+                assert!(
+                    snap.forces[i][d].is_finite(),
+                    "{boundary}: non-finite force at {i}[{d}]"
+                );
+                assert!(
+                    snap.unwrapped_positions[i][d].is_finite(),
+                    "{boundary}: non-finite unwrapped pos at {i}[{d}]"
+                );
+            }
+            assert!(snap.potential_energies[i].is_finite());
+        }
+    }
+}
+
+#[test]
+fn cpu_langevin_clamps_large_finite_velocity_and_zeroes_infinite_acc() {
+    let yaml = r#"
+simulation:
+  count: 2
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 10.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.0
+  targetVelocity: 0.0
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut sim = CpuSimulation::new(&cfg, 7);
+    // Particle 0: large finite velocity should clamp to (6.0, 8.0, 0.0), not zero or NaN.
+    sim.particles[0].vel_inv_mass = [3e25, 4e25, 0.0, 1.0];
+    sim.particles[0].force_pot = [0.0; 4];
+    // Particle 1: overflowed force * inv_mass should zero velocity instead of producing NaN.
+    sim.particles[1].vel_inv_mass = [0.0, 0.0, 0.0, 10.0];
+    sim.particles[1].force_pot = [f32::MAX * 0.5, 0.0, 0.0, 0.0];
+
+    sim.step(1);
+
+    let snap = sim.snapshot();
+    let idx_by_orig = |orig: u32| snap.orig_ids.iter().position(|&id| id == orig).unwrap();
+    let v0 = snap.velocities[idx_by_orig(0)];
+    assert!(
+        (v0[0] - 6.0).abs() < 1e-4 && (v0[1] - 8.0).abs() < 1e-4 && v0[2] == 0.0,
+        "expected clamped velocity (6, 8, 0), got {v0:?}"
+    );
+    let idx1 = idx_by_orig(1);
+    assert_eq!(snap.velocities[idx1], [0.0, 0.0, 0.0]);
+    assert!(snap.positions[idx1].iter().all(|c| c.is_finite()));
+    assert!(snap.unwrapped_positions[idx1].iter().all(|c| c.is_finite()));
+}

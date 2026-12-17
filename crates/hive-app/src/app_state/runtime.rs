@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::ui::palette::ModalFocusState;
+
 /// A PNG frame sequence being written while the simulation runs.
 #[derive(Debug, Clone)]
 pub struct RecordingState {
@@ -20,6 +22,7 @@ pub struct RuntimeStatusState {
     pub help_open: bool,
     pub lab_open: bool,
     pub zao_open: bool,
+    pub zao_focus: ModalFocusState,
     recording: Option<RecordingState>,
     /// The GPU simulation lock was poisoned (a panic mid-update): stepping is paused until
     /// "Reset simulation" clears the poison and reinitialises the engine.
@@ -57,6 +60,20 @@ impl RuntimeStatusState {
 
     pub fn stop_recording(&mut self) -> Option<RecordingState> {
         self.recording.take()
+    }
+
+    /// Opens the ZAO workspace, saving the currently focused Studio widget for restoration on exit.
+    pub fn open_zao(&mut self, ctx: &egui::Context) {
+        self.zao_focus.on_open(ctx);
+        self.zao_open = true;
+        ctx.request_repaint();
+    }
+
+    /// Closes the ZAO workspace and restores focus to the saved Studio widget.
+    pub fn close_zao(&mut self, ctx: &egui::Context) {
+        self.zao_open = false;
+        self.zao_focus.on_close(ctx);
+        ctx.request_repaint();
     }
 
     /// Clears transient per-run state (recording, GPU fault, follow target) on simulation reset.

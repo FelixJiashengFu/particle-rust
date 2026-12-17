@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::cli::{BackendChoice, RunArgs};
 
 mod analyze_and_render;
+mod analyze_order_gating;
 mod cmd_run_exports;
 mod order_and_clusters;
 mod thermo_and_driver;
@@ -95,6 +96,7 @@ pub(super) fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> Ru
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,

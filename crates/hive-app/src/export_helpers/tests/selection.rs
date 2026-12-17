@@ -265,3 +265,132 @@ fn selection_filters_respect_the_heavy_limit_and_preserve_large_ids() {
         DEFAULT_MAX_HEAVY_PARTICLES + 1
     ));
 }
+
+#[test]
+fn active_selection_with_populated_caches_omits_full_system_stats_and_records_caveats() {
+    let (mut state, mut snap) = fixture();
+    let mut cache = AnalyticsCache::new();
+
+    // Populate 8 frames so AllParticles produces thermo_stats, diffusion, and order_stats.
+    for i in 0..8u64 {
+        let mut frame = snap.clone();
+        frame.step = i * 5;
+        frame.sim_time = i as f64 * 0.5;
+        frame.positions[0][0] = 5.0 + i as f32 * 0.2;
+        frame.positions[1][0] = 8.0 + i as f32 * 0.2;
+        frame.positions[2][0] = 35.0 - i as f32 * 0.3;
+        frame.unwrapped_positions = frame.positions.clone();
+        frame.velocities[0][0] = 1.0 + (i % 3) as f32 * 0.25;
+        frame.velocities[2][0] = 20.0 + (i % 2) as f32 * 0.5;
+        cache
+            .thermo_history
+            .push(compute_thermo(&frame, state.sim.effective_config(), 70.0));
+        cache.msd_tracker.sample(&frame);
+        cache
+            .order_history
+            .push([frame.sim_time, 0.5 + 0.02 * i as f64]);
+        snap = frame;
+    }
+
+    // Seed stale cached clusters from an earlier step where particles 0 and 1 were clustered.
+    state.analytics_sim.dbscan_min_points = 2;
+    state.analytics_sim.dbscan_radius = 3.5;
+    let mut stale_snap = snap.clone();
+    stale_snap.step = snap.step - 5;
+    cache.set_clusters(Some(dbscan_clusters(
+        &stale_snap,
+        &ClusterOptions {
+            radius: 3.5,
+            min_points: 2,
+            species_filter: None,
+        },
+    )));
+    cache.last_heavy_step = Some(stale_snap.step);
+
+    // 1. AllParticles export retains full-system stats with no subset caveats.
+    state.filters.export_scope = crate::app_state::ExportScope::AllParticles;
+    let full = build_studio_export_bundle(&state, &cache, &snap, 70.0, "cpu", true);
+    assert!(full.thermo_stats.is_some());
+    assert!(full.diffusion.is_some());
+    assert!(full.summary_json["order_history"]["stats"].is_object());
+    assert!(full.caveats.omitted_observables.is_empty());
+    assert!(full.caveats.omitted_reason.is_none());
+    assert_eq!(full.order_history.len(), 8);
+
+    // 2. ActiveSelection with species filter + populated caches + non-zero virial.
+    state.filters.export_scope = crate::app_state::ExportScope::ActiveSelection;
+    state.filters.species_visibility_mask = 1; // Species A only (particles 0 and 1)
+    let subset = build_studio_export_bundle(&state, &cache, &snap, 70.0, "cpu", true);
+
+    assert_eq!(subset.summary_json["particle_count"].as_u64(), Some(2));
+    assert!(subset.thermo_stats.is_none());
+    assert!(subset.summary_json["statistics"]["thermo"].is_null());
+    assert!(subset.diffusion.is_none());
+    assert!(subset.summary_json["statistics"]["diffusion"].is_null());
+    assert!(subset.per_species_diffusion.is_empty());
+    assert!(subset.msd_history.is_empty());
+    assert!(subset.summary_json["order_history"]["stats"].is_null());
+    assert!(subset.order_history.len() <= 1);
+    if let Some(pt) = subset.order_history.first() {
+        assert!((pt[0] - snap.sim_time).abs() <= 1e-12);
+    }
+
+    let expected_snap = snap.filter_by_indices(&[0, 1]);
+    let expected_thermo = compute_thermo(&expected_snap, state.sim.effective_config(), 0.0);
+    let thermo_json = &subset.summary_json["thermodynamics"];
+    assert_eq!(
+        thermo_json["kinetic_energy"].as_f64().unwrap() as f32,
+        expected_thermo.kinetic_energy
+    );
+    assert_eq!(
+        thermo_json["potential_energy"].as_f64().unwrap() as f32,
+        expected_thermo.potential_energy
+    );
+    assert_eq!(
+        thermo_json["pressure"].as_f64().unwrap() as f32,
+        expected_thermo.pressure
+    );
+    assert_eq!(thermo_json["per_species_counts"], serde_json::json!([2, 0]));
+    assert_eq!(
+        subset.provenance.kinetic_only_pressure_through_step,
+        Some(snap.step)
+    );
+
+    for omitted in [
+        "thermo_stats",
+        "diffusion",
+        "per_species_diffusion",
+        "order_stats",
+    ] {
+        assert!(
+            subset
+                .caveats
+                .omitted_observables
+                .iter()
+                .any(|o| o == omitted),
+            "expected {omitted} in caveats.omitted_observables: {:?}",
+            subset.caveats.omitted_observables
+        );
+    }
+    let reason = subset
+        .caveats
+        .omitted_reason
+        .as_deref()
+        .expect("subset omitted_reason");
+    assert!(reason.contains("subset"));
+    assert!(reason.contains("kinetic-only"));
+
+    // 3. Stale cached clusters are recomputed on the live snapshot step before filtering.
+    snap.positions[1][0] = 20.0; // Breaks the 0-1 cluster on the current step
+    state.filters.species_visibility_mask = u64::MAX;
+    state.filters.hide_cluster_noise = true;
+    assert_ne!(cache.last_heavy_step, Some(snap.step));
+    let cluster_filtered = build_studio_export_bundle(&state, &cache, &snap, 70.0, "cpu", false);
+    assert_eq!(
+        cluster_filtered.summary_json["particle_count"].as_u64(),
+        Some(0)
+    );
+    assert!(cluster_filtered.thermo_stats.is_none());
+    assert!(cluster_filtered.diffusion.is_none());
+    assert!(!cluster_filtered.caveats.omitted_observables.is_empty());
+}

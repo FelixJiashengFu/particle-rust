@@ -1,20 +1,29 @@
-use super::{Msg, UiLang};
-use crate::ui::theme::{
-    accent, accent_dim, border, brush_fg, cpk_element_color, cpk_label_ink, molecule_atom_outline,
-    molecule_bond_color, molecule_canvas_bg, molecule_canvas_grid, strong, text_secondary,
+use super::scene_hud::{
+    format_atom_readout, paint_canvas_background, paint_ghost_conformer, paint_overlay_hud,
 };
-use crate::zao::analysis::{bond_angle_deg, bond_distance, dihedral_angle_deg, kabsch_align};
+use super::{Msg, UiLang};
+use crate::ui::glass;
+use crate::ui::theme::{
+    accent, cpk_element_color, cpk_label_ink, molecule_atom_outline, molecule_bond_color,
+};
+use crate::zao::analysis::kabsch_align;
 use crate::zao::molecule::Molecule;
-use egui::{vec2, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{
+    vec2, Align2, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Role, Sense, Stroke, Ui,
+};
 use glam::{Quat, Vec3};
 
+const KEY_ROTATE_STEP: f32 = 0.15;
+const KEY_ROTATE_FINE_STEP: f32 = 0.03;
+
 pub(in crate::zao) struct Scene {
-    rotation: Quat,
+    pub(in crate::zao) rotation: Quat,
     zoom: f32,
     pan: egui::Vec2,
     pub labels: bool,
     pub overlay_ref: bool,
     pub selected: Vec<usize>,
+    pub(in crate::zao) inspected: Option<usize>,
 }
 
 impl Default for Scene {
@@ -26,6 +35,7 @@ impl Default for Scene {
             labels: true,
             overlay_ref: false,
             selected: Vec::new(),
+            inspected: None,
         }
     }
 }
@@ -35,6 +45,7 @@ impl Scene {
         self.rotation = Self::default().rotation;
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
+        self.inspected = None;
     }
 
     pub fn clear_selection(&mut self) {
@@ -61,10 +72,25 @@ impl Scene {
             ),
             Sense::click_and_drag(),
         );
+        if response.clicked() {
+            response.request_focus();
+        }
+        glass::a11y_label(
+            &response,
+            Role::Canvas,
+            format!(
+                "{} — {} ({} {})",
+                l.tr(Msg::ZaoOpen),
+                l.tr(Msg::ZaoView),
+                mol.elements.len(),
+                l.tr(Msg::ZaoAtoms)
+            ),
+        );
         let paint = ui.painter_at(r);
         paint_canvas_background(&paint, r);
 
         self.handle_camera_input(ui, &response);
+        self.handle_focus_and_keyboard(ui, &response, mol.elements.len());
 
         let center = mol.positions.iter().copied().sum::<Vec3>() / (mol.positions.len() as f32);
         let pts: Vec<_> = mol
@@ -99,7 +125,6 @@ impl Scene {
             scale,
             response.hover_pos(),
         );
-
         if response.clicked() {
             if let Some(click_pos) = response.interact_pointer_pos() {
                 if let Some(hit) = pick_atom(origin, mol, &pts, extent, scale, click_pos) {
@@ -110,6 +135,7 @@ impl Scene {
             }
         }
 
+        let active_atom = hover.or(self.inspected);
         self.paint_selection(&paint, origin, mol, &pts, extent, scale);
         paint_overlay_hud(
             &paint,
@@ -119,9 +145,18 @@ impl Scene {
             &pts,
             extent,
             scale,
-            hover,
+            active_atom,
             &self.selected,
             l,
+        );
+        glass::paint_focus_ring_rect(&paint, &response, r.shrink(2.0), 14.0);
+        let live_readout = active_atom
+            .map(|i| format_atom_readout(mol, i))
+            .unwrap_or_default();
+        glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id("zao-scene-atom-status"),
+            &live_readout,
         );
         self.show_legend_bar(ui, mol, l);
     }
@@ -144,6 +179,69 @@ impl Scene {
             if scroll_y.abs() > 0.01 {
                 let factor = (1.0 + scroll_y * 0.002).clamp(0.5, 2.0);
                 self.zoom = (self.zoom * factor).clamp(0.25, 6.0);
+            }
+        }
+    }
+
+    fn handle_focus_and_keyboard(&mut self, ui: &Ui, response: &egui::Response, atom_count: usize) {
+        if self.inspected.is_some_and(|i| i >= atom_count) {
+            self.inspected = None;
+        }
+        if response.has_focus() {
+            ui.ctx().memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            self.handle_keyboard(ui.ctx(), atom_count);
+        }
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context, atom_count: usize) {
+        let mut dyaw = 0.0_f32;
+        let mut dpitch = 0.0_f32;
+        let mut reset = false;
+        let mut prev_atom = false;
+        let mut next_atom = false;
+        ctx.input_mut(|i| {
+            let step = |i: &mut egui::InputState, k: Key| {
+                if i.consume_key(Modifiers::SHIFT, k) {
+                    KEY_ROTATE_FINE_STEP
+                } else if i.consume_key(Modifiers::NONE, k) {
+                    KEY_ROTATE_STEP
+                } else {
+                    0.0
+                }
+            };
+            dyaw += step(i, Key::ArrowRight) - step(i, Key::ArrowLeft);
+            dpitch += step(i, Key::ArrowDown) - step(i, Key::ArrowUp);
+            reset =
+                i.consume_key(Modifiers::NONE, Key::R) || i.consume_key(Modifiers::NONE, Key::Home);
+            prev_atom = i.consume_key(Modifiers::NONE, Key::OpenBracket);
+            next_atom = i.consume_key(Modifiers::NONE, Key::CloseBracket);
+        });
+        if reset {
+            self.reset();
+            return;
+        }
+        if dyaw != 0.0 || dpitch != 0.0 {
+            self.rotation =
+                (Quat::from_rotation_y(dyaw) * Quat::from_rotation_x(dpitch) * self.rotation)
+                    .normalize();
+        }
+        if atom_count > 0 {
+            if next_atom {
+                self.inspected = Some(self.inspected.map_or(0, |idx| (idx + 1) % atom_count));
+            } else if prev_atom {
+                self.inspected = Some(
+                    self.inspected
+                        .map_or(atom_count - 1, |idx| (idx + atom_count - 1) % atom_count),
+                );
             }
         }
     }
@@ -296,154 +394,7 @@ fn pick_atom(
     None
 }
 
-fn paint_ghost_conformer(paint: &Painter, origin: Pos2, mol: &Molecule, pts: &[Vec3], scale: f32) {
-    let ghost = accent().gamma_multiply(0.32);
-    let pos = |p: Vec3| origin + vec2(p.x, -p.y) * scale;
-    let stroke = Stroke::new((scale * 0.045).clamp(1.0, 3.5), ghost);
-    for &(a, b, _) in &mol.bonds {
-        paint.line_segment([pos(pts[a]), pos(pts[b])], stroke);
-    }
-    let r = (scale * 0.085).clamp(2.0, 7.0);
-    for &p in pts {
-        paint.circle_filled(pos(p), r, ghost);
-    }
-}
-
-fn atom_radius(mol: &Molecule, pts: &[Vec3], extent: f32, scale: f32, i: usize) -> f32 {
+pub(super) fn atom_radius(mol: &Molecule, pts: &[Vec3], extent: f32, scale: f32, i: usize) -> f32 {
     let size = if mol.elements[i] == "H" { 0.16 } else { 0.275 };
     (size * scale * (1. + pts[i].z / extent * 0.1)).clamp(3., 40.)
-}
-
-fn paint_canvas_background(paint: &Painter, r: Rect) {
-    paint.rect_filled(r, 14., molecule_canvas_bg());
-    let grid = molecule_canvas_grid();
-    let spacing = 32.;
-    for i in 0..(r.width() / spacing) as i32 {
-        for j in 0..(r.height() / spacing) as i32 {
-            paint.circle_filled(
-                r.min + vec2((i as f32 + 0.5) * spacing, (j as f32 + 0.5) * spacing),
-                1.2,
-                grid,
-            );
-        }
-    }
-}
-
-pub(in crate::zao) fn format_measurement(mol: &Molecule, selected: &[usize]) -> Option<String> {
-    let tag = |i: usize| format!("{}{}", mol.elements[i], i + 1);
-    match selected {
-        [a] => {
-            let p = mol.positions[*a];
-            Some(format!(
-                "{} · ({:.3}, {:.3}, {:.3}) Å",
-                tag(*a),
-                p.x,
-                p.y,
-                p.z
-            ))
-        }
-        [a, b] => {
-            let d = bond_distance(mol.positions[*a], mol.positions[*b]);
-            Some(format!("{}–{}: {d:.3} Å", tag(*a), tag(*b)))
-        }
-        [a, b, c] => {
-            let deg = bond_angle_deg(mol.positions[*a], mol.positions[*b], mol.positions[*c]);
-            let val = deg.map_or_else(|| "—".into(), |v| format!("{v:.1}°"));
-            Some(format!("∠ {}–{}–{}: {val}", tag(*a), tag(*b), tag(*c)))
-        }
-        [a, b, c, d] => {
-            let deg = dihedral_angle_deg(
-                mol.positions[*a],
-                mol.positions[*b],
-                mol.positions[*c],
-                mol.positions[*d],
-            );
-            let val = deg.map_or_else(|| "—".into(), |v| format!("{v:+.1}°"));
-            Some(format!(
-                "τ {}–{}–{}–{}: {val}",
-                tag(*a),
-                tag(*b),
-                tag(*c),
-                tag(*d)
-            ))
-        }
-        _ => None,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_overlay_hud(
-    paint: &Painter,
-    r: Rect,
-    origin: Pos2,
-    mol: &Molecule,
-    pts: &[Vec3],
-    extent: f32,
-    scale: f32,
-    hover: Option<usize>,
-    selected: &[usize],
-    l: UiLang,
-) {
-    let info = if let Some(i) = hover {
-        let p = origin + vec2(pts[i].x, -pts[i].y) * scale;
-        paint.circle_stroke(
-            p,
-            atom_radius(mol, pts, extent, scale, i) + 3.,
-            Stroke::new(1.6, strong()),
-        );
-        let xyz = mol.positions[i];
-        format!(
-            "{}{}    x: {:.3}  y: {:.3}  z: {:.3} Å",
-            mol.elements[i],
-            i + 1,
-            xyz.x,
-            xyz.y,
-            xyz.z
-        )
-    } else {
-        l.tr(Msg::ZaoView).to_owned()
-    };
-    paint.text(
-        r.left_bottom() + vec2(18., -14.),
-        Align2::LEFT_BOTTOM,
-        info,
-        FontId::monospace(12.5),
-        text_secondary(),
-    );
-
-    if let Some(pill) = format_measurement(mol, selected) {
-        let font = FontId::monospace(12.5);
-        let galley = paint.layout_no_wrap(pill, font, accent());
-        let pad = vec2(12.0, 6.0);
-        let size = galley.size() + pad * 2.0;
-        let rect = Rect::from_min_size(r.right_top() + vec2(-size.x - 16.0, 14.0), size);
-        paint.rect(
-            rect,
-            10.0,
-            accent_dim().gamma_multiply(0.85),
-            Stroke::new(1.2, accent()),
-            egui::StrokeKind::Inside,
-        );
-        paint.galley(rect.min + pad, galley, Color32::TRANSPARENT);
-    }
-
-    let scale_color = brush_fg();
-    let length = if scale < 45. { 2. } else { 1. };
-    let start = r.left_top() + vec2(20., 27.);
-    let end = start + vec2(length * scale, 0.);
-    paint.line_segment([start, end], Stroke::new(1.6, scale_color));
-    for x in [start, end] {
-        paint.line_segment(
-            [x - vec2(0., 4.), x + vec2(0., 4.)],
-            Stroke::new(1.6, scale_color),
-        );
-    }
-    paint.text(
-        end + vec2(8., 0.),
-        Align2::LEFT_CENTER,
-        format!("{length} Å"),
-        FontId::monospace(12.5),
-        scale_color,
-    );
-    let _ = border();
 }

@@ -202,3 +202,123 @@ fn yaml_lines_preserves_nearby_multibyte_utf8_sequences() {
         vec!["a\u{00A0}b", "c\u{2014}d", "e", "f", "g", "h", "i"]
     );
 }
+
+#[test]
+fn rejects_anchors_and_aliases_after_unspaced_flow_colon_quote_bypass() {
+    let cases = [
+        ("[a:\"]", "# \""),
+        ("[a:']", "# '"),
+        ("{a:\"}", "# \""),
+        ("{a:'}", "# '"),
+    ];
+
+    for (flow_expr, closing_comment) in cases {
+        let anchor_payload = format!(
+            "\
+x: {flow_expr}
+a: &a [1, 1]
+b: [*a, *a]
+{closing_comment}
+simulation:
+  count: 1
+particles:
+  A:
+    mass: 1.0
+"
+        );
+        let err = parse_yaml_config(&anchor_payload)
+            .expect_err("anchor after flow-colon quote bypass must be rejected");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "expected anchor error for {flow_expr}, got: {err:#}"
+        );
+
+        let alias_payload = format!(
+            "\
+x: {flow_expr}
+b: *missing
+{closing_comment}
+simulation:
+  count: 1
+particles:
+  A:
+    mass: 1.0
+"
+        );
+        let err = parse_yaml_config(&alias_payload)
+            .expect_err("alias after flow-colon quote bypass must be rejected");
+        assert!(
+            err.to_string().contains("YAML aliases"),
+            "expected alias error for {flow_expr}, got: {err:#}"
+        );
+    }
+}
+
+#[test]
+fn accepts_valid_json_like_and_spaced_flow_pairs_with_ampersand_and_star() {
+    let yaml = "\
+name: \"flow test\"
+extra_json_double: {\"note\":\"a & b * c\", \"k\":\"v\", \"arr\":[1, 2], \"obj\":{\"c\":3}}
+extra_json_single: ['k':'a & b * c']
+extra_nested_key: {[1]:\"a & b\"}
+extra_spaced: {a: \"b & c\", d: 'e * f'}
+extra_flow_empty_values: {a: [1, 2], b: {c: 3}, d: , e: }
+simulation:
+  count: 4
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 32
+    height: 32
+particles:
+  A:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1
+";
+    let cfg = parse_yaml_config(yaml)
+        .expect("valid JSON-like and spaced flow pairs with &/* in quotes should parse");
+    assert_eq!(cfg.name, "flow test");
+
+    // Verify flow-indicator delimiters after `:` in flow context are handled cleanly by the scanner.
+    reject_yaml_anchors_and_aliases("x: {a:[1, 2], b:{c: 3}, d:, e:}\n")
+        .expect("flow indicators after `:` in flow context should be accepted");
+}
+
+#[test]
+fn rejects_anchors_after_json_like_flow_keys() {
+    let double_key_err = reject_yaml_anchors_and_aliases("x: {\"k\":&a 1}\n")
+        .expect_err("anchor after double-quoted JSON-like flow key must fail");
+    assert!(double_key_err.to_string().contains("YAML anchors"));
+
+    let single_key_err = reject_yaml_anchors_and_aliases("x: ['k':&a 1]\n")
+        .expect_err("anchor after single-quoted JSON-like flow key must fail");
+    assert!(single_key_err.to_string().contains("YAML anchors"));
+}
+
+#[test]
+fn accepts_valid_plain_scalars_with_colons_and_quotes_in_flow_collections() {
+    let yaml = "\
+name: \"plain flow scalars\"
+plain_seq: [a:b, a:\"b\", a:'b', http://example.com]
+plain_map: {a:b, c:\"d\", e:'f'}
+simulation:
+  count: 4
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 32
+    height: 32
+particles:
+  A:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1
+";
+    let cfg = parse_yaml_config(yaml).expect(
+        "valid plain scalars containing colons and quotes in flow collections should parse",
+    );
+    assert_eq!(cfg.name, "plain flow scalars");
+}

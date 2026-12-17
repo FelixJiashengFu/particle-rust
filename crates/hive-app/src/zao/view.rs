@@ -2,24 +2,29 @@
 //! request, and no replacement of a simulation when returning to Studio.
 mod cards;
 mod scene;
+mod scene_hud;
+#[cfg(test)]
+mod test_support;
 
-use super::analysis::{boltzmann_weights_pct, kabsch_rmsd, EmbeddingStats};
 use super::{client::Workbench, Query, Study};
 use crate::ui::{
     file_dialog::{AsyncDialogRunner, DialogResult, FileDialogSpec},
+    glass,
     i18n::{Msg, UiLang},
+    palette::ModalFocusState,
     theme::*,
     themes::{color32, pal},
-    workspace_header::{show_workspace_header, WorkspaceHeaderConfig},
+    workspace_header::{show_workspace_header_with_focus, WorkspaceHeaderConfig},
 };
 use anyhow::Result;
+use cards::ShelfEntry;
 use egui::{Align, Button, Key, Layout, RichText, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const HISTOGRAM_BINS: usize = 16;
+const WORKBENCH_APP: &str = "/Applications/ZAO Workbench.app";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ZaoDialog {
@@ -32,60 +37,7 @@ pub(super) enum Output {
     Geometry(Study),
     Vector { study_id: u64, values: Vec<f32> },
     Exported(PathBuf),
-}
-
-pub(super) struct ShelfEntry {
-    pub id: u64,
-    pub study: Arc<Study>,
-    pub is_example: bool,
-    pub boltzmann_pct: Vec<f64>,
-    pub rmsds_angstrom: Vec<f64>,
-    pub embedding_stats: Option<EmbeddingStats>,
-}
-
-impl ShelfEntry {
-    fn new(id: u64, study: Study, is_example: bool) -> Self {
-        let rel_energies: Vec<f64> = study
-            .ensemble
-            .conformers
-            .iter()
-            .map(|c| c.relative_energy)
-            .collect();
-        let boltzmann_pct = boltzmann_weights_pct(&rel_energies);
-        let rmsds_angstrom = if let Some(ref_mol) = study.molecules.first() {
-            study
-                .molecules
-                .iter()
-                .enumerate()
-                .map(|(i, m)| {
-                    if i == 0 {
-                        0.0
-                    } else {
-                        kabsch_rmsd(&m.positions, &ref_mol.positions)
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let embedding_stats = study
-            .embedding
-            .as_deref()
-            .map(|v| EmbeddingStats::compute(v, HISTOGRAM_BINS));
-        Self {
-            id,
-            study: Arc::new(study),
-            is_example,
-            boltzmann_pct,
-            rmsds_angstrom,
-            embedding_stats,
-        }
-    }
-
-    fn set_embedding(&mut self, values: Vec<f32>) {
-        self.embedding_stats = Some(EmbeddingStats::compute(&values, HISTOGRAM_BINS));
-        Arc::make_mut(&mut self.study).embedding = Some(values);
-    }
+    Launched,
 }
 
 pub(crate) struct Panel {
@@ -96,10 +48,12 @@ pub(crate) struct Panel {
     next_id: u64,
     pub(super) active: usize,
     pub(super) scene: scene::Scene,
+    pub(super) workbench_installed: bool,
     pub(super) job: Option<Receiver<Result<Output>>>,
     pub(super) dialogs: AsyncDialogRunner<ZaoDialog>,
     pub(super) error: Option<String>,
     pub(super) message: String,
+    was_text_edit_focused: bool,
 }
 
 impl Panel {
@@ -132,6 +86,8 @@ impl Panel {
         if let Some(s) = smiles {
             input.smiles = s.to_owned();
         }
+        let workbench_installed =
+            cfg!(target_os = "macos") && std::path::Path::new(WORKBENCH_APP).is_dir();
         let mut panel = Self {
             input,
             studies: vec![ShelfEntry::new(1, demo, true)],
@@ -140,10 +96,12 @@ impl Panel {
             next_id: 2,
             active: 0,
             scene: scene::Scene::default(),
+            workbench_installed,
             job: None,
             dialogs: AsyncDialogRunner::new(),
             error: None,
             message: String::new(),
+            was_text_edit_focused: false,
         };
         if let Some(path) = bundle {
             match Study::load_path(path) {
@@ -203,11 +161,12 @@ impl Panel {
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.dialogs.has_active()
     }
 
     fn spawn_job(
         &mut self,
+        thread_name: &'static str,
         ctx: Option<egui::Context>,
         work: impl FnOnce() -> Result<Output> + Send + 'static,
     ) {
@@ -218,7 +177,7 @@ impl Panel {
         self.message.clear();
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
-            .name("zao-local".into())
+            .name(thread_name.into())
             .spawn(move || {
                 let _ = tx.send(work());
                 if let Some(wake) = ctx {
@@ -237,7 +196,7 @@ impl Panel {
         } else {
             self.input.clone()
         };
-        self.spawn_job(ctx, move || {
+        self.spawn_job("zao-local", ctx, move || {
             if encode {
                 Workbench::connect(q.port)
                     .and_then(|api| api.encode(&q))
@@ -250,15 +209,30 @@ impl Panel {
 
     fn start_export(&mut self, out: PathBuf, ctx: &egui::Context) {
         let study = Arc::clone(&self.active_entry().study);
-        self.spawn_job(Some(ctx.clone()), move || {
+        self.spawn_job("zao-export", Some(ctx.clone()), move || {
             study.export(&out)?;
             Ok(Output::Exported(out))
         });
     }
 
     fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
-        self.spawn_job(Some(ctx.clone()), move || {
+        self.spawn_job("zao-load", Some(ctx.clone()), move || {
             Study::load_path(&path).map(Output::Geometry)
+        });
+    }
+
+    pub(super) fn run_launcher(program: &str, args: &[&str]) -> Result<Output> {
+        let status = std::process::Command::new(program).args(args).status()?;
+        if status.success() {
+            Ok(Output::Launched)
+        } else {
+            anyhow::bail!("ZAO Workbench · {status}")
+        }
+    }
+
+    pub(super) fn start_launch(&mut self, ctx: &egui::Context) {
+        self.spawn_job("zao-launch", Some(ctx.clone()), || {
+            Self::run_launcher("/usr/bin/open", &[WORKBENCH_APP])
         });
     }
 
@@ -303,6 +277,9 @@ impl Panel {
                 self.error = None;
                 self.message = format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
             }
+            Ok(Ok(Output::Launched)) => {
+                self.error = None;
+            }
         }
         self.job = None;
     }
@@ -315,8 +292,12 @@ impl Panel {
         if len <= 1 {
             return;
         }
-        let (up, down) =
-            ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        let (up, down) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+            )
+        });
         if up && self.active > 0 {
             self.active -= 1;
         } else if down && self.active + 1 < len {
@@ -324,9 +305,15 @@ impl Panel {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, lang: &mut UiLang) -> bool {
+    pub fn show_with_focus(
+        &mut self,
+        ui: &mut Ui,
+        lang: &mut UiLang,
+        focus: &mut ModalFocusState,
+    ) -> bool {
         self.poll(ui.ctx(), *lang);
-        self.handle_conformer_keys(ui.ctx());
+        let text_edit_active = self.was_text_edit_focused || ui.ctx().text_edit_focused();
+        let focus_back = focus.take_pending();
         let mut back = false;
         egui::CentralPanel::no_frame()
             .frame(
@@ -336,7 +323,7 @@ impl Panel {
             )
             .show(ui, |ui| {
                 let current_lang = *lang;
-                back = show_workspace_header(
+                back = show_workspace_header_with_focus(
                     ui,
                     lang,
                     WorkspaceHeaderConfig {
@@ -344,6 +331,7 @@ impl Panel {
                         back_enabled: true,
                         right_note: None,
                     },
+                    focus_back,
                     |_| {},
                 );
                 ui.add_space(8.);
@@ -376,6 +364,18 @@ impl Panel {
                     );
                 });
             });
+        self.handle_conformer_keys(ui.ctx());
+        if !back
+            && !text_edit_active
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            back = true;
+        }
+        self.was_text_edit_focused = ui.ctx().text_edit_focused();
         if self.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -407,8 +407,12 @@ impl Panel {
             if is_example {
                 pill_badge(ui, l.tr(Msg::ZaoDemo), accent(), accent_dim());
             }
-            ui.label(RichText::new(&e.canonical).monospace().size(16.).strong())
-                .on_hover_text(&e.canonical);
+            crate::ui::glass::focusable_label_popover(
+                ui,
+                RichText::new(&e.canonical).monospace().size(16.).strong(),
+                &e.canonical,
+                &e.canonical,
+            );
             ui.weak(format!(
                 "{} {}   ·   #{:02} / {:02}",
                 mol.elements.len(),
@@ -420,7 +424,7 @@ impl Panel {
         ui.add_space(8.);
         self.scene.show(ui, mol, ref_mol, l);
         ui.add_space(7.);
-        let can_dialog = !self.busy() && !self.dialogs.has_active();
+        let can_dialog = !self.busy();
         ui.horizontal_wrapped(|ui| {
             if ui.button(l.tr(Msg::ZaoCopy)).clicked() {
                 ui.ctx().copy_text(study.xyz(self.active));
@@ -463,8 +467,21 @@ impl Panel {
                 "XYZ  /  SDF  /  CSV  /  JSON"
             });
         });
+        glass::a11y_live_status(
+            ui,
+            ui.make_persistent_id("zao-message-status"),
+            &self.message,
+        );
         if !self.message.is_empty() {
             ui.colored_label(emerald(), &self.message);
         }
     }
+}
+
+/// Mounts a persistent assertive AccessKit `Role::Alert` (`Live::Assertive`) node across frames
+/// without moving focus or taking visual layout space.
+pub(super) fn mount_live_alert(ui: &mut Ui, id_salt: &str, message: &str) {
+    let rect = egui::Rect::from_min_size(ui.next_widget_position(), egui::Vec2::splat(1.0));
+    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::empty());
+    glass::a11y_live_region(&resp, true, message);
 }

@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, SwTripletGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
+    SpeciesGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
 };
 use wgpu::util::DeviceExt;
 
@@ -18,8 +18,7 @@ use crate::limits::GpuLimitsValidator;
 use crate::prefix_sum::PrefixSumDispatch;
 use crate::readback::{PickParamsGpu, PickedParticleGpu};
 use crate::types::{
-    BondInstanceGpu, DrawIndirectArgsGpu, SwBondGpu, ThermoStateGpu, VisualUniformsGpu,
-    MAX_GPU_BONDS, SW_MAX_BONDS_PER_PARTICLE,
+    BondInstanceGpu, DrawIndirectArgsGpu, ThermoStateGpu, VisualUniformsGpu, MAX_GPU_BONDS,
 };
 
 /// Workload sizing parameters for [`GpuBuffers::allocate`].
@@ -191,6 +190,14 @@ pub(crate) enum PreparedBufferTransition {
     },
 }
 
+#[derive(Copy, Clone)]
+struct ResolvedAllocCaps {
+    particle_cap: usize,
+    species_cap: usize,
+    reaction_cap: usize,
+    cell_cap: u32,
+}
+
 impl GpuBuffers {
     pub fn allocate(
         device: &wgpu::Device,
@@ -206,74 +213,103 @@ impl GpuBuffers {
     }
 
     /// Prepare the full replacement without writing any uniforms until the caller commits it.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "legacy function predating workspace too_many_lines gate"
-    )]
     pub(crate) fn allocate_uncommitted(
         device: &wgpu::Device,
         pipelines: &ComputePipelines,
         desc: GpuBufferAllocDesc,
     ) -> anyhow::Result<Self> {
-        let GpuBufferAllocDesc {
-            particle_count,
-            species_count,
-            reaction_count,
-            total_cells,
-            sw_enabled,
-        } = desc;
-
-        if particle_count > MAX_PARTICLE_COUNT as usize {
-            anyhow::bail!(
-                "GPU particle count ({particle_count}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT})."
-            );
-        }
-        if species_count > MAX_SPECIES_COUNT {
-            anyhow::bail!(
-                "GPU species count ({species_count}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
-            );
-        }
-
-        let particle_cap = particle_count.max(64);
-        let species_cap = species_count.max(1);
-        let reaction_cap = reaction_count.max(1);
-        let cell_cap = total_cells.clamp(1, MAX_GRID_CELLS);
-        // Every size the helpers below compute is checked here first (overflow and device
-        // limits), so they can multiply plainly.
-        Self::validate_buffer_sizes(device, particle_cap, species_cap, reaction_cap, sw_enabled)?;
-        // Grid cells, prefix-sum capacity, dispatch workgroups and binding sizes, all against
-        // this device's limits, before anything is allocated.
-        GpuLimitsValidator::from_device(device).validate_simulation_workload_with_sw(
-            particle_count,
-            species_count,
-            reaction_count,
-            cell_cap,
-            sw_enabled,
+        let caps = Self::validate_and_resolve_caps(device, pipelines, desc)?;
+        let allocated = Self::allocate_all_buffers(device, caps);
+        let bgs = Self::create_bind_groups(device, pipelines, &allocated);
+        let sw = Self::allocate_optional_sw_buffers(
+            device,
+            pipelines,
+            caps,
+            desc.sw_enabled,
+            &allocated,
+        );
+        let prefix_sum_dispatch = pipelines.prefix_sum.build_dispatch(
+            device,
+            &allocated.grid.cell_counts,
+            &allocated.grid.cell_offsets,
+            caps.cell_cap,
         )?;
+        Ok(Self::assemble(
+            caps,
+            allocated,
+            bgs,
+            sw,
+            prefix_sum_dispatch,
+        ))
+    }
 
-        pipelines.prefix_sum.validate_count(device, cell_cap)?;
-        let allocated = AllocatedBuffers {
+    fn validate_and_resolve_caps(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        desc: GpuBufferAllocDesc,
+    ) -> anyhow::Result<ResolvedAllocCaps> {
+        if desc.particle_count > MAX_PARTICLE_COUNT as usize {
+            anyhow::bail!(
+                "GPU particle count ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                desc.particle_count
+            );
+        }
+        if desc.species_count > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "GPU species count ({}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                desc.species_count
+            );
+        }
+
+        let caps = ResolvedAllocCaps {
+            particle_cap: desc.particle_count.max(64),
+            species_cap: desc.species_count.max(1),
+            reaction_cap: desc.reaction_count.max(1),
+            cell_cap: desc.total_cells.clamp(1, MAX_GRID_CELLS),
+        };
+        // Validate every buffer size, grid cell count, prefix-sum capacity, and dispatch
+        // workgroup count against this device's limits before allocating anything.
+        GpuLimitsValidator::from_device(device).validate_simulation_workload_with_sw(
+            desc.particle_count,
+            desc.species_count,
+            desc.reaction_count,
+            caps.cell_cap,
+            desc.sw_enabled,
+        )?;
+        pipelines.prefix_sum.validate_count(device, caps.cell_cap)?;
+        Ok(caps)
+    }
+
+    fn allocate_all_buffers(device: &wgpu::Device, caps: ResolvedAllocCaps) -> AllocatedBuffers {
+        AllocatedBuffers {
             uniforms: Self::allocate_uniform_buffers(device),
-            particles: Self::allocate_particle_buffers(device, particle_cap),
+            particles: Self::allocate_particle_buffers(device, caps.particle_cap),
             grid: Self::allocate_grid_buffers(device),
             interactions: Self::allocate_interaction_buffers(
                 device,
-                particle_cap,
-                species_cap,
-                reaction_cap,
+                caps.particle_cap,
+                caps.species_cap,
+                caps.reaction_cap,
             ),
-            stats: Self::allocate_stats_buffers(device, particle_cap),
+            stats: Self::allocate_stats_buffers(device, caps.particle_cap),
             bonds: Self::allocate_bond_buffers(device),
             pick: Self::allocate_pick_buffers(device),
-        };
+        }
+    }
 
-        let bgs = Self::create_bind_groups(device, pipelines, &allocated);
-        let sw = if sw_enabled {
-            Some(allocate_sw_buffers(
+    fn allocate_optional_sw_buffers(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        caps: ResolvedAllocCaps,
+        sw_enabled: bool,
+        allocated: &AllocatedBuffers,
+    ) -> Option<SwBuffers> {
+        sw_enabled.then(|| {
+            allocate_sw_buffers(
                 device,
                 pipelines,
-                particle_cap,
-                species_cap,
+                caps.particle_cap,
+                caps.species_cap,
                 SwBufferBindings {
                     uniform_ring: &allocated.uniforms.uniform_ring,
                     particles_b: &allocated.particles.particles_b,
@@ -282,18 +318,17 @@ impl GpuBuffers {
                     pair_table: &allocated.interactions.pair_table,
                     particles_a: &allocated.particles.particles_a,
                 },
-            ))
-        } else {
-            None
-        };
+            )
+        })
+    }
 
-        let prefix_sum_dispatch = pipelines.prefix_sum.build_dispatch(
-            device,
-            &allocated.grid.cell_counts,
-            &allocated.grid.cell_offsets,
-            cell_cap,
-        )?;
-
+    fn assemble(
+        caps: ResolvedAllocCaps,
+        allocated: AllocatedBuffers,
+        bgs: ComputeBindGroups,
+        sw: Option<SwBuffers>,
+        prefix_sum_dispatch: PrefixSumDispatch,
+    ) -> Self {
         let AllocatedBuffers {
             uniforms,
             particles,
@@ -304,13 +339,13 @@ impl GpuBuffers {
             pick,
         } = allocated;
 
-        Ok(Self {
-            particle_cap,
-            order_params_cap: particle_cap,
-            cluster_upload_cap: particle_cap,
-            species_cap,
-            reaction_cap,
-            total_cells: cell_cap,
+        Self {
+            particle_cap: caps.particle_cap,
+            order_params_cap: caps.particle_cap,
+            cluster_upload_cap: caps.particle_cap,
+            species_cap: caps.species_cap,
+            reaction_cap: caps.reaction_cap,
+            total_cells: caps.cell_cap,
             uniform_stride: uniforms.uniform_stride,
             uniform_ring: uniforms.uniform_ring,
             uniform_static: uniforms.uniform_static,
@@ -350,103 +385,7 @@ impl GpuBuffers {
             bg_pick: bgs.bg_pick,
             sw,
             prefix_sum_dispatch,
-        })
-    }
-
-    /// Validates a single storage buffer byte size against device buffer and storage binding limits.
-    pub(crate) fn checked_storage_bytes(
-        device: &wgpu::Device,
-        count: usize,
-        elem_size: usize,
-        label: &str,
-    ) -> anyhow::Result<u64> {
-        let limits = device.limits();
-        let max_allowed = limits
-            .max_buffer_size
-            .min(limits.max_storage_buffer_binding_size);
-        let bytes = (count as u64)
-            .checked_mul(elem_size as u64)
-            .ok_or_else(|| anyhow::anyhow!("GPU buffer `{label}` byte size overflow."))?;
-        if bytes > max_allowed {
-            anyhow::bail!(
-                "GPU buffer `{label}` requires {bytes} bytes, exceeding device limit ({max_allowed} bytes)."
-            );
         }
-        Ok(bytes)
-    }
-
-    /// Rejects buffer sizes that overflow or exceed the device's buffer / storage binding limits.
-    fn validate_buffer_sizes(
-        device: &wgpu::Device,
-        particle_cap: usize,
-        species_cap: usize,
-        reaction_cap: usize,
-        sw_enabled: bool,
-    ) -> anyhow::Result<()> {
-        let checked_bytes = |count: usize, elem_size: usize, label: &str| -> anyhow::Result<u64> {
-            Self::checked_storage_bytes(device, count, elem_size, label)
-        };
-
-        checked_bytes(
-            particle_cap,
-            std::mem::size_of::<ParticleGpu>(),
-            "particles",
-        )?;
-        checked_bytes(particle_cap, std::mem::size_of::<AuxParticleGpu>(), "aux")?;
-        checked_bytes(
-            particle_cap,
-            std::mem::size_of::<[f32; 4]>(),
-            "particle_colors",
-        )?;
-        checked_bytes(particle_cap, 4, "particle_scalars")?;
-        checked_bytes(particle_cap, 4, "order_params")?;
-        checked_bytes(particle_cap, 4, "cluster_upload")?;
-        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
-        num_wg_256
-            .checked_mul(16)
-            .ok_or_else(|| anyhow::anyhow!("GPU buffer `partial_stats` byte size overflow."))?;
-        checked_bytes(
-            species_cap,
-            std::mem::size_of::<SpeciesGpu>(),
-            "species_buf",
-        )?;
-        let pair_entries = species_cap.checked_mul(species_cap).ok_or_else(|| {
-            anyhow::anyhow!("GPU pair table entry count overflow for {species_cap} species.")
-        })?;
-        checked_bytes(
-            pair_entries,
-            std::mem::size_of::<PairInteractionGpu>(),
-            "pair_table_buf",
-        )?;
-        checked_bytes(
-            reaction_cap,
-            std::mem::size_of::<ReactionRuleGpu>(),
-            "reactions_buf",
-        )?;
-        if sw_enabled {
-            let sw_slots = particle_cap
-                .checked_mul(SW_MAX_BONDS_PER_PARTICLE)
-                .ok_or_else(|| anyhow::anyhow!("GPU buffer `sw_bonds` slot count overflow."))?;
-            checked_bytes(sw_slots, std::mem::size_of::<SwBondGpu>(), "sw_bonds")?;
-            checked_bytes(particle_cap, 4, "sw_counts")?;
-            let arm_pairs = species_cap
-                .checked_mul(species_cap.checked_add(1).ok_or_else(|| {
-                    anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
-                })?)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
-                })?
-                / 2;
-            let triplet_entries = species_cap.checked_mul(arm_pairs).ok_or_else(|| {
-                anyhow::anyhow!("GPU SW triplet table size overflow for {species_cap} species.")
-            })?;
-            checked_bytes(
-                triplet_entries,
-                std::mem::size_of::<SwTripletGpu>(),
-                "sw_triplets_buf",
-            )?;
-        }
-        Ok(())
     }
 
     fn allocate_pick_buffers(device: &wgpu::Device) -> PickBuffers {
@@ -825,14 +764,18 @@ impl GpuBuffers {
                 .max(self.cluster_upload_cap.saturating_mul(2))
                 .min(max_elems)
                 .max(64);
-            match Self::checked_storage_bytes(device, new_cap, 4, "cluster_upload") {
+            match GpuLimitsValidator::from_device(device).validate_storage_buffer_bytes(
+                "cluster_upload",
+                new_cap,
+                4,
+            ) {
                 Ok(bytes) => {
                     self.cluster_upload = create_rw_storage(device, "cluster_upload", bytes, false);
                     self.cluster_upload_cap = new_cap;
                     self.rebuild_verlet_bg(device, pipelines);
                 }
                 Err(err) => {
-                    log::warn!("Unable to grow cluster_upload buffer: {err:#}");
+                    log::warn!("Unable to grow cluster_upload buffer: {err}");
                 }
             }
         }
@@ -860,14 +803,18 @@ impl GpuBuffers {
                 .max(self.order_params_cap.saturating_mul(2))
                 .min(max_elems)
                 .max(64);
-            match Self::checked_storage_bytes(device, new_cap, 4, "order_params") {
+            match GpuLimitsValidator::from_device(device).validate_storage_buffer_bytes(
+                "order_params",
+                new_cap,
+                4,
+            ) {
                 Ok(bytes) => {
                     self.order_params = create_rw_storage(device, "order_params", bytes, false);
                     self.order_params_cap = new_cap;
                     self.rebuild_color_bg(device, pipelines);
                 }
                 Err(err) => {
-                    log::warn!("Unable to grow order_params buffer: {err:#}");
+                    log::warn!("Unable to grow order_params buffer: {err}");
                 }
             }
         }

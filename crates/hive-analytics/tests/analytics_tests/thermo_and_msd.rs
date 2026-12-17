@@ -546,3 +546,75 @@ fn fluctuation_classification_uses_the_integrators_active_thermostat() {
     assert!(ensemble_of(&cfg, false).1);
     assert!(!ensemble_of(&cfg, true).1);
 }
+
+#[test]
+fn msd_tracker_push_sample_rejects_points_before_origin_time_when_empty_after_reset() {
+    let mut snap0 = make_snapshot_from_positions(
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap0.sim_time = 5.0;
+
+    let mut tracker = MsdTracker::new();
+    tracker.reset(&snap0);
+    assert!(tracker.is_initialized());
+    assert!(tracker.history().is_empty());
+    assert_eq!(tracker.origin_time(), 5.0);
+
+    // Pre-reset point (time < origin_time) must be rejected even when history is empty.
+    tracker.push_sample(MsdPoint {
+        time: 4.9,
+        msd: 12.0,
+        diffusion_coeff: 0.5,
+        per_species_msd: vec![12.0],
+        per_species_diffusion: vec![0.5],
+    });
+    assert!(
+        tracker.history().is_empty(),
+        "push_sample must reject points with pt.time < origin_time() after reset"
+    );
+
+    // Point at or after origin_time is accepted.
+    tracker.push_sample(MsdPoint {
+        time: 5.5,
+        msd: 1.5,
+        diffusion_coeff: 0.75,
+        per_species_msd: vec![1.5],
+        per_species_diffusion: vec![0.75],
+    });
+    assert_eq!(tracker.history().len(), 1);
+    assert!((tracker.history()[0].time - 5.5).abs() < 1e-9);
+}
+
+#[test]
+fn thermo_history_push_monotonic_ignores_out_of_order_without_clearing() {
+    let make_pt = |step: u64, time: f64| ThermoPoint {
+        step,
+        time,
+        kinetic_energy: 1.0,
+        potential_energy: 0.0,
+        total_energy: 1.0,
+        temperature: 1.0,
+        msqv: 1.0,
+        pressure: 0.0,
+        per_species_msqv: vec![1.0],
+        per_species_counts: vec![1],
+    };
+
+    let mut hist = ThermoHistory::new(8);
+    assert!(hist.push_monotonic(make_pt(10, 0.5)));
+    assert!(hist.push_monotonic(make_pt(20, 1.0)));
+    // Duplicate and out-of-order samples are ignored without wiping history.
+    assert!(!hist.push_monotonic(make_pt(20, 1.0)));
+    assert!(!hist.push_monotonic(make_pt(15, 1.2)));
+    assert!(!hist.push_monotonic(make_pt(25, 0.9)));
+    assert_eq!(hist.len(), 2);
+    assert_eq!(hist.points()[0].step, 10);
+    assert_eq!(hist.points()[1].step, 20);
+
+    // Explicit clear still resets history.
+    hist.clear();
+    assert!(hist.is_empty());
+}

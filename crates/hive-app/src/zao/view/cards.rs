@@ -2,14 +2,75 @@
 //! Conformers table (with Boltzmann % and Kabsch RMSD), and Embedding card
 //! (with `egui_plot` histogram and pairwise shelf similarity).
 
-use super::{Panel, ShelfEntry};
+use super::{mount_live_alert, Panel};
 use crate::ui::{
+    glass,
     i18n::{Msg, UiLang},
     theme::*,
 };
-use crate::zao::analysis::{cosine_similarity, euclidean_distance};
+use crate::zao::analysis::{
+    boltzmann_weights_pct, cosine_similarity, euclidean_distance, kabsch_rmsd, EmbeddingStats,
+};
+use crate::zao::Study;
 use egui::{Button, RichText, Ui};
 use egui_plot::{Bar, BarChart, Plot};
+use std::sync::Arc;
+
+const HISTOGRAM_BINS: usize = 16;
+
+pub(in crate::zao) struct ShelfEntry {
+    pub id: u64,
+    pub study: Arc<Study>,
+    pub is_example: bool,
+    pub boltzmann_pct: Vec<f64>,
+    pub rmsds_angstrom: Vec<f64>,
+    pub embedding_stats: Option<EmbeddingStats>,
+}
+
+impl ShelfEntry {
+    pub(super) fn new(id: u64, study: Study, is_example: bool) -> Self {
+        let rel_energies: Vec<f64> = study
+            .ensemble
+            .conformers
+            .iter()
+            .map(|c| c.relative_energy)
+            .collect();
+        let boltzmann_pct = boltzmann_weights_pct(&rel_energies);
+        let rmsds_angstrom = if let Some(ref_mol) = study.molecules.first() {
+            study
+                .molecules
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    if i == 0 {
+                        0.0
+                    } else {
+                        kabsch_rmsd(&m.positions, &ref_mol.positions)
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let embedding_stats = study
+            .embedding
+            .as_deref()
+            .map(|v| EmbeddingStats::compute(v, HISTOGRAM_BINS));
+        Self {
+            id,
+            study: Arc::new(study),
+            is_example,
+            boltzmann_pct,
+            rmsds_angstrom,
+            embedding_stats,
+        }
+    }
+
+    pub(super) fn set_embedding(&mut self, values: Vec<f32>) {
+        self.embedding_stats = Some(EmbeddingStats::compute(&values, HISTOGRAM_BINS));
+        Arc::make_mut(&mut self.study).embedding = Some(values);
+    }
+}
 
 pub(super) fn show_shelf_card(panel: &mut Panel, ui: &mut Ui, l: UiLang) {
     let count = panel.studies.len();
@@ -96,33 +157,35 @@ pub(super) fn show_input_card(panel: &mut Panel, ui: &mut Ui, l: UiLang) -> bool
         ui.set_width(ui.available_width());
         ui.heading(l.tr(Msg::ZaoInput));
         ui.weak(l.tr(Msg::ZaoLocal));
-        if cfg!(target_os = "macos") {
-            let app = "/Applications/ZAO Workbench.app";
-            if !busy
-                && std::path::Path::new(app).is_dir()
-                && ui.button(l.tr(Msg::ZaoLaunch)).clicked()
-            {
-                match std::process::Command::new("/usr/bin/open").arg(app).spawn() {
-                    Ok(_child) => panel.error = None,
-                    Err(e) => panel.error = Some(e.to_string()),
-                }
-            }
+        if panel.workbench_installed && !busy && ui.button(l.tr(Msg::ZaoLaunch)).clicked() {
+            panel.start_launch(ui.ctx());
         }
         ui.add_space(8.);
         ui.add_enabled_ui(!busy, |ui| {
-            ui.label("SMILES");
-            ui.add(
-                egui::TextEdit::singleline(&mut panel.input.smiles)
-                    .font(egui::TextStyle::Monospace)
-                    .char_limit(2048)
-                    .desired_width(f32::INFINITY),
-            );
+            let smiles_label = ui.label("SMILES");
+            let smiles_resp = ui
+                .add(
+                    egui::TextEdit::singleline(&mut panel.input.smiles)
+                        .font(egui::TextStyle::Monospace)
+                        .char_limit(2048)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(smiles_label.id);
+            glass::a11y_name(&smiles_resp, "SMILES");
             ui.horizontal_wrapped(|ui| {
-                ui.label(l.tr(Msg::ZaoCount));
-                ui.add(egui::DragValue::new(&mut panel.input.count).range(1..=8));
+                let count_text = l.tr(Msg::ZaoCount);
+                let count_label = ui.label(count_text);
+                let count_resp = ui
+                    .add(egui::DragValue::new(&mut panel.input.count).range(1..=8))
+                    .labelled_by(count_label.id);
+                glass::a11y_name(&count_resp, count_text);
                 ui.add_space(12.);
-                ui.label(l.tr(Msg::ZaoPort));
-                ui.add(egui::DragValue::new(&mut panel.input.port).range(1..=65535));
+                let port_text = l.tr(Msg::ZaoPort);
+                let port_label = ui.label(port_text);
+                let port_resp = ui
+                    .add(egui::DragValue::new(&mut panel.input.port).range(1..=65535))
+                    .labelled_by(port_label.id);
+                glass::a11y_name(&port_resp, port_text);
             });
             ui.add_space(5.);
             generate = ui
@@ -132,15 +195,24 @@ pub(super) fn show_input_card(panel: &mut Panel, ui: &mut Ui, l: UiLang) -> bool
                 )
                 .clicked();
         });
+        let busy_msg = if busy { l.tr(Msg::ZaoWorking) } else { "" };
+        glass::a11y_live_status(ui, ui.make_persistent_id("zao-busy-status"), busy_msg);
         if busy {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(l.tr(Msg::ZaoWorking));
+                ui.label(busy_msg);
             });
         }
-        if panel.input != active_query && !busy {
-            ui.colored_label(amber(), l.tr(Msg::ZaoStale));
+        let stale_msg = if panel.input != active_query && !busy {
+            l.tr(Msg::ZaoStale)
+        } else {
+            ""
+        };
+        glass::a11y_live_status(ui, ui.make_persistent_id("zao-stale-status"), stale_msg);
+        if !stale_msg.is_empty() {
+            ui.colored_label(amber(), stale_msg);
         }
+        mount_live_alert(ui, "zao-error-alert", panel.error.as_deref().unwrap_or(""));
         if let Some(e) = &panel.error {
             ui.colored_label(rose(), e);
         }
@@ -193,11 +265,14 @@ pub(super) fn show_conformers_card(panel: &mut Panel, ui: &mut Ui, l: UiLang) {
             });
         ui.add_space(4.);
         ui.checkbox(&mut panel.scene.overlay_ref, l.tr(Msg::ZaoOverlayRef));
-        if e.unspecified_stereo > 0 {
-            ui.colored_label(
-                amber(),
-                format!("{} · {}", l.tr(Msg::ZaoStereo), e.unspecified_stereo),
-            );
+        let stereo_msg = if e.unspecified_stereo > 0 {
+            format!("{} · {}", l.tr(Msg::ZaoStereo), e.unspecified_stereo)
+        } else {
+            String::new()
+        };
+        mount_live_alert(ui, "zao-stereo-alert", &stereo_msg);
+        if !stereo_msg.is_empty() {
+            ui.colored_label(amber(), &stereo_msg);
         }
     });
     panel.active = active;

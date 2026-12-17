@@ -592,8 +592,8 @@ fn render_and_glass_stage_descriptors_match_wgsl_bindings_entry_points_and_verti
         .map(|d| d.bindings.len())
         .sum();
     assert_eq!(
-        total_render_bindings, 22,
-        "expected all 22 render and glass bindings to be declared"
+        total_render_bindings, 23,
+        "expected all 23 render and glass bindings to be declared"
     );
 
     let mut covered_entry_points: HashMap<&str, HashSet<&str>> = HashMap::new();
