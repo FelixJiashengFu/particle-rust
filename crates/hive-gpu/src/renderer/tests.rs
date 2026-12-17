@@ -270,3 +270,108 @@ fn gpu_trails_paused_frames_skip_dispatch_and_upload_zero_line_bytes() {
         "disabling show_trails must release GPU trail ring buffers"
     );
 }
+
+#[test]
+fn paused_and_camera_orbit_frames_skip_color_and_bond_passes() {
+    let yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 6.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 24, height: 24, depth: 24 }
+particles:
+  A: { color: "ff5533", radius: 0.8, mass: 1.0, distribution: 1 }
+bond_rules:
+  - pair: "A-A"
+    cutoff: 4.0
+    radius: 0.18
+    style: solid
+"#;
+    let cfg = hive_core::ValidatedConfig::try_from(
+        hive_core::parse_yaml_config(yaml).expect("valid bonded yaml"),
+    )
+    .expect("validated bonded config");
+    let Ok(mut sim) = GpuSimulation::new_headless(&cfg, 19) else {
+        eprintln!("Skipping renderer visual cache test: no wgpu adapter available");
+        return;
+    };
+    sim.spawn_particle(0, [10.0, 12.0, 12.0], [0.0; 3]);
+    sim.spawn_particle(0, [12.5, 12.0, 12.0], [0.0; 3]);
+    sim.spawn_particle(0, [15.0, 12.0, 12.0], [0.0; 3]);
+
+    let device = sim.device().clone();
+    let queue = sim.queue().clone();
+    let mut renderer = SceneRenderer::new(&device, OFFSCREEN_COLOR_FORMAT);
+    let mut camera = Camera3D::for_box([24.0, 24.0, 24.0], true);
+    let visual = VisualOptions {
+        show_bonds: true,
+        show_box: false,
+        show_grid: false,
+        ..Default::default()
+    };
+
+    // Initial render populates color and bond buffers.
+    let first_rgba = renderer
+        .render_to_rgba(&mut sim, &camera, &visual, 128, 128)
+        .expect("initial render");
+    assert_eq!(sim.visual_pass_stats().color_pass_dispatches, 1);
+    assert_eq!(sim.visual_pass_stats().bond_extract_dispatches, 1);
+
+    // Repeated paused frames perform zero uniform uploads and zero compute dispatches
+    // while producing identical rendered pixels.
+    sim.reset_visual_pass_stats();
+    for _ in 0..3 {
+        let repeat_rgba = renderer
+            .render_to_rgba(&mut sim, &camera, &visual, 128, 128)
+            .expect("paused render");
+        assert_eq!(repeat_rgba, first_rgba);
+        assert_eq!(sim.visual_pass_stats(), Default::default());
+    }
+
+    // Pure camera orbit (unchanged cam_distance) also performs zero uploads and dispatches.
+    camera.yaw += 0.4;
+    camera.pitch += 0.2;
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.render_to_offscreen(OffscreenRenderContext {
+        device: &device,
+        queue: &queue,
+        encoder: &mut enc,
+        sim: &mut sim,
+        camera: &camera,
+        visual: &visual,
+        width: 128,
+        height: 128,
+    });
+    queue.submit(Some(enc.finish()));
+    assert_eq!(
+        sim.visual_pass_stats(),
+        Default::default(),
+        "pure camera orbit must skip visual_uniforms upload and all color/bond dispatches"
+    );
+
+    // Zooming changes cam_distance -> uploads visual_uniforms only, zero compute dispatches.
+    camera.distance *= 1.5;
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.render_to_offscreen(OffscreenRenderContext {
+        device: &device,
+        queue: &queue,
+        encoder: &mut enc,
+        sim: &mut sim,
+        camera: &camera,
+        visual: &visual,
+        width: 128,
+        height: 128,
+    });
+    queue.submit(Some(enc.finish()));
+    let zoom_stats = sim.visual_pass_stats();
+    assert_eq!(zoom_stats.visual_uniform_uploads, 1);
+    assert_eq!(zoom_stats.uniform_static_uploads, 0);
+    assert_eq!(zoom_stats.uniform_ring_uploads, 0);
+    assert_eq!(zoom_stats.color_pass_dispatches, 0);
+    assert_eq!(zoom_stats.bond_reset_dispatches, 0);
+    assert_eq!(zoom_stats.bond_extract_dispatches, 0);
+}
