@@ -1,6 +1,6 @@
 //! Shared top header bar for full-screen workspaces (Lab and ZAO).
 
-use egui::{Align, Button, Layout, RichText, Ui};
+use egui::{Align, Button, Layout, RichText, Role, Ui};
 
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
@@ -22,6 +22,17 @@ pub fn show_workspace_header(
     config: WorkspaceHeaderConfig<'_>,
     add_center: impl FnOnce(&mut Ui),
 ) -> bool {
+    show_workspace_header_with_focus(ui, lang, config, false, add_center)
+}
+
+/// Like [`show_workspace_header`], optionally moving initial keyboard focus to the return button.
+pub fn show_workspace_header_with_focus(
+    ui: &mut Ui,
+    lang: &mut UiLang,
+    config: WorkspaceHeaderConfig<'_>,
+    focus_back: bool,
+    add_center: impl FnOnce(&mut Ui),
+) -> bool {
     let mut back = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -35,19 +46,16 @@ pub fn show_workspace_header(
         ui.heading(config.title);
         add_center(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_enabled(config.back_enabled, Button::new(lang.tr(Msg::LabBack)))
-                .clicked()
-            {
+            let back_resp = ui.add_enabled(config.back_enabled, Button::new(lang.tr(Msg::LabBack)));
+            if focus_back && config.back_enabled {
+                back_resp.request_focus();
+            }
+            if back_resp.clicked() {
                 back = true;
             }
-            let lang_resp = ui
-                .button(lang.toggle_label())
-                .on_hover_text(UiLang::SWITCH_HINT);
-            glass::a11y_name(
-                &lang_resp,
-                format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label()),
-            );
+            let lang_resp = ui.button(lang.toggle_label());
+            glass::a11y_label(&lang_resp, Role::Button, UiLang::SWITCH_HINT);
+            glass::accessible_popover_text(ui, &lang_resp, UiLang::SWITCH_HINT);
             if lang_resp.clicked() {
                 *lang = lang.toggle();
             }
@@ -97,8 +105,7 @@ mod tests {
             assert!(has_text("Particle/Dance"));
             assert!(has_text(lang.tr(Msg::ZaoOpen)));
             assert!(has_text(lang.tr(Msg::LabBack)));
-            let expected_lang = format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label());
-            assert!(has_text(&expected_lang));
+            assert!(has_text(UiLang::SWITCH_HINT));
             assert!(has_text(lang.tr(Msg::LabUnits)));
         }
     }

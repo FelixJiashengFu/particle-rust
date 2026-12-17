@@ -465,5 +465,6 @@ impl GpuSimulation {
 
         self.grid_dirty = false;
         self.local_count_fresh = plan.need_local;
+        self.invalidate_visual_cache(false);
     }
 }

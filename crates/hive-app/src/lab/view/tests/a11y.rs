@@ -102,8 +102,7 @@ fn cutoff_angle_plane_range_and_language_toggle_expose_accesskit_names_across_lo
             );
         }
 
-        let expected_lang = format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label());
-        let lang_node = find_by_label(nodes, &expected_lang);
+        let lang_node = find_by_label(nodes, UiLang::SWITCH_HINT);
         assert_eq!(lang_node.role(), Role::Button);
 
         // Scan view on preset with live_params exposes distinct min/max sweep range DragValues.

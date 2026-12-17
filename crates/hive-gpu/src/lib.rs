@@ -22,9 +22,11 @@ pub use limits::{GpuLimitError, GpuLimitsValidator};
 pub use readback::{
     build_particle_snapshot, InspectedParticle, RawSnapshotReadback, READBACK_RING_SLOTS,
 };
-pub use renderer::{OffscreenRenderContext, RenderFrameStats, SceneRenderer};
+pub use renderer::{
+    OffscreenRenderContext, RenderFrameStats, SceneRenderer, TrailReplaySeed, TrailSeedKey,
+};
 pub use types::{
     BackdropPattern, BackdropStyle, BrushMode, BrushPreview, BrushState, ColorMode, Colormap,
-    GpuStatsOut, PlotBrushMode, ScalarFilterMode, SceneBackground, VisualOptions,
-    VisualUniformsGpu,
+    GpuStatsOut, PlotBrushMode, ScalarFilterMode, SceneBackground, TrailMetaGpu, VisualOptions,
+    VisualUniformsGpu, MAX_TRAIL_PARTICLES, TRAIL_RING_SLOTS,
 };

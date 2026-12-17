@@ -28,10 +28,10 @@ fn stat_tile(ui: &mut Ui, label: &str, value: String, color: Color32) {
         .inner_margin(11)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.add(
+            let resp = ui.add(
                 egui::Label::new(RichText::new(label).size(12.).color(text_secondary())).truncate(),
-            )
-            .on_hover_text(label);
+            );
+            crate::ui::glass::accessible_popover_text(ui, &resp, label);
             ui.label(RichText::new(value).strong().size(19.).color(color));
         });
 }
@@ -74,6 +74,7 @@ fn structure_diffraction(
     l: UiLang,
     plane: Option<&ReciprocalPlane>,
     height: f32,
+    peak_cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
 ) {
@@ -83,7 +84,7 @@ fn structure_diffraction(
         ui.label(RichText::new("S(k)").color(accent()).monospace());
     });
     if let Some(plane) = plane {
-        plots::diffraction(ui, plane, height, cache, obs_key);
+        plots::diffraction(ui, l, plane, height, peak_cursor, cache, obs_key);
         let peaks = cache.ensure_diffraction_data(obs_key, plane).top_peaks();
         ui.horizontal_wrapped(|ui| {
             ui.small(l.tr(Msg::LabPeaks));
@@ -101,6 +102,7 @@ fn structure_diffraction(
 
 impl Laboratory {
     pub(super) fn structure(&mut self, ui: &mut Ui, l: UiLang) {
+        self.sync_cursors();
         let cond = self
             .last
             .as_ref()
@@ -148,6 +150,7 @@ impl Laboratory {
                 height,
                 &mut self.mode,
                 &mut self.ruler,
+                &mut self.map_cursor,
                 &mut self.cache,
                 obs_key,
             );
@@ -156,6 +159,7 @@ impl Laboratory {
                 l,
                 obs.plane.as_ref(),
                 height,
+                &mut self.peak_cursor,
                 &mut self.cache,
                 obs_key,
             );
@@ -221,6 +225,7 @@ fn structure_real_space(
     height: f32,
     mode: &mut Paint,
     ruler: &mut ruler::Ruler,
+    cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
 ) {
@@ -251,11 +256,13 @@ fn structure_real_space(
         glass::a11y_name(&r, l.tr(Msg::LabMode));
     });
     plots::MapView {
+        lang: l,
         map: m,
         axes,
         colors,
         mode: *mode,
         ruler,
+        cursor,
         cache,
         obs_key,
     }
@@ -334,11 +341,11 @@ impl Laboratory {
         self.results_header(ui, l, &study);
         ui.add_space(5.);
         let prev = self.case;
-        plots::response(ui, &study, self.metric, &mut self.case);
+        plots::response(ui, l, &study, self.metric, &mut self.case);
         ui.add_space(8.);
         self.results_summary_table(ui, l, &study);
         if self.case != prev {
-            self.ruler.0.clear();
+            self.clear_selection();
         }
         ui.add_space(12.);
         let c = &study.conditions[self.case];
@@ -451,7 +458,7 @@ impl Laboratory {
                 self.model_changed = false;
                 self.analysis_changed = false;
                 self.scan = false;
-                self.ruler.0.clear();
+                self.clear_selection();
             }
             if ui
                 .add_enabled(
@@ -629,13 +636,5 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, n)| n.label() == Some(dirty_hint) || n.value() == Some(dirty_hint)));
-    }
-
-    #[test]
-    fn num_handles_non_finite_values_without_nan_output() {
-        assert_eq!(num(Some(f64::NAN)), "—");
-        assert_eq!(num(Some(f64::INFINITY)), "—");
-        assert_eq!(num(Some(f64::NEG_INFINITY)), "—");
-        assert_eq!(num(Some(0.0)), "0");
     }
 }

@@ -175,7 +175,7 @@ impl CpuSimulation {
                     IntegratorMode::Langevin => {
                         // BAOAB: B (half) -> A (half) -> O -> A (half)
                         vel += acc * (0.5 * p.dt);
-                        vel = vel.clamp_length_max(p.max_vel);
+                        vel = clamp_vec3_finite(vel, p.max_vel);
                         pos += vel * (0.5 * p.dt);
                         let sigma_v = ((1.0 - p.c1 * p.c1) * p.target_kt * inv_mass)
                             .max(0.0)
@@ -185,7 +185,7 @@ impl CpuSimulation {
                             p.is_3d,
                         );
                         vel = vel * p.c1 + noise * sigma_v;
-                        vel = vel.clamp_length_max(p.max_vel);
+                        vel = clamp_vec3_finite(vel, p.max_vel);
                         if !p.is_3d {
                             vel.z = 0.0;
                         }
