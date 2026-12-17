@@ -28,7 +28,11 @@ struct FullSnapshotJob {
 pub(super) fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
     // Newer epoch always replaces older epoch completely.
     if existing.sim_epoch() != incoming.sim_epoch() {
-        return incoming;
+        return if incoming.sim_epoch() >= existing.sim_epoch() {
+            incoming
+        } else {
+            existing
+        };
     }
 
     match incoming {
@@ -38,33 +42,73 @@ pub(super) fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> A
 }
 
 fn coalesce_incoming_full_snapshot(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob {
+    let AnalyticsJob::FullSnapshot {
+        sim_epoch,
+        step,
+        sim_time,
+        stats,
+        particles,
+        aux,
+        config,
+        options,
+        extra_targets,
+    } = incoming
+    else {
+        return incoming;
+    };
+    // An older FullSnapshot must never supersede a newer FullSnapshot or Targeted job.
+    if step < existing.step() {
+        return match existing {
+            AnalyticsJob::FullSnapshot {
+                sim_epoch,
+                step,
+                sim_time,
+                stats,
+                particles,
+                aux,
+                config,
+                options,
+                extra_targets: old_targets,
+            } => AnalyticsJob::FullSnapshot {
+                sim_epoch,
+                step,
+                sim_time,
+                stats,
+                particles,
+                aux,
+                config,
+                options,
+                extra_targets: old_targets.merge(extra_targets),
+            },
+            AnalyticsJob::Targeted {
+                sim_epoch,
+                snapshot,
+                config,
+                options,
+                targets,
+            } => AnalyticsJob::Targeted {
+                sim_epoch,
+                snapshot,
+                config,
+                options,
+                targets: targets.merge(extra_targets),
+            },
+        };
+    }
     let old_targets = match existing {
         AnalyticsJob::FullSnapshot { extra_targets, .. } => extra_targets,
         AnalyticsJob::Targeted { targets, .. } => targets,
     };
-    match incoming {
-        AnalyticsJob::FullSnapshot {
-            sim_epoch,
-            step,
-            sim_time,
-            stats,
-            particles,
-            aux,
-            config,
-            options,
-            extra_targets,
-        } => AnalyticsJob::FullSnapshot {
-            sim_epoch,
-            step,
-            sim_time,
-            stats,
-            particles,
-            aux,
-            config,
-            options,
-            extra_targets: old_targets.merge(extra_targets),
-        },
-        other => other,
+    AnalyticsJob::FullSnapshot {
+        sim_epoch,
+        step,
+        sim_time,
+        stats,
+        particles,
+        aux,
+        config,
+        options,
+        extra_targets: old_targets.merge(extra_targets),
     }
 }
 
@@ -80,8 +124,20 @@ fn coalesce_incoming_targeted(existing: AnalyticsJob, incoming: AnalyticsJob) ->
         return incoming;
     };
     match existing {
-        // Targeted job arriving while a full snapshot is queued: keep the full snapshot and
-        // fold the targeted request + updated slider options into it.
+        // Newer Targeted job (e.g. step_once at S+1) supersedes an older queued FullSnapshot (S).
+        AnalyticsJob::FullSnapshot {
+            step,
+            extra_targets,
+            ..
+        } if snapshot.step > step => AnalyticsJob::Targeted {
+            sim_epoch,
+            snapshot,
+            config,
+            options,
+            targets: extra_targets.merge(targets),
+        },
+        // Targeted job at the same or older step than a queued FullSnapshot: keep the FullSnapshot
+        // and fold the targeted request + updated slider options into it.
         AnalyticsJob::FullSnapshot {
             sim_epoch,
             step,
@@ -102,7 +158,20 @@ fn coalesce_incoming_targeted(existing: AnalyticsJob, incoming: AnalyticsJob) ->
             options,
             extra_targets: extra_targets.merge(targets),
         },
-        // Two targeted jobs for the same epoch: merge their target flags and keep latest options/snapshot.
+        // Two targeted jobs for the same epoch: merge their target flags and keep the newer snapshot.
+        AnalyticsJob::Targeted {
+            snapshot: old_snap,
+            config: old_cfg,
+            options: old_opts,
+            targets: old_targets,
+            ..
+        } if snapshot.step < old_snap.step => AnalyticsJob::Targeted {
+            sim_epoch,
+            snapshot: old_snap,
+            config: old_cfg,
+            options: old_opts,
+            targets: old_targets.merge(targets),
+        },
         AnalyticsJob::Targeted {
             targets: old_targets,
             ..
@@ -212,6 +281,7 @@ fn execute_targeted_job(
 
     AnalyticsWorkerResult {
         sim_epoch,
+        msd_gen: None,
         materials: targets
             .materials
             .map(|mat_opts| analyze_materials(snapshot, mat_opts)),

@@ -1,8 +1,11 @@
+mod bonds_and_pairs;
 mod compare_stats;
 mod compare_validation;
+mod report;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
 mod sweep_provenance;
+mod symlink_containment;
 mod unit;
 mod validation_and_csv;
 

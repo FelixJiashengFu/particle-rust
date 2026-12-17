@@ -45,8 +45,8 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: None,
         order_history: Some(&order_history),
@@ -153,10 +153,13 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let manifest_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
-    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 11); // summary.json + 10 CSVs (incl. bonds.csv)
+    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 12); // summary.json + 11 CSVs (incl. bonds.csv, mixing.csv)
     assert!(dir.join("bonds.csv").exists());
+    assert!(dir.join("mixing.csv").exists());
     assert!(bundle.summary_json["materials"]["count_a"].is_number());
+    assert!(bundle.summary_json["mixing"]["contacts"].is_number());
     assert!(bundle.summary_json["curves"]["materials"]["bins_a"].is_array());
+    assert!(bundle.summary_json["curves"]["mixing"]["pairs"].is_array());
 
     // Test particle-count guard omits heavy observables with explicit omitted_reason
     let mut guarded_cfg = export_cfg;
@@ -164,8 +167,8 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let guarded = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: None,
         order_history: Some(&order_history),
@@ -314,8 +317,8 @@ fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history()
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: Some(&order_history),
@@ -367,8 +370,8 @@ fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history()
     let empty_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: Some(&[]),
@@ -432,8 +435,8 @@ fn test_order_history_stats_population_and_null_handling() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: Some(&order_history),
@@ -465,8 +468,8 @@ fn test_order_history_stats_population_and_null_handling() {
     let short_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: Some(&order_history[..2]),
@@ -487,8 +490,8 @@ fn test_order_history_stats_population_and_null_handling() {
     let guarded_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: Some(&[]),

@@ -248,9 +248,9 @@ particles:
   B: { color: "f97316", radius: 1.5, mass: 2.0, distribution: 1 }
 interactions:
   lennardJones:
-A-A: { sigma: 2.0, epsilon: 0.5 }
-A-B: { sigma: 2.0, epsilon: 0.5 }
-B-B: { sigma: 2.0, epsilon: 0.5 }
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+    A-B: { sigma: 2.0, epsilon: 0.5 }
+    B-B: { sigma: 2.0, epsilon: 0.5 }
 "#;
     let cfg = hive_core::ValidatedConfig::try_from(
         hive_core::parse_yaml_config(yaml).expect("valid yaml"),

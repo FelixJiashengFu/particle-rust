@@ -821,3 +821,94 @@ interactions:
         }
     }
 }
+
+#[test]
+fn gpu_vs_cpu_parity_low_max_force_periodic_and_soft_wall() {
+    let periodic_yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 10.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.5
+  size: { width: 10, height: 10, depth: 10 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.5, epsilon: 2.0 }
+"#;
+    compare_gpu_vs_cpu_parity(periodic_yaml, 30, 411, 5e-3, 5e-3);
+
+    let soft_wall_yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 10.0
+  threeDimensions: false
+  boundary: softWall
+  wallSigma: 2.5
+  wallEpsilon: 2.0
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 2.0
+  size: { width: 10, height: 10, depth: 10 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.2, epsilon: 1.5 }
+"#;
+    compare_gpu_vs_cpu_parity(soft_wall_yaml, 30, 412, 5e-3, 5e-3);
+}
+
+#[test]
+fn gpu_vs_cpu_parity_buckingham_small_r_min() {
+    // Independent t=0 force/PE and stepped trajectory parity with r_min = 0.0005 (< 0.001).
+    for c_val in ["15.0", "1.0e19"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 4
+  minGridSize: 0.5
+  dT: 0.0005
+  maxVelocity: 20.0
+  maxForce: 1000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.0
+  size: {{ width: 0.0008, height: 0.0008, depth: 0.0008 }}
+particles:
+  A: {{ color: "38bdf8", radius: 0.0001, mass: 1.0, distribution: 1 }}
+interactions:
+  buckingham:
+    A-A: {{ A: 120.0, B: 2.2, C: {c_val}, r_min: 0.0005 }}
+"#
+        );
+        compare_gpu_vs_cpu_parity(&yaml, 5, 7, 5e-3, 5e-3);
+
+        let cfg = ValidatedConfig::try_from(parse_yaml_config(&yaml).unwrap()).unwrap();
+        let cpu = CpuSimulation::new(&cfg, 7);
+        let gpu = GpuSimulation::new_headless(&cfg, 7).expect("GPU headless init");
+        let cpu_stats = cpu.stats();
+        let gpu_stats = gpu.readback_stats().expect("GPU stats");
+        assert!(
+            cpu_stats.sum_pe.is_finite()
+                && gpu_stats.sum_pe.is_finite()
+                && cpu_stats.sum_pe != 0.0
+                && gpu_stats.sum_pe != 0.0,
+            "C={c_val}: expected finite non-zero PE, got cpu={} gpu={}",
+            cpu_stats.sum_pe,
+            gpu_stats.sum_pe
+        );
+    }
+}

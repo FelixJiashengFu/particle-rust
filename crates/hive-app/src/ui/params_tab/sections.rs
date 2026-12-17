@@ -8,7 +8,7 @@ use super::sim_field_row;
 use crate::app_state::{SimConfigState, UiChromeState};
 use crate::ui::glass;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, Msg, UiLang};
-use crate::ui::math::formula_styled;
+use crate::ui::math::formula_styled_focusable;
 use crate::ui::theme::{amber, labeled_combo_box, section_header, text_primary, text_secondary};
 
 type ModeChoices<'a, T> = (&'a [T], fn(UiLang, T) -> &'static str);
@@ -213,10 +213,11 @@ pub(super) fn force_field_section(
                 ui.horizontal(|ui| {
                     let color = if is_ov { amber() } else { text_secondary() };
                     if let Some(symbol) = force_symbol(&item.label) {
-                        formula_styled(ui, symbol, 14.0, color).on_hover_text(&item.path);
+                        let resp = formula_styled_focusable(ui, symbol, 14.0, color);
+                        glass::accessible_popover_text(ui, &resp, &item.path);
                     } else {
-                        ui.label(RichText::new(&item.label).size(11.5).color(color))
-                            .on_hover_text(&item.path);
+                        let text = RichText::new(&item.label).size(11.5).color(color);
+                        glass::focusable_label_popover(ui, text, &item.label, &item.path);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let reset_target = format!("{group}: {}", item.label);

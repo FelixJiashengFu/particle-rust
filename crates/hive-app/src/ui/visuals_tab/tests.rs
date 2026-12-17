@@ -387,3 +387,73 @@ fn active_filter_count_includes_slab_and_reset_all_clears_slab() {
         "expected matched count `42 / 100` in visuals tab"
     );
 }
+
+#[test]
+fn motion_trails_cap_notice_and_disabled_slider_when_over_max_particles() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let assert_cap_state = |lang: UiLang, total: usize, expect_over: bool| {
+        let mut state = test_state();
+        state.chrome.lang = lang;
+        state.visuals.show_trails = true;
+        let counts = SelectionCounts {
+            visible: total,
+            brushed: total,
+            selected: total,
+            total,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_visuals_tab(
+                    ui,
+                    &mut state.visuals,
+                    &mut state.filters,
+                    &mut state.chrome,
+                    &mut state.timing,
+                    VisualsTabCtx {
+                        sim: &state.sim,
+                        legend: LegendRange::Species,
+                        clusters: None,
+                        selection: counts,
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let notice = lang.tr(Msg::MotionTrailsParticleCapNotice);
+        let has_notice = update.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.contains(notice))
+        });
+        assert_eq!(has_notice, expect_over, "{lang:?}: cap notice mismatch");
+        let slider_label = lang.tr(Msg::TrailLength);
+        let slider = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::Slider
+                    && crate::ui::theme::accesskit_resolved_name(&update, n).as_deref()
+                        == Some(slider_label)
+            })
+            .map(|(_, n)| n)
+            .expect("Trail Length slider");
+        assert_eq!(
+            slider.is_disabled(),
+            expect_over,
+            "{lang:?}: slider disabled mismatch"
+        );
+    };
+    for lang in UiLang::ALL {
+        assert_cap_state(lang, MAX_TRAIL_PARTICLES as usize + 1, true);
+        assert_cap_state(lang, MAX_TRAIL_PARTICLES as usize, false);
+    }
+}

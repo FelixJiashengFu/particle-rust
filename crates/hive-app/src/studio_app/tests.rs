@@ -1,11 +1,12 @@
-use super::init::{initialize_interface, load_app_icon};
-use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::camera_controller::CameraController;
-use crate::studio::io_worker::IoWorker;
-use crate::ui::i18n::UiLang;
 use std::path::PathBuf;
 
+use super::init::{initialize_interface, load_app_icon};
 use super::*;
+use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::camera_controller::CameraController;
+use crate::ui::i18n::UiLang;
+
+mod workspace_io;
 
 #[test]
 fn bundled_fonts_survive_fresh_and_restored_studio_startup() {
@@ -43,7 +44,7 @@ fn embedded_app_icon_has_transparent_corners_and_opaque_center() {
     assert_eq!(center_alpha, 255, "center alpha must be 255");
 }
 
-fn write_test_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, frames_n: u64) {
+pub(super) fn write_test_trajectory(path: &Path, cfg: &hive_core::SimulationConfig, frames_n: u64) {
     let frames: Vec<_> = (0..frames_n)
         .map(|i| {
             let mut snap = crate::studio::sim_backend::mock::MockSimBackend::snapshot_for_config(
@@ -103,12 +104,16 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         &path_a,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
     let prepared_b = replay::prepare_trajectory_from_path(
         &path_b,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
 
@@ -157,6 +162,8 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         &path_a,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
     let gen_c = session.io.invalidate_trajectory_loads();

@@ -98,6 +98,7 @@ fn headless_render_to_png_produces_valid_non_black_image() {
             visual: &v,
             width: 320,
             height: 240,
+            replay_trail_seed: None,
         });
         q.submit(Some(enc.finish()));
     }

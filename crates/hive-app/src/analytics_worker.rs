@@ -20,7 +20,7 @@ pub(crate) use compute::execute_job;
 use types::HEAVY_ANALYTICS_PARTICLE_GUARD;
 pub use types::{
     analyze_materials, AnalyticsJob, AnalyticsJobFault, AnalyticsJobOptions, AnalyticsWorkerPoll,
-    AnalyticsWorkerResult, DistributionDebouncer, MixingResult, TargetedFlags,
+    AnalyticsWorkerResult, DistributionDebouncer, MixingReadout, MixingResult, TargetedFlags,
     SLIDER_DEBOUNCE_WINDOW,
 };
 
@@ -33,8 +33,9 @@ enum WorkerMessage {
 
 struct MailboxState {
     pending_job: Option<AnalyticsJob>,
-    pending_msd_reset: Option<(u64, Arc<ParticleSnapshot>)>,
+    pending_msd_reset: Option<(u64, u64, Arc<ParticleSnapshot>)>,
     min_epoch: u64,
+    min_msd_gen: u64,
     pending_events: usize,
     shutdown: bool,
 }
@@ -64,6 +65,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_epoch: 0,
+                min_msd_gen: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -110,6 +112,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_epoch: 0,
+                min_msd_gen: 0,
                 pending_events: 0,
                 shutdown: false,
             }),
@@ -153,11 +156,17 @@ impl AnalyticsWorker {
     }
 
     /// Discards any queued jobs from older simulation epochs and schedules an MSD reference reset
-    /// on the worker thread for `sim_epoch`.
-    pub fn reset_for_epoch(&self, sim_epoch: u64, initial_snapshot: Arc<ParticleSnapshot>) {
+    /// on the worker thread for `sim_epoch` and `msd_gen`.
+    pub fn reset_for_epoch(
+        &self,
+        sim_epoch: u64,
+        msd_gen: u64,
+        initial_snapshot: Arc<ParticleSnapshot>,
+    ) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         guard.min_epoch = sim_epoch;
+        guard.min_msd_gen = guard.min_msd_gen.max(msd_gen);
         if guard
             .pending_job
             .as_ref()
@@ -165,15 +174,16 @@ impl AnalyticsWorker {
         {
             guard.pending_job = None;
         }
-        guard.pending_msd_reset = Some((sim_epoch, initial_snapshot));
+        guard.pending_msd_reset = Some((sim_epoch, msd_gen, initial_snapshot));
         cvar.notify_one();
     }
 
     /// Resets the worker's MSD origin without changing the simulation epoch.
-    pub fn reset_msd(&self, sim_epoch: u64, snapshot: Arc<ParticleSnapshot>) {
+    pub fn reset_msd(&self, sim_epoch: u64, msd_gen: u64, snapshot: Arc<ParticleSnapshot>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.pending_msd_reset = Some((sim_epoch, snapshot));
+        guard.min_msd_gen = guard.min_msd_gen.max(msd_gen);
+        guard.pending_msd_reset = Some((sim_epoch, msd_gen, snapshot));
         cvar.notify_one();
     }
 
@@ -268,6 +278,28 @@ fn panic_payload_summary(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+fn sample_worker_msd(
+    result: &mut AnalyticsWorkerResult,
+    job_epoch: u64,
+    min_msd_gen: u64,
+    msd_tracker: &mut MsdTracker,
+    msd_epoch: &mut Option<u64>,
+    msd_gen: &mut u64,
+) {
+    let Some(snapshot) = &result.snapshot else {
+        return;
+    };
+    if *msd_epoch != Some(job_epoch) {
+        msd_tracker.reset(snapshot);
+        *msd_epoch = Some(job_epoch);
+        *msd_gen = min_msd_gen;
+    }
+    if snapshot.sim_time >= msd_tracker.origin_time() {
+        result.msd_point = Some(msd_tracker.sample(snapshot));
+        result.msd_gen = Some(*msd_gen);
+    }
+}
+
 fn worker_loop<F>(
     shared: Arc<(Mutex<MailboxState>, Condvar)>,
     busy: Arc<AtomicBool>,
@@ -280,9 +312,10 @@ fn worker_loop<F>(
     let _alive_guard = ThreadAliveGuard { alive };
     let mut msd_tracker = MsdTracker::new();
     let mut msd_epoch: Option<u64> = None;
+    let mut msd_gen: u64 = 0;
 
     loop {
-        let (job, busy_guard, msd_reset, min_epoch) = {
+        let (job, busy_guard, msd_reset, min_epoch, min_msd_gen) = {
             let (lock, cvar) = &*shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !guard.shutdown
@@ -297,13 +330,15 @@ fn worker_loop<F>(
             let reset = guard.pending_msd_reset.take();
             let job = guard.pending_job.take();
             let min_epoch = guard.min_epoch;
+            let min_msd_gen = guard.min_msd_gen;
             let busy_guard = BusyGuard::acquire(&busy);
-            (job, busy_guard, reset, min_epoch)
+            (job, busy_guard, reset, min_epoch, min_msd_gen)
         };
 
-        if let Some((epoch, snap)) = msd_reset {
+        if let Some((epoch, gen, snap)) = msd_reset {
             msd_tracker.reset(&snap);
             msd_epoch = Some(epoch);
+            msd_gen = gen;
         }
 
         let Some(job) = job else {
@@ -320,13 +355,14 @@ fn worker_loop<F>(
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| exec(job))).map(|mut result| {
             // Only a completed snapshot job can advance MSD. If a computation panics,
             // keep the reference used by the already-published samples.
-            if let Some(snapshot) = &result.snapshot {
-                if msd_epoch != Some(job_epoch) {
-                    msd_tracker.reset(snapshot);
-                    msd_epoch = Some(job_epoch);
-                }
-                result.msd_point = Some(msd_tracker.sample(snapshot));
-            }
+            sample_worker_msd(
+                &mut result,
+                job_epoch,
+                min_msd_gen,
+                &mut msd_tracker,
+                &mut msd_epoch,
+                &mut msd_gen,
+            );
             result
         });
 
@@ -337,7 +373,13 @@ fn worker_loop<F>(
             continue;
         }
         let msg = match outcome {
-            Ok(res) => WorkerMessage::Result(Box::new(res)),
+            Ok(mut res) => {
+                if res.msd_gen.is_some_and(|gen| gen < mailbox.min_msd_gen) {
+                    res.msd_point = None;
+                    res.msd_gen = None;
+                }
+                WorkerMessage::Result(Box::new(res))
+            }
             Err(ref payload) => WorkerMessage::JobPanicked(AnalyticsJobFault {
                 sim_epoch: job_epoch,
                 panic_summary: panic_payload_summary(payload.as_ref()),
@@ -357,3 +399,5 @@ fn worker_loop<F>(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watermark_tests;

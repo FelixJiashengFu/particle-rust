@@ -33,8 +33,8 @@ pub(super) fn build_test_pipeline_bundle(
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: cfg,
         snapshot: snap,
-        thermo_history: history,
-        virial: 0.0,
+        thermo_history: Some(history),
+        virial: Some(0.0),
         msd_history: msd,
         msd_origin_time: None,
         order_history: None,

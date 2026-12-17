@@ -64,6 +64,7 @@ fn xyz_every_500_does_not_starve_thermo_statistics() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,
@@ -131,6 +132,7 @@ fn history_retains_more_than_4096_samples_without_truncation() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,
@@ -186,6 +188,7 @@ fn thermo_every_zero_and_zero_steps_edge_cases() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,
@@ -229,6 +232,7 @@ fn thermo_every_zero_and_zero_steps_edge_cases() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
 
         include_curves: false,

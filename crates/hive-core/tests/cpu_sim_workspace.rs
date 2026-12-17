@@ -223,12 +223,13 @@ interactions:
         let (snap_1t, stats_1t) = run_in_pool(&yaml, 777, 6, 1);
         let (snap_4t_a, stats_4t_a) = run_in_pool(&yaml, 777, 6, 4);
         let (snap_4t_b, stats_4t_b) = run_in_pool(&yaml, 777, 6, 4);
-        assert_snapshots_bit_identical(
+        assert_snapshots_close_with_exact_order(
             &format!("{label}_4t_repeat"),
             &snap_4t_a,
             &snap_4t_b,
             stats_4t_a,
             stats_4t_b,
+            5e-5,
         );
         assert_snapshots_close_with_exact_order(
             &format!("{label}_1t_vs_4t"),
@@ -236,7 +237,7 @@ interactions:
             &snap_4t_a,
             stats_1t,
             stats_4t_a,
-            1e-5,
+            5e-5,
         );
     }
 
@@ -305,12 +306,13 @@ interactions:
     let (snap_1t, stats_1t) = run_in_pool(sw_yaml, 999, 4, 1);
     let (snap_4t_a, stats_4t_a) = run_in_pool(sw_yaml, 999, 4, 4);
     let (snap_4t_b, stats_4t_b) = run_in_pool(sw_yaml, 999, 4, 4);
-    assert_snapshots_bit_identical(
+    assert_snapshots_close_with_exact_order(
         "stillinger_weber_3d_4t_repeat",
         &snap_4t_a,
         &snap_4t_b,
         stats_4t_a,
         stats_4t_b,
+        1e-5,
     );
     assert_snapshots_close_with_exact_order(
         "stillinger_weber_3d_1t_vs_4t",

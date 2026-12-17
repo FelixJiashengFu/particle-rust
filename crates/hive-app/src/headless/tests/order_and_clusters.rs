@@ -27,7 +27,6 @@ fn drive_headless_simulation_decimates_order_and_caches_estimated_cutoff() {
         },
     )
     .expect("drive simulation");
-
     // Thermo records all 401 ticks; order is decimated to stride 6 (68 samples: 0,6,..,396,400).
     assert_eq!(run.history.len(), 401);
     assert_eq!(run.order_history.len(), 68);
@@ -46,14 +45,12 @@ fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
         serialize_yaml_config(&cfg).expect("serialize config"),
     )
     .expect("write config");
-
     let json_path = dir.path().join("summary.json");
     let bundle_dir = dir.path().join("bundle");
     let rdf_path = dir.path().join("standalone_rdf.csv");
     let density_path = dir.path().join("standalone_density.csv");
     let sq_path = dir.path().join("standalone_sq.csv");
     let speeds_path = dir.path().join("standalone_speeds.csv");
-
     cmd_run(RunArgs {
         materials: Default::default(),
         analytics: Default::default(),
@@ -88,9 +85,9 @@ fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         },
         out_materials: None,
+        out_mixing: None,
     })
     .expect("cmd_run with bundle and standalone exports should succeed");
-
     let summary: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
             .expect("parse summary json");
@@ -117,7 +114,6 @@ fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
             "expected finite numeric order_parameters.{key}"
         );
     }
-
     let psi6 = summary["order_parameters"]["psi6_global"]
         .as_f64()
         .expect("psi6_global");
@@ -181,6 +177,7 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: Some(bundle_dir.clone()),
         include_curves: false,
         render_png: None,
@@ -274,6 +271,7 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: Some(custom_dir.clone()),
         include_curves: false,
         render_png: None,

@@ -42,15 +42,10 @@ pub fn labeled_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, egui::
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(108.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(label)
-                                .size(12.5)
-                                .color(text_secondary()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(label)
+                    let txt = egui::RichText::new(label)
+                        .size(12.5)
+                        .color(text_secondary());
+                    crate::ui::glass::focusable_truncated_label_popover(ui, txt, label)
                 },
             )
             .inner;
@@ -136,9 +131,8 @@ pub fn labeled_compact_button_enabled(
 ) -> egui::Response {
     let response = compact_button_sized_enabled(ui, enabled, text, min_size);
     crate::ui::glass::a11y_label(&response, egui::Role::Button, a11y_name);
+    crate::ui::glass::accessible_popover_text(ui, &response, a11y_name);
     response
-        .on_hover_text(a11y_name)
-        .on_disabled_hover_text(a11y_name)
 }
 
 /// A compact action button with an explicit AccessKit button label and hover tooltip
@@ -162,7 +156,8 @@ pub fn labeled_selectable(
 ) -> egui::Response {
     let response = ui.selectable_label(selected, text);
     crate::ui::glass::a11y_name(&response, a11y_name);
-    response.on_hover_text(a11y_name)
+    crate::ui::glass::accessible_popover_text(ui, &response, a11y_name);
+    response
 }
 
 /// A compact pill badge (`2D`, `3D`, `(*)`, `PBC`, …).

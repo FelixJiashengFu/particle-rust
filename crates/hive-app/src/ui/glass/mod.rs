@@ -11,6 +11,7 @@
 //! surface (`LIGHT`: 0.16 on a dark page, rising in about 0.24 s and fading in 0.42 s), and panels
 //! of dark frosted glass with a thin white line inside the rim.
 
+mod popover;
 mod spring;
 #[cfg(test)]
 mod tests;
@@ -22,16 +23,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::themes::{pal, Palette};
 
+pub use popover::{
+    accessible_popover, accessible_popover_text, accessible_popover_text_no_ring,
+    focusable_label_popover, focusable_popover_group, focusable_truncated_label_popover,
+};
 pub use spring::{spring, spring_kick, SPRING_PANEL, SPRING_SLIDE};
-#[cfg(test)]
-pub use spring::{Spring, SPRING_STRETCH};
 #[cfg(test)]
 pub use widgets::focus_ring_colors;
 pub use widgets::{
     a11y_label, a11y_live_region, a11y_live_status, a11y_live_status_debounced, a11y_name,
-    a11y_selected, accessible_popover, accessible_popover_text, card, floating,
-    focusable_popover_group, hairline_v, icon_button, icon_button_labeled, lens_rail, lens_tabs,
-    paint_focus_ring_circle, paint_focus_ring_rect, LIVE_STATUS_DEBOUNCE_SECS,
+    a11y_selected, card, floating, hairline_v, icon_button, icon_button_labeled, lens_rail,
+    lens_tabs, paint_focus_ring_circle, paint_focus_ring_rect, LIVE_STATUS_DEBOUNCE_SECS,
 };
 
 /// How the studio's glass looks (persisted between sessions).

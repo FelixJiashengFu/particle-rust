@@ -41,40 +41,14 @@ pub struct StudioApp {
 impl StudioApp {
     /// Entering the lab freezes the live tip. Only an explicit load replaces the GPU buffers.
     fn show_laboratory(&mut self, ui: &mut egui::Ui) {
-        use crate::lab::view::{Action, Laboratory};
+        use crate::lab::view::Action;
         let ctx = ui.ctx().clone();
-        if self.laboratory.is_none() {
-            if self.session.state.runtime.is_recording() {
-                self.session.io.stop_recording(&mut self.session.state);
-            }
-            let live = if self.session.state.sim.is_replaying() {
-                self.session.analytics.history.current()
-            } else if self.session.state.sim.effective_config().simulation.count as usize
-                <= hive_analytics::local::MAX_LAB_PARTICLES
-            {
-                crate::studio::sim_backend::readback_or_report(
-                    &mut self.session.state,
-                    &self.session.sim,
-                    self.session.sim.readback_snapshot(),
-                )
-                .map(Arc::new)
-            } else {
-                None
-            };
-            let mut lab = Laboratory::new(
-                self.session.state.sim.effective_config().clone(),
-                self.session.state.sim.active_preset_id.clone(),
-                live,
-                self.session.state.sim.seed,
-            );
-            lab.prepare(
-                &ctx,
-                self.session.state.chrome.lang,
-                std::mem::take(&mut self.lab_demo),
-            );
-            self.laboratory = Some(lab);
-        }
-        let lab = self.laboratory.as_mut().unwrap();
+        let lab = ensure_laboratory(
+            &mut self.laboratory,
+            &mut self.session,
+            &ctx,
+            &mut self.lab_demo,
+        );
         let old_lang = self.session.state.chrome.lang;
         let action = lab.show(
             ui,
@@ -175,9 +149,13 @@ impl StudioApp {
             .camera
             .export_camera(self.session.panels.layout.as_ref());
         let viewport = &self.viewport;
-        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, clusters, path, size| {
-            viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
-        });
+        poll_background_io_if_studio_active(
+            &mut self.session,
+            ctx,
+            |st, sim, clusters, path, size| {
+                viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
+            },
+        );
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
@@ -193,7 +171,6 @@ impl StudioApp {
         }
         self.viewport.pixels_per_point = ctx.pixels_per_point();
         glass::begin_frame(ctx, self.session.state.chrome.glass);
-        self.poll_background_io(ctx);
     }
 
     fn render_panels_and_dock(
@@ -262,6 +239,70 @@ impl StudioApp {
                 viewport.render_scene_png(state, sim, export_cam, clusters, path, sz)
             });
     }
+}
+
+fn sync_laboratory_lifecycle(
+    laboratory: &mut Option<crate::lab::view::Laboratory>,
+    lab_open: bool,
+) {
+    if !lab_open {
+        *laboratory = None;
+    }
+}
+
+fn ensure_laboratory<'a, B: SimulationBackend>(
+    laboratory: &'a mut Option<crate::lab::view::Laboratory>,
+    session: &mut StudioSession<B>,
+    ctx: &egui::Context,
+    lab_demo: &mut bool,
+) -> &'a mut crate::lab::view::Laboratory {
+    use crate::lab::view::Laboratory;
+    if laboratory.is_none() {
+        if session.state.runtime.is_recording() {
+            session.io.stop_recording(&mut session.state);
+        }
+        let live = if session.state.sim.is_replaying() {
+            session.analytics.history.current()
+        } else if session.state.sim.effective_config().simulation.count as usize
+            <= hive_analytics::local::MAX_LAB_PARTICLES
+        {
+            crate::studio::sim_backend::readback_or_report(
+                &mut session.state,
+                &session.sim,
+                session.sim.readback_snapshot(),
+            )
+            .map(Arc::new)
+        } else {
+            None
+        };
+        let mut lab = Laboratory::new(
+            session.state.sim.effective_config().clone(),
+            session.state.sim.active_preset_id.clone(),
+            live,
+            session.state.sim.seed,
+        );
+        lab.prepare(ctx, session.state.chrome.lang, std::mem::take(lab_demo));
+        *laboratory = Some(lab);
+    }
+    laboratory.as_mut().unwrap()
+}
+
+fn poll_background_io_if_studio_active<B: SimulationBackend>(
+    session: &mut StudioSession<B>,
+    ctx: &egui::Context,
+    render_png: impl FnMut(
+        &StudioState,
+        &B,
+        Option<&hive_analytics::ClusterResult>,
+        &Path,
+        [u32; 2],
+    ) -> Result<()>,
+) -> bool {
+    if session.state.runtime.zao_open || session.state.runtime.lab_open {
+        return false;
+    }
+    poll_background_io_with_backend(session, ctx, render_png);
+    true
 }
 
 fn poll_background_io_with_backend<B: SimulationBackend>(
@@ -334,16 +375,16 @@ impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme_and_frame(&ctx);
+        sync_laboratory_lifecycle(&mut self.laboratory, self.session.state.runtime.lab_open);
         if self.session.state.runtime.zao_open {
             let panel = self
                 .zao
                 .get_or_insert_with(|| crate::zao::view::Panel::new(None, None));
             let state = &mut self.session.state;
             let lang = state.chrome.lang;
-            if panel.show(ui, &mut state.chrome.lang) {
-                state.runtime.zao_open = false;
+            if panel.show_with_focus(ui, &mut state.chrome.lang, &mut state.runtime.zao_focus) {
+                state.runtime.close_zao(&ctx);
                 state.timing.reset_frame_timer();
-                ctx.request_repaint();
             }
             if lang != state.chrome.lang {
                 ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -365,6 +406,7 @@ impl eframe::App for StudioApp {
             return;
         }
 
+        self.poll_background_io(&ctx);
         let action = process_global_inputs(&ctx, &mut self.session);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         // Poll non-blocking GPU staging rings and background analytics worker results.

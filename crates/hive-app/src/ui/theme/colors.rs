@@ -111,26 +111,26 @@ pub fn cpk_element_color(symbol: &str) -> Color32 {
     if pal().dark {
         match symbol {
             "H" => Color32::from_rgb(215, 232, 240),
-            "C" => Color32::from_rgb(87, 122, 159),
-            "O" => Color32::from_rgb(229, 78, 78),
-            "N" => Color32::from_rgb(58, 107, 244),
-            "F" | "Cl" => Color32::from_rgb(47, 192, 130),
+            "C" => Color32::from_rgb(74, 106, 140),
+            "O" => Color32::from_rgb(196, 50, 50),
+            "N" => Color32::from_rgb(48, 94, 224),
+            "F" | "Cl" => Color32::from_rgb(52, 198, 136),
             "S" => Color32::from_rgb(245, 195, 44),
-            "P" => Color32::from_rgb(249, 142, 54),
+            "P" => Color32::from_rgb(250, 148, 60),
             "Br" => Color32::from_rgb(170, 79, 54),
-            _ => Color32::from_rgb(148, 107, 190),
+            _ => Color32::from_rgb(124, 84, 168),
         }
     } else {
         match symbol {
             "H" => Color32::from_rgb(196, 212, 224),
-            "C" => Color32::from_rgb(72, 104, 138),
-            "O" => Color32::from_rgb(212, 62, 62),
-            "N" => Color32::from_rgb(48, 92, 218),
-            "F" | "Cl" => Color32::from_rgb(34, 162, 108),
+            "C" => Color32::from_rgb(68, 98, 132),
+            "O" => Color32::from_rgb(188, 46, 46),
+            "N" => Color32::from_rgb(44, 86, 210),
+            "F" | "Cl" => Color32::from_rgb(50, 194, 132),
             "S" => Color32::from_rgb(218, 165, 20),
-            "P" => Color32::from_rgb(224, 118, 32),
+            "P" => Color32::from_rgb(248, 150, 58),
             "Br" => Color32::from_rgb(154, 68, 46),
-            _ => Color32::from_rgb(128, 88, 172),
+            _ => Color32::from_rgb(118, 78, 162),
         }
     }
 }

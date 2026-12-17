@@ -1,8 +1,10 @@
 mod filters;
 mod legend;
+mod slab;
 
 use egui::{ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_analytics::ClusterResult;
+use hive_gpu::MAX_TRAIL_PARTICLES;
 
 use crate::app_state::{
     SimConfigState, SingleKeyShortcutMode, TimingState, UiChromeState, VisualFilterState,
@@ -10,11 +12,12 @@ use crate::app_state::{
 };
 use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::studio::analytics_controller::SelectionCounts;
+use crate::ui::glass::accessible_popover_text as tip;
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
-    accent, colormap_legend_bar, format_legend_value, labeled_row, section_header, text_muted,
-    text_secondary,
+    accent, amber, colormap_legend_bar, format_legend_value, labeled_row, section_header,
+    text_muted, text_secondary,
 };
 
 /// What the colour legend can say about the current colour mode.
@@ -69,9 +72,9 @@ pub fn show_visuals_tab(
             coloring_section(ui, lang, visuals, filters, ctx.legend);
             filters::filters_section(ui, lang, visuals.color_mode, filters, ctx);
             lighting_section(ui, lang, visuals);
-            bonds_and_trails_section(ui, lang, visuals, ctx.sim);
+            bonds_and_trails_section(ui, lang, visuals, ctx.sim, ctx.selection);
             viewport_section(ui, visuals, chrome);
-            filters::slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
+            slab::slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
             fps_calibration_section(ui, lang, timing, ctx.sim);
             ui.add_space(8.0);
         });
@@ -142,8 +145,8 @@ fn scalar_colormap_controls(
     };
     colormap_legend_bar(ui, visuals.colormap, lang, range);
     let was_locked = filters.range_lock;
-    ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange))
-        .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
+    let r = ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange));
+    tip(ui, &r, lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
     if filters.range_lock && !was_locked {
         if let LegendRange::Auto(lo, hi) = legend {
             filters.range_min = lo;
@@ -214,6 +217,7 @@ fn bonds_and_trails_section(
     lang: UiLang,
     visuals: &mut VisualSettingsState,
     sim: &SimConfigState,
+    selection: SelectionCounts,
 ) {
     section_header(ui, lang.tr(Msg::BondsHiddenSitesTrails));
     ui.checkbox(&mut visuals.show_bonds, lang.tr(Msg::DynamicBonds));
@@ -243,19 +247,35 @@ fn bonds_and_trails_section(
             }
         }
     }
-    ui.checkbox(
+    let r = ui.checkbox(
         &mut visuals.show_hidden_sites,
         lang.tr(Msg::ShowZeroRadiusSites),
-    )
-    .on_hover_text(lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater));
+    );
+    let t = lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater);
+    tip(ui, &r, t);
+
+    let active_particles = if selection.total > 0 {
+        selection.total
+    } else {
+        sim.effective_config().simulation.count as usize
+    };
+    let trails_over_cap = active_particles > MAX_TRAIL_PARTICLES as usize;
     ui.checkbox(&mut visuals.show_trails, lang.tr(Msg::MotionTrails));
-    if visuals.show_trails {
-        slider_row(
-            ui,
-            lang.tr(Msg::TrailLength),
-            &mut visuals.trail_length,
-            4..=64,
+    if trails_over_cap {
+        ui.label(
+            RichText::new(lang.tr(Msg::MotionTrailsParticleCapNotice))
+                .size(11.0)
+                .color(amber()),
         );
+    }
+    if visuals.show_trails {
+        labeled_row(ui, lang.tr(Msg::TrailLength), |ui, label_id| {
+            ui.add_enabled(
+                !trails_over_cap,
+                Slider::new(&mut visuals.trail_length, 4..=64),
+            )
+            .labelled_by(label_id);
+        });
     }
 }
 
@@ -266,11 +286,11 @@ fn viewport_section(ui: &mut Ui, visuals: &mut VisualSettingsState, chrome: &mut
     let ortho_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::OrthographicProjectionO).to_string()
     } else {
-        let ortho_base = lang.tr(Msg::OrthoProjection);
-        shortcut_mode.format_tooltip(ortho_base, "O")
+        shortcut_mode.format_tooltip(lang.tr(Msg::OrthoProjection), "O")
     };
-    ui.checkbox(&mut visuals.orthographic, ortho_label)
-        .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
+    let r = ui.checkbox(&mut visuals.orthographic, &ortho_label);
+    let t = lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal);
+    tip(ui, &r, t);
     ui.checkbox(&mut visuals.show_box, lang.tr(Msg::SimulationBox));
     ui.checkbox(&mut visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
     let auto_rotate_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {

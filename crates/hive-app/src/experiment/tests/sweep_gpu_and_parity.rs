@@ -15,7 +15,6 @@ fn cmd_sweep_gpu_reused_matches_fresh_runs_across_conditions_and_seeds() {
     let sweep_dir = tmp_root.join("sweep");
     let fresh_dir = tmp_root.join("fresh");
     fs::create_dir_all(&fresh_dir).unwrap();
-
     let cfg_path = tmp_root.join("morse.yml");
     let yaml = r#"
 name: "GPU Sweep Parity Test"
@@ -41,7 +40,6 @@ interactions:
 "#;
     fs::write(&cfg_path, yaml).unwrap();
     let base_cfg = parse_yaml_config(yaml).expect("valid yaml");
-
     let seeds = vec![10u64, 20, 30];
     let steps = 8u64;
     cmd_sweep(SweepArgs {
@@ -271,6 +269,7 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         render_png: None,

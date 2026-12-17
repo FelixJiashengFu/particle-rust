@@ -7,7 +7,7 @@ use hive_core::{SimSettingsOverrides, MAX_PASSES_PER_FRAME};
 use crate::app_state::{SimConfigState, UiChromeState};
 use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::math::{formula, formula_styled};
+use crate::ui::math::{formula, formula_styled_focusable};
 use crate::ui::theme::{amber, amber_dim, pill_badge, section_header, text_muted, text_primary};
 use a11y::{force_symbol, live_param_a11y_name, override_badge_and_reset};
 
@@ -86,10 +86,11 @@ fn live_params_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChr
             });
             if let Some((kind, tex)) = default_symbol {
                 ui.label(RichText::new(kind).size(12.0).color(color));
-                formula_styled(ui, tex, 14.0, color).on_hover_text(&spec.path);
+                let r = formula_styled_focusable(ui, tex, 14.0, color);
+                glass::accessible_popover_text(ui, &r, &spec.path);
             } else {
-                ui.label(RichText::new(&spec.label).size(12.0).color(color))
-                    .on_hover_text(&spec.path);
+                let t = RichText::new(&spec.label).size(12.0).color(color);
+                glass::focusable_label_popover(ui, t, &spec.label, &spec.path);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= override_badge_and_reset(ui, lang, &spec.label, is_ov, || {

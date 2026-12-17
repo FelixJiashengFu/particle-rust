@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo,
+    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo,
 };
 
 use crate::ui::theme::{accent, strong, text_primary, text_secondary, wash};
 use crate::ui::themes::pal;
 
+use super::popover::accessible_popover_text_no_ring;
 use super::spring::{press_light, spring, SPRING_SLIDE, SPRING_STRETCH};
 use super::{push, push_lit, GlassKind};
 
@@ -154,153 +155,6 @@ pub fn a11y_live_status_debounced(ui: &mut Ui, id: Id, message: &str, debounce_s
     changed
 }
 
-#[derive(Clone, Default)]
-struct AccessiblePopoverState {
-    open: bool,
-    dismissed: bool,
-    was_focused: bool,
-    popup_rect: Option<Rect>,
-}
-
-fn rect_bridge(a: Rect, b: Rect) -> Rect {
-    let expand = 4.0;
-    if b.top() >= a.bottom() {
-        Rect::from_min_max(
-            Pos2::new(a.left().min(b.left()) - expand, a.bottom() - expand),
-            Pos2::new(a.right().max(b.right()) + expand, b.top() + expand),
-        )
-    } else if a.top() >= b.bottom() {
-        Rect::from_min_max(
-            Pos2::new(a.left().min(b.left()) - expand, b.bottom() - expand),
-            Pos2::new(a.right().max(b.right()) + expand, a.top() + expand),
-        )
-    } else if b.left() >= a.right() {
-        Rect::from_min_max(
-            Pos2::new(a.right() - expand, a.top().min(b.top()) - expand),
-            Pos2::new(b.left() + expand, a.bottom().max(b.bottom()) + expand),
-        )
-    } else {
-        Rect::from_min_max(
-            Pos2::new(b.right() - expand, a.top().min(b.top()) - expand),
-            Pos2::new(a.left() + expand, a.bottom().max(b.bottom()) + expand),
-        )
-    }
-}
-
-/// Attaches a WCAG 2.2 SC 1.4.13 accessible popover to `trigger_resp`:
-/// - paints a high-contrast focus ring when `trigger_resp.has_focus()`,
-/// - opens on pointer hover or keyboard focus,
-/// - stays open when the pointer moves onto the popover or crosses the gap (SCR39 / F95),
-/// - dismisses on `Escape` (consuming the key before parent modals) without moving focus.
-///
-/// Returns the popover's screen rect while open.
-pub fn accessible_popover(
-    ui: &mut Ui,
-    trigger_resp: &egui::Response,
-    add_contents: impl FnOnce(&mut Ui),
-) -> Option<Rect> {
-    paint_focus_ring_rect(
-        ui.painter(),
-        trigger_resp,
-        trigger_resp.rect.expand(2.0),
-        4.0,
-    );
-
-    let ctx = ui.ctx();
-    let popup_id = egui::Popup::default_response_id(trigger_resp);
-    let state_id = popup_id.with("accessible_popover_state");
-    let mut state = ctx
-        .data(|d| d.get_temp::<AccessiblePopoverState>(state_id))
-        .unwrap_or_default();
-
-    let pointer_pos = ctx.pointer_hover_pos();
-    let trigger_hovered = trigger_resp.hovered() || trigger_resp.contains_pointer();
-    let mut trigger_focused = trigger_resp.has_focus();
-    let pointer_in_popup = state.open
-        && state.popup_rect.is_some_and(|popup_rect| {
-            pointer_pos.is_some_and(|pos| {
-                popup_rect.expand(4.0).contains(pos)
-                    || rect_bridge(trigger_resp.rect, popup_rect).contains(pos)
-            })
-        });
-
-    // Check Escape first because egui's begin_pass may surrender widget focus on Escape.
-    // Consume Escape so parent modals do not close, and keep focus on the trigger (WCAG 1.4.13).
-    if state.open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        state.open = false;
-        state.dismissed = true;
-        state.popup_rect = None;
-        if state.was_focused {
-            trigger_resp.request_focus();
-            trigger_focused = true;
-        }
-    } else {
-        let active = trigger_hovered || trigger_focused || pointer_in_popup;
-        if !active {
-            state.open = false;
-            state.dismissed = false;
-            state.popup_rect = None;
-        } else if !state.dismissed {
-            state.open = true;
-        }
-    }
-    state.was_focused = trigger_focused;
-
-    let shown_rect = if state.open {
-        let inner = egui::Popup::from_response(trigger_resp)
-            .id(popup_id)
-            .kind(egui::PopupKind::Tooltip)
-            .open(true)
-            .gap(4.0)
-            .interactable(true)
-            .sense(Sense::hover())
-            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-            .show(|ui| {
-                ui.set_max_width(340.0);
-                add_contents(ui);
-            });
-        let rect = inner.map(|r| r.response.rect);
-        state.popup_rect = rect;
-        rect
-    } else {
-        None
-    };
-
-    ctx.data_mut(|d| d.insert_temp(state_id, state));
-    shown_rect
-}
-
-/// Convenience wrapper around [`accessible_popover`] for plain text explanations.
-pub fn accessible_popover_text(
-    ui: &mut Ui,
-    trigger_resp: &egui::Response,
-    text: &str,
-) -> Option<Rect> {
-    accessible_popover(ui, trigger_resp, |ui| {
-        ui.label(text);
-    })
-}
-
-/// Renders a wrapped horizontal group as a single keyboard-focusable readout with a focus ring,
-/// AccessKit label, and accessible popover (WCAG 2.2 SC 1.4.13 / 2.1.1 / 2.4.7).
-pub fn focusable_popover_group(
-    ui: &mut Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    label: &str,
-    add_trigger: impl FnOnce(&mut Ui),
-    add_popover: impl FnOnce(&mut Ui),
-) -> egui::Response {
-    let inner = ui.horizontal_wrapped(add_trigger);
-    let resp = ui.interact(
-        inner.response.rect,
-        ui.make_persistent_id(id_salt),
-        Sense::focusable_noninteractive(),
-    );
-    a11y_label(&resp, Role::Label, label);
-    let _ = accessible_popover(ui, &resp, add_popover);
-    resp
-}
-
 /// Returns `(core, halo)` colors for a high-contrast keyboard focus ring that stays legible on
 /// both dark and light liquid-glass themes as well as over accent borders and gradient swatches.
 pub fn focus_ring_colors() -> (Color32, Color32) {
@@ -426,7 +280,7 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
         painter.galley(center - galley.size() * 0.5, galley, col);
         if let Some((seg, resp)) = resps.get(i) {
             if truncated {
-                let _ = resp.clone().on_hover_text(*label);
+                let _ = accessible_popover_text_no_ring(ui, resp, label);
             }
             a11y_selected(resp, Role::Tab, *selected == i, *label);
             paint_focus_ring_rect(
@@ -463,9 +317,8 @@ pub fn lens_rail(
             Vec2::splat(cell),
         );
         let label = hover_text(i);
-        let resp = ui
-            .interact(r, id.with(("rail", i)), Sense::click())
-            .on_hover_text(&label);
+        let resp = ui.interact(r, id.with(("rail", i)), Sense::click());
+        let _ = accessible_popover_text_no_ring(ui, &resp, &label);
         if resp.hovered() {
             hovered = Some(i);
         }
@@ -617,7 +470,7 @@ pub fn icon_button(
     resp
 }
 
-/// Like [`icon_button`], with a hover tooltip matching the accessible label.
+/// Like [`icon_button`], with an accessible popover matching the accessible label.
 pub fn icon_button_labeled(
     ui: &mut Ui,
     size: f32,
@@ -625,7 +478,9 @@ pub fn icon_button_labeled(
     label: &str,
     paint: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
-    icon_button(ui, size, active, label, paint).on_hover_text(label)
+    let resp = icon_button(ui, size, active, label, paint);
+    let _ = accessible_popover_text_no_ring(ui, &resp, label);
+    resp
 }
 
 /// A hairline separator for glass toolbars.

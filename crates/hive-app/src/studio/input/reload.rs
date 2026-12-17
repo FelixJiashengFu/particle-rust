@@ -219,10 +219,10 @@ pub fn step_once(
             analytics.last_stats.sum_virial,
         ));
         analytics.cache.sample_msd(&snap);
-        let n_particles = snap.len();
-        analytics.set_cached_snapshot(snap);
+        analytics.record_committed_step(snap.step);
         // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
-        let targets = AnalyticsController::step_refresh_targets(state, n_particles);
+        let targets = AnalyticsController::step_refresh_targets(state, snap.len());
+        analytics.set_cached_snapshot(snap);
         analytics.dispatch_step_refresh(state, sim, targets);
     }
 }

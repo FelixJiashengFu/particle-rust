@@ -111,9 +111,9 @@ fn analyze_replay_and_bundle_produce_identical_hydration_with_and_without_embedd
         }
 
         // 1. Studio replay preparation
-        let replay =
-            crate::studio::replay::prepare_trajectory_from_path(&traj_path, 64 * 1024 * 1024, 512)
-                .expect("studio replay prepare");
+        use crate::studio::replay::prepare_trajectory_from_path as prep;
+        let fb = hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized;
+        let replay = prep(&traj_path, 64 << 20, 512, None, fb).expect("studio replay prepare");
 
         // 2. Headless `analyze` hydration + JSON bundle
         let analyze_json = dir.join(format!("analyze_{label}.json"));
@@ -132,6 +132,7 @@ fn analyze_replay_and_bundle_produce_identical_hydration_with_and_without_embedd
             out_sq: None,
             out_density: None,
             out_materials: None,
+            out_mixing: None,
             materials: MaterialsCliArgs::default(),
             analysis: WindowFractionArgs::default(),
             analytics: Default::default(),

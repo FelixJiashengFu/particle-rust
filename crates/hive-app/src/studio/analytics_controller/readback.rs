@@ -115,7 +115,10 @@ impl AnalyticsController {
         }
 
         if let Some(raw) = polled.snapshot {
-            if raw.buffer_generation == current_buf_gen {
+            let stale_step = self
+                .last_committed_step
+                .is_some_and(|committed| raw.step <= committed);
+            if raw.buffer_generation == current_buf_gen && !stale_step {
                 self.last_stats = raw.stats;
                 if let Some(worker) = self.worker.as_ref().filter(|w| !w.is_disconnected()) {
                     let job_options = AnalyticsJobOptions {

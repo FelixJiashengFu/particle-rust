@@ -52,7 +52,8 @@ fn resolve_and_save_materials_csv_handles_precomputed_fallback_and_missing_optio
     let fallback_path = dir.join("fallback.csv");
     let missing_opts_path = dir.join("missing_opts.csv");
 
-    let precomputed = materials_morphology(&snap, opts).expect("compute morphology");
+    let precomputed =
+        hive_analytics::materials_morphology(&snap, opts).expect("compute morphology");
     resolve_and_save_materials_csv(&precomputed_path, Some(&precomputed), &snap, None)
         .expect("save precomputed morphology");
     resolve_and_save_materials_csv(&fallback_path, None, &snap, Some(opts))
@@ -361,6 +362,7 @@ fn export_targets_writes_all_outputs_and_respects_heavy_particle_guard() {
         out_sq: Some(&out_sq),
         out_density: Some(&out_density),
         out_materials: Some(&out_materials),
+        out_mixing: None,
         out_json: Some(&out_json),
         out_dir: Some(&out_dir),
     };

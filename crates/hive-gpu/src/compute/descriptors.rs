@@ -657,10 +657,10 @@ pub const TRAILS_RENDER_STAGE: RenderStageDescriptor = RenderStageDescriptor {
         RenderBindingSpec::uniform(1, "trail", wgpu::ShaderStages::VERTEX, None),
         RenderBindingSpec::storage_ro(2, "trail_meta", wgpu::ShaderStages::VERTEX),
         RenderBindingSpec::storage_ro(3, "trail_positions", wgpu::ShaderStages::VERTEX),
+        RenderBindingSpec::storage_ro(4, "trail_style", wgpu::ShaderStages::VERTEX),
     ],
     vertex_buffers: &[],
 };
-
 /// Complete table of all render and compositor stage descriptors for CPU `naga` validation.
 pub const ALL_RENDER_STAGE_DESCRIPTORS: &[&RenderStageDescriptor] = &[
     &BACKGROUND_RENDER_STAGE,

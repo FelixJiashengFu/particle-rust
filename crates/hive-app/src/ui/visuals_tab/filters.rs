@@ -1,12 +1,11 @@
-use egui::{ComboBox, DragValue, RichText, Slider, Ui};
+use egui::{ComboBox, DragValue, RichText, Ui};
 use hive_analytics::ClusterResult;
 use hive_gpu::ScalarFilterMode;
 
 use super::{legend, LegendRange, VisualsTabCtx};
 use crate::app_state::{SimConfigState, VisualFilterState};
 use crate::choices::ColorModeChoice;
-use crate::studio::analytics_controller::SelectionCounts;
-use crate::ui::glass;
+use crate::ui::glass::{self, accessible_popover_text as tip};
 use crate::ui::i18n::{color_mode_label, Msg, UiLang};
 use crate::ui::theme::{
     amber, amber_dim, compact_button, labeled_row, pill_badge, text_muted, text_secondary,
@@ -96,8 +95,8 @@ fn cluster_filter_controls(
     filters: &mut VisualFilterState,
     clusters: Option<&ClusterResult>,
 ) {
-    ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise))
-        .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
+    let r = ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise));
+    tip(ui, &r, lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
     let mut iso_on = filters.isolate_cluster_id.is_some();
     let max_cid = clusters
         .map(|cl| cl.num_clusters.saturating_sub(1) as u32)
@@ -139,11 +138,10 @@ fn scalar_filter_controls(
 ) {
     let mut filter_on = filters.scalar_filter_mode != ScalarFilterMode::Off;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
-            .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
-            .changed()
-        {
+        let r = ui.checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange));
+        let t = lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls);
+        tip(ui, &r, t);
+        if r.changed() {
             filters.scalar_filter_mode = if filter_on {
                 if ColorModeChoice::SCALAR_MODES.contains(&color_mode) {
                     filters.scalar_filter_metric = color_mode;
@@ -201,104 +199,6 @@ fn scalar_filter_controls(
         });
         if filters.scalar_filter_max <= filters.scalar_filter_min {
             filters.scalar_filter_max = filters.scalar_filter_min + 1e-3;
-        }
-    }
-}
-
-/// Axis-aligned X/Y/Z slab slice controls under `Viewport & camera`.
-pub(super) fn slab_slice_section(
-    ui: &mut Ui,
-    lang: UiLang,
-    filters: &mut VisualFilterState,
-    sim: &SimConfigState,
-    selection: SelectionCounts,
-) {
-    let is_3d = sim.effective_config().simulation.three_dimensions;
-    let box_arr = sim.effective_config().simulation.size.as_array(is_3d);
-    let extents = [
-        box_arr[0].max(1.0),
-        box_arr[1].max(1.0),
-        box_arr[2].max(1.0),
-    ];
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(lang.tr(Msg::SliceSlab))
-                .size(11.0)
-                .strong()
-                .color(text_secondary()),
-        );
-        if filters.slab_axis_mask(is_3d) != 0 {
-            if selection.total > 0 {
-                ui.label(
-                    RichText::new(format!("{} / {}", selection.visible, selection.total))
-                        .size(11.0)
-                        .monospace()
-                        .color(text_secondary()),
-                );
-            }
-            if compact_button(ui, lang.tr(Msg::ResetSlab)).clicked() {
-                filters.reset_slab(extents);
-            }
-        }
-    });
-
-    let axes: &[(usize, &str)] = if is_3d {
-        &[(0, "X"), (1, "Y"), (2, "Z")]
-    } else {
-        &[(0, "X"), (1, "Y")]
-    };
-    for &(axis, name) in axes {
-        let max_ext = extents[axis];
-        let mut enabled = filters.slab_enabled[axis];
-        if ui
-            .checkbox(&mut enabled, format!("{} {}", name, lang.tr(Msg::Slab)))
-            .changed()
-        {
-            filters.slab_enabled[axis] = enabled;
-            if enabled {
-                filters.slab_min[axis] = filters.slab_min[axis].clamp(0.0, max_ext);
-                filters.slab_max[axis] = filters.slab_max[axis].clamp(0.0, max_ext);
-                if filters.slab_max[axis] <= filters.slab_min[axis] {
-                    filters.slab_min[axis] = 0.0;
-                    filters.slab_max[axis] = max_ext;
-                }
-            }
-        }
-        if filters.slab_enabled[axis] {
-            let lo = &mut filters.slab_min[axis];
-            let hi = &mut filters.slab_max[axis];
-            *lo = lo.clamp(0.0, max_ext);
-            *hi = hi.clamp(0.0, max_ext);
-            labeled_row(
-                ui,
-                &format!("{name} {}", lang.tr(Msg::RangeMin)),
-                |ui, label_id| {
-                    if ui
-                        .add(Slider::new(lo, 0.0..=max_ext))
-                        .labelled_by(label_id)
-                        .changed()
-                        && *lo > *hi
-                    {
-                        *hi = *lo;
-                    }
-                },
-            );
-            labeled_row(
-                ui,
-                &format!("{name} {}", lang.tr(Msg::RangeMax)),
-                |ui, label_id| {
-                    if ui
-                        .add(Slider::new(hi, 0.0..=max_ext))
-                        .labelled_by(label_id)
-                        .changed()
-                        && *hi < *lo
-                    {
-                        *lo = *hi;
-                    }
-                },
-            );
         }
     }
 }

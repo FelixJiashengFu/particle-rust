@@ -72,6 +72,10 @@ impl AnalyticsController {
                 self.cache.clear_thermo();
             }
             AnalyticsAction::RefreshDistribution { target, debounced } => {
+                if target == crate::ui::analytics_tab::DistributionTarget::Materials {
+                    self.cache
+                        .clear_mixing_if_cutoff_changed(state.analytics_sim.materials.cutoff);
+                }
                 let materials = Some(state.analytics_sim.materials);
                 if debounced {
                     self.distribution_debouncer
@@ -85,8 +89,9 @@ impl AnalyticsController {
                 if let Some(snap) = self.cached_snapshot.clone() {
                     if let Some(epoch) = Self::current_epoch(state, sim) {
                         self.cache.reset_msd(&snap);
+                        let msd_gen = self.bump_msd_gen();
                         if let Some(worker) = &self.worker {
-                            worker.reset_msd(epoch, snap);
+                            worker.reset_msd(epoch, msd_gen, snap);
                         }
                     }
                 }
@@ -117,6 +122,8 @@ impl AnalyticsController {
         if self.cache.materials_pending.is_some() {
             return;
         }
+        self.cache
+            .clear_mixing_if_cutoff_changed(state.analytics_sim.materials.cutoff);
         self.cache.materials_error = None;
         if self
             .worker
@@ -159,6 +166,9 @@ impl AnalyticsController {
                 .as_ref()
                 .filter(|r| r.options == state.analytics_sim.materials)
                 .map(|_| DialogKind::ExportMaterialsCsv),
+            AnalyticsAction::SaveMixingCsv => (!self.cache.mixing_history.is_empty()
+                || matches!(&self.cache.mixing, Some(Ok(_))))
+            .then_some(DialogKind::ExportMixingCsv),
             AnalyticsAction::SaveClustersCsv => self
                 .cache
                 .clusters

@@ -1,7 +1,8 @@
-use egui::{Ui, Vec2};
+use egui::Ui;
 
+use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::theme::{amber, amber_dim, labeled_compact_button, pill_badge};
+use crate::ui::theme::{amber, amber_dim, compact_button, pill_badge};
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
 /// remains in the tooltip. Unknown coefficients and user-defined labels stay literal.
@@ -111,11 +112,8 @@ pub(super) fn override_badge_and_reset(
     }
     pill_badge(ui, "(*)", amber(), amber_dim());
     let a11y_name = param_reset_label(lang, param_label);
-    if labeled_compact_button(ui, lang.tr(Msg::Reset), &a11y_name, Vec2::splat(24.0))
-        .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
-        .clicked()
-    {
-        return reset_fn();
-    }
-    false
+    let resp = compact_button(ui, lang.tr(Msg::Reset));
+    glass::a11y_label(&resp, egui::Role::Button, &a11y_name);
+    glass::accessible_popover_text(ui, &resp, lang.tr(Msg::RestoreDefaultValueFromYaml));
+    resp.clicked() && reset_fn()
 }

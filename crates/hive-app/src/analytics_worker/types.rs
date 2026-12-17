@@ -131,6 +131,13 @@ impl AnalyticsJob {
         }
     }
 
+    pub(super) fn step(&self) -> u64 {
+        match self {
+            Self::FullSnapshot { step, .. } => *step,
+            Self::Targeted { snapshot, .. } => snapshot.step,
+        }
+    }
+
     pub(super) fn materials_requested(&self) -> bool {
         match self {
             Self::FullSnapshot { extra_targets, .. } => extra_targets.materials.is_some(),
@@ -206,6 +213,7 @@ pub fn analyze_materials(
 #[derive(Debug, Clone)]
 pub struct AnalyticsWorkerResult {
     pub sim_epoch: u64,
+    pub msd_gen: Option<u64>,
     pub snapshot: Option<Arc<ParticleSnapshot>>,
     pub thermo: Option<(ThermoPoint, u64, usize)>,
     pub msd_point: Option<MsdPoint>,

@@ -93,8 +93,8 @@ fn computed_observables_populates_cached_observables_and_reuses_in_pipeline() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,
@@ -171,8 +171,8 @@ fn computed_observables_respects_max_heavy_particles_guard() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: sim.stats().sum_virial,
+        thermo_history: Some(&history),
+        virial: Some(sim.stats().sum_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,

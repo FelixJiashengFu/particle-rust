@@ -2,12 +2,13 @@ mod gestures;
 mod interact;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use hive_gpu::{
     BrushPreview, Camera3D, GlassCompositor, GlassFrame, GlassShape, OffscreenRenderContext,
-    SceneRenderer, VisualOptions,
+    SceneRenderer, TrailReplaySeed, VisualOptions,
 };
 
 use crate::app_state::StudioState;
@@ -16,6 +17,7 @@ use crate::orchestration::{
 };
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
+use crate::studio::replay::ReplayTrailSeedCache;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::ui::glass;
 
@@ -32,6 +34,7 @@ pub struct ScenePaintCallback {
     sim: GpuSimHandle,
     camera: Camera3D,
     visual: VisualOptions,
+    replay_trail_seed: Option<Arc<TrailReplaySeed>>,
     glass: Vec<GlassShape>,
     pixels_per_point: f32,
     frost_taps: u32,
@@ -60,6 +63,7 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
                     visual: &self.visual,
                     width: w,
                     height: h,
+                    replay_trail_seed: self.replay_trail_seed.as_deref(),
                 });
             });
             let frame = GlassFrame {
@@ -107,6 +111,7 @@ pub struct ViewportController {
     /// Last pointer position observed over the viewport, so a stationary cursor does not
     /// overwrite keyboard or popover reticle nudges on subsequent frames.
     last_pointer_pos: Option<egui::Pos2>,
+    replay_trail_cache: ReplayTrailSeedCache,
 }
 
 impl ViewportController {
@@ -118,6 +123,7 @@ impl ViewportController {
             primary_override: None,
             suspend_until_release: false,
             last_pointer_pos: None,
+            replay_trail_cache: ReplayTrailSeedCache::default(),
         }
     }
 
@@ -237,16 +243,16 @@ impl ViewportController {
         }
         let glass_layer = glass::take_layer(ui.ctx());
         let ppp = ui.ctx().pixels_per_point();
+        let replay_trail_seed = self.replay_trail_cache.resolve(state, &analytics.history);
+        let visual =
+            self.build_visual_options(state, brush_preview, analytics.cache.clusters.as_ref());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ScenePaintCallback {
                 sim: sim.clone(),
                 camera: camera.camera,
-                visual: self.build_visual_options(
-                    state,
-                    brush_preview,
-                    analytics.cache.clusters.as_ref(),
-                ),
+                visual,
+                replay_trail_seed,
                 glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
                 pixels_per_point: ppp,
                 frost_taps: state.chrome.glass.frost_taps,

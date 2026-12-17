@@ -408,6 +408,7 @@ bond_rules:
         visual: &visual,
         width: 160,
         height: 120,
+        replay_trail_seed: None,
     });
     q.submit(Some(enc.finish()));
     let _ = bond_gpu.device().poll(wgpu::PollType::wait_indefinitely());

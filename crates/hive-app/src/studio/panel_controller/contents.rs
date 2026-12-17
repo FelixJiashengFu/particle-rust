@@ -25,11 +25,7 @@ impl PanelController {
         out: &mut PanelEvents,
     ) {
         let StudioState {
-            chrome,
-            runtime,
-            sim,
-            yaml,
-            ..
+            chrome, sim, yaml, ..
         } = state;
         let lang = chrome.lang;
         let tabs = [
@@ -62,8 +58,7 @@ impl PanelController {
                 .fill(crate::ui::theme::accent_dim())
                 .corner_radius(9.);
                 if ui.add_sized([ui.available_width(), 30.], button).clicked() {
-                    runtime.lab_open = true;
-                    ui.ctx().request_repaint();
+                    out.open_lab = true;
                 }
                 if ui
                     .add_sized(
@@ -72,8 +67,7 @@ impl PanelController {
                     )
                     .clicked()
                 {
-                    runtime.zao_open = true;
-                    ui.ctx().request_repaint();
+                    out.open_zao = true;
                 }
                 if let Some(p) = show_presets_tab(ui, lang, sim.active_preset_id.as_deref()) {
                     out.load_preset = Some(p);

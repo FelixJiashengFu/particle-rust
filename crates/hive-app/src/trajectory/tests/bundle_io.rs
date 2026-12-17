@@ -57,6 +57,7 @@ pub(super) fn default_bundle_args(trajectory: PathBuf) -> BundleArgs {
             out_sq: None,
             out_density: None,
             out_materials: None,
+            out_mixing: None,
             out_dir: None,
             include_curves: false,
             analysis: WindowFractionArgs::default(),

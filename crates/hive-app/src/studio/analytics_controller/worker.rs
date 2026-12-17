@@ -176,7 +176,22 @@ impl AnalyticsController {
         sim: &dyn SimulationBackend,
         res: AnalyticsWorkerResult,
     ) {
+        if let Some(snap) = &res.snapshot {
+            if Self::is_live(state)
+                && self
+                    .last_committed_step
+                    .is_some_and(|committed| snap.step <= committed)
+            {
+                if res.materials.is_some() && self.cache.materials_pending == Some(res.sim_epoch) {
+                    self.cache.materials_pending = None;
+                }
+                return;
+            }
+        }
         if let Some(snap) = res.snapshot {
+            if Self::is_live(state) {
+                self.record_committed_step(snap.step);
+            }
             self.capture_for_history(state, &snap);
             self.set_cached_snapshot(snap);
             if res.velocity_hist.is_some() || res.density.is_some() {
@@ -194,7 +209,9 @@ impl AnalyticsController {
             self.cache.n_particles = n_particles;
         }
         if let Some(msd_pt) = res.msd_point {
-            self.cache.push_msd_sample(msd_pt);
+            if res.msd_gen == Some(self.msd_gen) {
+                self.cache.push_msd_sample(msd_pt);
+            }
         }
         if let Some(vh) = res.velocity_hist {
             self.cache.set_velocity_hist(Some(vh));
@@ -207,6 +224,14 @@ impl AnalyticsController {
             self.cache.materials_pending = None;
             match materials {
                 Ok(result) => {
+                    if Self::is_live(state) {
+                        if let Some(Ok(ref readout)) = result.mixing {
+                            self.cache.record_mixing_sample(
+                                &readout.frame,
+                                result.morphology.options.cutoff,
+                            );
+                        }
+                    }
                     self.cache.materials = Some(result.morphology);
                     self.cache.mixing = result.mixing;
                     self.cache.materials_error = None;
