@@ -7,12 +7,14 @@ mod structure_factor;
 mod transport;
 
 #[cfg(test)]
+mod atomic_output_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use hive_analytics::replicates::{aggregate_scalars, PlateauWindow, ValidatedReplicates};
@@ -169,21 +171,37 @@ pub(super) struct JsonSummaryMeta<'a> {
     pub(super) scalar_keys: &'a [&'a str],
 }
 
-pub(super) fn open_writer(out: Option<&PathBuf>) -> Result<Box<dyn Write>> {
+pub(super) fn write_output(
+    out: Option<&Path>,
+    write_fn: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
     if let Some(path) = out {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)
+            .with_context(|| format!("create output directory {}", parent.display()))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("create temporary file in {}", parent.display()))?;
+        {
+            let mut writer = BufWriter::new(&mut tmp);
+            write_fn(&mut writer)?;
+            writer.flush()?;
         }
-        Ok(Box::new(BufWriter::new(File::create(path)?)))
+        tmp.persist(path)
+            .map_err(|err| err.error)
+            .with_context(|| format!("publish output {}", path.display()))?;
     } else {
-        Ok(Box::new(BufWriter::new(io::stdout().lock())))
+        let mut writer = BufWriter::new(io::stdout().lock());
+        write_fn(&mut writer)?;
+        writer.flush()?;
     }
+    Ok(())
 }
 
 pub(super) fn write_csv_provenance(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     subcommand: &str,
     window: &Window,
     params: &str,
@@ -212,7 +230,7 @@ pub(super) fn write_csv_provenance(
 }
 
 pub(super) fn write_json_summary(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     meta: JsonSummaryMeta<'_>,
     replicates: Vec<ReplicateOutput>,
 ) -> Result<()> {

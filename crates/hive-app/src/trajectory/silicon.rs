@@ -8,14 +8,14 @@ use hive_analytics::trajectory::Fields;
 use serde_json::json;
 
 use super::{
-    open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta, OutputFormat,
+    write_csv_provenance, write_json_summary, write_output, JsonSummaryMeta, OutputFormat,
     ReplicateOutput, Window,
 };
 
 pub(super) fn write_silicon_csv(
     result: &SiliconResult,
     per_site: bool,
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
 ) -> Result<()> {
     if per_site {
         writeln!(
@@ -77,14 +77,15 @@ pub(super) fn run(
     cutoff: f64,
     per_site: bool,
 ) -> Result<()> {
-    let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {
             let data = window.read_single(Fields::Positions)?;
-            let params = format!("species={target_species} cutoff={cutoff} per_site={per_site}");
-            write_csv_provenance(&mut out, "silicon-order", &window, &params)?;
             let result = compute_silicon(&data, &target_species, cutoff, per_site)?;
-            write_silicon_csv(&result, per_site, &mut out)?;
+            let params = format!("species={target_species} cutoff={cutoff} per_site={per_site}");
+            write_output(window.out.as_deref(), |out| {
+                write_csv_provenance(out, "silicon-order", &window, &params)?;
+                write_silicon_csv(&result, per_site, out)
+            })?;
         }
         OutputFormat::Json => {
             let loaded = window.read_all(Fields::Positions)?;
@@ -120,29 +121,30 @@ pub(super) fn run(
                     curve,
                 });
             }
-            write_json_summary(
-                &mut out,
-                JsonSummaryMeta {
-                    analysis: "silicon-order",
-                    window: &window,
-                    validated,
-                    params: json!({
-                        "species": target_species,
-                        "cutoff": cutoff,
-                        "per_site": per_site,
-                    }),
-                    plateau_window: None,
-                    scalar_keys: &[
-                        "mean_tetrahedral_q",
-                        "mean_coordination",
-                        "four_neighbors_fraction",
-                        "neighbor_exchange_rate",
-                    ],
-                },
-                replicates,
-            )?;
+            write_output(window.out.as_deref(), |out| {
+                write_json_summary(
+                    out,
+                    JsonSummaryMeta {
+                        analysis: "silicon-order",
+                        window: &window,
+                        validated,
+                        params: json!({
+                            "species": target_species,
+                            "cutoff": cutoff,
+                            "per_site": per_site,
+                        }),
+                        plateau_window: None,
+                        scalar_keys: &[
+                            "mean_tetrahedral_q",
+                            "mean_coordination",
+                            "four_neighbors_fraction",
+                            "neighbor_exchange_rate",
+                        ],
+                    },
+                    replicates,
+                )
+            })?;
         }
     }
-    out.flush()?;
     Ok(())
 }
