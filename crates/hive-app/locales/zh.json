@@ -423,6 +423,7 @@
   "mixing_unlike": "异类接触占比",
   "modified": "已修改",
   "motion_trails": "运动轨迹",
+  "motion_trails_particle_cap_notice": "GPU 轨迹最多支持 8,192 个粒子；超出此上限时已禁用。",
   "mouse_wheel": "鼠标滚轮",
   "move_brush_reticle_down": "将画笔准星下移（下方向键）",
   "move_brush_reticle_left": "将画笔准星左移（左方向键）",

@@ -423,6 +423,7 @@
   "mixing_unlike": "Contacts entre espèces distinctes",
   "modified": "MODIFIÉ",
   "motion_trails": "Traînées",
+  "motion_trails_particle_cap_notice": "Les traînées GPU prennent en charge jusqu'à 8 192 particules ; désactivé au-delà.",
   "mouse_wheel": "Molette de la souris",
   "move_brush_reticle_down": "Déplacer le réticule du pinceau vers le bas (↓)",
   "move_brush_reticle_left": "Déplacer le réticule du pinceau vers la gauche (←)",
