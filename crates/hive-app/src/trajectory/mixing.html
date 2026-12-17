@@ -30,8 +30,9 @@ button:disabled{opacity:.35;cursor:default}:focus-visible{outline:3px solid var(
 #now{font-weight:650}#index{color:var(--hive-muted);font-size:13px}
 .tables{display:grid;grid-template-columns:1.65fr 1fr;gap:16px}
 .scroll{overflow:auto;max-height:310px;margin:10px 0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
 table{border-collapse:collapse;white-space:nowrap;font-size:14px;width:100%;text-align:right}
-th,td{border-bottom:1px solid #e8eef2;padding:10px 7px}th{font-size:12px;color:var(--hive-muted);font-weight:600;position:sticky;top:0;background:var(--hive-surface)}
+th,td{border-bottom:1px solid #e8eef2;padding:10px 7px}thead th{font-size:12px;color:var(--hive-muted);font-weight:600;position:sticky;top:0;background:var(--hive-surface)}tbody th{font-weight:400}
 th:first-child,td:first-child{text-align:left;padding-left:0}
 td b{font-weight:650;color:var(--hive-accent)}td b.low{color:var(--hive-warn)}
 footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
@@ -54,17 +55,17 @@ footer{padding:18px 2px 8px}#meta{overflow-wrap:anywhere}
 <div><small data-t="ratio"></small><strong id="ratio"></strong></div>
 <div><small data-t="largest"></small><strong id="largest"></strong></div>
 </div>
-<div class="row chartHead"><h2 id="metric"></h2><div class="legend"><span data-t="observed"></span><span id="ref" data-t="random"></span></div>
+<div class="row chartHead"><h2 id="metric"></h2><div class="legend"><span data-t="observed"></span><span id="ref" data-t="random"></span></div></div>
 <canvas id="chart" role="img"></canvas>
 <div class="track"><button id="prev">←</button><input id="frame" type="range" min="0" value="0" step="1"><button id="next">→</button>
 <select id="mode"><option value="unlike_fraction" data-t="unlike"></option><option value="largest_domain" data-t="largest"></option><option value="domains" data-t="domains"></option></select></div>
 </section>
 <div class="tables">
 <section class="card"><div class="row"><h2 data-t="pairs"></h2><small id="total"></small></div>
-<div class="scroll"><table><thead><tr><th data-t="pair"></th><th data-t="count"></th><th data-t="observed"></th><th data-t="random"></th><th data-t="enrichment"></th></tr></thead><tbody id="pairBody"></tbody></table></div>
+<div id="pairScroll" class="scroll" tabindex="0" role="region" aria-label="Contact pairs"><table><caption class="sr-only" data-t="pairs"></caption><thead><tr><th scope="col" data-t="pair"></th><th scope="col" data-t="count"></th><th scope="col" data-t="observed"></th><th scope="col" data-t="random"></th><th scope="col" data-t="enrichment"></th></tr></thead><tbody id="pairBody"></tbody></table></div>
 <div class="line"><button id="back">←</button><small id="page"></small><button id="more">→</button></div>
 </section>
-<section class="card"><h2 data-t="species"></h2><div class="scroll"><table><thead><tr><th data-t="name"></th><th data-t="particles"></th><th data-t="largest"></th></tr></thead><tbody id="pop"></tbody></table></div><p data-t="domainNote"></p></section>
+<section class="card"><h2 data-t="species"></h2><div id="speciesScroll" class="scroll" tabindex="0" role="region" aria-label="Composition"><table><caption class="sr-only" data-t="species"></caption><thead><tr><th scope="col" data-t="name"></th><th scope="col" data-t="particles"></th><th scope="col" data-t="largest"></th></tr></thead><tbody id="pop"></tbody></table></div><p data-t="domainNote"></p></section>
 </div>
 <footer><p data-t="reference"></p><p data-t="warning"></p></footer>
 </main>
@@ -85,11 +86,12 @@ const xValues=frames.map(f=>span===0n?0.5:Number(BigInt(f.step)-x0)/Number(span)
 function label(id,txt){$(id).textContent=txt}
 function newRow(parent,values){
  const tr=document.createElement("tr");
- for(const value of values){
-  const td=document.createElement("td");
-  if(value instanceof Node)td.append(value);else td.textContent=value;
-  tr.append(td);
- }
+ values.forEach((value,idx)=>{
+  const cell=document.createElement(idx===0?"th":"td");
+  if(idx===0)cell.scope="row";
+  if(value instanceof Node)cell.append(value);else cell.textContent=value;
+  tr.append(cell);
+ });
  parent.append(tr);
 }
 function draw(){
@@ -155,6 +157,8 @@ function translate(){
  document.querySelectorAll("[data-t]").forEach(e=>e.textContent=t(e.dataset.t));
  for(const id of ["frame","prev","next","back","more"])$(id).setAttribute("aria-label",t(id));
  $("mode").setAttribute("aria-label",t("title"));
+ $("pairScroll").setAttribute("aria-label",t("pairs"));
+ $("speciesScroll").setAttribute("aria-label",t("species"));
  label("meta",data.dimensions+"D  ·  "+t("cutoff")+"   r < "+data.cutoff+"  ·  "+t("particles")+" "+frames[0].species_counts.reduce((a,b)=>a+b,0)+"  ·  "+t("step")+" "+frames[0].step+" – "+frames[last].step);
  show();
 }
