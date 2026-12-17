@@ -68,34 +68,100 @@ fn validate_and_resolve_lattice(
     Ok([lx, ly, lz])
 }
 
-fn validate_particle_kinematics(snapshot: &ParticleSnapshot, indices: &[usize]) -> Result<()> {
-    for &i in indices {
+fn ensure_finite_particle_f32(name: &str, value: f32, oid: u32) -> Result<()> {
+    if !value.is_finite() {
+        bail!("cannot export Extended XYZ: non-finite {name} ({value}) for particle orig_id={oid}");
+    }
+    Ok(())
+}
+
+fn order_header_scalars(ord: &OrderMetrics) -> [(&'static str, f32); 11] {
+    [
+        ("Psi4Global", ord.psi4_global),
+        ("Psi6Global", ord.psi6_global),
+        ("Q4Global", ord.q4_global),
+        ("Q6Global", ord.q6_global),
+        ("Psi4LocalMean", ord.psi4_local_mean),
+        ("Psi6LocalMean", ord.psi6_local_mean),
+        ("Q4LocalMean", ord.q4_local_mean),
+        ("Q6LocalMean", ord.q6_local_mean),
+        ("OrderCutoff", ord.cutoff_used),
+        ("OrderQualifiedFraction", ord.qualified_fraction),
+        ("OrderMeanNeighbors", ord.mean_neighbors),
+    ]
+}
+
+fn validate_particle_fields(
+    snapshot: &ParticleSnapshot,
+    cols: OptionalColumns,
+    order: Option<&OrderMetrics>,
+) -> Result<()> {
+    for i in 0..snapshot.len() {
         let pos = snapshot.positions[i];
         let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
         let frc = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
         let oid = snapshot.orig_ids.get(i).copied().unwrap_or(i as u32);
-        let pz = if snapshot.is_3d { pos[2] } else { 0.0 };
-        let vz = if snapshot.is_3d { vel[2] } else { 0.0 };
-        let fz = if snapshot.is_3d { frc[2] } else { 0.0 };
+        let z_or_zero = |v: f32| if snapshot.is_3d { v } else { 0.0 };
         for (name, v) in [
             ("pos.x", pos[0]),
             ("pos.y", pos[1]),
-            ("pos.z", pz),
+            ("pos.z", z_or_zero(pos[2])),
             ("vel.x", vel[0]),
             ("vel.y", vel[1]),
-            ("vel.z", vz),
+            ("vel.z", z_or_zero(vel[2])),
             ("force.x", frc[0]),
             ("force.y", frc[1]),
-            ("force.z", fz),
+            ("force.z", z_or_zero(frc[2])),
         ] {
-            if !v.is_finite() {
-                bail!(
-                    "cannot export Extended XYZ: non-finite {name} ({v}) for particle orig_id={oid}"
-                );
+            ensure_finite_particle_f32(name, v, oid)?;
+        }
+        if cols.has_pe {
+            ensure_finite_particle_f32("potential_energy", snapshot.potential_energies[i], oid)?;
+        }
+        if cols.has_unwrapped {
+            let up = snapshot.unwrapped_positions[i];
+            for (name, v) in [
+                ("unwrapped_pos.x", up[0]),
+                ("unwrapped_pos.y", up[1]),
+                ("unwrapped_pos.z", z_or_zero(up[2])),
+            ] {
+                ensure_finite_particle_f32(name, v, oid)?;
+            }
+        }
+        if cols.has_local_count {
+            ensure_finite_particle_f32("local_count", snapshot.local_counts[i], oid)?;
+        }
+        if let Some(ord) = order {
+            for (enabled, name, values) in [
+                (cols.has_psi4, "psi4", &ord.per_particle_psi4),
+                (cols.has_psi6, "psi6", &ord.per_particle_psi6),
+                (cols.has_q4, "q4", &ord.per_particle_q4),
+                (cols.has_q6, "q6", &ord.per_particle_q6),
+            ] {
+                if enabled {
+                    ensure_finite_particle_f32(name, values[i], oid)?;
+                }
             }
         }
     }
     Ok(())
+}
+
+fn validate_frame(
+    snapshot: &ParticleSnapshot,
+    config: &SimulationConfig,
+    order: Option<&OrderMetrics>,
+    clusters: Option<&ClusterResult>,
+) -> Result<([f32; 3], OptionalColumns)> {
+    let lattice = validate_and_resolve_lattice(snapshot, config)?;
+    let cols = OptionalColumns::detect(snapshot, order, clusters);
+    if let Some(ord) = order {
+        for (key, value) in order_header_scalars(ord) {
+            ensure_finite_f32(value, key)?;
+        }
+    }
+    validate_particle_fields(snapshot, cols, order)?;
+    Ok((lattice, cols))
 }
 
 #[derive(Clone, Copy)]
@@ -136,29 +202,19 @@ impl OptionalColumns {
 
     fn properties_descriptor(&self) -> String {
         let mut props = String::from("species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1");
-        if self.has_pe {
-            props.push_str(":potential_energy:R:1");
-        }
-        if self.has_unwrapped {
-            props.push_str(":unwrapped_pos:R:3");
-        }
-        if self.has_local_count {
-            props.push_str(":local_count:R:1");
-        }
-        if self.has_clusters {
-            props.push_str(":cluster_id:I:1");
-        }
-        if self.has_psi4 {
-            props.push_str(":psi4:R:1");
-        }
-        if self.has_psi6 {
-            props.push_str(":psi6:R:1");
-        }
-        if self.has_q4 {
-            props.push_str(":q4:R:1");
-        }
-        if self.has_q6 {
-            props.push_str(":q6:R:1");
+        for (enabled, spec) in [
+            (self.has_pe, ":potential_energy:R:1"),
+            (self.has_unwrapped, ":unwrapped_pos:R:3"),
+            (self.has_local_count, ":local_count:R:1"),
+            (self.has_clusters, ":cluster_id:I:1"),
+            (self.has_psi4, ":psi4:R:1"),
+            (self.has_psi6, ":psi6:R:1"),
+            (self.has_q4, ":q4:R:1"),
+            (self.has_q6, ":q6:R:1"),
+        ] {
+            if enabled {
+                props.push_str(spec);
+            }
         }
         props
     }
@@ -245,20 +301,7 @@ fn write_frame_header<W: Write>(
         write!(w, " SpeciesRadii=\"{}\"", species_radii_tokens.join(" "))?;
     }
     if let Some(ord) = order {
-        for (key, value) in [
-            ("Psi4Global", ord.psi4_global),
-            ("Psi6Global", ord.psi6_global),
-            ("Q4Global", ord.q4_global),
-            ("Q6Global", ord.q6_global),
-            ("Psi4LocalMean", ord.psi4_local_mean),
-            ("Psi6LocalMean", ord.psi6_local_mean),
-            ("Q4LocalMean", ord.q4_local_mean),
-            ("Q6LocalMean", ord.q6_local_mean),
-            ("OrderCutoff", ord.cutoff_used),
-            ("OrderQualifiedFraction", ord.qualified_fraction),
-            ("OrderMeanNeighbors", ord.mean_neighbors),
-        ] {
-            ensure_finite_f32(value, key)?;
+        for (key, value) in order_header_scalars(ord) {
             write!(w, " {key}={value}")?;
         }
     }
@@ -351,25 +394,15 @@ fn open_xyz_file(path: &Path, append: bool) -> Result<File> {
     }
 }
 
-/// Writes an OVITO-compatible Extended XYZ frame (creating or appending when `append` is true).
-///
-/// Preserves the leading 5 columns (`species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1`) and appends
-/// optional per-particle columns (`potential_energy`, `unwrapped_pos`, `local_count`, `cluster_id`,
-/// and `psi4`/`psi6` in 2D or `q4`/`q6` in 3D) when present.
-pub fn write_extended_xyz(
+fn write_validated_frame(
     path: &Path,
-    snapshot: &ParticleSnapshot,
-    config: &SimulationConfig,
-    order: Option<&OrderMetrics>,
-    clusters: Option<&ClusterResult>,
+    ctx: &RowWriteCtx<'_>,
+    lattice: [f32; 3],
     append: bool,
 ) -> Result<()> {
-    let n = snapshot.len();
-    let lattice = validate_and_resolve_lattice(snapshot, config)?;
-
+    let n = ctx.snapshot.len();
     let mut indices: Vec<usize> = (0..n).collect();
-    indices.sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
-    validate_particle_kinematics(snapshot, &indices)?;
+    indices.sort_by_key(|&i| ctx.snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
 
     let file = open_xyz_file(path, append)?;
     // One gzip member per frame supports append-only streaming. Both our
@@ -385,19 +418,18 @@ pub fn write_extended_xyz(
     };
     let mut w = BufWriter::new(sink);
 
-    let cols = OptionalColumns::detect(snapshot, order, clusters);
     writeln!(w, "{n}")?;
-    write_frame_header(&mut w, snapshot, config, lattice, cols, order)?;
+    write_frame_header(
+        &mut w,
+        ctx.snapshot,
+        ctx.config,
+        lattice,
+        ctx.cols,
+        ctx.order,
+    )?;
 
-    let row_ctx = RowWriteCtx {
-        snapshot,
-        config,
-        cols,
-        order,
-        clusters,
-    };
     for &i in &indices {
-        write_particle_row(&mut w, &row_ctx, i)?;
+        write_particle_row(&mut w, ctx, i)?;
     }
 
     w.flush()?;
@@ -406,6 +438,30 @@ pub fn write_extended_xyz(
         encoder.finish()?;
     }
     Ok(())
+}
+
+/// Writes an OVITO-compatible Extended XYZ frame (creating or appending when `append` is true).
+///
+/// Preserves the leading 5 columns (`species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1`) and appends
+/// optional per-particle columns (`potential_energy`, `unwrapped_pos`, `local_count`, `cluster_id`,
+/// and `psi4`/`psi6` in 2D or `q4`/`q6` in 3D) when present.
+pub fn write_extended_xyz(
+    path: &Path,
+    snapshot: &ParticleSnapshot,
+    config: &SimulationConfig,
+    order: Option<&OrderMetrics>,
+    clusters: Option<&ClusterResult>,
+    append: bool,
+) -> Result<()> {
+    let (lattice, cols) = validate_frame(snapshot, config, order, clusters)?;
+    let ctx = RowWriteCtx {
+        snapshot,
+        config,
+        cols,
+        order,
+        clusters,
+    };
+    write_validated_frame(path, &ctx, lattice, append)
 }
 
 /// Writes a sequence of snapshots as a multi-frame OVITO-compatible Extended XYZ trajectory.
@@ -417,8 +473,21 @@ pub fn write_extended_xyz_trajectory(
     if snapshots.is_empty() {
         bail!("cannot export an empty trajectory");
     }
-    for (i, snapshot) in snapshots.iter().enumerate() {
-        write_extended_xyz(path, snapshot.borrow(), config, None, None, i > 0)?;
+    let mut validated = Vec::with_capacity(snapshots.len());
+    for (frame_idx, snapshot) in snapshots.iter().enumerate() {
+        let meta = validate_frame(snapshot.borrow(), config, None, None)
+            .map_err(|err| anyhow::anyhow!("frame {frame_idx}: {err}"))?;
+        validated.push(meta);
+    }
+    for (i, (snapshot, (lattice, cols))) in snapshots.iter().zip(validated).enumerate() {
+        let ctx = RowWriteCtx {
+            snapshot: snapshot.borrow(),
+            config,
+            cols,
+            order: None,
+            clusters: None,
+        };
+        write_validated_frame(path, &ctx, lattice, i > 0)?;
     }
     Ok(())
 }

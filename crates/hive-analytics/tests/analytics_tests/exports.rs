@@ -777,3 +777,322 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
         );
     }
 }
+
+#[test]
+fn test_extended_xyz_rejects_non_finite_order_scalars_before_open() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let snap = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 0.0], [2.0, 2.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    let base_order = compute_order_metrics(&snap, Some(1.5));
+
+    type OrderSetter = fn(&mut OrderMetrics, f32);
+    let setters: [(&str, OrderSetter); 11] = [
+        ("Psi4Global", |o, v| o.psi4_global = v),
+        ("Psi6Global", |o, v| o.psi6_global = v),
+        ("Q4Global", |o, v| o.q4_global = v),
+        ("Q6Global", |o, v| o.q6_global = v),
+        ("Psi4LocalMean", |o, v| o.psi4_local_mean = v),
+        ("Psi6LocalMean", |o, v| o.psi6_local_mean = v),
+        ("Q4LocalMean", |o, v| o.q4_local_mean = v),
+        ("Q6LocalMean", |o, v| o.q6_local_mean = v),
+        ("OrderCutoff", |o, v| o.cutoff_used = v),
+        ("OrderQualifiedFraction", |o, v| o.qualified_fraction = v),
+        ("OrderMeanNeighbors", |o, v| o.mean_neighbors = v),
+    ];
+
+    for (idx, (key, set_field)) in setters.iter().enumerate() {
+        let bad_val = match idx % 3 {
+            0 => f32::NAN,
+            1 => f32::INFINITY,
+            _ => f32::NEG_INFINITY,
+        };
+        let mut bad_order = base_order.clone();
+        set_field(&mut bad_order, bad_val);
+        for ext in ["xyz", "xyz.gz"] {
+            let path = tmp_dir.path().join(format!("order_{key}.{ext}"));
+            let err =
+                write_extended_xyz(&path, &snap, &cfg, Some(&bad_order), None, false).unwrap_err();
+            assert!(
+                err.to_string().contains(key),
+                "expected error mentioning {key}, got: {err}"
+            );
+            assert!(
+                !path.exists(),
+                "file {} should not be created when {key} is non-finite",
+                path.display()
+            );
+        }
+    }
+
+    // Empty snapshot with non-finite OrderMetrics scalar must still fail before opening.
+    let empty = make_empty_snapshot(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let bad_empty_order = OrderMetrics {
+        psi6_global: f32::NAN,
+        ..Default::default()
+    };
+    let empty_path = tmp_dir.path().join("empty_bad_order.xyz");
+    let err = write_extended_xyz(
+        &empty_path,
+        &empty,
+        &cfg,
+        Some(&bad_empty_order),
+        None,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Psi6Global"), "{err}");
+    assert!(!empty_path.exists());
+}
+
+#[test]
+fn test_extended_xyz_rejects_non_finite_optional_columns_before_open() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let cfg2d = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let mut snap2d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 0.0], [2.0, 2.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap2d.orig_ids = vec![10, 42];
+    let ord2d = compute_order_metrics(&snap2d, Some(1.5));
+
+    type FrameMutator = fn(&mut ParticleSnapshot, &mut OrderMetrics);
+    let cases_2d: [(&str, FrameMutator); 6] = [
+        ("potential_energy", |s, _| {
+            s.potential_energies[1] = f32::NAN
+        }),
+        ("unwrapped_pos.x", |s, _| {
+            s.unwrapped_positions[1][0] = f32::INFINITY
+        }),
+        ("unwrapped_pos.y", |s, _| {
+            s.unwrapped_positions[1][1] = f32::NEG_INFINITY
+        }),
+        ("local_count", |s, _| s.local_counts[1] = f32::NAN),
+        ("psi4", |_, o| o.per_particle_psi4[1] = f32::INFINITY),
+        ("psi6", |_, o| o.per_particle_psi6[1] = f32::NAN),
+    ];
+
+    for (field, mutate) in cases_2d {
+        let mut s = snap2d.clone();
+        let mut o = ord2d.clone();
+        mutate(&mut s, &mut o);
+        for ext in ["xyz", "xyz.gz"] {
+            let path = tmp_dir.path().join(format!("bad_2d_{field}.{ext}"));
+            let err = write_extended_xyz(&path, &s, &cfg2d, Some(&o), None, false).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains(field), "expected {field} in: {msg}");
+            assert!(msg.contains("orig_id=42"), "expected orig_id=42 in: {msg}");
+            assert!(!path.exists(), "should not create {}", path.display());
+        }
+    }
+
+    let cfg3d = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+    let mut snap3d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0], [2.0, 2.0, 3.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap3d.orig_ids = vec![10, 99];
+    let ord3d = compute_order_metrics(&snap3d, Some(2.0));
+
+    let cases_3d: [(&str, FrameMutator); 3] = [
+        ("unwrapped_pos.z", |s, _| {
+            s.unwrapped_positions[1][2] = f32::NAN
+        }),
+        ("q4", |_, o| o.per_particle_q4[1] = f32::INFINITY),
+        ("q6", |_, o| o.per_particle_q6[1] = f32::NEG_INFINITY),
+    ];
+
+    for (field, mutate) in cases_3d {
+        let mut s = snap3d.clone();
+        let mut o = ord3d.clone();
+        mutate(&mut s, &mut o);
+        let path = tmp_dir.path().join(format!("bad_3d_{field}.xyz"));
+        let err = write_extended_xyz(&path, &s, &cfg3d, Some(&o), None, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(field), "expected {field} in: {msg}");
+        assert!(msg.contains("orig_id=99"), "expected orig_id=99 in: {msg}");
+        assert!(!path.exists(), "should not create {}", path.display());
+    }
+}
+
+#[test]
+fn test_extended_xyz_ignores_unused_and_mismatched_optional_columns() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+
+    // 2D snapshot: unused 3D order arrays, unused z component of unwrapped_pos, and mismatched lengths.
+    let cfg2d = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let mut snap2d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 0.0], [2.0, 2.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap2d.unwrapped_positions[0][2] = f32::NAN;
+    snap2d.potential_energies = vec![f32::NAN]; // mismatched len != 2
+    snap2d.local_counts = vec![f32::INFINITY]; // mismatched len != 2
+    let mut ord2d = compute_order_metrics(&snap2d, Some(1.5));
+    ord2d.per_particle_q4 = vec![f32::NAN, f32::INFINITY];
+    ord2d.per_particle_q6 = vec![f32::NEG_INFINITY, f32::NAN];
+
+    let path2d = tmp_dir.path().join("valid_2d.xyz");
+    write_extended_xyz(&path2d, &snap2d, &cfg2d, Some(&ord2d), None, false).unwrap();
+    let loaded2d = read_extended_xyz_frames(&path2d).unwrap();
+    assert_eq!(loaded2d.len(), 1);
+    assert_eq!(loaded2d[0].snapshot.len(), 2);
+
+    // 3D snapshot: unused 2D order arrays and mismatched unwrapped_positions length.
+    let cfg3d = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+    let mut snap3d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0], [2.0, 2.0, 3.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap3d.unwrapped_positions = vec![[f32::NAN; 3]]; // mismatched len != 2
+    let mut ord3d = compute_order_metrics(&snap3d, Some(2.0));
+    ord3d.per_particle_psi4 = vec![f32::NAN, f32::INFINITY];
+    ord3d.per_particle_psi6 = vec![f32::NEG_INFINITY, f32::NAN];
+
+    let path3d = tmp_dir.path().join("valid_3d.xyz");
+    write_extended_xyz(&path3d, &snap3d, &cfg3d, Some(&ord3d), None, false).unwrap();
+    let loaded3d = read_extended_xyz_frames(&path3d).unwrap();
+    assert_eq!(loaded3d.len(), 1);
+    assert_eq!(loaded3d[0].snapshot.len(), 2);
+}
+
+#[test]
+fn test_extended_xyz_append_preserves_plain_and_gzip_on_rejected_frame() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+
+    let mut frame0 = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    frame0.step = 0;
+    frame0.sim_time = 0.0;
+    let ord0 = compute_order_metrics(&frame0, Some(6.0));
+
+    let mut frame1 = frame0.clone();
+    frame1.step = 10;
+    frame1.sim_time = 1.0;
+    frame1.positions = vec![[1.5, 2.5, 3.5], [4.5, 5.5, 6.5]];
+    frame1.unwrapped_positions = frame1.positions.clone();
+    let ord1 = compute_order_metrics(&frame1, Some(6.0));
+
+    let mut bad_order = ord1.clone();
+    bad_order.q6_global = f32::NAN;
+
+    let mut bad_snap = frame1.clone();
+    bad_snap.unwrapped_positions[1][0] = f32::INFINITY;
+
+    for filename in ["stream.xyz", "stream.xyz.gz"] {
+        let path = tmp_dir.path().join(filename);
+        write_extended_xyz(&path, &frame0, &cfg, Some(&ord0), None, false).unwrap();
+        let before_bytes = std::fs::read(&path).unwrap();
+
+        let err =
+            write_extended_xyz(&path, &frame1, &cfg, Some(&bad_order), None, true).unwrap_err();
+        assert!(err.to_string().contains("Q6Global"), "{err}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before_bytes,
+            "{filename} was modified by rejected OrderMetrics append"
+        );
+
+        let err = write_extended_xyz(&path, &bad_snap, &cfg, Some(&ord1), None, true).unwrap_err();
+        assert!(err.to_string().contains("unwrapped_pos.x"), "{err}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before_bytes,
+            "{filename} was modified by rejected optional-column append"
+        );
+
+        // Appending a valid frame afterwards must yield a cleanly reloadable trajectory.
+        write_extended_xyz(&path, &frame1, &cfg, Some(&ord1), None, true).unwrap();
+
+        let frames = read_extended_xyz_frames(&path).unwrap();
+        assert_eq!(frames.len(), 2, "{filename} frame count");
+        assert_eq!(frames[0].snapshot.step, 0);
+        assert_eq!(frames[1].snapshot.step, 10);
+
+        let traj =
+            trajectory::Trajectory::read(&path, trajectory::Fields::UnwrappedAndVelocity, 0, None)
+                .unwrap();
+        assert_eq!(traj.frames.len(), 2, "{filename} trajectory frame count");
+        assert_eq!(traj.frames[0].step, 0);
+        assert_eq!(traj.frames[1].step, 10);
+    }
+}
+
+#[test]
+fn test_extended_xyz_trajectory_rejects_later_invalid_frame_before_open() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+
+    let mut f0 = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    f0.orig_ids = vec![7, 42];
+    f0.step = 0;
+    f0.sim_time = 0.0;
+
+    let mut f1 = f0.clone();
+    f1.step = 5;
+    f1.sim_time = 0.5;
+
+    let mut f2_bad = f0.clone();
+    f2_bad.step = 10;
+    f2_bad.sim_time = 1.0;
+    f2_bad.potential_energies[1] = f32::NAN;
+
+    for filename in ["traj_bad.xyz", "traj_bad.xyz.gz"] {
+        let new_path = tmp_dir.path().join(filename);
+        let err = write_extended_xyz_trajectory(&new_path, &[&f0, &f1, &f2_bad], &cfg).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("frame 2"), "expected frame 2 in: {msg}");
+        assert!(
+            msg.contains("potential_energy"),
+            "expected potential_energy in: {msg}"
+        );
+        assert!(msg.contains("orig_id=42"), "expected orig_id=42 in: {msg}");
+        assert!(
+            !new_path.exists(),
+            "{filename} should not be created when frame 2 fails validation"
+        );
+
+        // Pre-existing file must not be overwritten or truncated on failure.
+        let existing_path = tmp_dir.path().join(format!("existing_{filename}"));
+        let sentinel = b"existing-trajectory-sentinel";
+        std::fs::write(&existing_path, sentinel).unwrap();
+        assert!(write_extended_xyz_trajectory(&existing_path, &[&f0, &f1, &f2_bad], &cfg).is_err());
+        assert_eq!(
+            std::fs::read(&existing_path).unwrap(),
+            sentinel,
+            "existing {filename} should remain untouched on validation failure"
+        );
+    }
+
+    // Non-finite header field (sim_time) in frame 1 also reports frame index and field name.
+    let mut f1_bad_time = f1.clone();
+    f1_bad_time.sim_time = f64::INFINITY;
+    let time_path = tmp_dir.path().join("bad_time.xyz");
+    let err = write_extended_xyz_trajectory(&time_path, &[&f0, &f1_bad_time], &cfg).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("frame 1"), "expected frame 1 in: {msg}");
+    assert!(msg.contains("sim_time"), "expected sim_time in: {msg}");
+    assert!(!time_path.exists());
+}
