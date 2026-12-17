@@ -6,6 +6,7 @@ mod cache;
 mod clusters;
 mod distributions;
 mod order_msd;
+mod plot_buffers;
 mod statistics;
 mod structure_density;
 #[cfg(test)]

@@ -90,7 +90,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             );
         }
 
-        if let Some(msd) = cache.msd_tracker.latest() {
+        if let Some(msd) = cache.active_msd() {
             ui.horizontal_wrapped(|ui| {
                 formula_styled(
                     ui,
