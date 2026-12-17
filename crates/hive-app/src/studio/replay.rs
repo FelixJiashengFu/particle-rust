@@ -252,6 +252,7 @@ pub fn return_to_live(
     analytics.cache.truncate_order_after_time(snap.sim_time);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
+    analytics.bump_msd_gen();
     analytics.set_cached_snapshot(snap);
     match sim.sim_epoch() {
         Ok(generation) => analytics.attach_epoch(generation),

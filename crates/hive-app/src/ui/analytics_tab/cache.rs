@@ -152,21 +152,19 @@ impl AnalyticsCache {
         }
     }
 
-    /// Appends a thermodynamic sample and invalidates derived thermo caches.
+    /// Appends a thermodynamic sample monotonically and invalidates derived thermo caches.
+    /// Out-of-order or duplicate samples are ignored; explicit resets call `clear_thermo`
+    /// or `clear_all`.
     pub fn push_thermo(&mut self, point: ThermoPoint) {
-        let restarted = self
-            .thermo_history
-            .latest()
-            .is_some_and(|p| point.step < p.step || point.time < p.time);
-        self.thermo_history.push(point);
-        if restarted
-            || self.kinetic_only_pressure_through_step.is_some_and(|step| {
-                self.thermo_history
-                    .points()
-                    .first()
-                    .is_some_and(|p| p.step > step)
-            })
-        {
+        if !self.thermo_history.push_monotonic(point) {
+            return;
+        }
+        if self.kinetic_only_pressure_through_step.is_some_and(|step| {
+            self.thermo_history
+                .points()
+                .first()
+                .is_some_and(|p| p.step > step)
+        }) {
             self.kinetic_only_pressure_through_step = None;
         }
         self.thermo_gen = self.thermo_gen.wrapping_add(1);

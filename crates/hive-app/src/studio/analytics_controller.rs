@@ -142,6 +142,10 @@ pub struct AnalyticsController {
     snapshot_gen: u64,
     /// `snapshot_gen` at which visible Analytics distributions were last refreshed.
     last_refreshed_snapshot_gen: u64,
+    /// Monotonic generation token for the active MSD origin.
+    msd_gen: u64,
+    /// Highest simulation step committed in the active live epoch.
+    last_committed_step: Option<u64>,
     cached_legend_range: Option<((SelectionCacheKey, ColorModeChoice), LegendRange)>,
     cached_selection_counts: Option<(SelectionCacheKey, SelectionCounts)>,
     /// Latest targeted single-particle GPU readback for the selected particle.
@@ -172,6 +176,7 @@ impl AnalyticsController {
                 (None, Some(detail))
             }
         };
+        let initial_step = snap.step;
         Self {
             cache,
             worker,
@@ -181,6 +186,8 @@ impl AnalyticsController {
             cached_snapshot: Some(snap),
             snapshot_gen: 1,
             last_refreshed_snapshot_gen: 1,
+            msd_gen: 1,
+            last_committed_step: Some(initial_step),
             cached_legend_range: None,
             cached_selection_counts: None,
             inspected_particle: None,
@@ -241,10 +248,23 @@ impl AnalyticsController {
         state.set_status(msg, true);
     }
 
+    /// Advances the active live epoch's committed step watermark monotonically.
+    pub fn record_committed_step(&mut self, step: u64) {
+        self.last_committed_step =
+            Some(self.last_committed_step.map_or(step, |prev| prev.max(step)));
+    }
+
+    /// Advances the MSD generation token when the MSD origin is reset.
+    pub fn bump_msd_gen(&mut self) -> u64 {
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.msd_gen
+    }
+
     /// Points the worker at `sim_epoch`, using the cached snapshot as the MSD origin.
-    pub fn attach_epoch(&self, sim_epoch: u64) {
+    pub fn attach_epoch(&mut self, sim_epoch: u64) {
+        self.last_committed_step = self.cached_snapshot.as_ref().map(|s| s.step);
         if let (Some(worker), Some(snap)) = (&self.worker, &self.cached_snapshot) {
-            worker.reset_for_epoch(sim_epoch, Arc::clone(snap));
+            worker.reset_for_epoch(sim_epoch, self.msd_gen, Arc::clone(snap));
         }
     }
 
@@ -285,8 +305,10 @@ impl AnalyticsController {
             self.worker_fault_notified = None;
             self.worker_fault_detail = None;
         }
+        self.bump_msd_gen();
+        self.last_committed_step = Some(snap.step);
         if let Some(worker) = &self.worker {
-            worker.reset_for_epoch(sim_epoch, Arc::clone(&snap));
+            worker.reset_for_epoch(sim_epoch, self.msd_gen, Arc::clone(&snap));
         }
         // A fresh run starts a fresh timeline.
         self.history.clear();
@@ -639,7 +661,10 @@ impl AnalyticsController {
         }
 
         if let Some(raw) = polled.snapshot {
-            if raw.buffer_generation == current_buf_gen {
+            let stale_step = self
+                .last_committed_step
+                .is_some_and(|committed| raw.step <= committed);
+            if raw.buffer_generation == current_buf_gen && !stale_step {
                 self.last_stats = raw.stats;
                 if let Some(worker) = self.worker.as_ref().filter(|w| !w.is_disconnected()) {
                     let job_options = AnalyticsJobOptions {
@@ -674,7 +699,22 @@ impl AnalyticsController {
         sim: &dyn SimulationBackend,
         res: crate::analytics_worker::AnalyticsWorkerResult,
     ) {
+        if let Some(snap) = &res.snapshot {
+            if Self::is_live(state)
+                && self
+                    .last_committed_step
+                    .is_some_and(|committed| snap.step <= committed)
+            {
+                if res.materials.is_some() && self.cache.materials_pending == Some(res.sim_epoch) {
+                    self.cache.materials_pending = None;
+                }
+                return;
+            }
+        }
         if let Some(snap) = res.snapshot {
+            if Self::is_live(state) {
+                self.record_committed_step(snap.step);
+            }
             self.capture_for_history(state, &snap);
             self.set_cached_snapshot(snap);
             if res.velocity_hist.is_some() || res.density.is_some() {
@@ -692,7 +732,9 @@ impl AnalyticsController {
             self.cache.n_particles = n_particles;
         }
         if let Some(msd_pt) = res.msd_point {
-            self.cache.push_msd_sample(msd_pt);
+            if res.msd_gen == Some(self.msd_gen) {
+                self.cache.push_msd_sample(msd_pt);
+            }
         }
         if let Some(vh) = res.velocity_hist {
             self.cache.set_velocity_hist(Some(vh));
@@ -840,8 +882,9 @@ impl AnalyticsController {
                 if let Some(snap) = self.cached_snapshot.clone() {
                     if let Some(epoch) = Self::current_epoch(state, sim) {
                         self.cache.reset_msd(&snap);
+                        let msd_gen = self.bump_msd_gen();
                         if let Some(worker) = &self.worker {
-                            worker.reset_msd(epoch, snap);
+                            worker.reset_msd(epoch, msd_gen, snap);
                         }
                     }
                 }
@@ -2221,110 +2264,9 @@ mod tests {
             "stale ComputeMaterials result from prior sim_epoch must be discarded"
         );
     }
-
-    #[test]
-    fn selection_counts_visible_only_legend_range_and_telemetry() {
-        let yaml = r#"
-simulation:
-  count: 3
-  minGridSize: 8.0
-  dT: 0.002
-  threeDimensions: false
-  boundary: periodic
-  integrator: velocityVerlet
-  thermostat: none
-  size: { width: 40, height: 40, depth: 40 }
-particles:
-  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 2 }
-  B: { color: "f97316", radius: 1.0, mass: 1.0, distribution: 1 }
-"#;
-        let mut state = StudioState::from_yaml(yaml, None, None, 1, UiLang::En).expect("state");
-        state.visuals.color_mode = ColorModeChoice::Speed;
-
-        let snap = ParticleSnapshot {
-            step: 10,
-            sim_time: 1.0,
-            box_size: [40.0, 40.0, 40.0],
-            is_3d: false,
-            boundary: hive_core::BoundaryMode::Periodic,
-            positions: vec![[5.0, 20.0, 0.0], [8.0, 20.0, 0.0], [35.0, 20.0, 0.0]],
-            unwrapped_positions: vec![[5.0, 20.0, 0.0], [8.0, 20.0, 0.0], [35.0, 20.0, 0.0]],
-            velocities: vec![[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
-            forces: vec![[0.0; 3]; 3],
-            types: vec![0, 0, 1],
-            cluster_ids: None,
-            species_names: vec!["A".into(), "B".into()].into(),
-            species_masses: vec![1.0, 1.0].into(),
-            species_radii: vec![1.0, 1.0].into(),
-            orig_ids: vec![0, 1, 2],
-            potential_energies: vec![-1.0, -2.0, -5.0],
-            local_counts: vec![1.0, 2.0, 3.0],
-        };
-        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
-
-        // 1. Unfiltered: visible=3, selected=3, total=3, legend=[1, 20], telemetry.visible_count=None.
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(
-            counts,
-            SelectionCounts {
-                visible: 3,
-                brushed: 0,
-                selected: 3,
-                total: 3,
-            }
-        );
-        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 20.0));
-        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
-        assert_eq!(tel.visible_count, None);
-
-        // 2. Species filter hiding B -> visible=2, selected=2, legend=[1, 3], telemetry shows 2.
-        state.filters.toggle_species(1);
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(counts.visible, 2);
-        assert_eq!(counts.selected, 2);
-        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 3.0));
-        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
-        assert_eq!(tel.visible_count, Some(2));
-        state.filters.reset_species_visibility();
-
-        // 3. Slab slice x in [0, 20] -> visible=2, selected=2, legend=[1, 3].
-        state.filters.slab_enabled[0] = true;
-        state.filters.slab_min[0] = 0.0;
-        state.filters.slab_max[0] = 20.0;
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(counts.visible, 2);
-        assert_eq!(counts.selected, 2);
-        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 3.0));
-        state.filters.reset_slab([40.0, 40.0, 40.0]);
-
-        // 4. ScalarFilterMode::Dim keeps dimmed outlier visible (visible=3, legend=[1, 20]),
-        //    but excludes it from active selection (selected=2).
-        state.filters.scalar_filter_mode = hive_gpu::ScalarFilterMode::Dim;
-        state.filters.scalar_filter_metric = ColorModeChoice::Speed;
-        state.filters.scalar_filter_min = 0.0;
-        state.filters.scalar_filter_max = 5.0;
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(counts.visible, 3);
-        assert_eq!(counts.selected, 2);
-        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(1.0, 20.0));
-        state.filters.scalar_filter_mode = hive_gpu::ScalarFilterMode::Off;
-
-        // 5. Plot brush Velocity [0, 5] -> visible=3, brushed=2, selected=2.
-        state.analytics_sim.active_brush =
-            Some(crate::app_state::ActivePlotBrush::Velocity { min: 0.0, max: 5.0 });
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(counts.visible, 3);
-        assert_eq!(counts.brushed, 2);
-        assert_eq!(counts.selected, 2);
-        let tel = ctrl.telemetry(&state, 10, 1.0, 3, counts);
-        assert_eq!(tel.visible_count, Some(3));
-        state.analytics_sim.active_brush = None;
-
-        // 6. Zero visible particles -> safe [0.0, 1.0] legend fallback.
-        state.filters.species_visibility_mask = 0;
-        let counts = ctrl.selection_counts(&state);
-        assert_eq!(counts.visible, 0);
-        assert_eq!(counts.selected, 0);
-        assert_eq!(ctrl.legend_range(&state), LegendRange::Auto(0.0, 1.0));
-    }
 }
+
+#[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
+mod watermark_tests;
