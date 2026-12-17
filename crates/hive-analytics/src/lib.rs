@@ -58,7 +58,7 @@ pub use export::{
 };
 pub use hydrate::{
     adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
-    reconcile_config_to_snapshot, HydratedTrajectory, OrderHydrationPolicy,
+    reconcile_config_to_snapshot, ConfigMismatchPolicy, HydratedTrajectory, OrderHydrationPolicy,
     TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};

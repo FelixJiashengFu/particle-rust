@@ -82,6 +82,8 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
             &traj_path,
             session.analytics.history.max_bytes(),
             session.analytics.cache.thermo_history.capacity(),
+            None,
+            hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
         )
         .unwrap();
         let gen = session.io.invalidate_trajectory_loads();

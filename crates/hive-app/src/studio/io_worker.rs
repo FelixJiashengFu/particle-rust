@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use anyhow::{Context, Result};
-use hive_core::serialize_yaml_config;
+use hive_analytics::ConfigMismatchPolicy;
+use hive_core::{serialize_yaml_config, SimulationConfig};
 
 use crate::app_state::{RecordingState, RuntimeStatusState, StudioState, UiChromeState};
 use crate::config_io::read_yaml_file_bounded;
@@ -79,6 +80,7 @@ struct TrajectoryLoadRequest {
     thermo_capacity: usize,
     generation: u64,
     path: PathBuf,
+    active_config: Option<SimulationConfig>,
     ctx: egui::Context,
 }
 
@@ -151,9 +153,12 @@ impl IoWorker {
             format!("{}: {}", lang.tr(Msg::LoadingTrajectory), path.display()),
             ToastKind::Info,
         );
+        let active_config =
+            (!state.sim.used_fallback_config).then(|| state.sim.effective_config().clone());
         let request = TrajectoryLoadRequest {
             generation,
             path,
+            active_config,
             max_bytes: analytics.history.max_bytes(),
             thermo_capacity: analytics.cache.thermo_history.capacity(),
             ctx: ctx.clone(),
@@ -184,6 +189,8 @@ impl IoWorker {
                             &req.path,
                             req.max_bytes,
                             req.thermo_capacity,
+                            req.active_config.as_ref(),
+                            ConfigMismatchPolicy::FallbackToSynthesized,
                         );
                         if req.generation != latest_gen.load(Ordering::Acquire) {
                             continue;

@@ -98,12 +98,16 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         &path_a,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
     let prepared_b = replay::prepare_trajectory_from_path(
         &path_b,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
 
@@ -152,6 +156,8 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         &path_a,
         session.analytics.history.max_bytes(),
         session.analytics.cache.thermo_history.capacity(),
+        None,
+        hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .unwrap();
     let gen_c = session.io.invalidate_trajectory_loads();
