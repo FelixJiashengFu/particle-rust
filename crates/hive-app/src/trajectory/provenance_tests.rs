@@ -21,6 +21,7 @@ fn write_minimal_2d_ions(path: &Path) {
     fs::write(path, s).unwrap();
 }
 
+#[cfg(unix)]
 fn assert_all_provenance_lines_prefixed_and_cr_free(raw: &str, expected_header_prefix: &str) {
     assert!(
         !raw.as_bytes().contains(&b'\r'),
