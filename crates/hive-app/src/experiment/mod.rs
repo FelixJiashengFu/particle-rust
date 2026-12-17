@@ -53,6 +53,7 @@ mod caveats;
 mod compare;
 mod grid;
 mod manifest;
+mod report;
 mod sweep;
 use caveats::*;
 pub use compare::cmd_compare;

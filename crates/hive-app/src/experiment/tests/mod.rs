@@ -1,5 +1,6 @@
 mod bonds_and_pairs;
 mod compare;
+mod report;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
 mod symlink_containment;

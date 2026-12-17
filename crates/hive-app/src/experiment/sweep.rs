@@ -554,6 +554,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         &condition_caveats,
         &seed_counts,
     )?;
+    report::write_sweep_report_html(&stage_dir.join("index.html"), &sweep_manifest)?;
 
     let config_sha256 = loaded.file_path.as_deref().map(sha256_file).transpose()?;
     let manifest = StudyManifestV2 {
@@ -561,10 +562,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         study_kind: StudyKind::Sweep,
         name: base_cfg.name.clone(),
         preset: preset_id.map(str::to_string),
-        backend: match args.backend {
-            BackendChoice::Cpu => "cpu".to_string(),
-            BackendChoice::Gpu => "gpu".to_string(),
-        },
+        backend: backend_str.to_string(),
         seeds: seeds.clone(),
         steps: args.steps,
         units: "reduced".to_string(),
@@ -591,6 +589,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         artifacts: StudyArtifacts {
             sweep_summary: Some("sweep_summary.json".to_string()),
             sweep_table: Some("sweep_table.csv".to_string()),
+            report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
             diagnostics: None,
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
@@ -607,11 +606,12 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     publish_staged_dir(stage_dir, &abs_out_dir, true)?;
 
     println!(
-        "Sweep complete: {} runs in {:.2}s -> {}, {}",
+        "Sweep complete: {} runs in {:.2}s -> {}, {}, {}",
         outcomes.len(),
         total_wall_secs,
         args.out_dir.join(SWEEP_SUMMARY_FILENAME).display(),
-        args.out_dir.join("sweep_table.csv").display()
+        args.out_dir.join("sweep_table.csv").display(),
+        args.out_dir.join(report::SWEEP_REPORT_FILENAME).display()
     );
     Ok(())
 }
