@@ -50,6 +50,8 @@ pub struct ConditionRef {
     pub run_files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thermo_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xyz_files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_file: Option<String>,
 }
@@ -227,7 +229,7 @@ fn is_hard_linked(_meta: &fs::Metadata) -> bool {
     false
 }
 
-fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
+pub(crate) fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;

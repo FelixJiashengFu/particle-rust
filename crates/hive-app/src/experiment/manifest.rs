@@ -290,10 +290,6 @@ pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> S
         .join(", ")
 }
 
-pub(super) fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
-    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
-}
-
 pub(super) fn sweep_potential_series(
     seed: u64,
     thermo_file_name: &str,

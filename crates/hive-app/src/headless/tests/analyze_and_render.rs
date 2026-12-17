@@ -119,8 +119,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
             equilibration_discard: 0.25,
             msd_fit_skip: 0.3,
         },
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze plain .xyz");
 
@@ -186,8 +185,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze .xyz.gz at frame 1");
 
@@ -241,8 +239,7 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .unwrap_err()
     .to_string();
@@ -288,8 +285,7 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze --frame 0");
 
@@ -341,7 +337,7 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(5000),
         },
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze with step window and analytics overrides");
 

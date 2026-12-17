@@ -293,6 +293,7 @@ pub(super) fn check_within_ensemble_heterogeneity(
                 .join(", "),
         );
     }
+    trajectory_compat::check_within_ensemble(runs, label, warnings);
 }
 
 #[expect(
@@ -553,7 +554,7 @@ pub(super) fn check_compatibility(
             ),
         );
     }
-
+    trajectory_compat::check_cross_ensemble(base_runs, cand_runs, &mut warnings);
     warnings
 }
 
@@ -603,14 +604,12 @@ pub(super) fn comparison_diagnostics(
 
     let mut caveat_warning_lines = format_caveat_warnings("baseline", &baseline_caveats);
     caveat_warning_lines.extend(format_caveat_warnings("candidate", &candidate_caveats));
-
     for w in &compatibility_warnings {
         eprintln!("Warning [{}]: {}", w.code, w.message);
     }
     for msg in &caveat_warning_lines {
         eprintln!("Warning [caveat]: {msg}");
     }
-
     if strict && (!compatibility_warnings.is_empty() || !caveat_warning_lines.is_empty()) {
         let mut reasons: Vec<String> = compatibility_warnings
             .iter()

@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use hive_core::{
     ForceKind, IntegratorMode, ParticleSnapshot, RuntimeOverrides, SimulationConfig, ThermostatMode,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::bonds::BondAnalysis;
 use crate::clustering::{default_cluster_radius, ClusterResult};
@@ -275,6 +278,9 @@ pub struct RunProvenance {
     pub annealing: bool,
     pub overrides: RuntimeOverrides,
     pub analytics_params: AnalyticsParams,
+    /// Post-analysis parameters recorded by `trajectory <analysis> --sweep-dir`, keyed by analysis name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trajectory_analyses: BTreeMap<String, Value>,
 }
 
 impl RunProvenance {
@@ -292,6 +298,7 @@ impl RunProvenance {
             annealing: init.annealing,
             overrides: init.overrides,
             analytics_params: init.analytics_params,
+            trajectory_analyses: BTreeMap::new(),
         }
     }
 

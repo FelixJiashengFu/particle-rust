@@ -25,6 +25,8 @@ fn base_analyze_args(trajectory: PathBuf) -> AnalyzeArgs {
         out_mixing: None,
         out_dir: None,
         include_curves: false,
+        seed: None,
+        set: Vec::new(),
         analysis: crate::cli::WindowFractionArgs::default(),
         analytics: Default::default(),
         materials: Default::default(),

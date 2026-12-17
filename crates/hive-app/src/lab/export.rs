@@ -226,6 +226,7 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
                 params,
                 run_files: None,
                 thermo_files: None,
+                xyz_files: None,
                 config_file: Some(format!("condition-{index:02}.yml")),
             }
         })

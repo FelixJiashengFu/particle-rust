@@ -141,8 +141,8 @@ fn extract_materials_pairs(summary: &Value, out: &mut BTreeMap<String, f64>) {
 
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
 /// `clusters`, `bonds` (including pair-keyed `bonds.per_pair`), `materials`, pair-keyed
-/// `materials_pairs`, `density_profile`, `velocity_histogram`, and `order_history` sections
-/// of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
+/// `materials_pairs`, `density_profile`, `velocity_histogram`, `order_history`, and `trajectory`
+/// sections of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -155,6 +155,7 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "density_profile",
         "velocity_histogram",
         "order_history",
+        "trajectory",
     ] {
         if let Some(val) = summary.get(section) {
             collect_numeric_leaves(section, val, &mut out);
@@ -261,6 +262,12 @@ pub fn classify_observable_tier(key: &str) -> ObservableTier {
             ObservableTier::EquilibratedMean
         } else {
             ObservableTier::Diagnostic
+        }
+    } else if key.starts_with("trajectory.") {
+        if key.starts_with("trajectory.mixing.final_") {
+            ObservableTier::InstantaneousFinalFrame
+        } else {
+            ObservableTier::EquilibratedMean
         }
     } else if key == "statistics.number_density"
         || matches!(

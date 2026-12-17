@@ -365,3 +365,35 @@ fn compare_ensembles_rejects_overflowing_statistics() {
         compare_ensembles(&base_obs, &BTreeMap::new(), &cand_obs, &BTreeMap::new()).unwrap_err();
     assert!(err.to_string().contains("overflow"));
 }
+
+#[test]
+fn extract_and_classify_trajectory_observables() {
+    let summary = json!({
+        "thermodynamics": { "temperature": 1.0 },
+        "trajectory": {
+            "structure_factor": { "k_peak": 2.4, "s_k_peak": 3.1 },
+            "mixing": {
+                "mean_mixing_ratio": 0.85,
+                "final_mixing_ratio": 0.80,
+                "final_largest_domain": 12.0
+            }
+        }
+    });
+    let obs = extract_numeric_observables(&summary);
+    assert_eq!(obs.get("trajectory.structure_factor.s_k_peak"), Some(&3.1));
+    assert_eq!(obs.get("trajectory.structure_factor.k_peak"), Some(&2.4));
+    assert_eq!(obs.get("trajectory.mixing.mean_mixing_ratio"), Some(&0.85));
+    assert_eq!(obs.get("trajectory.mixing.final_mixing_ratio"), Some(&0.80));
+    assert_eq!(
+        classify_observable_tier("trajectory.structure_factor.s_k_peak"),
+        ObservableTier::EquilibratedMean
+    );
+    assert_eq!(
+        classify_observable_tier("trajectory.mixing.mean_mixing_ratio"),
+        ObservableTier::EquilibratedMean
+    );
+    assert_eq!(
+        classify_observable_tier("trajectory.mixing.final_mixing_ratio"),
+        ObservableTier::InstantaneousFinalFrame
+    );
+}

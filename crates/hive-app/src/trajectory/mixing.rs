@@ -9,10 +9,11 @@ use hive_analytics::mixing::{mixing_series, MixingFrame, MixingSeries};
 use hive_analytics::replicates::{
     aggregate_scalars, mean_finite, validate_replicates, ValidatedReplicates,
 };
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use hive_analytics::{write_mixing_frames_rows, write_mixing_pairs_rows};
 use serde_json::{json, Value};
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{write_csv_provenance, OutputFormat, ReplicateOutput, Window};
 
 const SCALAR_KEYS: &[&str] = &[
@@ -211,6 +212,35 @@ fn write_output(
 }
 
 pub(super) fn run(args: Args) -> Result<()> {
+    if let Some(ref sweep_dir) = args.window.sweep_dir {
+        ensure!(
+            args.window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        ensure!(!args.pairs, "--pairs cannot be combined with --sweep-dir");
+        ensure!(
+            args.cutoff.is_finite() && args.cutoff > 0.,
+            "cutoff must be positive and finite"
+        );
+        let cutoff = args.cutoff;
+        let every = args.every.get();
+        let start_step = args.window.start_step;
+        let stop_step = args.window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "mixing",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "cutoff": cutoff,
+                "every": every,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let tr = Trajectory::read(xyz_path, Fields::Positions, start_step, stop_step)?;
+            let report = mixing_series(&tr, cutoff, every)?;
+            Ok(hive_analytics::mixing::mixing_scalars(&report.frames))
+        });
+    }
     ensure!(
         args.window.format == OutputFormat::Csv || !args.pairs,
         "--pairs is only for CSV; JSON and HTML already include all pairs"

@@ -138,10 +138,8 @@ fn read_condition<'a>(
             ),
             _ => None,
         };
-        let analytics_params = origin
-            .get("analytics_params")
-            .filter(|v| !v.is_null())
-            .cloned();
+        let analytics_params =
+            crate::experiment::trajectory_compat::combined_analysis_params(origin);
 
         let seed_metrics = if let Some(metrics) = explicit_metrics {
             let mut extracted = BTreeMap::new();

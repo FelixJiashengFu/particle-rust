@@ -151,12 +151,7 @@ fn sweep_and_compare_end_to_end_cpu() {
         steps: 20,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analytics: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep");
 
