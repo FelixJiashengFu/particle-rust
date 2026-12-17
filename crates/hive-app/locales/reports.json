@@ -824,6 +824,20 @@
       "fr": "Moyenne",
       "de": "Mittelwert"
     },
+    "col_between_sem": {
+      "en": "Between-replica SEM",
+      "zh": "副本间 SEM",
+      "uk": "Міжреплікова SEM",
+      "fr": "SEM inter-répliques",
+      "de": "Zwischen-Replikat-SEM"
+    },
+    "col_within_sem": {
+      "en": "Pooled within-chain SEM",
+      "zh": "合并链内 SEM",
+      "uk": "Об’єднана внутрішньоланцюгова SEM",
+      "fr": "SEM intra-chaîne combinée",
+      "de": "Gepoolter Intra-Ketten-SEM"
+    },
     "col_notes": {
       "en": "Notes",
       "zh": "提示",
@@ -832,11 +846,11 @@
       "de": "Hinweise"
     },
     "diagnostics_note": {
-      "en": "t₀ is the first retained step. g measures statistical inefficiency. SEM uses the effective sample count. Short runs can understate uncertainty.",
-      "zh": "t₀ 为保留区间起始步。g 为统计低效因子，N_eff 为有效样本数，SEM 已校正自相关。短轨迹可能低估误差。",
-      "uk": "t₀ — перший збережений крок. g вимірює статистичну неефективність. SEM враховує ефективну кількість вибірок. Короткі запуски можуть занижувати похибку.",
-      "fr": "t₀ est le premier pas conservé. g mesure l’inefficacité statistique. Le SEM utilise le nombre effectif d’échantillons. Les trajectoires courtes peuvent sous-estimer l’incertitude.",
-      "de": "t₀ ist der erste beibehaltene Schritt. g misst die statistische Ineffizienz. Der SEM nutzt die effektive Stichprobenanzahl. Kurze Läufe können die Unsicherheit unterschätzen."
+      "en": "t₀ is the first retained step. g measures statistical inefficiency. Per-seed SEM is the autocorrelation-adjusted within-chain SEM using N_eff. Between-replica SEM measures spread across replica means (defined for ≥2 replicas). Pooled within-chain SEM combines per-seed SEMs as √(Σ SEMᵢ²) / K. Short runs can understate uncertainty.",
+      "zh": "t₀ 为保留区间起始步。g 为统计低效因子，N_eff 为有效样本数。单种子 SEM 为经自相关校正的链内标准误；副本间 SEM 衡量各副本均值之间的离散度（至少 2 个副本时定义）；合并链内 SEM 按 √(Σ SEMᵢ²) / K 合并各链内标准误。短轨迹可能低估误差。",
+      "uk": "t₀ — перший збережений крок. g вимірює статистичну неефективність. SEM для кожного запуску — скоригована на автокореляцію внутрішньоланцюгова SEM за N_eff. Міжреплікова SEM оцінює розкид середніх реплік (визначена для ≥2 реплік). Об’єднана внутрішньоланцюгова SEM поєднує SEM запусків як √(Σ SEMᵢ²) / K. Короткі запуски можуть занижувати похибку.",
+      "fr": "t₀ est le premier pas conservé. g mesure l’inefficacité statistique. Le SEM par graine est le SEM intra-chaîne corrigé de l’autocorrélation à partir de N_eff. Le SEM inter-répliques mesure la dispersion des moyennes entre répliques (défini pour ≥2 répliques). Le SEM intra-chaîne combiné agrège les SEM par graine selon √(Σ SEMᵢ²) / K. Les trajectoires courtes peuvent sous-estimer l’incertitude.",
+      "de": "t₀ ist der erste beibehaltene Schritt. g misst die statistische Ineffizienz. Der SEM pro Startwert ist der autokorrelationskorrigierte Intra-Ketten-SEM mit N_eff. Der Zwischen-Replikat-SEM misst die Streuung der Replikat-Mittelwerte (definiert ab ≥2 Replikaten). Der gepoolte Intra-Ketten-SEM fasst die Einzel-SEMs als √(Σ SEMᵢ²) / K zusammen. Kurze Läufe können die Unsicherheit unterschätzen."
     },
     "observables_aria": {
       "en": "Observables",

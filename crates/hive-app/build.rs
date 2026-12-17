@@ -489,6 +489,8 @@ const REQUIRED_RESEARCH_KEYS: &[&str] = &[
     "col_start_t0",
     "col_retained",
     "col_mean",
+    "col_between_sem",
+    "col_within_sem",
     "col_notes",
     "diagnostics_note",
     "observables_aria",
