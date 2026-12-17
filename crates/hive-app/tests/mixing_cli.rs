@@ -70,3 +70,37 @@ fn html_escapes_species_preserves_large_steps_and_refuses_overwrite() {
     assert!(!mixing(DEMIX, &args).status.success());
     assert_eq!(fs::read_to_string(&report).unwrap(), html);
 }
+
+#[test]
+fn html_meets_keyboard_scrolling_contrast_and_table_semantics() {
+    let html = stdout(mixing(DEMIX, &["--every", "2", "--format", "html"]));
+    assert!(html.contains(
+        r#"<div id="pairScroll" class="scroll" tabindex="0" role="region" aria-label="Contact pairs">"#
+    ));
+    assert!(html.contains(
+        r#"<div id="speciesScroll" class="scroll" tabindex="0" role="region" aria-label="Composition">"#
+    ));
+    assert!(html.contains(r#"$("pairScroll").setAttribute("aria-label",t("pairs"));"#));
+    assert!(html.contains(r#"$("speciesScroll").setAttribute("aria-label",t("species"));"#));
+    assert!(!html.contains("#b6cbd6"));
+    assert!(html.contains("--hive-border-strong: #6e8692;"));
+    assert!(html.contains(
+        r#"<div class="row chartHead"><h2 id="metric"></h2><div class="legend"><span data-t="observed"></span><span id="ref" data-t="random"></span></div></div>"#
+    ));
+    let chart_head_end = html
+        .find(r#"<div class="row chartHead">"#)
+        .and_then(|start| {
+            html[start..]
+                .find("</div></div>")
+                .map(|offset| start + offset)
+        })
+        .expect("closed .chartHead div");
+    let canvas_start = html.find(r#"<canvas id="chart""#).expect("chart canvas");
+    assert!(chart_head_end < canvas_start);
+    assert!(html.contains(r#"<caption class="sr-only" data-t="pairs"></caption>"#));
+    assert!(html.contains(r#"<caption class="sr-only" data-t="species"></caption>"#));
+    assert!(html.contains(r#"<th scope="col" data-t="pair"></th>"#));
+    assert!(html.contains(r#"<th scope="col" data-t="name"></th>"#));
+    assert!(html.contains(r#"cell.scope="row""#));
+    assert!(html.contains("thead th{"));
+}
