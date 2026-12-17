@@ -70,17 +70,16 @@ pub(super) fn bar_pill<R>(
 }
 
 pub(super) fn icon(ui: &mut Ui, which: Icon, active: bool, tip: &str) -> bool {
-    glass::icon_button(ui, 32.0, active, tip, |p, r, c| {
+    glass::icon_button_labeled(ui, 32.0, active, tip, |p, r, c| {
         icons::paint(p, which, r, c)
     })
-    .on_hover_text(tip)
     .clicked()
 }
 
 pub(super) fn text_button(ui: &mut Ui, text: &str, tip: &str) -> bool {
-    ui.add(egui::Button::new(RichText::new(text).size(12.5)).corner_radius(14))
-        .on_hover_text(tip)
-        .clicked()
+    let resp = ui.add(egui::Button::new(RichText::new(text).size(12.5)).corner_radius(14));
+    glass::accessible_popover_text(ui, &resp, tip);
+    resp.clicked()
 }
 
 #[cfg(test)]

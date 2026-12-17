@@ -86,11 +86,15 @@ pub(super) fn thermo_section(
             }
         });
     }
-    ui.checkbox(
+    let robust_resp = ui.checkbox(
         &mut analytics.robust_y,
         lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
-    )
-    .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
+    );
+    crate::ui::glass::accessible_popover_text(
+        ui,
+        &robust_resp,
+        lang.tr(Msg::OverlappingParticlesInARandomStartCanPut),
+    );
     thermo_plot(ui, analytics, lang, cache, action);
 }
 
@@ -122,7 +126,8 @@ fn thermo_toggles_row(
             ),
             (&mut analytics.show_pressure, lang.tr(Msg::Pressure), "P"),
         ] {
-            ui.checkbox(enabled, caption).on_hover_ui(|ui| {
+            let resp = ui.checkbox(enabled, caption);
+            crate::ui::glass::accessible_popover(ui, &resp, |ui| {
                 formula(ui, symbol);
             });
         }

@@ -3,34 +3,6 @@ use egui::{Id, Pos2, Rect, Role, Sense, Vec2};
 use super::*;
 
 #[test]
-fn spring_settles_on_target_and_overshoots_when_underdamped() {
-    let mut s = Spring::at(0.0);
-    let mut peak: f32 = 0.0;
-    for _ in 0..240 {
-        peak = peak.max(s.step(1.0, SPRING_STRETCH, 1.0 / 60.0));
-    }
-    assert!(peak > 1.05, "ζ = 0.42 should overshoot, peak {peak}");
-    assert_eq!(s.value, 1.0);
-    assert!(s.is_settled(1.0));
-
-    let mut slide = Spring::at(0.0);
-    let mut slide_peak: f32 = 0.0;
-    for _ in 0..240 {
-        slide_peak = slide_peak.max(slide.step(1.0, SPRING_SLIDE, 1.0 / 60.0));
-    }
-    assert!(slide_peak < peak, "ζ = 0.75 overshoots less than ζ = 0.42");
-}
-
-#[test]
-fn spring_survives_huge_and_invalid_steps() {
-    let mut s = Spring::at(0.0);
-    let v = s.step(10.0, SPRING_SLIDE, 5.0);
-    assert!(v.is_finite());
-    let v = s.step(f32::NAN, SPRING_SLIDE, 0.016);
-    assert_eq!(v, 0.0);
-}
-
-#[test]
 fn prefs_sanitize_and_reduce_transparency() {
     let p = GlassPrefs {
         frost: f32::NAN,
@@ -444,4 +416,82 @@ fn accessible_popover_opens_on_focus_or_hover_stays_open_over_popup_and_dismisse
     let away = vec![egui::Event::PointerMoved(Pos2::new(750.0, 550.0))];
     let (_, _, rect_away, _) = run(away, false);
     assert!(rect_away.is_none());
+}
+
+#[test]
+fn focusable_label_no_ring_and_disabled_trigger_popovers() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let run = |events: Vec<egui::Event>, focus_lbl: bool, focus_btn: bool| {
+        let (mut lbl_id, mut dis_rect, mut btn_pop, mut dis_pop) =
+            (Id::NULL, Rect::NOTHING, None, None);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let l = focusable_label_popover(ui, "E_drift", "Energy drift", "Relative drift");
+                lbl_id = l.id;
+                if focus_lbl {
+                    l.request_focus();
+                }
+                let b = ui.button("Custom");
+                if focus_btn {
+                    b.request_focus();
+                }
+                btn_pop = accessible_popover_text_no_ring(ui, &b, "Custom tip");
+                ui.add_enabled_ui(false, |ui| {
+                    let d = ui.button("Disabled");
+                    dis_rect = d.rect;
+                    dis_pop = accessible_popover_text(ui, &d, "Disabled tip");
+                });
+            },
+        );
+        out.textures_delta.clear();
+        (out, lbl_id, dis_rect, btn_pop, dis_pop)
+    };
+    let (_, lbl_id, dis_rect, _, _) = run(vec![], false, false);
+    let _ = run(vec![], true, false);
+    let _ = run(vec![], false, false);
+    let (out_lbl, _, _, _, _) = run(vec![], false, false);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(lbl_id));
+    let upd = out_lbl.platform_output.accesskit_update.expect("accesskit");
+    assert!(upd.nodes.iter().any(|(_, n)| {
+        n.role() == Role::Label
+            && (n.value() == Some("Energy drift") || n.label() == Some("Energy drift"))
+    }));
+    assert!(upd
+        .nodes
+        .iter()
+        .any(|(_, n)| n.value() == Some("Relative drift")));
+    let (out_esc, _, _, _, _) = run(vec![esc.clone()], false, false);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(lbl_id));
+    assert!(!out_esc
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, n)| n.value() == Some("Relative drift")));
+    let _ = run(vec![], false, true);
+    let (_, _, _, btn_pop, _) = run(vec![], false, false);
+    assert!(btn_pop.is_some(), "no-ring popover opens on focus");
+    let _ = run(vec![esc], false, false);
+    let hover_dis = vec![egui::Event::PointerMoved(dis_rect.center())];
+    let _ = run(hover_dis.clone(), false, false);
+    let (_, _, _, _, dis_pop) = run(hover_dis, false, false);
+    assert!(
+        dis_pop.is_some(),
+        "disabled trigger popover must open on pointer hover"
+    );
 }

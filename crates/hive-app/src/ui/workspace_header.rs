@@ -40,11 +40,9 @@ pub fn show_workspace_header(
             {
                 back = true;
             }
-            if ui
-                .button(lang.toggle_label())
-                .on_hover_text(UiLang::SWITCH_HINT)
-                .clicked()
-            {
+            let lang_resp = ui.button(lang.toggle_label());
+            crate::ui::glass::accessible_popover_text(ui, &lang_resp, UiLang::SWITCH_HINT);
+            if lang_resp.clicked() {
                 *lang = lang.toggle();
             }
             if let Some(note) = config.right_note {

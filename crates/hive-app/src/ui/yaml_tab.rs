@@ -141,11 +141,13 @@ fn yaml_toolbar(
         if ui.button(lang.tr(Msg::Save2)).clicked() {
             action = YamlAction::SaveFileDialog;
         }
-        if ui
-            .button(lang.tr(Msg::SyncUiYaml))
-            .on_hover_text(lang.tr(Msg::SerializeCurrentEffectiveConfiguration))
-            .clicked()
-        {
+        let sync_resp = ui.button(lang.tr(Msg::SyncUiYaml));
+        crate::ui::glass::accessible_popover_text(
+            ui,
+            &sync_resp,
+            lang.tr(Msg::SerializeCurrentEffectiveConfiguration),
+        );
+        if sync_resp.clicked() {
             match serialize_yaml_config(sim.effective_config()) {
                 Ok(text) => {
                     yaml.text = text;
@@ -156,14 +158,16 @@ fn yaml_toolbar(
                 }
             }
         }
-        if ui
-            .add_enabled(
-                !yaml.text.is_empty(),
-                egui::Button::new(lang.tr(Msg::Clear)),
-            )
-            .on_hover_text(lang.tr(Msg::ClearTheYamlDraftInTheEditor))
-            .clicked()
-        {
+        let clear_resp = ui.add_enabled(
+            !yaml.text.is_empty(),
+            egui::Button::new(lang.tr(Msg::Clear)),
+        );
+        crate::ui::glass::accessible_popover_text(
+            ui,
+            &clear_resp,
+            lang.tr(Msg::ClearTheYamlDraftInTheEditor),
+        );
+        if clear_resp.clicked() {
             yaml.text.clear();
             yaml.revalidate();
             focus_editor = true;

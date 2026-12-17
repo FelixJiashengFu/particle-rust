@@ -1,7 +1,7 @@
 use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
-use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui, Vec2};
+use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_core::{
     BoundaryMode, IntegratorMode, SimSettingsOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
@@ -9,10 +9,10 @@ use hive_core::{
 use crate::app_state::{SimConfigState, UiChromeState};
 use crate::ui::glass;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
-use crate::ui::math::{formula, formula_styled};
+use crate::ui::math::{formula, formula_styled_focusable};
 use crate::ui::theme::{
-    amber, amber_dim, labeled_combo_box, labeled_compact_button, pill_badge, section_header,
-    text_muted, text_primary, text_secondary,
+    amber, amber_dim, compact_button, labeled_combo_box, pill_badge, section_header, text_muted,
+    text_primary, text_secondary,
 };
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
@@ -123,13 +123,10 @@ fn override_badge_and_reset(
     }
     pill_badge(ui, "(*)", amber(), amber_dim());
     let a11y_name = param_reset_label(lang, param_label);
-    if labeled_compact_button(ui, lang.tr(Msg::Reset), &a11y_name, Vec2::splat(24.0))
-        .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
-        .clicked()
-    {
-        return reset_fn();
-    }
-    false
+    let resp = compact_button(ui, lang.tr(Msg::Reset));
+    glass::a11y_label(&resp, egui::Role::Button, &a11y_name);
+    glass::accessible_popover_text(ui, &resp, lang.tr(Msg::RestoreDefaultValueFromYaml));
+    resp.clicked() && reset_fn()
 }
 
 /// Renders the Live Parameters tab and returns true if any simulation parameter override changed.
@@ -207,10 +204,11 @@ fn live_params_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChr
             });
             if let Some((kind, tex)) = default_symbol {
                 ui.label(RichText::new(kind).size(12.0).color(color));
-                formula_styled(ui, tex, 14.0, color).on_hover_text(&spec.path);
+                let r = formula_styled_focusable(ui, tex, 14.0, color);
+                glass::accessible_popover_text(ui, &r, &spec.path);
             } else {
-                ui.label(RichText::new(&spec.label).size(12.0).color(color))
-                    .on_hover_text(&spec.path);
+                let t = RichText::new(&spec.label).size(12.0).color(color);
+                glass::focusable_label_popover(ui, t, &spec.label, &spec.path);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= override_badge_and_reset(ui, lang, &spec.label, is_ov, || {
@@ -582,10 +580,11 @@ fn force_field_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChr
                 ui.horizontal(|ui| {
                     let color = if is_ov { amber() } else { text_secondary() };
                     if let Some(symbol) = force_symbol(&item.label) {
-                        formula_styled(ui, symbol, 14.0, color).on_hover_text(&item.path);
+                        let resp = formula_styled_focusable(ui, symbol, 14.0, color);
+                        glass::accessible_popover_text(ui, &resp, &item.path);
                     } else {
-                        ui.label(RichText::new(&item.label).size(11.5).color(color))
-                            .on_hover_text(&item.path);
+                        let text = RichText::new(&item.label).size(11.5).color(color);
+                        glass::focusable_label_popover(ui, text, &item.label, &item.path);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let reset_target = format!("{group}: {}", item.label);
