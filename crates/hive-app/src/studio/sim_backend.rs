@@ -191,6 +191,7 @@ pub trait SimulationBackend {
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError>;
     /// Snapshot plus, only when `include_stats` is set, the GPU stats readback.
+    #[allow(dead_code)]
     fn readback_snapshot_with_stats(
         &self,
         include_stats: bool,

@@ -465,6 +465,7 @@ pub fn is_trajectory_path(path: &Path) -> bool {
 /// the run has advanced past the last captured frame (and the tip is compatible).
 /// When `ExportScope::ActiveSelection` is enabled with active filters/brush, each frame is
 /// filtered using the unified CPU selection predicate.
+#[cfg(test)]
 pub fn trajectory_frames_for_export(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,

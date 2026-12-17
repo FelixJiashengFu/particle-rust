@@ -16,14 +16,17 @@ fn selection_xyz_order_is_computed_on_the_saved_particles() {
         .cache
         .set_order(hive_analytics::compute_order_metrics(&snap, None), &snap);
     let mut session = make_session(state, sim, analytics);
+    session.state.sim.paused = true;
+    let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("single.xyz");
-    apply_trajectory_export(
+    export_dispatch::apply_trajectory_export(
         DialogKind::ExportXyz,
         path.clone(),
+        &ctx,
         &mut session,
-        UiLang::En,
     );
+    drain_exports_for_test(&mut session, &ctx);
     let frames = hive_analytics::read_extended_xyz_frames(&path).unwrap();
     assert_eq!(frames[0].snapshot.len(), 1);
     let metric = frames[0].order.as_ref().unwrap();

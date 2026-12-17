@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -360,8 +360,8 @@ impl StudioApp {
             .camera
             .export_camera(self.session.panels.layout.as_ref());
         let viewport = &self.viewport;
-        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, clusters, path, size| {
-            viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
+        poll_background_io_with_backend(&mut self.session, ctx, |st, sim, clusters, size| {
+            viewport.render_scene_rgba(st, sim, export_cam, clusters, size)
         });
     }
 
@@ -452,18 +452,14 @@ impl StudioApp {
 fn poll_background_io_with_backend<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    mut render_png: impl FnMut(
+    render_rgba: impl FnMut(
         &StudioState,
         &B,
         Option<&hive_analytics::ClusterResult>,
-        &Path,
         [u32; 2],
-    ) -> Result<()>,
+    ) -> Result<Vec<u8>>,
 ) {
-    session.io.poll_studio_shot(&mut session.state.chrome);
-    for outcome in session.io.poll_dialog_outcomes() {
-        IoWorker::apply_dialog_outcome(outcome, ctx, session, &mut render_png);
-    }
+    IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
     for outcome in session.io.poll_trajectory_loads() {
         match outcome.result {
             Ok(prepared) => {
@@ -496,9 +492,7 @@ impl eframe::App for StudioApp {
 
     fn on_exit(&mut self) {
         self.session.state.runtime.stop_recording();
-        self.session
-            .io
-            .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
+        self.session.io.flush_for_exit();
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -604,6 +598,7 @@ impl eframe::App for StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn bundled_fonts_survive_fresh_and_restored_studio_startup() {
@@ -735,7 +730,7 @@ mod tests {
             })
             .unwrap();
 
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
 
         assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(
@@ -775,7 +770,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
         assert!(session.io.load_generation() > gen_c);
         assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Live);
@@ -789,7 +784,7 @@ mod tests {
             })
             .unwrap();
 
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
 
         assert_eq!(
             session.state.sim.playback_mode(),
@@ -873,7 +868,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && session.state.sim.playback_mode() != PlaybackMode::Replay
         {
-            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
             if session.state.sim.playback_mode() != PlaybackMode::Replay {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -922,7 +917,7 @@ mod tests {
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
         assert_eq!(session.io.load_generation(), 1);
 
@@ -935,7 +930,7 @@ mod tests {
                 .iter()
                 .any(|t| t.kind == ToastKind::Error)
         {
-            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+            poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
             std::thread::sleep(Duration::from_millis(5));
         }
 
