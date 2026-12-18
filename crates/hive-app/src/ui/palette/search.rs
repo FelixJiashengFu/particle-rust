@@ -29,7 +29,7 @@ impl ModalFocusState {
         });
     }
 
-    pub(super) fn take_pending(&mut self) -> bool {
+    pub fn take_pending(&mut self) -> bool {
         std::mem::take(&mut self.focus_pending)
     }
 }

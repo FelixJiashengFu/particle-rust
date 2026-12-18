@@ -1,9 +1,10 @@
 //! A measurement is absent when its denominator or local fit is missing.
+use super::equilibration::ThermoSample;
 use hive_analytics::local::ShellStats;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     Coordination,
@@ -62,7 +63,7 @@ impl Metric {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reading {
     pub step: u64,
     pub time: f64,
@@ -71,16 +72,22 @@ pub struct Reading {
     pub shell: ShellStats,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Trial {
     pub seed: u64,
     pub readings: Vec<Reading>,
+    pub thermo_trace: Vec<ThermoSample>,
     pub total_frames: usize,
     pub valid_frames: BTreeMap<String, usize>,
 }
 
 impl Trial {
+    #[cfg(test)]
     pub fn new(seed: u64, readings: Vec<Reading>) -> Self {
+        Self::with_trace(seed, readings, Vec::new())
+    }
+
+    pub fn with_trace(seed: u64, readings: Vec<Reading>, thermo_trace: Vec<ThermoSample>) -> Self {
         let total_frames = readings.len();
         let mut valid_frames = BTreeMap::new();
         for m in Metric::ALL {
@@ -93,6 +100,7 @@ impl Trial {
         Self {
             seed,
             readings,
+            thermo_trace,
             total_frames,
             valid_frames,
         }
@@ -120,7 +128,7 @@ impl Trial {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Estimate {
     pub mean: f64,
     pub sem: Option<f64>,
@@ -132,7 +140,7 @@ pub struct Estimate {
 }
 
 /// Paired comparison statistics against a chosen baseline condition.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedTest {
     pub baseline: usize,
     pub estimate: Option<Estimate>,
@@ -146,7 +154,7 @@ pub struct PairedTest {
 
 /// Per-condition, per-metric summary that preserves exact valid frame/seed counts even
 /// when strict no-imputation causes `stats` to collapse to `None`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetricSummary {
     pub metric: Metric,
     pub stats: Option<Estimate>,

@@ -1,5 +1,6 @@
 //! Layered view cache and HiDPI software rasterization for Materials Laboratory plots.
 use super::plots::{aspect, spot, MapProjection, PlotTheme};
+use super::viewport::{Viewport2D, ViewportCacheKey};
 use super::{Observation, Paint};
 use crate::ui::themes::pal;
 use egui::{vec2, Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions};
@@ -48,6 +49,7 @@ struct MapTextureKey {
     mode: Paint,
     pixel_size: [usize; 2],
     ppp_bits: u32,
+    viewport: ViewportCacheKey,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ struct DiffractionTextureKey {
     obs: ObsKey,
     pixel_size: [usize; 2],
     ppp_bits: u32,
+    viewport: ViewportCacheKey,
 }
 
 pub(super) struct MapGeometryCache {
@@ -89,6 +92,7 @@ impl MapGeometryCache {
 
 pub(super) struct MapPaintCache {
     pub max: f64,
+    pub has_data: bool,
     pub site_colors: Vec<Color32>,
     pub mismatch_flags: Vec<bool>,
 }
@@ -201,32 +205,7 @@ pub(super) struct CacheStats {
     pub diffraction_texture_rebuilds: u64,
 }
 
-pub(super) fn top_three_peaks(points: &[ReciprocalPoint]) -> ([ReciprocalPoint; 3], usize) {
-    let dummy = ReciprocalPoint {
-        index: [0, 0],
-        intensity: f64::NEG_INFINITY,
-    };
-    let mut top = [dummy; 3];
-    let mut len = 0usize;
-    for &pt in points {
-        let mut insert_at = len;
-        for (i, existing) in top.iter().enumerate().take(len) {
-            if pt.intensity.total_cmp(&existing.intensity).is_gt() {
-                insert_at = i;
-                break;
-            }
-        }
-        if insert_at < 3 {
-            let new_len = (len + 1).min(3);
-            for j in (insert_at + 1..new_len).rev() {
-                top[j] = top[j - 1];
-            }
-            top[insert_at] = pt;
-            len = new_len;
-        }
-    }
-    (top, len)
-}
+pub(super) use super::plots::top_three_peaks;
 
 fn build_map_geometry(map: &LocalMap, axes: [usize; 2]) -> MapGeometryCache {
     let [a, b] = axes;
@@ -275,35 +254,34 @@ fn build_map_geometry(map: &LocalMap, axes: [usize; 2]) -> MapGeometryCache {
 
 fn build_map_paint(map: &LocalMap, colors: &[Color32], mode: Paint) -> MapPaintCache {
     let theme = PlotTheme::from_palette(&pal());
-    let max = map
-        .sites
-        .iter()
-        .filter_map(|s| spot(mode, s, map.probe.target))
-        .fold(0.0_f64, f64::max);
+    let target = map.probe.target;
+    let vals = map.sites.iter().filter_map(|s| spot(mode, s, target));
+    let (max, has_data) = vals.fold((0.0_f64, mode == Paint::Species), |(m, _), v| {
+        (m.max(v), true)
+    });
     let denom = max.max(1e-15);
-
     let mut site_colors = Vec::with_capacity(map.sites.len());
     let mut mismatch_flags = Vec::with_capacity(map.sites.len());
     for site in &map.sites {
-        let color = match mode {
-            Paint::Species => colors
+        site_colors.push(if mode == Paint::Species {
+            colors
                 .get(site.kind as usize)
                 .copied()
-                .unwrap_or(theme.primary),
-            _ => spot(mode, site, map.probe.target)
-                .map_or(theme.grid, |v| theme.heat((v / denom) as f32)),
-        };
-        site_colors.push(color);
-        let mismatch = mode == Paint::Species
-            && site
-                .neighbors
-                .as_ref()
-                .is_some_and(|q| map.probe.target.is_some_and(|n| q.len() != n as usize));
-        mismatch_flags.push(mismatch);
+                .unwrap_or(theme.primary)
+        } else {
+            spot(mode, site, target).map_or(theme.grid, |v| theme.heat((v / denom) as f32))
+        });
+        mismatch_flags.push(
+            mode == Paint::Species
+                && site
+                    .neighbors
+                    .as_ref()
+                    .is_some_and(|q| target.is_some_and(|n| q.len() != n as usize)),
+        );
     }
-
     MapPaintCache {
         max,
+        has_data,
         site_colors,
         mismatch_flags,
     }
@@ -397,6 +375,7 @@ impl ViewCache {
         colors: &[Color32],
         mode: Paint,
         outer_rect: Rect,
+        viewport: Viewport2D,
     ) -> (&MapGeometryCache, &MapPaintCache, &TextureHandle) {
         self.refresh_theme();
         let geom_key = MapGeometryKey { obs: obs_key, axes };
@@ -427,12 +406,13 @@ impl ViewCache {
             mode,
             pixel_size,
             ppp_bits: ppp.to_bits(),
+            viewport: viewport.cache_key(),
         };
 
         if self.map_tex_key != Some(tex_key) || self.map_tex.is_none() {
             let geom = self.map_geom.as_ref().expect("map geometry cached");
             let paint = self.map_paint.as_ref().expect("map paint cached");
-            let image = rasterize_map(geom, paint, outer_rect, pixel_size, ppp);
+            let image = rasterize_map(geom, paint, outer_rect, pixel_size, ppp, viewport);
             match &mut self.map_tex {
                 Some(handle) => handle.set(image, TextureOptions::LINEAR),
                 None => {
@@ -477,6 +457,7 @@ impl ViewCache {
         obs_key: ObsKey,
         section: &ReciprocalPlane,
         outer_rect: Rect,
+        viewport: Viewport2D,
     ) -> (&DiffractionDataCache, &TextureHandle) {
         self.ensure_diffraction_data(obs_key, section);
 
@@ -486,11 +467,12 @@ impl ViewCache {
             obs: obs_key,
             pixel_size,
             ppp_bits: ppp.to_bits(),
+            viewport: viewport.cache_key(),
         };
 
         if self.diff_tex_key != Some(tex_key) || self.diff_tex.is_none() {
             let data = self.diff_data.as_ref().expect("diffraction data cached");
-            let image = rasterize_diffraction(data, section, outer_rect, pixel_size, ppp);
+            let image = rasterize_diffraction(data, section, outer_rect, pixel_size, ppp, viewport);
             match &mut self.diff_tex {
                 Some(handle) => handle.set(image, TextureOptions::LINEAR),
                 None => {
@@ -521,6 +503,7 @@ pub(super) fn rasterize_map(
     outer_rect: Rect,
     pixel_size: [usize; 2],
     ppp: f32,
+    viewport: Viewport2D,
 ) -> ColorImage {
     let theme = PlotTheme::from_palette(&pal());
     let mut canvas = Canvas::new(pixel_size[0], pixel_size[1], theme.canvas);
@@ -534,7 +517,7 @@ pub(super) fn rasterize_map(
     };
 
     let ppp = ppp.min(sx.max(sy));
-    let inner = aspect(outer_rect.shrink(23.0), geom.ratio);
+    let inner = viewport.transform_rect(aspect(outer_rect.shrink(23.0), geom.ratio));
     let (ix0, iy0) = to_px(inner.min);
     let (ix1, iy1) = to_px(inner.max);
     canvas.stroke_rect_inside(ix0, iy0, ix1, iy1, 1.0 * ppp, theme.grid);
@@ -582,6 +565,7 @@ pub(super) fn rasterize_diffraction(
     outer_rect: Rect,
     pixel_size: [usize; 2],
     ppp: f32,
+    viewport: Viewport2D,
 ) -> ColorImage {
     let theme = PlotTheme::from_palette(&pal());
     let mut canvas = Canvas::new(pixel_size[0], pixel_size[1], theme.canvas);
@@ -594,10 +578,12 @@ pub(super) fn rasterize_diffraction(
         )
     };
 
-    let ppp = ppp.min(sx.max(sy));
     let [sp_x, sp_y] = section.spacing.map(|s| s as f32);
     let ppp = ppp.min(sx.max(sy));
-    let inner = aspect(outer_rect.shrink(23.0), (sp_x / sp_y).clamp(1e-4, 1e4));
+    let inner = viewport.transform_rect(aspect(
+        outer_rect.shrink(23.0),
+        (sp_x / sp_y).clamp(1e-4, 1e4),
+    ));
     let mid = inner.center();
     let n = section.order.max(1) as f32;
     let scale = inner.size() / (2.0 * n);

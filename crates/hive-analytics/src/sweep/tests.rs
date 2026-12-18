@@ -106,6 +106,10 @@ fn summary_handles_ties_and_underflow() {
     assert_eq!(ties.sign_test_p, None);
     assert_eq!(ties.ties, 2);
     assert!(!ties.p_underflow);
+    assert_eq!(ties.t_df, 1);
+    assert_eq!(ties.t_stat, None);
+    assert_eq!(ties.t_test_p, None);
+    assert_eq!(ties.ci95, Some([0.0, 0.0]));
 
     let many: Vec<_> = (0..1100)
         .map(|seed| PairedObservation {
@@ -118,6 +122,93 @@ fn summary_handles_ties_and_underflow() {
     let underflow = paired_summary(&many).unwrap();
     assert_eq!(underflow.sign_test_p, None);
     assert!(underflow.p_underflow);
+    assert_eq!(underflow.t_df, 1099);
+    assert_eq!(underflow.t_stat, None);
+    assert_eq!(underflow.t_test_p, None);
+    assert_eq!(underflow.ci95, Some([1.0, 1.0]));
+}
+
+#[test]
+fn paired_summary_computes_exact_parametric_inference_and_n2_edge_case() {
+    // n = 3, deltas = [1.0, 2.0, 3.0]: mean = 2.0, sd = 1.0, sem = 1/sqrt(3), df = 2
+    // t = 2 * sqrt(3), exact two-sided p for df=2 is 1 - |t|/sqrt(t^2 + 2) = 1 - sqrt(12/14).
+    let s3 = paired_summary(&[
+        PairedObservation {
+            seed: 1,
+            baseline: 10.0,
+            candidate: 11.0,
+            delta: 1.0,
+        },
+        PairedObservation {
+            seed: 2,
+            baseline: 20.0,
+            candidate: 22.0,
+            delta: 2.0,
+        },
+        PairedObservation {
+            seed: 3,
+            baseline: 30.0,
+            candidate: 33.0,
+            delta: 3.0,
+        },
+    ])
+    .unwrap();
+    assert_eq!(s3.t_df, 2);
+    let expected_t3 = 2.0 * 3.0_f64.sqrt();
+    assert!((s3.t_stat.unwrap() - expected_t3).abs() < 1e-12);
+    let expected_p3 = 1.0 - (12.0_f64 / 14.0).sqrt();
+    assert!((s3.t_test_p.unwrap() - expected_p3).abs() < 1e-10);
+    let expected_ci3 = crate::stats::paired_t_ci95(2.0, 1.0 / 3.0_f64.sqrt(), 3).unwrap();
+    let ci3 = s3.ci95.unwrap();
+    assert!((ci3[0] - expected_ci3[0]).abs() < 1e-12);
+    assert!((ci3[1] - expected_ci3[1]).abs() < 1e-12);
+
+    // n = 2 edge case: deltas = [1.0, 3.0] -> mean = 2.0, sd = sqrt(2), sem = 1.0, df = 1, t = 2.0.
+    // For df = 1 (Cauchy), two-sided p = 1 - (2/pi) * atan(|t|).
+    let s2 = paired_summary(&[
+        PairedObservation {
+            seed: 1,
+            baseline: 10.0,
+            candidate: 11.0,
+            delta: 1.0,
+        },
+        PairedObservation {
+            seed: 2,
+            baseline: 20.0,
+            candidate: 23.0,
+            delta: 3.0,
+        },
+    ])
+    .unwrap();
+    assert_eq!(s2.t_df, 1);
+    assert!((s2.t_stat.unwrap() - 2.0).abs() < 1e-12);
+    let expected_p2 = 1.0 - (2.0 / std::f64::consts::PI) * 2.0_f64.atan();
+    assert!((s2.t_test_p.unwrap() - expected_p2).abs() < 1e-10);
+    let expected_ci2 = crate::stats::paired_t_ci95(2.0, 1.0, 2).unwrap();
+    let ci2 = s2.ci95.unwrap();
+    assert!((ci2[0] - expected_ci2[0]).abs() < 1e-12);
+    assert!((ci2[1] - expected_ci2[1]).abs() < 1e-12);
+}
+
+#[test]
+fn power_diagnostics_flags_low_seed_power_and_multiple_testing() {
+    use crate::PowerDiagnostics;
+
+    let p3 = PowerDiagnostics::from_counts(3, 1);
+    assert_eq!(p3.seed_count, 3);
+    assert_eq!(p3.min_sign_test_p, Some(0.25));
+    assert!(p3.low_seed_power);
+    assert_eq!(p3.comparisons_tested, 1);
+    assert!(!p3.multiple_testing);
+    assert_eq!(p3.warnings, vec!["low_seed_power"]);
+
+    let p6 = PowerDiagnostics::from_counts(6, 4);
+    assert_eq!(p6.seed_count, 6);
+    assert!((p6.min_sign_test_p.unwrap() - 0.03125).abs() < 1e-12);
+    assert!(!p6.low_seed_power);
+    assert_eq!(p6.comparisons_tested, 4);
+    assert!(p6.multiple_testing);
+    assert_eq!(p6.warnings, vec!["multiple_testing"]);
 }
 
 #[test]
@@ -255,6 +346,7 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
             params: BTreeMap::from([("simulation.target_temp".to_string(), json!(1.0))]),
             n_seeds: 1,
             run_files: vec!["run_c000_s17.json".to_string()],
+            xyz_files: Some(vec!["run_c000_s17.xyz.gz".to_string()]),
             caveats: Some(cond_caveats.clone()),
             observables: BTreeMap::new(),
         }],
@@ -263,6 +355,7 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
             seed: 17,
             file: "run_c000_s17.json".to_string(),
             thermo_file: Some("run_c000_s17_thermo.csv".to_string()),
+            xyz_file: Some("run_c000_s17.xyz.gz".to_string()),
             bundle_dir: Some("run_c000_s17_bundle".to_string()),
             wall_seconds: 1.25,
         }],

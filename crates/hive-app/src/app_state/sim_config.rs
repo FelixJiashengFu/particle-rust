@@ -10,6 +10,7 @@ use crate::history::PlaybackMode;
 use crate::ui::i18n::Msg;
 
 /// Simulation configuration, runtime overrides, and annealing controls.
+#[derive(Clone)]
 pub struct SimConfigState {
     pub paused: bool,
     /// Whether the viewport shows the live GPU run or a buffered/loaded history frame.
@@ -20,6 +21,8 @@ pub struct SimConfigState {
     pub replay_loop: bool,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
+    /// True when the active config was synthesized as a force-free trajectory fallback.
+    pub used_fallback_config: bool,
     base_config: SimulationConfig,
     effective_config: SimulationConfig,
     overrides: RuntimeOverrides,
@@ -62,6 +65,7 @@ impl SimConfigState {
             replay_loop: false,
             active_preset_id: preset_id,
             active_file_path: file_path,
+            used_fallback_config: false,
             effective_config,
             base_config: cfg,
             overrides: RuntimeOverrides::default(),
@@ -78,6 +82,13 @@ impl SimConfigState {
 
     pub fn effective_config(&self) -> &SimulationConfig {
         &self.effective_config
+    }
+
+    /// True when the active configuration defines no pairwise, three-body, or individual forces.
+    pub fn is_force_free_config(&self) -> bool {
+        self.effective_config.pairwise.is_empty()
+            && self.effective_config.three_body.is_empty()
+            && self.effective_config.individual.is_empty()
     }
 
     #[cfg(test)]

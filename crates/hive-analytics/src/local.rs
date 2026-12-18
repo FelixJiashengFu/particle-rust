@@ -18,7 +18,7 @@ pub struct Probe {
     pub angle_deg: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalMap {
     pub step: u64,
     pub reference_step: Option<u64>,
@@ -31,7 +31,7 @@ pub struct LocalMap {
     pub stats: ShellStats,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Site {
     pub id: u32,
     pub kind: u32,
@@ -45,7 +45,7 @@ pub struct Site {
     pub lost: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShellStats {
     pub centers: usize,
     pub mean_coordination: f64,

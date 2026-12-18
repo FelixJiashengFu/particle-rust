@@ -26,8 +26,13 @@ pub(in crate::experiment) fn load_ensemble_observables(
     let mut valid_files = Vec::new();
     let mut metadata = Vec::new();
     let mut seen = BTreeSet::new();
-    for CompareInputFile { path, required } in files {
-        let text = read_json_file_bounded(&path, label)?;
+    for input in files {
+        let text = if input.no_follow {
+            read_json_file_bounded_no_follow(&input.path, label)?
+        } else {
+            read_json_file_bounded(&input.path, label)?
+        };
+        let CompareInputFile { path, required, .. } = input;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if !val.get("thermodynamics").is_some_and(Value::is_object) {
@@ -185,6 +190,18 @@ pub(in crate::experiment) fn filter_sort_truncate_rows(
     Ok((rows, matched_count, total_shared))
 }
 
+pub(in crate::experiment) fn comparison_rows_to_json(
+    rows: &[ObservableComparison],
+) -> Result<Vec<Value>> {
+    rows.iter()
+        .map(|row| {
+            let mut value = to_finite_json_value(row)?;
+            value["sem_source"] = Value::from(row.sem_source());
+            Ok(value)
+        })
+        .collect()
+}
+
 pub(super) fn validate_all_conditions_args(args: &CompareArgs) -> Result<&Path> {
     if !args.against.is_empty() {
         bail!("`--all-conditions` compares conditions within a single sweep directory; do not pass `--against`.");
@@ -208,33 +225,15 @@ pub(super) fn validate_all_conditions_args(args: &CompareArgs) -> Result<&Path> 
             sweep_dir.display()
         );
     }
-    let manifest_path = sweep_dir.join(SWEEP_SUMMARY_FILENAME);
-    if !manifest_path.try_exists()? {
-        bail!(
-            "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.",
-            sweep_dir.display()
-        );
-    }
-    Ok(sweep_dir)
+    Ok(sweep_dir.as_path())
 }
 
-pub(super) fn execute_all_condition_comparisons(
+pub(super) fn build_condition_comparisons(
     sweep_dir: &Path,
-    manifest: &SweepManifest,
-    baseline_cond_idx: usize,
+    base_ensemble: &EnsembleInput,
+    other_conditions: &[&ManifestCondition],
     args: &CompareArgs,
-) -> Result<(EnsembleInput, Vec<ConditionComparison>)> {
-    let base_files =
-        resolve_directory_summary_files(sweep_dir, "baseline", Some(baseline_cond_idx), false)?;
-    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
-
-    let mut other_conditions: Vec<&ManifestCondition> = manifest
-        .conditions
-        .iter()
-        .filter(|c| c.condition_index != baseline_cond_idx)
-        .collect();
-    other_conditions.sort_by_key(|c| c.condition_index);
-
+) -> Result<Vec<ConditionComparison>> {
     let mut comparisons = Vec::with_capacity(other_conditions.len());
     for cond in other_conditions {
         let cand_files = resolve_directory_summary_files(
@@ -267,6 +266,100 @@ pub(super) fn execute_all_condition_comparisons(
             total_shared,
         });
     }
+    Ok(comparisons)
+}
 
-    Ok((base_ensemble, comparisons))
+pub(super) fn print_all_conditions_comparisons(
+    base_manifest_cond: &ManifestCondition,
+    base_count: usize,
+    comparisons: &[ConditionComparison],
+    args: &CompareArgs,
+) {
+    let baseline_cond_idx = base_manifest_cond.condition_index;
+    let base_params_str = format_condition_params(&base_manifest_cond.params);
+    let show_footer = args.top.is_some();
+    for (idx, comp) in comparisons.iter().enumerate() {
+        if idx > 0 {
+            println!();
+        }
+        let cand_params_str = format_condition_params(&comp.params);
+        let base_label = if base_params_str.is_empty() {
+            format!("condition {baseline_cond_idx}")
+        } else {
+            format!("condition {baseline_cond_idx} ({base_params_str})")
+        };
+        let cand_label = if cand_params_str.is_empty() {
+            format!("condition {}", comp.condition_index)
+        } else {
+            format!("condition {} ({cand_params_str})", comp.condition_index)
+        };
+        println!(
+            "Comparing baseline {base_label} (n={base_count}) vs {cand_label} (n={}) across {} matched observables (sort={}):",
+            comp.candidate_files.len(),
+            comp.matched_count,
+            args.sort_by.as_str()
+        );
+        print_diagnostics_terminal(&comp.diagnostics);
+        print_compare_table(
+            &comp.rows,
+            comp.matched_count,
+            comp.total_shared,
+            show_footer,
+        );
+    }
+}
+
+pub(super) fn write_all_conditions_json(
+    json_path: &Path,
+    sweep_dir: &Path,
+    base_manifest_cond: &ManifestCondition,
+    base_files: &[PathBuf],
+    comparisons: &[ConditionComparison],
+    args: &CompareArgs,
+) -> Result<()> {
+    let comparisons_json: Vec<Value> = comparisons
+        .iter()
+        .map(|c| {
+            Ok(json!({
+                "condition_index": c.condition_index,
+                "compatibility_warnings": c.diagnostics.compatibility_warnings,
+                "baseline_caveats": c.diagnostics.baseline_caveats,
+                "candidate_caveats": c.diagnostics.candidate_caveats,
+                "params": c.params,
+                "candidate_files": c.candidate_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "candidate_count": c.candidate_files.len(),
+                "total_shared": c.total_shared,
+                "matched_count": c.matched_count,
+                "observables": comparison_rows_to_json(&c.rows)?,
+            }))
+        })
+        .collect::<Result<_>>()?;
+    let mut report = serde_json::Map::new();
+    report.insert(
+        "sweep_dir".to_string(),
+        json!(sweep_dir.display().to_string()),
+    );
+    report.insert(
+        "baseline_condition".to_string(),
+        json!(base_manifest_cond.condition_index),
+    );
+    report.insert(
+        "baseline_params".to_string(),
+        json!(base_manifest_cond.params),
+    );
+    report.insert(
+        "baseline_files".to_string(),
+        json!(base_files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()),
+    );
+    report.insert("baseline_count".to_string(), json!(base_files.len()));
+    report.insert("filter".to_string(), json!(args.filter));
+    report.insert("sort_by".to_string(), json!(args.sort_by.as_str()));
+    if let Some(top) = args.top {
+        report.insert("top".to_string(), json!(top));
+    }
+    report.insert("comparisons".to_string(), Value::Array(comparisons_json));
+    write_finite_json_pretty(json_path, &Value::Object(report))
 }

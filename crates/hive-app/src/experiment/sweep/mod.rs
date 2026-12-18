@@ -4,12 +4,11 @@ mod exec;
 mod plan;
 mod publish;
 
+pub(super) use exec::SweepRunOutcome;
 #[cfg(test)]
 pub(super) use exec::{execute_sweep_job, SweepExecContext};
 #[cfg(test)]
 pub(super) use plan::SweepJob;
-#[cfg(test)]
-pub(super) use publish::write_sweep_table_csv;
 
 /// Executes the `sweep` subcommand.
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {

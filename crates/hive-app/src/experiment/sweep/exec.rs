@@ -1,5 +1,5 @@
 use super::super::*;
-use super::plan::{format_overrides_for_error, SweepJob, SweepPlan};
+use super::plan::{SweepJob, SweepPlan};
 
 pub(in crate::experiment) struct SweepRunOutcome {
     pub(in crate::experiment) condition_index: usize,
@@ -7,10 +7,12 @@ pub(in crate::experiment) struct SweepRunOutcome {
     pub(in crate::experiment) file_name: String,
     pub(in crate::experiment) bundle_dir: Option<String>,
     pub(in crate::experiment) thermo_file_name: String,
+    pub(in crate::experiment) xyz_file_name: Option<String>,
     pub(in crate::experiment) wall_secs: f64,
     pub(in crate::experiment) observables: BTreeMap<String, f64>,
     pub(in crate::experiment) provenance: RunProvenance,
     pub(in crate::experiment) caveats: ExportCaveats,
+    pub(in crate::experiment) potential_series: DiagnosticSeriesInput,
 }
 
 pub(in crate::experiment) struct SweepExecContext<'a> {
@@ -20,6 +22,8 @@ pub(in crate::experiment) struct SweepExecContext<'a> {
     pub(in crate::experiment) backend: BackendChoice,
     pub(in crate::experiment) steps: u64,
     pub(in crate::experiment) include_curves: bool,
+    pub(in crate::experiment) xyz_every: Option<u64>,
+    pub(in crate::experiment) xyz_include_analytics: bool,
     pub(in crate::experiment) materials_opts: Option<MaterialsOptions>,
     pub(in crate::experiment) analytics: &'a AnalyticsCliArgs,
     pub(in crate::experiment) analysis: &'a AnalysisWindowArgs,
@@ -61,22 +65,39 @@ fn write_run_artifacts(
     ctx: &SweepExecContext<'_>,
     job: &SweepJob,
     cfg: &SimulationConfig,
-    history: &hive_analytics::ThermoHistory,
-    final_snap: &hive_core::ParticleSnapshot,
+    run: &crate::headless::HeadlessDriverOutput,
+    xyz_stride: Option<u64>,
     bundle: &hive_analytics::AnalyticsExportBundle,
 ) -> Result<()> {
     // Stream per-run JSON and optional bundle directory directly to disk so full snapshots and
     // curve arrays are never retained in RAM after execute_sweep_job returns.
+    if let Some(xyz_path) = &job.xyz_path {
+        if run.last_xyz_step != Some(run.final_snap.step) {
+            let (ord_ref, cl_ref) = if xyz_stride.is_none() || ctx.xyz_include_analytics {
+                (bundle.order.as_ref(), bundle.clusters.as_ref())
+            } else {
+                (None, None)
+            };
+            save_xyz(
+                xyz_path,
+                &run.final_snap,
+                cfg,
+                ord_ref,
+                cl_ref,
+                run.last_xyz_step.is_some(),
+            )?;
+        }
+    }
     bundle.write_summary_json(&job.out_path)?;
     if let Some(ref bundle_dir) = job.bundle_dir {
         bundle.write_bundle_dir(bundle_dir)?;
     }
-    save_thermo_csv(&job.thermo_csv_path, history, &cfg.species_names())?;
+    save_thermo_csv(&job.thermo_csv_path, &run.history, &cfg.species_names())?;
     if let Some(mat_path) = &job.materials_csv_path {
         resolve_and_save_materials_csv(
             mat_path,
             bundle.materials.as_ref(),
-            final_snap,
+            &run.final_snap,
             ctx.materials_opts,
         )
         .with_context(|| {
@@ -93,7 +114,7 @@ fn write_run_artifacts(
 
 fn build_run_outcome(
     job: &SweepJob,
-    wall_secs: f64,
+    run: &crate::headless::HeadlessDriverOutput,
     observables: BTreeMap<String, f64>,
     provenance: RunProvenance,
     caveats: ExportCaveats,
@@ -115,6 +136,17 @@ fn build_run_outcome(
         .and_then(|s| s.to_str())
         .unwrap_or("run_thermo.csv")
         .to_string();
+    let xyz_file_name = job.xyz_path.as_ref().and_then(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map(ToString::to_string)
+    });
+    let potential_series = sweep_potential_series(
+        job.seed,
+        &thermo_file_name,
+        &run.history,
+        provenance.analytics_params.stats_discard,
+    );
 
     SweepRunOutcome {
         condition_index: job.condition_index,
@@ -122,10 +154,12 @@ fn build_run_outcome(
         file_name,
         bundle_dir,
         thermo_file_name,
-        wall_secs,
+        xyz_file_name,
+        wall_secs: run.wall_secs,
         observables,
         provenance,
         caveats,
+        potential_series,
     }
 }
 
@@ -143,6 +177,16 @@ fn execute_sweep_job_with_gpu(
         None => SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?,
     };
     let backend_label = sim.backend_label();
+    let xyz_stride = job
+        .xyz_path
+        .is_some()
+        .then(|| ctx.xyz_every.filter(|&k| k > 0))
+        .flatten();
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let run = drive_headless_simulation(
         &mut sim,
         &cfg,
@@ -158,9 +202,9 @@ fn execute_sweep_job_with_gpu(
                 || export_cfg.include_curves
                 || ctx.analysis.order_every.is_some(),
             max_heavy_particles: export_cfg.params.max_heavy_particles,
-            out_xyz: None,
-            xyz_stride: None,
-            xyz_clusters: None,
+            out_xyz: job.xyz_path.as_deref(),
+            xyz_stride,
+            xyz_clusters: ctx.xyz_include_analytics.then_some(&cluster_opts),
         },
     )?;
 
@@ -178,8 +222,8 @@ fn execute_sweep_job_with_gpu(
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &run.final_snap,
-        thermo_history: &run.history,
-        virial: run.final_virial,
+        thermo_history: Some(&run.history),
+        virial: Some(run.final_virial),
         msd_history: Some(run.msd.history()),
         msd_origin_time: Some(run.msd.origin_time()),
         order_history: Some(&run.order_history),
@@ -190,11 +234,11 @@ fn execute_sweep_job_with_gpu(
         force_recompute: false,
     });
 
-    write_run_artifacts(ctx, job, &cfg, &run.history, &run.final_snap, &bundle)?;
+    write_run_artifacts(ctx, job, &cfg, &run, xyz_stride, &bundle)?;
     let observables = extract_numeric_observables(&bundle.summary_json);
     Ok(build_run_outcome(
         job,
-        run.wall_secs,
+        &run,
         observables,
         bundle.provenance,
         bundle.caveats,
@@ -224,6 +268,8 @@ pub(super) fn execute_sweep_plan(
         backend: args.backend,
         steps: args.steps,
         include_curves: args.include_curves,
+        xyz_every: args.xyz_every,
+        xyz_include_analytics: args.xyz_include_analytics,
         materials_opts: plan.materials_opts,
         analytics: &args.analytics,
         analysis: &args.analysis,

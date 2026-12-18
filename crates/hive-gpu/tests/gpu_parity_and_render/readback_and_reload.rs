@@ -831,3 +831,187 @@ particles:
         "expected [0, 1], got [{lo}, {hi}]"
     );
 }
+
+#[test]
+fn readback_snapshot_reuses_sync_staging_and_matches_batched_with_stats() {
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.1
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.8 }
+    A-B: { sigma: 2.0, epsilon: 0.8 }
+    B-B: { sigma: 2.0, epsilon: 0.8 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 321).unwrap();
+    assert_eq!(gpu.sync_readback_staging_metrics(), (0, 0));
+
+    gpu.step(10);
+    let snap0 = gpu.readback_snapshot().expect("initial readback_snapshot");
+    let (cap_initial, allocs_initial) = gpu.sync_readback_staging_metrics();
+    assert!(cap_initial >= 64);
+    assert_eq!(allocs_initial, 1);
+
+    for _ in 0..5 {
+        let snap = gpu.readback_snapshot().expect("repeated readback_snapshot");
+        assert_eq!(snap.positions, snap0.positions);
+        assert_eq!(snap.velocities, snap0.velocities);
+        assert_eq!(snap.forces, snap0.forces);
+        assert_eq!(snap.orig_ids, snap0.orig_ids);
+        assert_eq!(gpu.sync_readback_staging_metrics(), (cap_initial, 1));
+    }
+
+    let (batched_snap, _) = gpu
+        .readback_snapshot_with_stats()
+        .expect("batched snapshot+stats");
+    assert_eq!(gpu.sync_readback_staging_metrics(), (cap_initial, 1));
+    assert_eq!(snap0.step, batched_snap.step);
+    assert_eq!(snap0.sim_time, batched_snap.sim_time);
+    assert_eq!(snap0.orig_ids, batched_snap.orig_ids);
+    assert_eq!(snap0.types, batched_snap.types);
+    assert_eq!(snap0.positions, batched_snap.positions);
+    assert_eq!(snap0.velocities, batched_snap.velocities);
+    assert_eq!(snap0.forces, batched_snap.forces);
+    assert_eq!(snap0.potential_energies, batched_snap.potential_energies);
+    assert_eq!(snap0.unwrapped_positions, batched_snap.unwrapped_positions);
+    assert_eq!(snap0.local_counts, batched_snap.local_counts);
+
+    // Empty simulation performs 0 staging allocations on readback_snapshot.
+    let empty_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+"#;
+    let empty_cfg = parse_yaml_config(empty_yaml).unwrap();
+    let empty_gpu = GpuSimulation::new_headless(&empty_cfg, 1).unwrap();
+    let empty_snap = empty_gpu
+        .readback_snapshot()
+        .expect("empty readback_snapshot");
+    assert!(empty_snap.is_empty());
+    assert_eq!(empty_gpu.sync_readback_staging_metrics(), (0, 0));
+}
+
+#[test]
+fn spawn_particle_gpu_copy_growth_preserves_existing_particles_and_metadata() {
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.2, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.8 }
+    A-B: { sigma: 2.0, epsilon: 0.8 }
+    B-B: { sigma: 2.0, epsilon: 0.8 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 777).unwrap();
+    assert_eq!(gpu.particle_count(), 64);
+    assert_eq!(gpu.particle_cap(), 64);
+
+    gpu.step(15);
+    gpu.ensure_local_count();
+    let before = gpu.readback_snapshot().expect("pre-grow snapshot");
+    let gen_before = gpu.buffer_generation();
+    let epoch_before = gpu.sim_epoch();
+
+    let spawn_pos = [7.5, 8.5, 9.5];
+    let spawn_vel = [0.25, -0.5, 0.75];
+    let spawned_oid = gpu.spawn_particle(1, spawn_pos, spawn_vel);
+    assert_eq!(spawned_oid, 64);
+    assert_eq!(gpu.particle_count(), 65);
+    assert!(gpu.particle_cap() >= 128);
+    assert_ne!(gpu.buffer_generation(), gen_before);
+    assert_eq!(gpu.sim_epoch(), epoch_before);
+
+    let after = gpu.readback_snapshot().expect("post-grow snapshot");
+    assert_eq!(after.len(), 65);
+    assert_eq!(&after.orig_ids[..64], &before.orig_ids[..]);
+    assert_eq!(&after.types[..64], &before.types[..]);
+    assert_eq!(&after.positions[..64], &before.positions[..]);
+    assert_eq!(&after.velocities[..64], &before.velocities[..]);
+    assert_eq!(&after.forces[..64], &before.forces[..]);
+    assert_eq!(
+        &after.potential_energies[..64],
+        &before.potential_energies[..]
+    );
+    assert_eq!(
+        &after.unwrapped_positions[..64],
+        &before.unwrapped_positions[..]
+    );
+    assert_eq!(&after.local_counts[..64], &before.local_counts[..]);
+
+    assert_eq!(after.orig_ids[64], 64);
+    assert_eq!(after.types[64], 1);
+    assert_eq!(after.positions[64], spawn_pos);
+    assert_eq!(after.velocities[64], spawn_vel);
+    assert_eq!(after.unwrapped_positions[64], spawn_pos);
+    assert_eq!(after.forces[64], [0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn ensure_local_count_before_batched_readback_preserves_stats_and_refreshes_neighbors() {
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.0
+  size: { width: 14, height: 14, depth: 14 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.8 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
+    gpu.step(1);
+    let stats_before = gpu.readback_stats().expect("stats before local count");
+    gpu.ensure_local_count();
+    let (snap, stats_after) = gpu
+        .readback_snapshot_with_stats()
+        .expect("batched readback after ensure_local_count");
+
+    assert_eq!(stats_after.sum_v2, stats_before.sum_v2);
+    assert_eq!(stats_after.sum_ke, stats_before.sum_ke);
+    assert_eq!(stats_after.sum_pe, stats_before.sum_pe);
+    assert_eq!(stats_after.sum_virial, stats_before.sum_virial);
+    assert!(
+        snap.local_counts.iter().any(|&c| c > 0.0),
+        "expected non-zero smooth neighbor counts after ensure_local_count"
+    );
+}

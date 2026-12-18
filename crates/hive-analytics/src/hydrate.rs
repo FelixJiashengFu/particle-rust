@@ -10,6 +10,7 @@ use hive_core::{
 };
 
 use crate::export::ExtendedXyzFrame;
+use crate::mixing::MixingFrame;
 use crate::msd::MsdTracker;
 use crate::order::{OrderCutoffCache, OrderMetrics};
 use crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES;
@@ -131,6 +132,8 @@ pub fn adapt_config_to_trajectory_frame(
 /// Controls how `order_history` is populated when hydrating an Extended XYZ trajectory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderHydrationPolicy {
+    /// Skip populating `order_history` altogether (leaving it empty).
+    Skip,
     /// Populate `order_history` only from embedded per-frame order columns.
     EmbeddedOnly,
     /// Use embedded per-frame order columns when present; otherwise recompute primary
@@ -146,6 +149,17 @@ impl Default for OrderHydrationPolicy {
     }
 }
 
+/// Controls how `hydrate_trajectory` handles a supplied `SimulationConfig` whose species or
+/// geometry do not match the trajectory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfigMismatchPolicy {
+    /// Fail fast with an error (used for explicit CLI `--config` or `--preset`).
+    #[default]
+    Error,
+    /// Fall back to synthesizing a renderable, force-free config from frame zero.
+    FallbackToSynthesized,
+}
+
 /// Options controlling how parsed Extended XYZ frames are filtered and hydrated.
 #[derive(Debug, Clone, Default)]
 pub struct TrajectoryHydrationOptions<'a> {
@@ -153,6 +167,8 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub name: Option<&'a str>,
     /// Optional `SimulationConfig` override (e.g. from `--config run.yml`).
     pub config: Option<&'a SimulationConfig>,
+    /// Policy when `config` is supplied but incompatible with the trajectory.
+    pub config_mismatch_policy: ConfigMismatchPolicy,
     /// Inclusive lower step bound.
     pub start_step: Option<u64>,
     /// Inclusive upper step bound.
@@ -165,6 +181,10 @@ pub struct TrajectoryHydrationOptions<'a> {
     pub msd_capacity: Option<usize>,
     /// Optional capacity cap for `order_history` (unbounded when `None`).
     pub order_history_capacity: Option<usize>,
+    /// Optional contact cutoff override for mixing history hydration (defaults to `AnalyticsParams::for_config`).
+    pub mixing_cutoff: Option<f32>,
+    /// Optional capacity cap for `mixing_history` (unbounded when `None`).
+    pub mixing_history_capacity: Option<usize>,
     /// Policy governing embedded-only vs fallback-recomputed order hydration.
     pub order_policy: OrderHydrationPolicy,
 }
@@ -173,6 +193,8 @@ pub struct TrajectoryHydrationOptions<'a> {
 #[derive(Debug, Clone)]
 pub struct HydratedTrajectory {
     pub config: SimulationConfig,
+    /// True when `config` was synthesized via `config_from_trajectory_frame` (force-free fallback).
+    pub used_fallback_config: bool,
     pub frames: Vec<Arc<ParticleSnapshot>>,
     pub thermo_history: ThermoHistory,
     /// Temperature of the first retained frame (preserved even if `thermo_history` evicts it).
@@ -181,6 +203,8 @@ pub struct HydratedTrajectory {
     pub kinetic_only_pressure_through_step: Option<u64>,
     pub msd_tracker: MsdTracker,
     pub order_history: Vec<[f64; 2]>,
+    pub mixing_history: Vec<MixingFrame>,
+    pub mixing_cutoff: Option<f32>,
     pub first_order: Option<OrderMetrics>,
     pub first_order_complete: bool,
     /// Embedded per-frame order metrics aligned with `frames`.
@@ -213,14 +237,15 @@ pub fn align_frames_to_config(
     let masses: Arc<[f32]> = cfg.particles.iter().map(|s| s.def.mass).collect();
     let radii: Arc<[f32]> = cfg.particles.iter().map(|s| s.def.radius).collect();
     let mut previous: Option<Arc<[String]>> = None;
-    let mut remap = Vec::new();
-    for frame in frames {
-        let snapshot = &mut frame.snapshot;
+    let mut remaps: Vec<Vec<u32>> = Vec::with_capacity(frames.len());
+    let mut current_remap = Vec::new();
+    for frame in frames.iter() {
+        let snapshot = &frame.snapshot;
         if !previous
             .as_ref()
             .is_some_and(|old| Arc::ptr_eq(old, &snapshot.species_names))
         {
-            remap.clear();
+            current_remap.clear();
             for idx in 0..snapshot.species_names.len().max(1) {
                 let sp_name = snapshot.species_names.get(idx).map_or("A", String::as_str);
                 let Some(cfg_idx) = names.iter().position(|name| name == sp_name) else {
@@ -229,19 +254,25 @@ pub fn align_frames_to_config(
                         snapshot.step, names.join(", ")
                     );
                 };
-                remap.push(cfg_idx as u32);
+                current_remap.push(cfg_idx as u32);
             }
             previous = Some(Arc::clone(&snapshot.species_names));
         }
-        for ty in &mut snapshot.types {
-            let idx = *ty as usize;
-            let Some(&mapped) = remap.get(idx) else {
+        for &ty in &snapshot.types {
+            let idx = ty as usize;
+            if idx >= current_remap.len() {
                 bail!(
                     "Config species mismatch at step {}: particle type index {idx} exceeds trajectory species table ({} species)",
-                    snapshot.step, remap.len()
+                    snapshot.step, current_remap.len()
                 );
-            };
-            *ty = mapped;
+            }
+        }
+        remaps.push(current_remap.clone());
+    }
+    for (frame, remap) in frames.iter_mut().zip(remaps) {
+        let snapshot = &mut frame.snapshot;
+        for ty in &mut snapshot.types {
+            *ty = remap[*ty as usize];
         }
         snapshot.species_names = Arc::clone(&names);
         snapshot.species_masses = Arc::clone(&masses);
@@ -290,24 +321,26 @@ fn filter_step_window(
 fn resolve_hydration_config(
     retained: &mut [ExtendedXyzFrame],
     options: &TrajectoryHydrationOptions<'_>,
-) -> Result<SimulationConfig> {
-    match options.config {
-        Some(cfg) => {
-            let target_snapshot = &retained
-                .last()
-                .expect("retained trajectory is non-empty")
-                .snapshot;
-            let adapted = adapt_config_to_trajectory_frame(cfg, target_snapshot)?;
-            align_frames_to_config(retained, &adapted)?;
-            Ok(adapted)
-        }
-        None => {
-            let name = options.name.unwrap_or("trajectory.xyz").to_string();
-            let cfg = config_from_trajectory_frame(&retained[0].snapshot, name);
-            ensure_valid_config(&cfg)?;
-            Ok(cfg)
+) -> Result<(SimulationConfig, bool)> {
+    if let Some(cfg) = options.config {
+        let target_snapshot = &retained
+            .last()
+            .expect("retained trajectory is non-empty")
+            .snapshot;
+        let matched = adapt_config_to_trajectory_frame(cfg, target_snapshot)
+            .and_then(|adapted| align_frames_to_config(retained, &adapted).map(|()| adapted));
+        match matched {
+            Ok(adapted) => return Ok((adapted, false)),
+            Err(err) if options.config_mismatch_policy == ConfigMismatchPolicy::Error => {
+                return Err(err);
+            }
+            Err(_) => {}
         }
     }
+    let name = options.name.unwrap_or("trajectory.xyz").to_string();
+    let cfg = config_from_trajectory_frame(&retained[0].snapshot, name);
+    ensure_valid_config(&cfg)?;
+    Ok((cfg, true))
 }
 
 fn hydrate_thermo_history(
@@ -350,6 +383,9 @@ fn hydrate_order_history(
     policy: OrderHydrationPolicy,
     capacity: Option<usize>,
 ) -> Vec<[f64; 2]> {
+    if matches!(policy, OrderHydrationPolicy::Skip) {
+        return Vec::new();
+    }
     let mut order_history: Vec<[f64; 2]> = Vec::new();
     let mut order_cache = OrderCutoffCache::new();
     for (frame, maybe_ord) in frames.iter().zip(frame_orders) {
@@ -398,7 +434,7 @@ pub fn hydrate_trajectory(
         );
         retained.truncate(frame_idx + 1);
     }
-    let config = resolve_hydration_config(&mut retained, options)?;
+    let (config, used_fallback_config) = resolve_hydration_config(&mut retained, options)?;
 
     let frame_count = retained.len();
     let mut frames = Vec::with_capacity(frame_count);
@@ -419,20 +455,22 @@ pub fn hydrate_trajectory(
         options.order_policy,
         options.order_history_capacity,
     );
-
+    let (mixing_history, mixing_cutoff) = mixing::hydrate_mixing_history(&frames, &config, options);
     let first_order = frame_orders.first().cloned().flatten();
     let first_order_complete = frame_order_complete.first().copied().unwrap_or(false);
     let last_order = frame_orders.last().cloned().flatten();
     let last_order_complete = frame_order_complete.last().copied().unwrap_or(false);
-
     Ok(HydratedTrajectory {
         config,
+        used_fallback_config,
         frames,
         thermo_history,
         first_temperature,
         kinetic_only_pressure_through_step,
         msd_tracker,
         order_history,
+        mixing_history,
+        mixing_cutoff,
         first_order,
         first_order_complete,
         frame_orders,
@@ -442,5 +480,6 @@ pub fn hydrate_trajectory(
     })
 }
 
+mod mixing;
 #[cfg(test)]
 mod tests;

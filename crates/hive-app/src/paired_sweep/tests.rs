@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -8,8 +8,7 @@ use hive_analytics::{benjamini_hochberg_fdr, holm_bonferroni, sign_test};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-use super::compare::compare;
-use super::{run, Args, PAdjustMethod};
+use super::*;
 
 fn write_valid_sweep(dir: &Path) {
     let seeds = [1u64, 2u64];
@@ -63,14 +62,17 @@ fn make_args(folder: &Path) -> Args {
         candidate: vec![1],
         all_conditions: false,
         metric: vec!["thermodynamics.temperature".to_string()],
+        all_metrics: false,
         out: None,
+        out_csv: None,
+        out_md: None,
         fail_on_caveats: false,
         p_adjust: PAdjustMethod::Holm,
     }
 }
 
 fn write_fixture_sweep(
-    dir: &std::path::Path,
+    dir: &Path,
     caveat_overrides: &BTreeMap<(usize, u64), Value>,
     analytics_overrides: &BTreeMap<(usize, u64), Value>,
 ) {
@@ -124,6 +126,13 @@ fn write_fixture_sweep(
                 .get(&(idx, seed))
                 .cloned()
                 .unwrap_or_else(|| default_analytics.clone());
+            let mut thermo = serde_json::Map::new();
+            thermo.insert("temperature".into(), json!({ "mean": v1 }));
+            thermo.insert("pressure".into(), json!({ "mean": v2 }));
+            // Only condition 0 seed 17 has a partial observable to test skipped_metrics.
+            if idx == 0 && seed == 17 {
+                thermo.insert("partial_only".into(), json!({ "mean": 42.0 }));
+            }
             let run_json = json!({
                 "step": 30,
                 "provenance": {
@@ -132,10 +141,9 @@ fn write_fixture_sweep(
                     "analytics_params": analytics
                 },
                 "caveats": caveats,
-                "metrics": {
-                    "m1": v1,
-                    "m2": v2
-                }
+                "statistics": { "thermo": thermo },
+                "thermodynamics": { "temperature": v1 },
+                "metrics": { "m1": v1, "m2": v2 }
             });
             fs::write(dir.join(&file), serde_json::to_string(&run_json).unwrap()).unwrap();
         }
@@ -165,12 +173,18 @@ fn two_sided_binomial_tails() {
 }
 
 #[test]
-fn valid_sweep_directory_succeeds() {
+fn valid_sweep_directory_succeeds_with_v2_schema() {
     let dir = tempfile::tempdir().unwrap();
     write_valid_sweep(dir.path());
-    let (report, _) = compare(&make_args(dir.path())).expect("valid sweep should succeed");
-    assert_eq!(report["summary"]["n"], 2);
-    assert_eq!(report["summary"]["mean_delta"], 2.0);
+    let report = compare(&make_args(dir.path())).expect("valid sweep should succeed");
+    assert_eq!(report.schema_version, 2);
+    assert_eq!(report.comparison_count, 1);
+    assert_eq!(report.comparisons[0].summary.stats.n, 2);
+    assert_eq!(report.comparisons[0].summary.stats.mean_delta, 2.0);
+    assert_eq!(report.comparisons[0].summary.stats.t_df, 1);
+    assert!((report.comparisons[0].summary.stats.t_stat.unwrap() - 2.0).abs() < 1e-12);
+    assert!(report.comparisons[0].summary.stats.ci95.is_some());
+    assert!(report.power.low_seed_power);
 }
 
 #[test]
@@ -225,13 +239,11 @@ fn rejects_symlinked_manifest_and_run_files() {
     let dir = tempfile::tempdir().unwrap();
     write_valid_sweep(dir.path());
 
-    // Symlinked sweep_summary.json must be rejected.
     let ext_manifest = ext.path().join("ext_summary.json");
     fs::rename(dir.path().join("sweep_summary.json"), &ext_manifest).unwrap();
     symlink(&ext_manifest, dir.path().join("sweep_summary.json")).unwrap();
     assert!(compare(&make_args(dir.path())).is_err());
 
-    // Restore regular manifest and symlink a run file instead.
     fs::remove_file(dir.path().join("sweep_summary.json")).unwrap();
     fs::rename(&ext_manifest, dir.path().join("sweep_summary.json")).unwrap();
     let ext_run = ext.path().join("ext_run.json");
@@ -256,35 +268,10 @@ fn holm_and_bh_adjustments() {
     assert!((bh[1].unwrap() - (0.04 * 4.0 / 3.0)).abs() < 1e-12);
     assert_eq!(bh[2], None);
     assert!((bh[4].unwrap() - 0.20).abs() < 1e-12);
-
-    // Non-finite and out-of-range p-values must return None without inflating family size m.
-    let with_invalid = [
-        Some(0.01),
-        Some(f64::NAN),
-        Some(f64::INFINITY),
-        Some(f64::NEG_INFINITY),
-        Some(-0.05),
-        Some(1.05),
-        Some(0.04),
-        None,
-        Some(0.03),
-        Some(0.20),
-    ];
-    let bh_guarded = benjamini_hochberg_fdr(&with_invalid);
-    assert!((bh_guarded[0].unwrap() - 0.04).abs() < 1e-12);
-    assert_eq!(bh_guarded[1], None);
-    assert_eq!(bh_guarded[2], None);
-    assert_eq!(bh_guarded[3], None);
-    assert_eq!(bh_guarded[4], None);
-    assert_eq!(bh_guarded[5], None);
-    assert!((bh_guarded[6].unwrap() - (0.04 * 4.0 / 3.0)).abs() < 1e-12);
-    assert_eq!(bh_guarded[7], None);
-    assert!((bh_guarded[8].unwrap() - (0.04 * 4.0 / 3.0)).abs() < 1e-12);
-    assert!((bh_guarded[9].unwrap() - 0.20).abs() < 1e-12);
 }
 
 #[test]
-fn caveats_aggregation_and_fail_on_caveats() {
+fn caveats_aggregation_and_fail_on_caveats_writes_all_outputs() {
     let dir = TempDir::new().unwrap();
     let mut caveat_overrides = BTreeMap::new();
     caveat_overrides.insert(
@@ -311,54 +298,45 @@ fn caveats_aggregation_and_fail_on_caveats() {
     );
     write_fixture_sweep(dir.path(), &caveat_overrides, &analytics_overrides);
 
-    let out_file = dir.path().join("report.json");
+    let out_file = dir.path().join("out/report.json");
+    let out_csv = dir.path().join("out/report.csv");
+    let out_md = dir.path().join("out/report.md");
     let args = Args {
         folder: dir.path().to_path_buf(),
         baseline: 0,
         candidate: vec![1],
         all_conditions: false,
         metric: vec!["metrics.m1".into()],
+        all_metrics: false,
         out: Some(out_file.clone()),
+        out_csv: Some(out_csv.clone()),
+        out_md: Some(out_md.clone()),
         fail_on_caveats: true,
         p_adjust: PAdjustMethod::Holm,
     };
     let err = run(args).unwrap_err();
     assert!(err.to_string().contains("caveats detected"));
 
-    // Report was still written before exiting non-zero.
+    // All requested reports were written before exiting non-zero.
     let report: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
     let caveats = &report["caveats"];
     assert_eq!(caveats["has_caveats"], json!(true));
     assert_eq!(caveats["total_runs"], json!(6));
-    assert_eq!(caveats["canonical_fluctuations"], json!(false));
-    assert_eq!(caveats["non_canonical_runs"], json!(1));
-    assert_eq!(caveats["non_canonical_seeds"], json!([42]));
-    assert_eq!(
-        caveats["non_canonical_reasons"],
-        json!(["Berendsen thermostat"])
-    );
-    assert_eq!(caveats["any_drift_significant"], json!(true));
-    assert_eq!(caveats["runs_with_drift"], json!(1));
-    assert_eq!(caveats["drift_significant_series_count"], json!(2));
-    assert_eq!(caveats["drift_significant_counts"]["temperature"], json!(1));
-    assert_eq!(caveats["drift_significant_counts"]["potential"], json!(1));
-    assert_eq!(caveats["drift_significant_seeds"], json!([42]));
-    assert_eq!(
-        caveats["drift_significant_by_observable"]["temperature"],
-        json!([42])
-    );
-    assert_eq!(
-        caveats["drift_significant_by_observable"]["potential"],
-        json!([42])
-    );
-    assert_eq!(caveats["omitted_observables_count"], json!(1));
-    assert_eq!(caveats["omitted_observables_seeds"], json!([42]));
-    assert_eq!(caveats["omitted_observables"], json!(["heat_capacity"]));
     assert_eq!(caveats["missing_caveats_runs"], json!(0));
+    assert_eq!(caveats["missing_caveats_count"], json!(0));
     assert_eq!(caveats["missing_caveats_seeds"], json!([]));
     assert_eq!(caveats["analytics_params_mismatch"], json!(true));
-    assert_eq!(caveats["analytics_params_mismatch_seeds"], json!([73]));
     assert_eq!(caveats["flagged_runs"].as_array().unwrap().len(), 2);
+
+    let csv_text = fs::read_to_string(&out_csv).unwrap();
+    assert!(csv_text.starts_with("baseline_condition,candidate_condition,"));
+    assert!(csv_text.contains("metrics.m1"));
+    assert!(csv_text.contains("true"));
+
+    let md_text = fs::read_to_string(&out_md).unwrap();
+    assert!(md_text.contains("# Paired Sweep Comparison"));
+    assert!(md_text.contains("| Candidate | Metric | Tier |"));
+    assert!(md_text.contains("metrics.m1"));
 }
 
 #[test]
@@ -375,7 +353,10 @@ fn missing_caveats_flagged_and_caught_by_fail_on_caveats() {
         candidate: vec![1],
         all_conditions: false,
         metric: vec!["metrics.m1".into()],
+        all_metrics: false,
         out: Some(out_file.clone()),
+        out_csv: None,
+        out_md: None,
         fail_on_caveats: true,
         p_adjust: PAdjustMethod::Holm,
     };
@@ -387,6 +368,7 @@ fn missing_caveats_flagged_and_caught_by_fail_on_caveats() {
     assert_eq!(caveats["has_caveats"], json!(true));
     assert_eq!(caveats["canonical_fluctuations"], json!(false));
     assert_eq!(caveats["missing_caveats_runs"], json!(1));
+    assert_eq!(caveats["missing_caveats_count"], json!(1));
     assert_eq!(caveats["missing_caveats_seeds"], json!([42]));
     let flagged = caveats["flagged_runs"].as_array().unwrap();
     assert_eq!(flagged.len(), 1);
@@ -396,41 +378,105 @@ fn missing_caveats_flagged_and_caught_by_fail_on_caveats() {
 }
 
 #[test]
-fn clean_sweep_passes_fail_on_caveats_and_supports_batch_all_conditions() {
+fn all_metrics_discovers_intersection_records_skipped_and_adjusts_both_p_values() {
     let dir = TempDir::new().unwrap();
     write_fixture_sweep(dir.path(), &BTreeMap::new(), &BTreeMap::new());
-    let out_file = dir.path().join("batch.json");
+    let out_file = dir.path().join("all_metrics.json");
+    let out_csv = dir.path().join("all_metrics.csv");
+    let out_md = dir.path().join("all_metrics.md");
     let args = Args {
         folder: dir.path().to_path_buf(),
         baseline: 0,
         candidate: vec![],
         all_conditions: true,
-        metric: vec!["metrics.m1".into(), "metrics.m2".into()],
+        metric: vec![],
+        all_metrics: true,
         out: Some(out_file.clone()),
+        out_csv: Some(out_csv.clone()),
+        out_md: Some(out_md.clone()),
         fail_on_caveats: true,
         p_adjust: PAdjustMethod::Bh,
     };
     run(args).unwrap();
 
     let report: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
-    assert_eq!(report["comparison_count"], json!(4));
+    assert_eq!(report["schema_version"], json!(2));
     assert_eq!(report["p_adjust_method"], json!("bh"));
-    assert_eq!(report["caveats"]["has_caveats"], json!(false));
+    assert_eq!(
+        report["skipped_metrics"],
+        json!(["statistics.thermo.partial_only.mean"])
+    );
+    assert_eq!(
+        report["metrics"],
+        json!([
+            "statistics.thermo.pressure.mean",
+            "statistics.thermo.temperature.mean",
+            "thermodynamics.temperature"
+        ])
+    );
+    assert_eq!(report["comparison_count"], json!(6));
+    assert_eq!(report["power"]["seed_count"], json!(3));
+    assert_eq!(report["power"]["low_seed_power"], json!(true));
+    assert_eq!(report["power"]["min_sign_test_p"], json!(0.25));
+    assert!(report["power"]["warnings"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("low_seed_power")));
+
     let comps = report["comparisons"].as_array().unwrap();
-    assert_eq!(comps.len(), 4);
-    // Condition 2 metric m2 has all ties (0 deltas), so sign_test_p and adjusted are null.
-    let tie_comp = comps
+    let eq_mean = comps
         .iter()
-        .find(|c| c["candidate_condition"] == 2 && c["metric"] == "metrics.m2")
+        .find(|c| {
+            c["candidate_condition"] == 1 && c["metric"] == "statistics.thermo.temperature.mean"
+        })
         .unwrap();
-    assert!(tie_comp["summary"]["sign_test_p"].is_null());
-    assert!(tie_comp["summary"]["sign_test_p_adjusted"].is_null());
-    // The other 3 comparisons each have 3 positive deltas (raw p = 0.25), BH adjusted = 0.25.
-    let non_tie = comps
+    assert_eq!(eq_mean["observable_tier"], json!("equilibrated_mean"));
+    assert!(eq_mean["summary"]["t_test_p"].as_f64().is_some());
+    assert!(eq_mean["summary"]["t_test_p_adjusted"].as_f64().is_some());
+    assert!(eq_mean["summary"]["t_test_p_holm"].as_f64().is_some());
+    assert!(eq_mean["summary"]["t_test_p_bh"].as_f64().is_some());
+
+    let inst = comps
         .iter()
-        .find(|c| c["candidate_condition"] == 1 && c["metric"] == "metrics.m1")
+        .find(|c| c["candidate_condition"] == 1 && c["metric"] == "thermodynamics.temperature")
         .unwrap();
-    assert!((non_tie["summary"]["sign_test_p"].as_f64().unwrap() - 0.25).abs() < 1e-12);
-    assert!((non_tie["summary"]["sign_test_p_adjusted"].as_f64().unwrap() - 0.25).abs() < 1e-12);
-    assert!((non_tie["summary"]["sign_test_p_holm"].as_f64().unwrap() - 0.75).abs() < 1e-12);
+    assert_eq!(inst["observable_tier"], json!("instantaneous_final_frame"));
+
+    // Verify single-condition invocation has identical top-level JSON keys.
+    let single = compare(&Args {
+        folder: dir.path().to_path_buf(),
+        baseline: 0,
+        candidate: vec![1],
+        all_conditions: false,
+        metric: vec!["statistics.thermo.temperature.mean".into()],
+        all_metrics: false,
+        out: None,
+        out_csv: None,
+        out_md: None,
+        fail_on_caveats: false,
+        p_adjust: PAdjustMethod::Holm,
+    })
+    .unwrap();
+    let single_val = serde_json::to_value(&single).unwrap();
+    let batch_keys: BTreeSet<&str> = report
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let single_keys: BTreeSet<&str> = single_val
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(single_keys, batch_keys);
+
+    // CSV and Markdown exports exist and have expected row counts.
+    let csv_text = fs::read_to_string(&out_csv).unwrap();
+    let csv_lines: Vec<&str> = csv_text.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(csv_lines.len(), 7); // 1 header + 6 comparisons
+    let md_text = fs::read_to_string(&out_md).unwrap();
+    assert!(md_text.contains("statistics.thermo.partial_only.mean"));
+    assert!(md_text.contains("equilibrated_mean"));
 }

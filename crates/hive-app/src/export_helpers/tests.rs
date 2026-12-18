@@ -31,8 +31,8 @@ fn build_test_pipeline_bundle(
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: cfg,
         snapshot: snap,
-        thermo_history: history,
-        virial: 0.0,
+        thermo_history: Some(history),
+        virial: Some(0.0),
         msd_history: msd,
         msd_origin_time: None,
         order_history: None,
@@ -170,8 +170,8 @@ fn gui_and_headless_export_builders_produce_identical_stats_and_curves() {
     let headless_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: Some(msd.history()),
         msd_origin_time: Some(msd.origin_time()),
         order_history: Some(&order_history),
@@ -446,7 +446,8 @@ fn resolve_and_save_materials_csv_handles_precomputed_fallback_and_missing_optio
     let fallback_path = dir.join("fallback.csv");
     let missing_opts_path = dir.join("missing_opts.csv");
 
-    let precomputed = materials_morphology(&snap, opts).expect("compute morphology");
+    let precomputed =
+        hive_analytics::materials_morphology(&snap, opts).expect("compute morphology");
     resolve_and_save_materials_csv(&precomputed_path, Some(&precomputed), &snap, None)
         .expect("save precomputed morphology");
     resolve_and_save_materials_csv(&fallback_path, None, &snap, Some(opts))
@@ -501,6 +502,8 @@ fn resolve_analytics_params_validates_and_applies_overrides() {
             "1".to_string(),
             "0".to_string(),
         ]),
+        order_species: None,
+        order_min_neighbors: None,
         max_heavy_particles: Some(1234),
     };
     let resolved =
@@ -755,6 +758,7 @@ fn export_targets_writes_all_outputs_and_respects_heavy_particle_guard() {
         out_sq: Some(&out_sq),
         out_density: Some(&out_density),
         out_materials: Some(&out_materials),
+        out_mixing: None,
         out_json: Some(&out_json),
         out_dir: Some(&out_dir),
     };
@@ -798,6 +802,41 @@ fn export_targets_writes_all_outputs_and_respects_heavy_particle_guard() {
     assert!(summary["rdf"].is_null());
     assert!(summary["clusters"].is_null());
     assert!(summary["order_parameters"].is_null());
+}
+
+#[test]
+fn resolve_analytics_params_handles_order_species_and_min_neighbors() {
+    let nacl_preset = builtin_presets()
+        .iter()
+        .find(|p| p.id == "07_ionic_nacl_crystal")
+        .expect("07_ionic_nacl_crystal preset");
+    let nacl_cfg = parse_yaml_config(nacl_preset.yaml).expect("valid nacl yaml");
+    let analysis = crate::cli::WindowFractionArgs::default();
+    let cli = crate::cli::AnalyticsCliArgs {
+        order_species: Some(vec![
+            nacl_cfg.particles[0].name.to_ascii_lowercase(),
+            "1".to_string(),
+            "0".to_string(),
+        ]),
+        order_min_neighbors: Some(4),
+        ..Default::default()
+    };
+    let resolved =
+        resolve_analytics_params(&nacl_cfg, &analysis, &cli, None).expect("valid order flags");
+    assert_eq!(resolved.order_species_filter, Some(vec![0, 1]));
+    assert_eq!(resolved.order_min_neighbors, Some(4));
+
+    let bad_species = crate::cli::AnalyticsCliArgs {
+        order_species: Some(vec!["NoSuchSpecies".to_string()]),
+        ..Default::default()
+    };
+    assert!(resolve_analytics_params(&nacl_cfg, &analysis, &bad_species, None).is_err());
+
+    let bad_min = crate::cli::AnalyticsCliArgs {
+        order_min_neighbors: Some(0),
+        ..Default::default()
+    };
+    assert!(resolve_analytics_params(&nacl_cfg, &analysis, &bad_min, None).is_err());
 }
 
 mod selection;

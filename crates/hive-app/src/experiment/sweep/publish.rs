@@ -2,84 +2,12 @@ use super::super::*;
 use super::exec::SweepRunOutcome;
 use super::plan::SweepPlan;
 
-pub(in crate::experiment) fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
-    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
-}
-
-pub(in crate::experiment) fn write_sweep_table_csv(
-    path: &Path,
-    axes: &[SweepAxis],
-    condition_params: &[BTreeMap<String, f32>],
-    condition_stats: &[BTreeMap<String, EnsembleStats>],
-    condition_caveats: &[CaveatsSummary],
-    seed_counts: &[usize],
-) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let file =
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-    let mut w = BufWriter::new(file);
-
-    let mut obs_keys = BTreeSet::new();
-    for map in condition_stats {
-        for k in map.keys() {
-            obs_keys.insert(k.clone());
-        }
-    }
-    let obs_keys: Vec<String> = obs_keys.into_iter().collect();
-
-    write!(w, "condition_index")?;
-    for axis in axes {
-        write!(w, ",{}", format_csv_field(&axis.path))?;
-    }
-    write!(w, ",n_seeds")?;
-    for key in &obs_keys {
-        write!(
-            w,
-            ",{},{},{}",
-            format_csv_field(&format!("{key}_mean")),
-            format_csv_field(&format!("{key}_std")),
-            format_csv_field(&format!("{key}_sem"))
-        )?;
-    }
-    writeln!(w, ",canonical_fluctuations,any_drift_significant")?;
-
-    for (idx, params) in condition_params.iter().enumerate() {
-        write!(w, "{idx}")?;
-        for axis in axes {
-            let v = params.get(&axis.path).copied().unwrap_or(f32::NAN);
-            write!(w, ",{v}")?;
-        }
-        write!(w, ",{}", seed_counts[idx])?;
-        let stats_map = &condition_stats[idx];
-        for key in &obs_keys {
-            if let Some(st) = stats_map.get(key) {
-                write!(
-                    w,
-                    ",{:.8},{},{}",
-                    st.mean,
-                    format_optional_fixed(st.std, 8),
-                    format_optional_fixed(st.sem, 8)
-                )?;
-            } else {
-                write!(w, ",,,")?;
-            }
-        }
-        let cav = &condition_caveats[idx];
-        writeln!(
-            w,
-            ",{},{}",
-            cav.canonical_fluctuations, cav.any_drift_significant
-        )?;
-    }
-    w.flush()?;
-    Ok(())
-}
-
 struct AggregatedSweep {
     condition_stats: Vec<BTreeMap<String, EnsembleStats>>,
     condition_caveats: Vec<CaveatsSummary>,
     condition_files: Vec<Vec<String>>,
     condition_thermo_files: Vec<Vec<String>>,
+    condition_xyz_files: Vec<Vec<String>>,
     seed_counts: Vec<usize>,
 }
 
@@ -91,6 +19,7 @@ fn aggregate_sweep_outcomes(
     let mut condition_caveats = Vec::with_capacity(condition_count);
     let mut condition_files = vec![Vec::new(); condition_count];
     let mut condition_thermo_files = vec![Vec::new(); condition_count];
+    let mut condition_xyz_files = vec![Vec::new(); condition_count];
     let mut seed_counts = vec![0; condition_count];
 
     for cond_idx in 0..condition_count {
@@ -99,6 +28,9 @@ fn aggregate_sweep_outcomes(
         for o in outcomes.iter().filter(|o| o.condition_index == cond_idx) {
             condition_files[cond_idx].push(o.file_name.clone());
             condition_thermo_files[cond_idx].push(o.thermo_file_name.clone());
+            if let Some(ref xyz) = o.xyz_file_name {
+                condition_xyz_files[cond_idx].push(xyz.clone());
+            }
             seed_counts[cond_idx] += 1;
             cond_run_caveats.push(Some(&o.caveats));
             for (k, &v) in &o.observables {
@@ -120,6 +52,7 @@ fn aggregate_sweep_outcomes(
         condition_caveats,
         condition_files,
         condition_thermo_files,
+        condition_xyz_files,
         seed_counts,
     }
 }
@@ -192,6 +125,7 @@ fn build_sweep_manifest(
                 params: params_to_sweep_params(params)?,
                 n_seeds: agg.seed_counts[idx],
                 run_files: agg.condition_files[idx].clone(),
+                xyz_files: args.out_xyz.then(|| agg.condition_xyz_files[idx].clone()),
                 caveats: Some(agg.condition_caveats[idx].clone()),
                 observables: agg.condition_stats[idx].clone(),
             })
@@ -219,6 +153,7 @@ fn build_sweep_manifest(
                 seed: o.seed,
                 file: o.file_name.clone(),
                 thermo_file: Some(o.thermo_file_name.clone()),
+                xyz_file: o.xyz_file_name.clone(),
                 bundle_dir: o.bundle_dir.clone(),
                 wall_seconds: o.wall_secs,
             })
@@ -242,6 +177,8 @@ fn build_study_manifest(
         seeds: plan.seeds.clone(),
         steps: args.steps,
         units: "reduced".to_string(),
+        length_unit: None,
+        energy_unit: None,
         binary_version: APP_VERSION.to_string(),
         config_sha256,
         parameter_axes: plan
@@ -261,17 +198,19 @@ fn build_study_manifest(
                 params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
                 run_files: Some(agg.condition_files[idx].clone()),
                 thermo_files: Some(agg.condition_thermo_files[idx].clone()),
+                xyz_files: args.out_xyz.then(|| agg.condition_xyz_files[idx].clone()),
                 config_file: None,
             })
             .collect(),
         artifacts: StudyArtifacts {
             sweep_summary: Some("sweep_summary.json".to_string()),
             sweep_table: Some("sweep_table.csv".to_string()),
-            diagnostics: None,
+            report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
+            diagnostics: Some(DIAGNOSTICS_FILENAME.to_string()),
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
         },
-        diagnostics: DiagnosticsStatus::unavailable(),
+        diagnostics: DiagnosticsStatus::available("potential_energy"),
         openmm_passed: None,
     })
 }
@@ -301,8 +240,10 @@ pub(super) fn aggregate_and_publish_sweep(
         &agg.condition_caveats,
         &agg.seed_counts,
     )?;
+    report::write_sweep_report_html(&stage_dir.join("index.html"), &sweep_manifest)?;
 
     let manifest = build_study_manifest(plan, args, backend_str, &agg)?;
+    write_sweep_diagnostics(stage_dir, &plan.conditions, outcomes)?;
     write_manifest_json(stage_dir, &manifest)?;
     seal_bundle(
         stage_dir,
@@ -312,11 +253,12 @@ pub(super) fn aggregate_and_publish_sweep(
     publish_staged_dir(stage_dir, &plan.abs_out_dir, true)?;
 
     println!(
-        "Sweep complete: {} runs in {:.2}s -> {}, {}",
+        "Sweep complete: {} runs in {:.2}s -> {}, {}, {}",
         outcomes.len(),
         total_wall_secs,
         args.out_dir.join(SWEEP_SUMMARY_FILENAME).display(),
-        args.out_dir.join("sweep_table.csv").display()
+        args.out_dir.join("sweep_table.csv").display(),
+        args.out_dir.join(report::SWEEP_REPORT_FILENAME).display()
     );
     Ok(())
 }

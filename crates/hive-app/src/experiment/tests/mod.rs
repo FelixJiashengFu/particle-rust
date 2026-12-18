@@ -1,6 +1,10 @@
+mod audit_and_reports;
+mod bonds_and_pairs;
 mod compare;
+mod report;
 mod sweep_cpu;
 mod sweep_gpu_and_parity;
+mod symlink_containment;
 mod unit;
 mod validation_and_csv;
 

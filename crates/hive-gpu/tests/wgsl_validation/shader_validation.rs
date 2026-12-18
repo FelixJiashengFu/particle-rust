@@ -97,6 +97,8 @@ fn shared_rng_helpers_and_numeric_guards_exist_only_in_common_physics() {
     assert_eq!(hive_core::potentials::SW_DENOM_EPS, -1e-3);
     assert!(common.contains("const SOFT_WALL_CLAMP_EPS: f32 = 1e-4;"));
     assert_eq!(hive_core::potentials::SOFT_WALL_CLAMP_EPS, 1e-4);
+    assert!(common.contains("const BUCKINGHAM_R6_MIN: f32 = 1e-18;"));
+    assert_eq!(hive_core::potentials::BUCKINGHAM_R6_MIN, 1e-18);
 }
 
 #[test]

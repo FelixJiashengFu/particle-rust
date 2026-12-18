@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{
     reading::Metric,
-    study::{defaults, Observation, Plan, Study},
+    study::{defaults, Observation, Plan, Study, SweepAxis},
     worker::{self, Job, Output},
 };
 use crate::ui::{
@@ -20,8 +20,13 @@ use crate::ui::{
 mod cache;
 mod controls;
 mod plots;
+mod replay_cache;
 mod results;
 mod ruler;
+use plots::num;
+mod session;
+pub(crate) use session::open_or_sync_from_studio;
+mod viewport;
 
 pub enum Action {
     Stay,
@@ -42,27 +47,38 @@ enum Work {
     Preview,
     Capture,
     Study,
+    Replay(replay_cache::ReplayKey),
     Save,
+    Load,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LabDialog {
     ExportStudy,
     SaveYaml,
+    OpenYaml,
+    OpenTrajectory,
+    OpenStudy,
 }
 
 pub struct Laboratory {
     cfg: SimulationConfig,
     id: Option<String>,
     live: Option<Arc<ParticleSnapshot>>,
+    reference: Option<Arc<ParticleSnapshot>>,
+    studio_fingerprint: String,
+    pending_studio_sync: Option<session::PendingStudioSync>,
     seed: u64,
     edit: CrystalEdit,
     plan: Plan,
     preview_steps: u32,
     mode: Paint,
     ruler: ruler::Ruler,
+    map_cursor: Option<usize>,
+    peak_cursor: Option<usize>,
+    cursor_obs_version: u64,
     scan: bool,
-    variable: Option<usize>,
+    sweep_axis: Option<SweepAxis>,
     range: [f32; 2],
     points: usize,
     seeds: String,
@@ -70,10 +86,16 @@ pub struct Laboratory {
     frame: Option<Box<Observation>>,
     pub last: Option<Arc<Study>>,
     case: usize,
+    selected_seed: Option<u64>,
+    selected_sample: Option<usize>,
+    study_gen: u64,
+    replay_cache: replay_cache::ObservationCache,
+    map_viewport: viewport::Viewport2D,
+    diff_viewport: viewport::Viewport2D,
     show_example: bool,
     job: Option<(Work, Job)>,
     dialogs: AsyncDialogRunner<LabDialog>,
-    pending_study_export: Option<Arc<Study>>,
+    pending_study_export: Option<(Arc<Study>, super::export::ExportTarget)>,
     pending_yaml_save: Option<String>,
     model_changed: bool,
     analysis_changed: bool,
@@ -89,21 +111,29 @@ impl Laboratory {
         cfg: SimulationConfig,
         id: Option<String>,
         live: Option<Arc<ParticleSnapshot>>,
+        reference: Option<Arc<ParticleSnapshot>>,
         seed: u64,
     ) -> Self {
+        let studio_fingerprint = session::studio_fingerprint(&cfg, id.as_deref());
         let plan = Plan::new(&cfg);
         let metric = defaults(&cfg).1;
-        let variable = (!cfg.live_params.is_empty()).then_some(0);
+        let sweep_axis = cfg
+            .live_params
+            .first()
+            .map(|p| SweepAxis::LiveParam(p.path.clone()));
         let range = cfg.live_params.first().map_or([0., 1.], |p| [p.min, p.max]);
         Self {
             cfg,
             id,
             live,
+            reference,
+            studio_fingerprint,
+            pending_studio_sync: None,
             seed,
             plan,
             metric,
             range,
-            variable,
+            sweep_axis,
             edit: CrystalEdit {
                 seed,
                 ..Default::default()
@@ -111,12 +141,21 @@ impl Laboratory {
             preview_steps: 0,
             mode: Paint::Species,
             ruler: ruler::Ruler::default(),
+            map_cursor: None,
+            peak_cursor: None,
+            cursor_obs_version: 0,
             scan: false,
             points: 3,
             seeds: "17,42,73".into(),
             frame: None,
             last: None,
             case: 0,
+            selected_seed: None,
+            selected_sample: None,
+            study_gen: 0,
+            replay_cache: replay_cache::ObservationCache::default(),
+            map_viewport: viewport::Viewport2D::default(),
+            diff_viewport: viewport::Viewport2D::default(),
             show_example: false,
             job: None,
             dialogs: AsyncDialogRunner::new(),
@@ -157,38 +196,6 @@ impl Laboratory {
         edit.apply(&self.cfg)
     }
 
-    fn scan_plan_localized(&self, lang: UiLang) -> Result<Plan> {
-        let mut plan = self.plan.clone();
-        plan.seeds = self
-            .seeds
-            .replace('，', ",")
-            .split(',')
-            .map(|s| s.trim().parse::<u64>())
-            .collect::<Result<_, _>>()
-            .map_err(|_| anyhow::anyhow!("{}", lang.tr(Msg::LabBadSeeds)))?;
-        crate::config_io::validate_unique_seeds(&plan.seeds, 16, "seeds")
-            .map_err(|e| anyhow::anyhow!("{} ({e})", lang.tr(Msg::LabBadSeeds)))?;
-        if let Some(i) = self.variable {
-            plan.parameter = Some(self.cfg.live_params[i].path.clone());
-            let [a, b] = self.range;
-            ensure!(
-                a.is_finite() && b.is_finite() && (a - b).abs() > f32::EPSILON,
-                "{}",
-                lang.tr(Msg::LabScanRangeError)
-            );
-            plan.values = (0..self.points)
-                .map(|j| {
-                    if j + 1 == self.points {
-                        b
-                    } else {
-                        a + (b - a) * (j as f32 / (self.points - 1) as f32)
-                    }
-                })
-                .collect();
-        }
-        Ok(plan)
-    }
-
     #[cfg(test)]
     fn scan_plan(&self) -> Result<Plan> {
         self.scan_plan_localized(UiLang::En)
@@ -200,7 +207,10 @@ impl Laboratory {
         let job = match what {
             Work::Capture => {
                 let frame = self.live.clone().context("No studio frame")?;
-                Job::spawn(ctx, move |_| worker::captured(&frame, &plan))?
+                let reference = self.reference.clone();
+                Job::spawn(ctx, move |_| {
+                    worker::captured(&frame, reference.as_deref(), &plan)
+                })?
             }
             Work::Preview => {
                 let cfg = self.prepared()?;
@@ -210,8 +220,13 @@ impl Laboratory {
                 })?
             }
             Work::Study => {
-                let cfg = self.prepared()?;
                 let plan = self.scan_plan_localized(lang)?;
+                let cfg = if plan.effective_axis().is_some_and(|a| a.is_crystal()) {
+                    self.cfg.clone()
+                } else {
+                    self.prepared()?
+                };
+                plan.validate(&cfg)?;
                 let provenance = super::provenance::ProvenanceInput {
                     origin: "studio".to_owned(),
                     cli_args: None,
@@ -223,7 +238,9 @@ impl Laboratory {
                     worker::experiment(&cfg, plan, provenance, progress)
                 })?
             }
-            Work::Save => anyhow::bail!("Use the export dialog"),
+            Work::Save | Work::Load | Work::Replay(_) => {
+                anyhow::bail!("Use the dedicated job launcher")
+            }
         };
         self.job = Some((what, job));
         self.status.clear();
@@ -237,6 +254,28 @@ impl Laboratory {
         }
     }
 
+    pub(super) fn clear_selection(&mut self) {
+        self.ruler.clear();
+        self.map_cursor = None;
+        self.peak_cursor = None;
+    }
+
+    pub(super) fn sync_cursors(&mut self) {
+        if self.cursor_obs_version != self.obs_version {
+            self.map_cursor = None;
+            self.peak_cursor = None;
+            self.cursor_obs_version = self.obs_version;
+        }
+    }
+
+    fn reset_obs_view(&mut self) {
+        self.obs_version = self.obs_version.wrapping_add(1);
+        self.clear_selection();
+        self.cursor_obs_version = self.obs_version;
+        self.model_changed = false;
+        self.analysis_changed = false;
+    }
+
     fn poll(&mut self, lang: UiLang) {
         let Some((kind, job)) = &self.job else {
             return;
@@ -245,28 +284,47 @@ impl Laboratory {
             return;
         };
         match result {
-            Ok(Output::Frame(observation)) => {
-                self.frame = Some(observation);
-                self.obs_version = self.obs_version.wrapping_add(1);
-                self.captured = *kind == Work::Capture;
-                self.ruler.0.clear();
-                self.show_example = false;
-                self.model_changed = false;
-                self.analysis_changed = false;
-            }
+            Ok(Output::Frame(observation)) => match *kind {
+                Work::Replay(key) => {
+                    self.replay_cache.insert(key, Arc::from(*observation));
+                    self.obs_version = self.obs_version.wrapping_add(1);
+                }
+                _ => {
+                    self.frame = Some(observation);
+                    self.captured = *kind == Work::Capture;
+                    self.show_example = false;
+                    self.reset_obs_view();
+                }
+            },
             Ok(Output::Run(result)) => {
                 self.last = Some(result);
-                self.obs_version = self.obs_version.wrapping_add(1);
+                self.study_gen = self.study_gen.wrapping_add(1);
+                self.replay_cache.clear();
                 self.case = 0;
+                self.selected_seed = None;
+                self.selected_sample = None;
                 self.show_example = true;
-                self.ruler.0.clear();
-                self.model_changed = false;
-                self.analysis_changed = false;
+                self.reset_obs_view();
             }
             Ok(Output::Saved(path)) => {
                 self.status = path
                     .map(|p| format!("{} · {}", lang.tr(Msg::LabSaved), p.display()))
                     .unwrap_or_default()
+            }
+            Ok(Output::LoadedYaml(loaded)) => {
+                self.job = None;
+                self.apply_loaded_yaml(loaded);
+                return;
+            }
+            Ok(Output::LoadedTrajectory(loaded)) => {
+                self.job = None;
+                self.apply_loaded_trajectory(loaded);
+                return;
+            }
+            Ok(Output::LoadedStudy(loaded)) => {
+                self.job = None;
+                self.apply_loaded_study(loaded);
+                return;
             }
             Err(e) if e.to_string() == "Cancelled" => {
                 self.status = lang.tr(Msg::LabJobCancelled).to_owned()
@@ -275,87 +333,14 @@ impl Laboratory {
         }
         self.job = None;
     }
-}
 
-fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) if !x.is_finite() => "—".to_owned(),
-        Some(0.) => "0".to_owned(),
-        Some(x) if x.abs() < 0.001 || x.abs() >= 1e5 => format!("{x:.3e}"),
-        Some(x) => format!("{x:.5}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
-        None => "—".to_owned(),
-    }
-}
-
-pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
-    crate::ui::themes::color32(p.panel_tint)
-}
-
-impl Laboratory {
-    fn poll_dialogs(&mut self, ctx: &egui::Context) {
-        for result in self.dialogs.poll() {
-            match result {
-                DialogResult::Cancelled(LabDialog::ExportStudy) => {
-                    self.pending_study_export = None;
-                }
-                DialogResult::Cancelled(LabDialog::SaveYaml) => {
-                    self.pending_yaml_save = None;
-                }
-                DialogResult::Selected {
-                    key: LabDialog::ExportStudy,
-                    path,
-                } => {
-                    let Some(study) = self.pending_study_export.take() else {
-                        continue;
-                    };
-                    self.spawn_save_job(ctx, move |_| {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)?
-                            .as_millis();
-                        let dir = path.join(format!("Particle-Dance-lab-{now}"));
-                        super::export::write_study(&study, &dir)?;
-                        Ok(Output::Saved(Some(dir)))
-                    });
-                }
-                DialogResult::Selected {
-                    key: LabDialog::SaveYaml,
-                    path,
-                } => {
-                    let Some(yaml) = self.pending_yaml_save.take() else {
-                        continue;
-                    };
-                    self.spawn_save_job(ctx, move |_| {
-                        std::fs::write(&path, yaml)?;
-                        Ok(Output::Saved(Some(path)))
-                    });
-                }
-            }
-        }
-    }
-
-    fn spawn_save_job(
+    pub fn show(
         &mut self,
-        ctx: &egui::Context,
-        work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
-    ) {
-        if self.job.is_some() {
-            self.error = Some("A job is already active".to_owned());
-            return;
-        }
-        match Job::spawn(ctx, work) {
-            Ok(job) => {
-                self.error = None;
-                self.status.clear();
-                self.job = Some((Work::Save, job));
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
-    pub fn show(&mut self, ui: &mut Ui, l: &mut UiLang, dirty: bool) -> Action {
+        ui: &mut Ui,
+        l: &mut UiLang,
+        dirty: bool,
+        focus_initial: bool,
+    ) -> Action {
         self.poll_dialogs(ui.ctx());
         self.poll(*l);
         let busy = self.job.is_some();
@@ -364,12 +349,13 @@ impl Laboratory {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(fg).inner_margin(18))
             .show(ui, |ui| {
-                let header_action = self.show_header(ui, l, busy);
+                let header_action = self.show_header(ui, l, busy, focus_initial);
                 if !matches!(header_action, Action::Stay) {
                     action = header_action;
                 }
                 ui.add_space(6.);
                 ui.separator();
+                self.show_sync_banner(ui, *l, busy);
                 self.show_banners(ui, *l);
                 ui.add_space(6.);
                 let pane_action = self.show_panes(ui, *l, dirty, busy);
@@ -378,7 +364,8 @@ impl Laboratory {
                 }
             });
         if !busy
-            && !ui.ctx().egui_wants_keyboard_input()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
             && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))
         {
             action = Action::Return;
@@ -386,7 +373,13 @@ impl Laboratory {
         action
     }
 
-    fn show_header(&mut self, ui: &mut Ui, l: &mut UiLang, busy: bool) -> Action {
+    fn show_header(
+        &mut self,
+        ui: &mut Ui,
+        l: &mut UiLang,
+        busy: bool,
+        focus_initial: bool,
+    ) -> Action {
         let lang = *l;
         let back = show_workspace_header(
             ui,
@@ -398,7 +391,10 @@ impl Laboratory {
             },
             |ui| {
                 ui.add_space(18.);
-                ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
+                let map = ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
+                if focus_initial {
+                    map.request_focus();
+                }
                 ui.selectable_value(&mut self.scan, true, lang.tr(Msg::LabScan));
             },
         );
@@ -406,33 +402,6 @@ impl Laboratory {
             Action::Return
         } else {
             Action::Stay
-        }
-    }
-
-    fn show_banners(&self, ui: &mut Ui, l: UiLang) {
-        if let Some((kind, job)) = &self.job {
-            ui.horizontal(|ui| {
-                if *kind != Work::Save && ui.button(l.tr(Msg::LabStop)).clicked() {
-                    job.cancel();
-                }
-                ui.add(
-                    egui::ProgressBar::new(job.fraction())
-                        .text(l.tr(if *kind == Work::Save {
-                            Msg::LabArchive
-                        } else {
-                            Msg::LabBusy
-                        }))
-                        .animate(true),
-                );
-            });
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(35));
-        }
-        if let Some(e) = &self.error {
-            ui.colored_label(rose(), e);
-        }
-        if !self.status.is_empty() {
-            ui.colored_label(emerald(), &self.status);
         }
     }
 
@@ -486,9 +455,7 @@ impl Laboratory {
         });
         action
     }
-}
 
-impl Laboratory {
     pub fn prepare(&mut self, ctx: &egui::Context, lang: UiLang, demo: bool) {
         self.scan = demo;
         if demo {
@@ -506,14 +473,20 @@ impl Laboratory {
             self.error = Some(e.to_string());
         }
     }
-
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
-
+    /// Drops the active job, which signals its worker to stop.
+    pub fn cancel_job(&mut self) {
+        self.job = None;
+    }
     pub fn load_failed(&mut self, lang: UiLang) {
         self.error = Some(lang.tr(Msg::FailedToLoadYaml).to_owned());
     }
+}
+
+pub(super) fn surface_fill(p: &crate::ui::themes::Palette) -> Color32 {
+    crate::ui::themes::color32(p.panel_tint)
 }
 
 #[cfg(test)]

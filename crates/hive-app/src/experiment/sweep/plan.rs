@@ -8,6 +8,7 @@ pub(in crate::experiment) struct SweepJob {
     pub(in crate::experiment) bundle_dir: Option<PathBuf>,
     pub(in crate::experiment) thermo_csv_path: PathBuf,
     pub(in crate::experiment) materials_csv_path: Option<PathBuf>,
+    pub(in crate::experiment) xyz_path: Option<PathBuf>,
 }
 
 pub(super) struct SweepPlan {
@@ -23,19 +24,6 @@ pub(super) struct SweepPlan {
     pub(super) abs_out_dir: PathBuf,
     pub(super) staging: tempfile::TempDir,
     pub(super) jobs: Vec<SweepJob>,
-}
-
-pub(in crate::experiment) fn format_overrides_for_error(
-    overrides: &BTreeMap<String, f32>,
-) -> String {
-    if overrides.is_empty() {
-        return "no overrides".to_string();
-    }
-    overrides
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn parse_sweep_axes(args: &SweepArgs, base_cfg: &SimulationConfig) -> Result<Vec<SweepAxis>> {
@@ -123,6 +111,7 @@ fn build_sweep_jobs(
     stage_dir: &Path,
     out_materials: bool,
     out_bundles: bool,
+    out_xyz: bool,
     total_jobs: usize,
 ) -> Vec<SweepJob> {
     let mut jobs = Vec::with_capacity(total_jobs);
@@ -134,6 +123,7 @@ fn build_sweep_jobs(
                 out_materials.then(|| stage_dir.join(sweep_run_materials_filename(cond_idx, seed)));
             let bundle_dir =
                 out_bundles.then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}")));
+            let xyz_path = out_xyz.then(|| stage_dir.join(sweep_run_xyz_filename(cond_idx, seed)));
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
@@ -142,6 +132,7 @@ fn build_sweep_jobs(
                 bundle_dir,
                 thermo_csv_path,
                 materials_csv_path,
+                xyz_path,
             });
         }
     }
@@ -177,6 +168,7 @@ pub(super) fn plan_sweep(args: &SweepArgs) -> Result<SweepPlan> {
         staging.path(),
         args.out_materials,
         args.out_bundles,
+        args.out_xyz,
         total_jobs,
     );
 

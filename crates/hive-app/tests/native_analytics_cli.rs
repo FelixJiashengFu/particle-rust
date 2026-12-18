@@ -320,27 +320,43 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
         metric,
     ]);
     let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 2);
     let top_keys: BTreeSet<&str> = report
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(
-        top_keys,
-        BTreeSet::from([
-            "baseline_condition",
-            "baseline_params",
-            "candidate_condition",
-            "candidate_params",
-            "caveats",
-            "metric",
-            "pairs",
-            "steps",
-            "summary",
-        ])
-    );
-    let summary_keys: BTreeSet<&str> = report["summary"]
+    let expected_top_keys = BTreeSet::from([
+        "baseline_condition",
+        "baseline_params",
+        "candidate_conditions",
+        "caveats",
+        "comparison_count",
+        "comparisons",
+        "metrics",
+        "p_adjust_method",
+        "power",
+        "schema_version",
+        "skipped_metrics",
+        "steps",
+    ]);
+    assert_eq!(top_keys, expected_top_keys);
+    assert_eq!(report["comparison_count"], 1);
+    assert_eq!(report["power"]["seed_count"], 3);
+    assert_eq!(report["power"]["low_seed_power"], true);
+    assert_eq!(report["power"]["min_sign_test_p"], 0.25);
+    assert!(report["power"]["warnings"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("low_seed_power")));
+
+    let comparisons = report["comparisons"].as_array().unwrap();
+    assert_eq!(comparisons.len(), 1);
+    let comp = &comparisons[0];
+    assert_eq!(comp["metric"], metric);
+    assert_eq!(comp["observable_tier"], "equilibrated_mean");
+    let summary_keys: BTreeSet<&str> = comp["summary"]
         .as_object()
         .unwrap()
         .keys()
@@ -349,6 +365,7 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
     assert_eq!(
         summary_keys,
         BTreeSet::from([
+            "ci95",
             "mean_delta",
             "median_delta",
             "n",
@@ -358,11 +375,20 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
             "sd_delta",
             "sem_delta",
             "sign_test_p",
+            "sign_test_p_adjusted",
+            "sign_test_p_bh",
+            "sign_test_p_holm",
+            "t_df",
+            "t_stat",
+            "t_test_p",
+            "t_test_p_adjusted",
+            "t_test_p_bh",
+            "t_test_p_holm",
             "ties",
         ])
     );
 
-    let pairs = report["pairs"].as_array().unwrap();
+    let pairs = comp["pairs"].as_array().unwrap();
     assert_eq!(pairs.len(), 3);
     assert_eq!(
         pairs
@@ -378,9 +404,76 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
         assert_close(d, c - b, "delta = candidate - baseline");
     }
 
-    // Tamper with seed metadata in one run file and ensure paired-sweep rejects it.
+    // Verify --all-conditions --all-metrics with --out, --out-csv, and --out-md emits the same v2 envelope.
+    let out_json = dir.path().join("all_metrics.json");
+    let out_csv = dir.path().join("all_metrics.csv");
+    let out_md = dir.path().join("all_metrics.md");
+    run_ok(&[
+        "paired-sweep",
+        folder,
+        "--baseline",
+        "0",
+        "--all-conditions",
+        "--all-metrics",
+        "--out",
+        out_json.to_str().unwrap(),
+        "--out-csv",
+        out_csv.to_str().unwrap(),
+        "--out-md",
+        out_md.to_str().unwrap(),
+    ]);
+    let batch_report: Value =
+        serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+    let batch_top_keys: BTreeSet<&str> = batch_report
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(batch_top_keys, expected_top_keys);
+    assert_eq!(batch_report["schema_version"], 2);
+    assert!(batch_report["comparison_count"].as_u64().unwrap() > 1);
+    let csv_text = fs::read_to_string(&out_csv).unwrap();
+    assert!(csv_text.starts_with("baseline_condition,candidate_condition,"));
+    assert!(csv_text.contains("equilibrated_mean"));
+    let md_text = fs::read_to_string(&out_md).unwrap();
+    assert!(md_text.contains("# Paired Sweep Comparison"));
+    assert!(md_text.contains("| Candidate | Metric | Tier |"));
+
+    // Strip caveats from one run and verify --fail-on-caveats writes the report and exits non-zero.
     let run_path = Path::new(folder).join("run_c001_s17.json");
     let mut data: Value = serde_json::from_str(&fs::read_to_string(&run_path).unwrap()).unwrap();
+    data.as_object_mut().unwrap().remove("caveats");
+    fs::write(&run_path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let missing_caveats_out = dir.path().join("missing_caveats.json");
+    let missing_caveats_run = Command::new(bin())
+        .current_dir(repo_root())
+        .args([
+            "paired-sweep",
+            folder,
+            "--baseline",
+            "0",
+            "--candidate",
+            "1",
+            "--metric",
+            metric,
+            "--out",
+            missing_caveats_out.to_str().unwrap(),
+            "--fail-on-caveats",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing_caveats_run.status.success());
+    let missing_report: Value =
+        serde_json::from_str(&fs::read_to_string(&missing_caveats_out).unwrap()).unwrap();
+    assert_eq!(missing_report["caveats"]["has_caveats"], true);
+    assert_eq!(missing_report["caveats"]["missing_caveats_count"], 1);
+    assert_eq!(
+        missing_report["caveats"]["flagged_runs"][0]["reasons"],
+        serde_json::json!(["missing_caveats"])
+    );
+
+    // Tamper with seed metadata in one run file and ensure paired-sweep rejects it.
     data["provenance"]["seed"] = serde_json::json!(88);
     fs::write(&run_path, serde_json::to_vec(&data).unwrap()).unwrap();
 

@@ -60,6 +60,8 @@ pub struct PanelEvents {
     pub hot_reload_yaml: bool,
     pub open_yaml_dialog: bool,
     pub save_yaml_dialog: bool,
+    pub open_lab: bool,
+    pub open_zao: bool,
     pub analytics_action: AnalyticsAction,
     pub analytics_became_visible: bool,
     pub color_mode_changed: bool,
@@ -75,6 +77,8 @@ impl Default for PanelEvents {
             hot_reload_yaml: false,
             open_yaml_dialog: false,
             save_yaml_dialog: false,
+            open_lab: false,
+            open_zao: false,
             analytics_action: AnalyticsAction::None,
             analytics_became_visible: false,
             color_mode_changed: false,
@@ -617,11 +621,7 @@ impl PanelController {
         out: &mut PanelEvents,
     ) {
         let StudioState {
-            chrome,
-            runtime,
-            sim,
-            yaml,
-            ..
+            chrome, sim, yaml, ..
         } = state;
         let lang = chrome.lang;
         let tabs = [
@@ -641,10 +641,10 @@ impl PanelController {
         ui.add_space(6.0);
         match chrome.left_tab {
             LeftTab::Presets => {
-                let key = if cfg!(target_os = "macos") {
-                    "⌘ L"
+                let (key, zao_key) = if cfg!(target_os = "macos") {
+                    ("⌘ L", "⇧⌘ Z")
                 } else {
-                    "Ctrl L"
+                    ("Ctrl L", "Ctrl+Shift+Z")
                 };
                 let button = egui::Button::new(
                     egui::RichText::new(format!("{}     {key}", lang.tr(Msg::LabName)))
@@ -654,18 +654,12 @@ impl PanelController {
                 .fill(crate::ui::theme::accent_dim())
                 .corner_radius(9.);
                 if ui.add_sized([ui.available_width(), 30.], button).clicked() {
-                    runtime.lab_open = true;
-                    ui.ctx().request_repaint();
+                    out.open_lab = true;
                 }
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 30.],
-                        egui::Button::new(lang.tr(Msg::ZaoOpen)).corner_radius(9.),
-                    )
-                    .clicked()
-                {
-                    runtime.zao_open = true;
-                    ui.ctx().request_repaint();
+                let zao_btn = egui::Button::new(format!("{}     {zao_key}", lang.tr(Msg::ZaoOpen)))
+                    .corner_radius(9.);
+                if ui.add_sized([ui.available_width(), 30.], zao_btn).clicked() {
+                    out.open_zao = true;
                 }
                 if let Some(p) = show_presets_tab(ui, lang, sim.active_preset_id.as_deref()) {
                     out.load_preset = Some(p);

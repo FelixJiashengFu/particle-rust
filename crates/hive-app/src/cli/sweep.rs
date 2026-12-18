@@ -92,6 +92,18 @@ pub struct SweepArgs {
     #[arg(long, default_value_t = false)]
     pub out_bundles: bool,
 
+    /// Export canonical per-run gzipped Extended XYZ trajectories (`run_cXXX_sY.xyz.gz`) into `--out-dir`
+    #[arg(long, default_value_t = false)]
+    pub out_xyz: bool,
+
+    /// Write an Extended XYZ frame every K steps when `--out-xyz` is enabled (default: final frame only)
+    #[arg(long, value_name = "K")]
+    pub xyz_every: Option<u64>,
+
+    /// Compute and include per-particle order and cluster columns on periodic `--xyz-every` frames
+    #[arg(long, default_value_t = false)]
+    pub xyz_include_analytics: bool,
+
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
 
@@ -100,6 +112,32 @@ pub struct SweepArgs {
 
     #[command(flatten)]
     pub analysis: AnalysisWindowArgs,
+}
+
+impl Default for SweepArgs {
+    fn default() -> Self {
+        Self {
+            source: ConfigSourceArgs::default(),
+            params: Vec::new(),
+            linspace: Vec::new(),
+            set: Vec::new(),
+            seeds: None,
+            seed_count: None,
+            seed_start: 1,
+            steps: 1000,
+            backend: BackendChoice::Cpu,
+            out_dir: PathBuf::new(),
+            out_materials: false,
+            include_curves: false,
+            out_bundles: false,
+            out_xyz: false,
+            xyz_every: None,
+            xyz_include_analytics: false,
+            materials: MaterialsCliArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
+            analysis: AnalysisWindowArgs::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Args)]

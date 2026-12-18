@@ -170,6 +170,14 @@ pub struct AnalyticsCliArgs {
     #[arg(long, value_delimiter = ',', value_name = "SPECIES")]
     pub dbscan_species: Option<Vec<String>>,
 
+    /// Filter local/global order parameters to specific species (names or 0-based indices, comma-separated or repeatable)
+    #[arg(long, value_delimiter = ',', value_name = "SPECIES")]
+    pub order_species: Option<Vec<String>>,
+
+    /// Minimum neighbor count required for a particle to contribute to order parameters (>= 1)
+    #[arg(long, value_name = "N")]
+    pub order_min_neighbors: Option<usize>,
+
     /// Maximum particle count before omitting heavy O(N*k) analytics in export bundles
     #[arg(long, value_name = "N")]
     pub max_heavy_particles: Option<usize>,

@@ -1,5 +1,7 @@
 mod csv;
+mod csv_curves;
 mod json;
+mod mixing_csv;
 mod xyz_read;
 mod xyz_write;
 
@@ -14,12 +16,19 @@ pub use csv::{
     write_density_profile_csv_with_header, write_materials_csv, write_materials_csv_with_header,
     write_materials_pairs_csv_with_header, write_msd_csv, write_msd_csv_with_header,
     write_order_history_csv, write_order_history_csv_with_header, write_rdf_csv,
-    write_rdf_csv_with_header, write_structure_factor_csv, write_structure_factor_csv_with_header,
-    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
+    write_rdf_csv_with_header, write_thermo_csv, write_thermo_csv_with_header,
+};
+pub use csv_curves::{
+    write_structure_factor_csv, write_structure_factor_csv_with_header,
+    write_structure_factor_csv_with_pairs, write_velocity_csv,
     write_velocity_histogram_csv_with_header,
 };
 pub use json::{
     to_finite_json_value, write_finite_json_pretty, write_summary_json, FiniteJsonSerializer,
+};
+pub use mixing_csv::{
+    write_mixing_frames_csv, write_mixing_frames_csv_with_header, write_mixing_frames_rows,
+    write_mixing_pairs_csv, write_mixing_pairs_csv_with_header, write_mixing_pairs_rows,
 };
 pub use xyz_read::{
     estimate_extended_xyz_frame_bytes, read_extended_xyz, read_extended_xyz_frames,

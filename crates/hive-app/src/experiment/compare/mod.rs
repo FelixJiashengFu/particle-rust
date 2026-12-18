@@ -1,31 +1,18 @@
 use super::*;
 
-mod data_report;
 mod exec;
-mod text_report;
 
 #[cfg(test)]
-pub(super) use data_report::comparison_rows_to_json;
-#[cfg(test)]
-pub(super) use exec::{filter_sort_truncate_rows, matches_filter_pattern};
-
-pub(super) use data_report::write_compare_csv;
-use data_report::{
-    write_multi_condition_compare_csv, write_multi_condition_compare_json,
-    write_single_compare_json,
-};
-#[cfg(not(test))]
-use exec::filter_sort_truncate_rows;
-pub(super) use exec::load_ensemble_observables;
-use exec::{execute_all_condition_comparisons, validate_all_conditions_args};
-use text_report::{
-    print_all_conditions_tables, print_compare_table, write_compare_markdown,
-    write_multi_condition_compare_markdown, CompareViewOpts,
+pub(super) use exec::matches_filter_pattern;
+pub(super) use exec::{
+    comparison_rows_to_json, filter_sort_truncate_rows, load_ensemble_observables,
+    ConditionComparison,
 };
 
 pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
-    let sweep_dir = validate_all_conditions_args(&args)?;
-    let (manifest_path, manifest, ids) = load_sweep_manifest_bounded(sweep_dir, None)?;
+    let sweep_dir = exec::validate_all_conditions_args(&args)?;
+    let (manifest_path, manifest) = load_required_sweep_manifest(sweep_dir, "`--all-conditions`")?;
+    let ids = validate_unique_condition_ids(&manifest, &manifest_path, None)?;
     if ids.len() < 2 {
         bail!(
             "`--all-conditions` requires at least 2 conditions in `{}`, found {}.",
@@ -35,32 +22,43 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
     }
 
     let baseline_cond_idx = args.baseline_condition.unwrap_or(0);
-    let base_manifest_cond = find_manifest_condition(&manifest, baseline_cond_idx).map_err(|_| {
+    let Some(base_manifest_cond) = manifest
+        .conditions
+        .iter()
+        .find(|c| c.condition_index == baseline_cond_idx)
+    else {
         let available = format_available_conditions(&manifest, false);
-        anyhow::anyhow!(
+        bail!(
             "baseline condition {baseline_cond_idx} not found in `{}`. Available conditions: [{available}].",
             manifest_path.display()
-        )
-    })?;
+        );
+    };
 
-    let (base_ensemble, comparisons) =
-        execute_all_condition_comparisons(sweep_dir, &manifest, baseline_cond_idx, &args)?;
+    let base_files =
+        resolve_directory_summary_files(sweep_dir, "baseline", Some(baseline_cond_idx), false)?;
+    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
 
-    print_all_conditions_tables(
-        baseline_cond_idx,
-        &base_manifest_cond.params,
+    let mut other_conditions: Vec<&ManifestCondition> = manifest
+        .conditions
+        .iter()
+        .filter(|c| c.condition_index != baseline_cond_idx)
+        .collect();
+    other_conditions.sort_by_key(|c| c.condition_index);
+
+    let comparisons =
+        exec::build_condition_comparisons(sweep_dir, &base_ensemble, &other_conditions, &args)?;
+    exec::print_all_conditions_comparisons(
+        base_manifest_cond,
         base_ensemble.files.len(),
         &comparisons,
-        args.sort_by,
-        args.top.is_some(),
+        &args,
     );
 
     if let Some(json_path) = &args.out_json {
-        write_multi_condition_compare_json(
+        exec::write_all_conditions_json(
             json_path,
             sweep_dir,
-            baseline_cond_idx,
-            &base_manifest_cond.params,
+            base_manifest_cond,
             &base_ensemble.files,
             &comparisons,
             &args,
@@ -136,21 +134,27 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         cand_ensemble.files.len(),
         matched_count
     );
+    print_diagnostics_terminal(&diagnostics);
     print_compare_table(&rows, matched_count, total_shared, args.top.is_some());
 
     if let Some(json_path) = &args.out_json {
-        write_single_compare_json(
-            json_path,
-            &base_ensemble.files,
-            &cand_ensemble.files,
-            &diagnostics,
-            &rows,
-        )?;
+        let obs_json = comparison_rows_to_json(&rows)?;
+        let report = json!({
+            "baseline_files": base_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "candidate_files": cand_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "baseline_count": base_ensemble.files.len(),
+            "candidate_count": cand_ensemble.files.len(),
+            "compatibility_warnings": diagnostics.compatibility_warnings,
+            "baseline_caveats": diagnostics.baseline_caveats,
+            "candidate_caveats": diagnostics.candidate_caveats,
+            "observables": obs_json,
+        });
+        write_finite_json_pretty(json_path, &report)?;
         println!("Wrote Comparison JSON: {}", json_path.display());
     }
 
     if let Some(csv_path) = &args.out_csv {
-        write_compare_csv(csv_path, &rows)?;
+        write_compare_csv(csv_path, &rows, &diagnostics)?;
         println!("Wrote Comparison CSV: {}", csv_path.display());
     }
 
@@ -168,6 +172,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             matched_count,
             total_shared,
             &view,
+            &diagnostics,
         )?;
         println!("Wrote Comparison Markdown: {}", md_path.display());
     }

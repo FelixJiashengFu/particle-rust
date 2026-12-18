@@ -21,12 +21,20 @@ pub struct GuiArgs {
     #[arg(long, requires = "zao", value_parser = clap::value_parser!(u16).range(1..))]
     pub zao_port: Option<u16>,
 
-    /// Optional YAML configuration file to open at startup
-    #[arg(value_name = "FILE_YML")]
+    /// Open ZAO Workbench offline with an exported bundle directory or local .sdf/.xyz file
+    #[arg(long, value_name = "PATH", conflicts_with = "lab")]
+    pub zao_bundle: Option<PathBuf>,
+
+    /// Optional YAML configuration or Extended XYZ trajectory file to open at startup
+    #[arg(value_name = "FILE")]
     pub file: Option<PathBuf>,
 
+    /// Optional YAML simulation configuration file for species colors, masses, bond rules, and forces
+    #[arg(long, value_name = "CONFIG_YML", conflicts_with = "preset")]
+    pub config: Option<PathBuf>,
+
     /// Built-in preset ID or substring to load at startup
-    #[arg(long)]
+    #[arg(long, conflicts_with = "config")]
     pub preset: Option<String>,
 
     /// Automatically exit cleanly after rendering N frames (for automated QA)
