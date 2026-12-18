@@ -172,7 +172,7 @@ fn status_banners_emit_assertive_alerts_and_polite_statuses_without_moving_focus
     h.panel.input.smiles = "CCO".into();
     h.panel.error = Some("connection refused".into());
     h.panel.message = h.lang.tr(Msg::ZaoCopied).into();
-    Arc::make_mut(&mut h.panel.result)
+    Arc::make_mut(&mut h.panel.studies[0].study)
         .ensemble
         .unspecified_stereo = 2;
 

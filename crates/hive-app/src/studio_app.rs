@@ -211,7 +211,8 @@ impl StudioApp {
         }
 
         state.runtime.lab_open |= gui_args.lab;
-        let _ = gui_args.zao.then(|| state.runtime.open_zao(&cc.egui_ctx));
+        let _ = (gui_args.zao || gui_args.zao_bundle.is_some())
+            .then(|| state.runtime.open_zao(&cc.egui_ctx));
         let mut io = IoWorker::new();
         io.attach_render_state(rs.clone());
         Ok(Self {
@@ -227,9 +228,7 @@ impl StudioApp {
             },
             laboratory: None,
             lab_focus: ModalFocusState::default(),
-            zao: gui_args.zao.then(|| {
-                crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
-            }),
+            zao: crate::zao::view::Panel::from_gui_args(&gui_args),
             lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
             automation: AutomationController::new(gui_args),
