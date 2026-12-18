@@ -120,6 +120,10 @@ pub struct StudyManifestV2 {
     pub seeds: Vec<u64>,
     pub steps: u64,
     pub units: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy_unit: Option<String>,
     pub binary_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_sha256: Option<String>,

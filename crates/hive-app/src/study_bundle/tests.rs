@@ -74,7 +74,9 @@ fn study_kind_zao_and_artifacts_serialize_as_hive_study_v2() {
         backend: "zao".to_string(),
         seeds: vec![42],
         steps: 0,
-        units: "angstrom".to_string(),
+        units: "physical".to_string(),
+        length_unit: Some("angstrom".to_string()),
+        energy_unit: Some("kcal/mol".to_string()),
         binary_version: "0.12.0".to_string(),
         config_sha256: None,
         parameter_axes: Vec::new(),
@@ -86,6 +88,9 @@ fn study_kind_zao_and_artifacts_serialize_as_hive_study_v2() {
     let val = serde_json::to_value(&manifest).unwrap();
     assert_eq!(val["schema"], STUDY_SCHEMA_V2);
     assert_eq!(val["study_kind"], "zao");
+    assert_eq!(val["units"], "physical");
+    assert_eq!(val["length_unit"], "angstrom");
+    assert_eq!(val["energy_unit"], "kcal/mol");
     assert_eq!(val["artifacts"]["molecule_json"], "molecule.json");
     assert_eq!(val["artifacts"]["energies_csv"], "energies.csv");
     assert_eq!(val["artifacts"]["ensemble_sdf"], "ensemble.sdf");

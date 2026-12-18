@@ -1,5 +1,7 @@
 //! Local ZAO Workbench integration. Molecular coordinates stay in Å and never
 //! replace the simulation's reduced-unit coordinates.
+#[cfg(test)]
+mod a11y_tests;
 mod client;
 mod molecule;
 #[cfg(test)]
@@ -218,7 +220,9 @@ impl Study {
             backend: "zao".to_string(),
             seeds: vec![u64::from(self.ensemble.seed)],
             steps: 0,
-            units: "angstrom".to_string(),
+            units: "physical".to_string(),
+            length_unit: Some("angstrom".to_string()),
+            energy_unit: Some(self.ensemble.energy_unit.clone()),
             binary_version: APP_VERSION.to_string(),
             config_sha256: None,
             parameter_axes: Vec::new(),

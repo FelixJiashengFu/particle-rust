@@ -310,25 +310,39 @@ impl ForceKind {
         }
     }
 
+    pub const YAML_ALIASES: &[(&'static str, Self)] = &[
+        ("lennardjones", Self::LennardJones),
+        ("lj", Self::LennardJones),
+        ("morse", Self::Morse),
+        ("tersoffsimple", Self::TersoffSimple),
+        ("tersoff", Self::TersoffSimple),
+        ("yukawa", Self::Yukawa),
+        ("coulomb", Self::Yukawa),
+        ("wca", Self::Wca),
+        ("weekschandlerandersen", Self::Wca),
+        ("buckingham", Self::Buckingham),
+        ("harmonic", Self::Harmonic),
+        ("spring", Self::Harmonic),
+        ("mie", Self::Mie),
+        ("gaussian", Self::Gaussian),
+        ("stillingerweber", Self::StillingerWeber),
+        ("sw", Self::StillingerWeber),
+        ("gravity", Self::Gravity),
+        ("constantforce", Self::Gravity),
+        ("electricfield", Self::ElectricField),
+        ("electric", Self::ElectricField),
+        ("magneticfield", Self::MagneticField),
+        ("magnetic", Self::MagneticField),
+        ("vortex", Self::Vortex),
+        ("harmonictrap", Self::HarmonicTrap),
+        ("trap", Self::HarmonicTrap),
+    ];
+
     pub fn from_yaml_name(raw: &str) -> Option<Self> {
-        match normalize_ident(raw).as_str() {
-            "lennardjones" | "lj" => Some(Self::LennardJones),
-            "morse" => Some(Self::Morse),
-            "tersoffsimple" | "tersoff" => Some(Self::TersoffSimple),
-            "yukawa" | "coulomb" => Some(Self::Yukawa),
-            "wca" | "weekschandlerandersen" => Some(Self::Wca),
-            "buckingham" => Some(Self::Buckingham),
-            "harmonic" | "spring" => Some(Self::Harmonic),
-            "mie" => Some(Self::Mie),
-            "gaussian" => Some(Self::Gaussian),
-            "stillingerweber" | "sw" => Some(Self::StillingerWeber),
-            "gravity" | "constantforce" => Some(Self::Gravity),
-            "electricfield" | "electric" => Some(Self::ElectricField),
-            "magneticfield" | "magnetic" => Some(Self::MagneticField),
-            "vortex" => Some(Self::Vortex),
-            "harmonictrap" | "trap" => Some(Self::HarmonicTrap),
-            _ => None,
-        }
+        let norm = normalize_ident(raw);
+        Self::YAML_ALIASES
+            .iter()
+            .find_map(|&(alias, kind)| (alias == norm).then_some(kind))
     }
 }
 

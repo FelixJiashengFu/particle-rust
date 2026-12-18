@@ -9,6 +9,12 @@ from molecular_qm import geometry, metadata, parser, reference, run_cli, solve
 
 
 def reference_values(report, ids, method, basis):
+    if (
+        isinstance(report, dict)
+        and report.get("schema") == "hive-qm/1"
+        and isinstance(report.get("payload"), dict)
+    ):
+        report = report["payload"]
     if (report.get("gauge"), report.get("method"), report.get("basis")) != ("GIAO", method, basis):
         raise ValueError("reference must use GIAO and the same method and basis")
     if not ids or len(set(ids)) != len(ids):

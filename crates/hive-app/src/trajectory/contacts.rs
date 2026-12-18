@@ -10,11 +10,14 @@ use hive_analytics::trajectory::Fields;
 use serde_json::json;
 
 use super::{
-    fmt_opt_f64, open_writer, write_csv_provenance, write_json_summary, JsonSummaryMeta,
+    fmt_opt_f64, write_csv_provenance, write_json_summary, write_output, JsonSummaryMeta,
     OutputFormat, ReplicateOutput, Window,
 };
 
-pub(super) fn write_contacts_csv(rows: &[ContactRow], out: &mut impl Write) -> Result<()> {
+pub(super) fn write_contacts_csv(
+    rows: &[ContactRow],
+    out: &mut (impl Write + ?Sized),
+) -> Result<()> {
     writeln!(
         out,
         "lag_frames,lag_time,origins,pair_origins,continuous_pairs,endpoint_pairs,survival,endpoint_probability"
@@ -43,17 +46,18 @@ pub(super) fn run(
     cutoff: f64,
     max_lag: Option<usize>,
 ) -> Result<()> {
-    let mut out = open_writer(window.out.as_ref())?;
     match window.format {
         OutputFormat::Csv => {
             let data = window.read_single(Fields::Positions)?;
+            let rows = compute_contacts(&data, &tracer, &site, cutoff, max_lag)?;
             let params = format!(
                 "tracer={tracer} site={site} cutoff={cutoff} max_lag={}",
                 max_lag.map_or_else(|| "auto".into(), |v| v.to_string())
             );
-            write_csv_provenance(&mut out, "contact-survival", &window, &params)?;
-            let rows = compute_contacts(&data, &tracer, &site, cutoff, max_lag)?;
-            write_contacts_csv(&rows, &mut out)?;
+            write_output(window.out.as_deref(), |out| {
+                write_csv_provenance(out, "contact-survival", &window, &params)?;
+                write_contacts_csv(&rows, out)
+            })?;
         }
         OutputFormat::Json => {
             let loaded = window.read_all(Fields::Positions)?;
@@ -75,26 +79,30 @@ pub(super) fn run(
                     curve,
                 });
             }
-            write_json_summary(
-                &mut out,
-                JsonSummaryMeta {
-                    analysis: "contact-survival",
-                    window: &window,
-                    validated,
-                    params: json!({
-                        "tracer": tracer,
-                        "site": site,
-                        "cutoff": cutoff,
-                        "max_lag": resolved_max_lag,
-                        "dt": dt,
-                    }),
-                    plateau_window: None,
-                    scalar_keys: &["continuous_residence_time", "endpoint_retention"],
-                },
-                replicates,
-            )?;
+            write_output(window.out.as_deref(), |out| {
+                write_json_summary(
+                    out,
+                    JsonSummaryMeta {
+                        analysis: "contact-survival",
+                        window: &window,
+                        validated,
+                        params: json!({
+                            "tracer": tracer,
+                            "site": site,
+                            "cutoff": cutoff,
+                            "max_lag": resolved_max_lag,
+                            "dt": dt,
+                        }),
+                        plateau_window: None,
+                        scalar_keys: &["continuous_residence_time", "endpoint_retention"],
+                    },
+                    replicates,
+                )
+            })?;
+        }
+        OutputFormat::Html => {
+            anyhow::bail!("--format html is only supported by `trajectory mixing`")
         }
     }
-    out.flush()?;
     Ok(())
 }

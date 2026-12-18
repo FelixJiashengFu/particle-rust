@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::themes::{luminance, AppearanceState, THEMES};
+use egui::Pos2;
 
 fn contrast_ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -56,6 +57,13 @@ fn plot_theme_and_surface_meet_wcag_contrast_across_all_thirty_themes() {
             let cr = contrast_ratio(luminance(rgb_array(color)), canvas_lum);
             assert!(cr >= 4.5, "{}: {name} {cr:.2} < 4.5", t.id);
         }
+
+        let peak_low_cr = contrast_ratio(luminance(rgb_array(theme.peak_low)), canvas_lum);
+        assert!(
+            peak_low_cr >= 3.0,
+            "{}: peak_low {peak_low_cr:.2} < 3.0",
+            t.id
+        );
 
         for (name, stroke) in [("grid", theme.grid), ("link", theme.link)] {
             let composited = composite_over(stroke, canvas_rgb);
@@ -149,31 +157,36 @@ fn headless_map_diffraction_and_response_render_and_pick() {
     );
     let obs_key = cache::ObsKey::new(1, &obs, false, 0);
     let mut cache = cache::ViewCache::default();
+    let mut map_cursor = None;
+    let mut peak_cursor = None;
 
-    let mut run_map = |events: Vec<egui::Event>, ruler: &mut ruler::Ruler| {
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                MapView {
-                    map: &obs.map,
-                    axes: [0, 1],
-                    colors: &colors,
-                    mode: Paint::Species,
-                    ruler,
-                    cache: &mut cache,
-                    obs_key,
-                }
-                .draw(ui, 300.);
+    let mut run_map =
+        |events: Vec<egui::Event>, ruler: &mut ruler::Ruler, cursor: &mut Option<usize>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    MapView {
+                        lang: UiLang::En,
+                        map: &obs.map,
+                        axes: [0, 1],
+                        colors: &colors,
+                        mode: Paint::Species,
+                        ruler,
+                        cursor,
+                        cache: &mut cache,
+                        obs_key,
+                    }
+                    .draw(ui, 300.);
+                });
             });
-        });
-        out.textures_delta.clear();
-    };
+            out.textures_delta.clear();
+        };
 
-    run_map(vec![], &mut ruler);
+    run_map(vec![], &mut ruler, &mut map_cursor);
     for pressed in [true, false] {
         run_map(
             vec![
@@ -186,6 +199,7 @@ fn headless_map_diffraction_and_response_render_and_pick() {
                 },
             ],
             &mut ruler,
+            &mut map_cursor,
         );
     }
     assert_eq!(ruler.0.len(), 1);
@@ -198,12 +212,30 @@ fn headless_map_diffraction_and_response_render_and_pick() {
     let mut out = ctx.run_ui(input, |ui| {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some(plane) = &obs.plane {
-                diffraction(ui, plane, 240., &mut cache, obs_key);
+                diffraction(
+                    ui,
+                    UiLang::En,
+                    plane,
+                    240.,
+                    &mut peak_cursor,
+                    &mut cache,
+                    obs_key,
+                );
             }
-            response(ui, &study, Metric::Coordination, &mut case);
-            response(ui, &study, Metric::AngleRms, &mut case);
+            response(ui, UiLang::En, &study, Metric::Coordination, &mut case);
+            ui.push_id("angle-metric", |ui| {
+                response(ui, UiLang::En, &study, Metric::AngleRms, &mut case);
+            });
         });
     });
     out.textures_delta.clear();
     assert_eq!(case, 0);
+}
+
+#[test]
+fn num_handles_non_finite_values_without_nan_output() {
+    assert_eq!(num(Some(f64::NAN)), "—");
+    assert_eq!(num(Some(f64::INFINITY)), "—");
+    assert_eq!(num(Some(f64::NEG_INFINITY)), "—");
+    assert_eq!(num(Some(0.0)), "0");
 }

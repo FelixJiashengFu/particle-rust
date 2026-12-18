@@ -12,7 +12,7 @@
   --hive-fg: #132d3e;
   --hive-muted: #415e70;
   --hive-border: #dce5eb;
-  --hive-border-strong: #b6cbd6;
+  --hive-border-strong: #6e8692;
   --hive-accent: #006c65;
   --hive-accent-soft: #ecf9f5;
   --hive-accent-alt: #5549ad;
@@ -35,7 +35,7 @@ body[data-theme="dark"] {
   --hive-fg: #f6f8ff;
   --hive-muted: #adbed4;
   --hive-border: #2c405a;
-  --hive-border-strong: #465c7c;
+  --hive-border-strong: #7c98be;
   --hive-accent: #68dfd3;
   --hive-accent-soft: rgba(104, 223, 211, .15);
   --hive-accent-alt: #bdacff;

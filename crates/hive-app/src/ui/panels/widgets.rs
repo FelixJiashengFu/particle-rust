@@ -101,8 +101,8 @@ pub fn peek_tab(
             };
             let resp = ui
                 .allocate_rect(r, egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(label);
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            glass::accessible_popover_text(ui, &resp, label);
             glass::a11y_label(&resp, egui::Role::Button, label);
             let hot = resp.hovered() || resp.dragged() || resp.has_focus();
             ui.ctx().data_mut(|d| d.insert_temp(key.with("hot"), hot));

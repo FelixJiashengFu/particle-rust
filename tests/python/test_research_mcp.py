@@ -63,15 +63,17 @@ def make_v1_bundle(root, name):
     return folder
 
 
-def make_sweep_bundle(root, name, *, with_diagnostics=False):
+def make_sweep_bundle(root, name, *, with_diagnostics=False, seeds=None, observables_by_cond=None):
     folder = root / name
     folder.mkdir()
-    seeds = [17, 42, 73]
-    cond_vals = [
+    default_seeds = seeds is None
+    seeds = [17, 42, 73] if default_seeds else list(seeds)
+    raw_cond_vals = [
         (0, 1.0, [10.0, 20.0, 30.0]),
         (1, 2.0, [11.0, 22.0, 33.0]),
         (2, 3.0, [15.0, 25.0, 35.0]),
     ]
+    cond_vals = [(idx, val, metrics[: len(seeds)]) for idx, val, metrics in raw_cond_vals]
     conditions_summary = []
     conditions_manifest = []
     runs = []
@@ -93,13 +95,28 @@ def make_sweep_bundle(root, name, *, with_diagnostics=False):
             (folder / rfile).write_text(json.dumps(run_doc), encoding="utf-8")
             (folder / tfile).write_text("step,time,potential_energy\n0,0,-1.0\n", encoding="utf-8")
         mean_val = sum(metrics) / len(metrics)
+        if observables_by_cond is not None:
+            observables = observables_by_cond[idx]
+        elif default_seeds:
+            observables = {"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)}
+        else:
+            observables = {
+                "statistics.thermo.potential.mean": dict(
+                    n=len(metrics),
+                    mean=mean_val,
+                    std=1.0 if len(metrics) >= 2 else None,
+                    sem=0.5 if len(metrics) >= 2 else None,
+                    min=min(metrics),
+                    max=max(metrics),
+                )
+            }
         conditions_summary.append(
             dict(
                 condition_index=idx,
                 params=params,
                 n_seeds=len(seeds),
                 run_files=run_files,
-                observables={"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)},
+                observables=observables,
             )
         )
         conditions_manifest.append(
@@ -271,17 +288,46 @@ def make_lab_bundle(root, name):
 def make_zao_bundle(root, name, *, with_embedding=True):
     folder = root / name
     folder.mkdir()
+    (folder / "conformer-01.xyz").write_text(
+        "2\nParticle/Dance | CC(=O)Oc1ccccc1C(=O)O | conformer 1 | angstrom | MMFF94s 10.50000000 kcal/mol\n"
+        "H 0.0000 0.0000 0.0000\nH 0.0000 0.0000 0.7400\n",
+        encoding="utf-8",
+    )
+    (folder / "conformer-02.xyz").write_text(
+        "2\nParticle/Dance | CC(=O)Oc1ccccc1C(=O)O | conformer 2 | angstrom | MMFF94s 11.75000000 kcal/mol\n"
+        "H 0.0000 0.0000 0.0000\nH 0.0000 0.0000 0.8000\n",
+        encoding="utf-8",
+    )
     (folder / "molecule.json").write_text(
-        json.dumps({"schema": "particle-dance/zao-1", "canonical": "CC(=O)Oc1ccccc1C(=O)O"}),
+        json.dumps(
+            {
+                "schema": "particle-dance/zao-1",
+                "version": "0.12.1",
+                "source": "ZAO Workbench",
+                "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+                "canonical": "CC(=O)Oc1ccccc1C(=O)O",
+                "atoms": 2,
+                "requested": 6,
+                "conformers": 2,
+                "coordinates": "angstrom",
+                "method": "MMFF94s",
+                "energy_unit": "kcal/mol",
+                "seed": 42,
+                "unspecified_stereo": 0,
+                "embedding_dimensions": 2 if with_embedding else None,
+                "embedding_input": "SMILES (ZAO samples its own conformers)" if with_embedding else None,
+                "secret": "do not expose this",
+            }
+        ),
         encoding="utf-8",
     )
     (folder / "energies.csv").write_text(
-        "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.5,0.0,true\n",
+        "conformer,energy_kcal_mol,relative_kcal_mol,converged\n1,10.5,0.0,true\n2,11.75,1.25,true\n",
         encoding="utf-8",
     )
-    (folder / "ensemble.sdf").write_text("aspirin\n$$$$\n", encoding="utf-8")
+    (folder / "ensemble.sdf").write_text("aspirin\n$$$$\naspirin2\n$$$$\n", encoding="utf-8")
     if with_embedding:
-        (folder / "embedding.csv").write_text("dimension,value\nzao0,-0.25\n", encoding="utf-8")
+        (folder / "embedding.csv").write_text("dimension,value\nzao0,-0.25\nzao1,0.5\n", encoding="utf-8")
     (folder / "ro-crate-metadata.json").write_text(
         json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
     )
@@ -292,8 +338,10 @@ def make_zao_bundle(root, name, *, with_embedding=True):
         backend="zao",
         seeds=[42],
         steps=0,
-        units="angstrom",
-        binary_version="0.12.0",
+        units="physical",
+        length_unit="angstrom",
+        energy_unit="kcal/mol",
+        binary_version="0.12.1",
         parameter_axes=[],
         conditions=[],
         artifacts=dict(
@@ -307,6 +355,209 @@ def make_zao_bundle(root, name, *, with_embedding=True):
         diagnostics=dict(status="unavailable", file=None),
         openmm_passed=None,
         note="do not expose this",
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return folder
+
+
+def make_v2_research_bundle(root, name):
+    folder = root / name
+    folder.mkdir()
+    seeds = [17, 42]
+    (folder / "config.yml").write_text("simulation:\n  count: 32\n", encoding="utf-8")
+    (folder / "ro-crate-metadata.json").write_text(
+        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
+    )
+    for seed in seeds:
+        (folder / f"seed-{seed}.csv").write_text(
+            "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure\n"
+            "0,0.0,1.2,-2.4,-1.2,0.8,2.4,0.5\n"
+            "4,0.008,1.25,-2.5,-1.25,0.83,2.5,0.52\n",
+            encoding="utf-8",
+        )
+        (folder / f"seed-{seed}-order.csv").write_text(
+            "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
+            "qualified_fraction,mean_coordination,mean_q4,global_q4,mean_q6,global_q6\n"
+            "0,0.0,3,216,1.7,3,216,1.0,12.0,0.1,0.05,0.42,0.08\n",
+            encoding="utf-8",
+        )
+        (folder / f"seed-{seed}-sk.csv").write_text(
+            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.7,0.9,0.785,6,4,216,3,0.95\n",
+            encoding="utf-8",
+        )
+    pe_runs = [
+        dict(
+            file="seed-17.csv",
+            n=26,
+            retained=16,
+            t0_step=40,
+            mean=-2.5,
+            g=1.4,
+            n_eff=11.4,
+            sem=0.05,
+            naive_sem=0.04,
+            warnings=["low_effective_count"],
+        ),
+        dict(
+            file="seed-42.csv",
+            n=26,
+            retained=18,
+            t0_step=32,
+            mean=-2.48,
+            g=1.3,
+            n_eff=13.8,
+            sem=0.04,
+            naive_sem=0.035,
+            warnings=["low_effective_count"],
+        ),
+    ]
+    pe_rep = dict(
+        count=2,
+        common_start_step=40,
+        common_n=16,
+        rhat=1.004,
+        rhat_bulk=1.004,
+        rhat_folded=1.002,
+        warnings=[],
+    )
+    temp_runs = [
+        dict(
+            file="seed-17.csv",
+            n=26,
+            retained=20,
+            t0_step=24,
+            mean=0.81,
+            g=1.2,
+            n_eff=16.7,
+            sem=0.01,
+            naive_sem=0.009,
+            warnings=[],
+        ),
+        dict(
+            file="seed-42.csv",
+            n=26,
+            retained=20,
+            t0_step=24,
+            mean=0.82,
+            g=1.1,
+            n_eff=18.2,
+            sem=0.01,
+            naive_sem=0.009,
+            warnings=[],
+        ),
+    ]
+    temp_rep = dict(
+        count=2,
+        common_start_step=24,
+        common_n=20,
+        rhat=1.001,
+        rhat_bulk=1.001,
+        rhat_folded=1.000,
+        warnings=[],
+    )
+    q6_runs = [
+        dict(
+            file="seed-17-order.csv",
+            n=6,
+            retained=6,
+            t0_step=0,
+            mean=0.42,
+            g=None,
+            n_eff=None,
+            sem=None,
+            naive_sem=None,
+            warnings=["short_tail"],
+        ),
+        dict(
+            file="seed-42-order.csv",
+            n=6,
+            retained=6,
+            t0_step=0,
+            mean=0.44,
+            g=None,
+            n_eff=None,
+            sem=None,
+            naive_sem=None,
+            warnings=["short_tail"],
+        ),
+    ]
+    q6_rep = dict(
+        count=2,
+        common_start_step=0,
+        common_n=6,
+        rhat=None,
+        rhat_bulk=None,
+        rhat_folded=None,
+        warnings=["short_tail"],
+    )
+    diagnostics = dict(
+        schema="hive-diagnostics/2",
+        study_kind="research",
+        column="potential_energy",
+        detect=True,
+        pymbar_version="4.0.3",
+        runs=pe_runs,
+        replicas=pe_rep,
+        conditions=[
+            dict(
+                condition_index=0,
+                params={},
+                runs=[dict(seed=seed, **row) for seed, row in zip(seeds, pe_runs, strict=True)],
+                replicas=pe_rep,
+            )
+        ],
+        sk_start_step=40,
+        sk_window_mode="auto",
+        warnings=["short_sk_window"],
+        observables={
+            "potential_energy": dict(
+                column="potential_energy", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+            ),
+            "temperature": dict(
+                column="temperature", source="thermo", detect=True, runs=temp_runs, replicas=temp_rep
+            ),
+            "mean_q6": dict(
+                column="mean_q6",
+                source="order",
+                dimensions=3,
+                detect=True,
+                runs=q6_runs,
+                replicas=q6_rep,
+                ensemble_mean=0.43,
+                ensemble_sem=0.01,
+                qualified_fraction_min=0.95,
+                qualified_fraction_max=1.0,
+            ),
+        },
+    )
+    (folder / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
+    manifest = dict(
+        schema="hive-study/2",
+        study_kind="research",
+        name="Research v2",
+        backend="cpu",
+        seeds=seeds,
+        steps=100,
+        units="reduced",
+        binary_version="0.12.0",
+        parameter_axes=[],
+        conditions=[
+            dict(
+                condition_index=0,
+                params={},
+                run_files=[f"seed-{seed}.json" for seed in seeds],
+                thermo_files=[f"seed-{seed}.csv" for seed in seeds],
+                config_file="config.yml",
+            )
+        ],
+        artifacts=dict(
+            diagnostics="diagnostics.json",
+            ro_crate="ro-crate-metadata.json",
+        ),
+        diagnostics=dict(status="available", file="diagnostics.json", column="potential_energy"),
+        openmm_passed=True,
+        sk_start_step=40,
+        sk_window_mode="auto",
     )
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return folder
@@ -328,10 +579,12 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
     def test_list_studies_and_multi_format_tools(self):
         from research_mcp import (
             _directory,
+            _thermo_curve,
             list_studies_data,
             paired_comparison_data,
             sampling_diagnostics_data,
             study_conditions_data,
+            zao_conformer_summary_data,
         )
 
         with _directory(self.root) as root_fd:
@@ -348,7 +601,9 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertTrue(by_name["c-sweep-diag"]["diagnostics_available"])
             self.assertEqual(by_name["d-lab"]["study_kind"], "lab")
             self.assertEqual(by_name["e-zao"]["study_kind"], "zao")
-            self.assertEqual(by_name["e-zao"]["units"], "angstrom")
+            self.assertEqual(by_name["e-zao"]["units"], "physical")
+            self.assertEqual(by_name["e-zao"]["length_unit"], "angstrom")
+            self.assertEqual(by_name["e-zao"]["energy_unit"], "kcal/mol")
             self.assertNotIn("note", by_name["e-zao"])
             self.assertFalse(by_name["e-zao"]["diagnostics_available"])
 
@@ -358,6 +613,33 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(zao_conds["conditions"], [])
             zao_diag = sampling_diagnostics_data(root_fd, "e-zao")
             self.assertEqual(zao_diag["status"], "unavailable")
+
+            # zao_conformer_summary returns allowlisted molecule metadata, energies, and embedding dims
+            zao_summary = zao_conformer_summary_data(root_fd, "e-zao")
+            self.assertEqual(zao_summary["study_kind"], "zao")
+            self.assertEqual(zao_summary["units"], "physical")
+            self.assertEqual(zao_summary["length_unit"], "angstrom")
+            self.assertEqual(zao_summary["energy_unit"], "kcal/mol")
+            self.assertEqual(zao_summary["molecule"]["canonical"], "CC(=O)Oc1ccccc1C(=O)O")
+            self.assertEqual(zao_summary["molecule"]["method"], "MMFF94s")
+            self.assertNotIn("secret", zao_summary["molecule"])
+            self.assertEqual(len(zao_summary["conformers"]), 2)
+            self.assertEqual(zao_summary["conformers"][0]["energy_kcal_mol"], 10.5)
+            self.assertEqual(zao_summary["conformers"][1]["relative_kcal_mol"], 1.25)
+            self.assertEqual(zao_summary["embedding"], {"available": True, "dimensions": 2})
+
+            # ZAO bundle without embedding.csv reports available=False
+            make_zao_bundle(self.root, "f-zao-no-emb", with_embedding=False)
+            zao_no_emb = zao_conformer_summary_data(root_fd, "f-zao-no-emb")
+            self.assertEqual(zao_no_emb["embedding"], {"available": False, "dimensions": None})
+
+            # thermo_curve and paired_comparison reject ZAO bundles with clear ValueErrors
+            with self.assertRaisesRegex(ValueError, "zao"):
+                _thermo_curve(root_fd, "e-zao", 42, 0, 10)
+            with self.assertRaisesRegex(ValueError, "sweep or lab"):
+                paired_comparison_data(root_fd, "e-zao", 0, 1, "energy_kcal_mol")
+            with self.assertRaisesRegex(ValueError, "zao"):
+                zao_conformer_summary_data(root_fd, "b-sweep")
 
             # Paginated study_conditions on sweep
             page1 = study_conditions_data(root_fd, "b-sweep", offset=0, limit=2)
@@ -404,6 +686,55 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(len(avail["conditions"]), 3)
             self.assertEqual(avail["conditions"][0]["replicas"]["rhat"], 1.005)
             self.assertEqual(avail["conditions"][0]["runs"][0]["warnings"], ["low_effective_count"])
+            self.assertNotIn("observables", avail)
+            self.assertNotIn("sk_start_step", avail)
+            self.assertNotIn("sk_window_mode", avail)
+            self.assertNotIn("warnings", avail)
+            avail_col = sampling_diagnostics_data(root_fd, "c-sweep-diag", column="potential_energy")
+            self.assertEqual(avail_col["column"], "potential_energy")
+            with self.assertRaises(ValueError):
+                sampling_diagnostics_data(root_fd, "c-sweep-diag", column="temperature")
+
+    def test_v2_research_multi_observable_diagnostics(self):
+        from research_mcp import _directory, sampling_diagnostics_data
+
+        make_v2_research_bundle(self.root, "f-research-v2")
+        with _directory(self.root) as root_fd:
+            all_diag = sampling_diagnostics_data(root_fd, "f-research-v2")
+            self.assertEqual(all_diag["status"], "available")
+            self.assertEqual(all_diag["study_kind"], "research")
+            self.assertEqual(all_diag["column"], "potential_energy")
+            self.assertEqual(len(all_diag["conditions"]), 1)
+            self.assertEqual(all_diag["sk_start_step"], 40)
+            self.assertEqual(all_diag["sk_window_mode"], "auto")
+            self.assertEqual(all_diag["warnings"], ["short_sk_window"])
+            self.assertIn("potential_energy", all_diag["observables"])
+            self.assertIn("temperature", all_diag["observables"])
+            self.assertIn("mean_q6", all_diag["observables"])
+            self.assertEqual(all_diag["observables"]["temperature"]["source"], "thermo")
+            self.assertEqual(all_diag["observables"]["mean_q6"]["source"], "order")
+
+            temp_diag = sampling_diagnostics_data(root_fd, "f-research-v2", column="temperature")
+            self.assertEqual(temp_diag["status"], "available")
+            self.assertEqual(temp_diag["study_kind"], "research")
+            self.assertEqual(temp_diag["column"], "temperature")
+            self.assertEqual(len(temp_diag["runs"]), 2)
+            self.assertAlmostEqual(temp_diag["runs"][0]["mean"], 0.81)
+            self.assertEqual(len(temp_diag["conditions"]), 1)
+            self.assertAlmostEqual(temp_diag["conditions"][0]["runs"][0]["mean"], 0.81)
+            self.assertEqual(temp_diag["sk_start_step"], 40)
+            self.assertEqual(temp_diag["sk_window_mode"], "auto")
+            self.assertEqual(temp_diag["warnings"], ["short_sk_window"])
+
+            q6_diag = sampling_diagnostics_data(root_fd, "f-research-v2", column="mean_q6")
+            self.assertEqual(q6_diag["column"], "mean_q6")
+            self.assertEqual(len(q6_diag["runs"]), 2)
+            self.assertAlmostEqual(q6_diag["runs"][0]["mean"], 0.42)
+            self.assertEqual(len(q6_diag["conditions"]), 1)
+            self.assertEqual(q6_diag["sk_start_step"], 40)
+
+            with self.assertRaises(ValueError):
+                sampling_diagnostics_data(root_fd, "f-research-v2", column="nonexistent")
 
             # Verify both native (pymbar_version=None) and pymbar engines are accepted
             diag_path = self.sweep_diag / "diagnostics.json"
@@ -466,6 +797,35 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
                         self.fail("linked ZAO artifact was followed")
                 mol_file.unlink()
             outside_mol.rename(mol_file)
+
+            # Strict unit and step isolation between physical ZAO and reduced MD/lab bundles
+            for bad_name, mutator in (
+                ("zao-reduced", lambda m: m.update(units="reduced")),
+                ("zao-steps", lambda m: m.update(steps=10)),
+                ("zao-bad-length", lambda m: m.update(length_unit="nm")),
+                ("zao-bad-energy", lambda m: m.update(energy_unit="eV")),
+                ("zao-bad-backend", lambda m: m.update(backend="cpu")),
+            ):
+                bad_zao = make_zao_bundle(self.root, bad_name)
+                manifest = json.loads((bad_zao / "manifest.json").read_text(encoding="utf-8"))
+                mutator(manifest)
+                (bad_zao / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    with _bundle(root_fd, bad_name):
+                        self.fail(f"invalid ZAO manifest accepted: {bad_name}")
+
+            for bad_name, mutator in (
+                ("sweep-physical", lambda m: m.update(units="physical")),
+                ("sweep-zero-steps", lambda m: m.update(steps=0)),
+                ("sweep-length-unit", lambda m: m.update(length_unit="angstrom")),
+            ):
+                bad_sweep = make_sweep_bundle(self.root, bad_name)
+                manifest = json.loads((bad_sweep / "manifest.json").read_text(encoding="utf-8"))
+                mutator(manifest)
+                (bad_sweep / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    with _bundle(root_fd, bad_name):
+                        self.fail(f"invalid sweep manifest accepted: {bad_name}")
 
             # Invalid metric name rejected
             with self.assertRaises(ValueError):
@@ -565,6 +925,115 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             # Restore minimal fixture
             thermo.write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
 
+    def test_sweep_observables_allow_null_std_and_sem(self):
+        from research_mcp import (
+            _directory,
+            list_studies_data,
+            paired_comparison_data,
+            study_conditions_data,
+        )
+
+        # Single-seed sweep (matches default resolve_seeds = [42], EnsembleStats std=None, sem=None)
+        make_sweep_bundle(self.root, "f-single-seed-sweep", seeds=[42])
+
+        # Multi-seed sweep with a partial-sample (n=1) observable alongside a full (n=3) observable
+        partial_obs = {
+            idx: {
+                "statistics.thermo.potential.mean": dict(
+                    n=3, mean=mean_val, std=1.0, sem=0.5, min=mean_val - 1.0, max=mean_val + 1.0
+                ),
+                "statistics.order.psi6.mean": dict(n=1, mean=0.75, std=None, sem=None, min=0.75, max=0.75),
+            }
+            for idx, mean_val in ((0, 20.0), (1, 22.0), (2, 25.0))
+        }
+        make_sweep_bundle(
+            self.root, "g-partial-sample-sweep", seeds=[17, 42, 73], observables_by_cond=partial_obs
+        )
+
+        # Minimal sweep fixture omitting n, min, and max while std and sem are null
+        minimal_obs = {
+            idx: {"statistics.thermo.potential.mean": dict(mean=10.0 + idx, std=None, sem=None)}
+            for idx in (0, 1, 2)
+        }
+        make_sweep_bundle(self.root, "h-minimal-null-sweep", seeds=[42], observables_by_cond=minimal_obs)
+
+        with _directory(self.root) as root_fd:
+            listed = list_studies_data(root_fd, offset=0, limit=20)
+            by_name = {s["study"]: s for s in listed["studies"]}
+            self.assertEqual(by_name["f-single-seed-sweep"]["seeds"], [42])
+
+            single = study_conditions_data(root_fd, "f-single-seed-sweep", offset=0, limit=10)
+            self.assertEqual(single["total_conditions"], 3)
+            cond0 = single["conditions"][0]
+            self.assertEqual(cond0["n_seeds"], 1)
+            obs0 = cond0["observables"]["statistics.thermo.potential.mean"]
+            self.assertEqual(obs0["n"], 1)
+            self.assertEqual(obs0["mean"], 10.0)
+            self.assertIsNone(obs0["std"])
+            self.assertIsNone(obs0["sem"])
+            self.assertEqual(obs0["min"], 10.0)
+            self.assertEqual(obs0["max"], 10.0)
+
+            # paired_comparison still requires at least 2 seeds
+            with self.assertRaises(ValueError):
+                paired_comparison_data(
+                    root_fd, "f-single-seed-sweep", 0, 1, "statistics.thermo.potential.mean"
+                )
+
+            # Multi-seed sweep preserves numeric std/sem on n=3 and null std/sem on n=1
+            partial = study_conditions_data(root_fd, "g-partial-sample-sweep", offset=0, limit=10)
+            p_obs = partial["conditions"][0]["observables"]
+            self.assertEqual(p_obs["statistics.thermo.potential.mean"]["std"], 1.0)
+            self.assertEqual(p_obs["statistics.thermo.potential.mean"]["sem"], 0.5)
+            self.assertEqual(p_obs["statistics.order.psi6.mean"]["n"], 1)
+            self.assertEqual(p_obs["statistics.order.psi6.mean"]["mean"], 0.75)
+            self.assertIsNone(p_obs["statistics.order.psi6.mean"]["std"])
+            self.assertIsNone(p_obs["statistics.order.psi6.mean"]["sem"])
+
+            # Minimal fixture omits n, min, max cleanly
+            minimal = study_conditions_data(root_fd, "h-minimal-null-sweep", offset=0, limit=10)
+            self.assertEqual(
+                minimal["conditions"][0]["observables"]["statistics.thermo.potential.mean"],
+                dict(mean=10.0, std=None, sem=None),
+            )
+
+    def test_sweep_observables_reject_invalid_std_sem_and_null_required_fields(self):
+        from research_mcp import _directory, study_conditions_data
+
+        bad_sweep = make_sweep_bundle(self.root, "bad-obs-sweep", seeds=[42])
+        summary_path = bad_sweep / "sweep_summary.json"
+        base_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+        def write_obs(obs_entry):
+            doc = json.loads(json.dumps(base_summary))
+            doc["conditions"][0]["observables"]["statistics.thermo.potential.mean"] = obs_entry
+            summary_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        invalid_std_sem_values = [True, False, "0.5", float("nan"), float("inf"), float("-inf"), [], {}]
+        with _directory(self.root) as root_fd:
+            for field in ("std", "sem"):
+                for bad_val in invalid_std_sem_values:
+                    entry = dict(n=1, mean=10.0, std=None, sem=None, min=10.0, max=10.0)
+                    entry[field] = bad_val
+                    write_obs(entry)
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "unavailable study, invalid bundle or unknown seed",
+                        msg=f"{field}={bad_val!r}",
+                    ):
+                        study_conditions_data(root_fd, "bad-obs-sweep", offset=0, limit=10)
+
+            for required_field in ("mean", "min", "max", "n"):
+                entry = dict(n=1, mean=10.0, std=None, sem=None, min=10.0, max=10.0)
+                entry[required_field] = None
+                write_obs(entry)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "unavailable study, invalid bundle or unknown seed",
+                    msg=f"{required_field}=None",
+                ):
+                    study_conditions_data(root_fd, "bad-obs-sweep", offset=0, limit=10)
+
 
 @unittest.skipUnless(os.name == "posix" and find_spec("mcp"), "requires mcp and POSIX")
 class ResearchMCPTests(unittest.TestCase):
@@ -608,6 +1077,8 @@ class ResearchMCPTests(unittest.TestCase):
                             "thermo_curve",
                             "seed_summary",
                             "order_summary",
+                            "qm_results",
+                            "zao_conformer_summary",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
@@ -778,6 +1249,8 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                             "order_summary",
                             "study_conditions",
                             "paired_comparison",
+                            "qm_results",
+                            "zao_conformer_summary",
                         },
                     )
                     self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
@@ -802,8 +1275,14 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertEqual(diagnostics["runs"][0]["warnings"], ["low_effective_count"])
                     self.assertIsNone(diagnostics["observables"])
                     self.assertIsNone(diagnostics["sk_start_step"])
+                    self.assertIsNone(diagnostics["ensemble_mean"])
+                    self.assertIsNone(diagnostics["ensemble_sem"])
+                    self.assertIsNone(diagnostics["within_chain_sem"])
                     diag_col = await call("sampling_diagnostics", study=name, column="temperature")
                     self.assertEqual(diag_col["column"], "temperature")
+                    self.assertIsNone(diag_col["ensemble_mean"])
+                    self.assertIsNone(diag_col["ensemble_sem"])
+                    self.assertIsNone(diag_col["within_chain_sem"])
                     bad_col = await session.call_tool(
                         "sampling_diagnostics", dict(study=name, column="pressure")
                     )
@@ -929,15 +1408,32 @@ class ResearchMCPLegacyTests(unittest.TestCase):
             detect=True,
             runs=pe_runs,
             replicas=pe_rep,
+            ensemble_mean=-2.49,
+            ensemble_sem=0.01,
+            within_chain_sem=0.03201562118716424,
             sk_start_step=40,
             sk_window_mode="auto",
             warnings=[],
             observables={
                 "potential_energy": dict(
-                    column="potential_energy", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                    column="potential_energy",
+                    source="thermo",
+                    detect=True,
+                    runs=pe_runs,
+                    replicas=pe_rep,
+                    ensemble_mean=-2.49,
+                    ensemble_sem=0.01,
+                    within_chain_sem=0.03201562118716424,
                 ),
                 "temperature": dict(
-                    column="temperature", source="thermo", detect=True, runs=pe_runs, replicas=pe_rep
+                    column="temperature",
+                    source="thermo",
+                    detect=True,
+                    runs=pe_runs,
+                    replicas=pe_rep,
+                    ensemble_mean=-2.49,
+                    ensemble_sem=0.01,
+                    within_chain_sem=0.03201562118716424,
                 ),
                 "mean_q6": dict(
                     column="mean_q6",
@@ -948,6 +1444,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     replicas=q6_rep,
                     ensemble_mean=0.43,
                     ensemble_sem=0.01,
+                    within_chain_sem=None,
                     qualified_fraction_min=0.95,
                     qualified_fraction_max=1.0,
                 ),
@@ -1064,6 +1561,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         self._rich_bundle("rich-01")
+        make_v2_research_bundle(self.root, "rich-v2")
         server = _paths.TOOLS_DIR / "research_mcp.py"
         params = StdioServerParameters(
             command=sys.executable, args=["-I", "-B", str(server), "--root", str(self.root)]
@@ -1088,10 +1586,20 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     self.assertIn("temperature", all_diag["observables"])
                     self.assertIn("mean_q6", all_diag["observables"])
                     self.assertEqual(all_diag["sk_start_step"], 40)
+                    self.assertAlmostEqual(all_diag["ensemble_mean"], -2.49)
+                    self.assertAlmostEqual(all_diag["ensemble_sem"], 0.01)
+                    self.assertAlmostEqual(all_diag["within_chain_sem"], 0.03201562118716424)
+                    pe_obs = all_diag["observables"]["potential_energy"]
+                    self.assertAlmostEqual(pe_obs["ensemble_mean"], -2.49)
+                    self.assertAlmostEqual(pe_obs["ensemble_sem"], 0.01)
+                    self.assertAlmostEqual(pe_obs["within_chain_sem"], 0.03201562118716424)
 
                     q6_diag = await call("sampling_diagnostics", study="rich-01", column="mean_q6")
                     self.assertEqual(q6_diag["column"], "mean_q6")
                     self.assertEqual(len(q6_diag["runs"]), 2)
+                    self.assertAlmostEqual(q6_diag["ensemble_mean"], 0.43)
+                    self.assertAlmostEqual(q6_diag["ensemble_sem"], 0.01)
+                    self.assertIsNone(q6_diag["within_chain_sem"])
 
                     thermo1 = await call("thermo_curve", study="rich-01", seed=17, limit=1)
                     self.assertEqual(thermo1["rows"][0]["step"], 0)
@@ -1120,8 +1628,29 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     q6 = os_res["observables"]["mean_q6"]
                     self.assertAlmostEqual(q6["ensemble_mean"], 0.43)
                     self.assertAlmostEqual(q6["ensemble_sem"], 0.01)
+                    self.assertIsNone(q6["within_chain_sem"])
                     self.assertEqual(q6["qualified_fraction"], {"min": 0.95, "max": 1.0})
                     self.assertIn("short_tail", q6["warnings"])
+
+                    v2_diag = await call("sampling_diagnostics", study="rich-v2")
+                    self.assertEqual(v2_diag["status"], "available")
+                    self.assertIn("temperature", v2_diag["observables"])
+                    self.assertIn("mean_q6", v2_diag["observables"])
+                    self.assertEqual(v2_diag["sk_start_step"], 40)
+                    self.assertEqual(v2_diag["sk_window_mode"], "auto")
+                    self.assertEqual(v2_diag["warnings"], ["short_sk_window"])
+
+                    v2_temp = await call("sampling_diagnostics", study="rich-v2", column="temperature")
+                    self.assertEqual(v2_temp["column"], "temperature")
+                    self.assertEqual(len(v2_temp["runs"]), 2)
+
+                    v2_q6 = await call("sampling_diagnostics", study="rich-v2", column="mean_q6")
+                    self.assertEqual(v2_q6["column"], "mean_q6")
+                    self.assertEqual(len(v2_q6["runs"]), 2)
+
+                    v2_os = await call("order_summary", study="rich-v2")
+                    self.assertEqual(v2_os["dimensions"], 3)
+                    self.assertAlmostEqual(v2_os["observables"]["mean_q6"]["ensemble_mean"], 0.43)
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
@@ -1172,6 +1701,21 @@ class ResearchMCPLegacyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 seed_summary_fn("rich-sec", 17)
             openmm.unlink()
+
+            # Non-finite ensemble fields in diagnostics.json must be rejected.
+            from research_mcp import sampling_diagnostics_data
+
+            diag_path = rich / "diagnostics.json"
+            original_diag = diag_path.read_text(encoding="utf-8")
+            for field in ("ensemble_mean", "ensemble_sem", "within_chain_sem"):
+                for bad_token in ("NaN", "Infinity"):
+                    parsed = json.loads(original_diag)
+                    parsed[field] = 0.123456
+                    corrupted = json.dumps(parsed).replace("0.123456", bad_token, 1)
+                    diag_path.write_text(corrupted, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        sampling_diagnostics_data(root, "rich-sec")
+            diag_path.write_text(original_diag, encoding="utf-8")
 
 
 if __name__ == "__main__":
