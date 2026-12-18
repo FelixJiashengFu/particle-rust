@@ -10,6 +10,7 @@ use crate::history::PlaybackMode;
 use crate::ui::i18n::Msg;
 
 /// Simulation configuration, runtime overrides, and annealing controls.
+#[derive(Clone)]
 pub struct SimConfigState {
     pub paused: bool,
     /// Whether the viewport shows the live GPU run or a buffered/loaded history frame.

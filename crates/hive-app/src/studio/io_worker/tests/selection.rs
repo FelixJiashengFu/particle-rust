@@ -16,14 +16,17 @@ fn selection_xyz_order_is_computed_on_the_saved_particles() {
         .cache
         .set_order(hive_analytics::compute_order_metrics(&snap, None), &snap);
     let mut session = make_session(state, sim, analytics);
+    session.state.sim.paused = true;
+    let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("single.xyz");
-    apply_trajectory_export(
+    export_dispatch::apply_trajectory_export(
         DialogKind::ExportXyz,
         path.clone(),
+        &ctx,
         &mut session,
-        UiLang::En,
     );
+    drain_exports_for_test(&mut session, &ctx);
     let frames = hive_analytics::read_extended_xyz_frames(&path).unwrap();
     assert_eq!(frames[0].snapshot.len(), 1);
     let metric = frames[0].order.as_ref().unwrap();
@@ -165,6 +168,7 @@ fn active_selection_snapshot_csvs_filter_recompute_stale_clusters_and_preserve_c
     apply_analytics_export(
         DialogKind::ExportCsv,
         thermo_path.clone(),
+        &egui::Context::default(),
         &mut session,
         UiLang::En,
     );
@@ -183,6 +187,7 @@ fn active_selection_snapshot_csvs_filter_recompute_stale_clusters_and_preserve_c
     apply_analytics_export(
         DialogKind::ExportClustersCsv,
         clusters_path.clone(),
+        &egui::Context::default(),
         &mut session,
         UiLang::En,
     );
@@ -197,6 +202,7 @@ fn active_selection_snapshot_csvs_filter_recompute_stale_clusters_and_preserve_c
     apply_analytics_export(
         DialogKind::ExportSpeedsCsv,
         speeds_path.clone(),
+        &egui::Context::default(),
         &mut session,
         UiLang::En,
     );
@@ -223,7 +229,13 @@ fn active_selection_snapshot_csvs_filter_recompute_stale_clusters_and_preserve_c
         (DialogKind::ExportMaterialsCsv, "materials.csv"),
     ] {
         let p = dir.path().join(name);
-        apply_analytics_export(kind, p.clone(), &mut session, UiLang::En);
+        apply_analytics_export(
+            kind,
+            p.clone(),
+            &egui::Context::default(),
+            &mut session,
+            UiLang::En,
+        );
         assert!(p.exists(), "{name} should be written");
     }
     assert!(session.io.materials_to_export.is_none());
@@ -261,7 +273,13 @@ fn active_selection_empty_snapshot_csvs_emit_warning() {
     ] {
         session.state.chrome.toasts.clear();
         let p = dir.path().join(name);
-        apply_analytics_export(kind, p.clone(), &mut session, UiLang::En);
+        apply_analytics_export(
+            kind,
+            p.clone(),
+            &egui::Context::default(),
+            &mut session,
+            UiLang::En,
+        );
         assert!(p.exists(), "{name} should be written");
         assert!(
             session
@@ -287,7 +305,13 @@ fn active_selection_history_csvs_add_full_system_header_and_toast_notice() {
     ] {
         session.state.chrome.toasts.clear();
         let p = dir.path().join(name);
-        apply_analytics_export(kind, p.clone(), &mut session, UiLang::En);
+        apply_analytics_export(
+            kind,
+            p.clone(),
+            &egui::Context::default(),
+            &mut session,
+            UiLang::En,
+        );
         let text = std::fs::read_to_string(&p).unwrap();
         let first_line = text.lines().next().unwrap_or_default();
         assert!(
@@ -309,12 +333,15 @@ fn active_selection_history_csvs_add_full_system_header_and_toast_notice() {
     session.state.filters.export_scope = crate::app_state::ExportScope::AllParticles;
     session.state.chrome.toasts.clear();
     let full_msd = dir.path().join("full_msd.csv");
+    let ctx = egui::Context::default();
     apply_analytics_export(
         DialogKind::ExportMsdCsv,
         full_msd.clone(),
+        &ctx,
         &mut session,
         UiLang::En,
     );
+    drain_exports_for_test(&mut session, &ctx);
     let full_text = std::fs::read_to_string(&full_msd).unwrap();
     assert!(!full_text.starts_with('#'));
     assert!(

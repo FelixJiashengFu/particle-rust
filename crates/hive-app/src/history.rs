@@ -78,6 +78,7 @@ impl SnapshotHistory {
     pub fn len(&self) -> usize {
         self.frames.len()
     }
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -137,8 +138,7 @@ impl SnapshotHistory {
         self.frames.iter().map(Arc::clone).collect()
     }
 
-    /// Returns `true` when live capture is enabled (`stride > 0`) and `step` has advanced
-    /// by at least `stride` steps since the last captured frame.
+    /// True when capture is enabled (`stride > 0`) and `step` advanced `stride`+ steps since the last frame.
     pub fn should_capture(&self, step: u64) -> bool {
         if self.stride == 0 {
             return false;

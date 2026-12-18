@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hive_core::builtin_presets;
 use hive_gpu::{
@@ -243,7 +243,7 @@ fn io_worker_backpressure_cadence_and_drain_on_stop() {
         },
         &egui::Context::default(),
         &mut session,
-        |_, _, _, _, _| Ok(()),
+        |_, _, _, _| Ok(Vec::new()),
     );
     let mut state = session.state;
     let mut io = session.io;
@@ -277,6 +277,16 @@ fn io_worker_backpressure_cadence_and_drain_on_stop() {
     };
     io.enqueue_captured_frames(&mut state, vec![frame.clone(), frame], None);
     assert!(!state.runtime.is_recording());
+    // Stopping hands the PNG worker off to a non-blocking drain; wait for it.
+    let (ctx, deadline) = (
+        egui::Context::default(),
+        Instant::now() + Duration::from_secs(5),
+    );
+    while io.has_draining_recordings() {
+        assert!(Instant::now() < deadline, "timed out draining recording");
+        io.poll_draining_recordings(&mut state.chrome, &ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(rec_dir.join("frame_00000.png").exists());
     assert!(rec_dir.join("frame_00001.png").exists());
     assert!(!rec_dir.join("frame_00002.png").exists());

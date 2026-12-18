@@ -57,7 +57,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         });
 
         assert!(
-            !poll_background_io_if_studio_active(&mut session, &ctx, |_, _, _, _, _| Ok(())),
+            !poll_background_io_if_studio_active(&mut session, &ctx, |_, _, _, _| Ok(Vec::new())),
             "background I/O must not poll while lab_open={lab_open}, zao_open={zao_open}"
         );
         assert_eq!(session.state.runtime.lab_open, lab_open);
@@ -70,7 +70,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(
             session.state.sim.active_file_path.as_deref(),
@@ -101,7 +101,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(!poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(session.state.runtime.lab_open, lab_open);
         assert_eq!(session.state.runtime.zao_open, zao_open);
@@ -113,7 +113,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(
@@ -218,7 +218,7 @@ fn workbench_lab_and_zao_buttons_stop_active_recording_before_entering_workspace
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
         assert!(session.state.runtime.is_recording());
         assert!(session.io.has_recording_worker());

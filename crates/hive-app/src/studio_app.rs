@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -353,13 +353,9 @@ impl StudioApp {
             .camera
             .export_camera(self.session.panels.layout.as_ref());
         let viewport = &self.viewport;
-        poll_background_io_if_studio_active(
-            &mut self.session,
-            ctx,
-            |st, sim, clusters, path, size| {
-                viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
-            },
-        );
+        poll_background_io_if_studio_active(&mut self.session, ctx, |st, sim, clusters, size| {
+            viewport.render_scene_rgba(st, sim, export_cam, clusters, size)
+        });
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
@@ -480,36 +476,31 @@ fn ensure_laboratory<'a, B: SimulationBackend>(
 fn poll_background_io_if_studio_active<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    render_png: impl FnMut(
+    render_rgba: impl FnMut(
         &StudioState,
         &B,
         Option<&hive_analytics::ClusterResult>,
-        &Path,
         [u32; 2],
-    ) -> Result<()>,
+    ) -> Result<Vec<u8>>,
 ) -> bool {
     if session.state.runtime.zao_open || session.state.runtime.lab_open {
         return false;
     }
-    poll_background_io_with_backend(session, ctx, render_png);
+    poll_background_io_with_backend(session, ctx, render_rgba);
     true
 }
 
 fn poll_background_io_with_backend<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    mut render_png: impl FnMut(
+    render_rgba: impl FnMut(
         &StudioState,
         &B,
         Option<&hive_analytics::ClusterResult>,
-        &Path,
         [u32; 2],
-    ) -> Result<()>,
+    ) -> Result<Vec<u8>>,
 ) {
-    session.io.poll_studio_shot(&mut session.state.chrome);
-    for outcome in session.io.poll_dialog_outcomes() {
-        IoWorker::apply_dialog_outcome(outcome, ctx, session, &mut render_png);
-    }
+    IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
     for outcome in session.io.poll_trajectory_loads() {
         match outcome.result {
             Ok(prepared) => {
@@ -542,9 +533,7 @@ impl eframe::App for StudioApp {
 
     fn on_exit(&mut self) {
         self.session.state.runtime.stop_recording();
-        self.session
-            .io
-            .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
+        self.session.io.flush_for_exit();
     }
 
     fn persist_egui_memory(&self) -> bool {

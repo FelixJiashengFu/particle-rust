@@ -1,16 +1,18 @@
 use std::path::Path;
 
 use anyhow::{bail, Result};
+#[cfg(test)]
+use hive_analytics::AnalyticsExportBundle;
 use hive_analytics::{
     compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile, number_density,
     structure_factor, write_clusters_csv, write_density_profile_csv, write_extended_xyz,
     write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
     write_rdf_csv, write_structure_factor_csv, write_thermo_csv, write_velocity_csv,
-    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    AnalyticsParams, CachedObservables, ClusterOptions, ClusterResult, DensityProfile,
-    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult,
-    RunProvenance, ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance,
-    StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, AnalyticsParams,
+    CachedObservables, ClusterOptions, ClusterResult, DensityProfile, MaterialMorphology,
+    MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult, RunProvenance,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, StructureFactor,
+    ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
@@ -20,6 +22,7 @@ use crate::app_state::{
 use crate::choices::ColorModeChoice;
 use crate::cli::{AnalyzeArgs, RunArgs};
 use crate::studio::viewport_controller::ViewportController;
+#[cfg(test)]
 use crate::ui::analytics_tab::AnalyticsCache;
 
 /// Application version string recorded in `RunProvenance`.
@@ -654,6 +657,7 @@ pub fn selection_provenance_from_studio(
 
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
 /// missing or stale observables on demand (even when the Analytics tab is closed).
+#[cfg(test)]
 pub fn build_studio_export_bundle(
     state: &StudioState,
     cache: &AnalyticsCache,

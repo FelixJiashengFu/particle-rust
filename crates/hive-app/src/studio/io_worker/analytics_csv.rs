@@ -283,3 +283,28 @@ pub(super) fn apply_full_system_csv_export<B: SimulationBackend>(
         ),
     }
 }
+
+/// Mixing snapshots and active-selection CSVs keep the selection-aware synchronous path.
+/// Returns the path back when the export should go to the background worker instead.
+pub(super) fn route_synchronous_csv_export<B: SimulationBackend>(
+    kind: DialogKind,
+    path: PathBuf,
+    session: &mut StudioSession<B>,
+    lang: UiLang,
+) -> Option<PathBuf> {
+    if kind == DialogKind::ExportMixingCsv {
+        apply_full_system_csv_export(kind, path, session, lang);
+    } else if session.state.export_uses_active_selection() {
+        if matches!(
+            kind,
+            DialogKind::ExportMsdCsv | DialogKind::ExportOrderHistoryCsv
+        ) {
+            apply_history_csv_export(kind, path, session, lang);
+        } else {
+            apply_active_selection_snapshot_csv(kind, path, session, lang);
+        }
+    } else {
+        return Some(path);
+    }
+    None
+}

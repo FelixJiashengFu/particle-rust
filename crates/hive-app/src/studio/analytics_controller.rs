@@ -634,7 +634,7 @@ impl AnalyticsController {
         }
     }
 
-    fn ingest_async_readbacks(
+    pub(crate) fn ingest_async_readbacks(
         &mut self,
         state: &StudioState,
         polled: crate::studio::sim_backend::AsyncReadbacks,
