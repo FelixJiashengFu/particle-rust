@@ -10,7 +10,7 @@ pub(super) struct Ruler(pub Vec<usize>);
 impl Ruler {
     pub fn pick(&mut self, site: Option<usize>) {
         match site {
-            None => self.0.clear(),
+            None => {}
             Some(i) if self.0.last() == Some(&i) => {
                 self.0.pop();
             }
@@ -21,6 +21,32 @@ impl Ruler {
                 self.0.push(i);
             }
         }
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub fn pop(&mut self) {
+        self.0.pop();
+    }
+    pub fn summary(&self, map: &LocalMap) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for (j, &i) in self.0.iter().enumerate() {
+            if let Some(site) = map.sites.get(i) {
+                parts.push(format!("{} #{}", ["A", "B", "C"][j], site.id));
+            }
+        }
+        for (j, k, key) in [(0, 1, "AB"), (1, 2, "BC")] {
+            if let Some(d) = self.segment(map, j, k) {
+                parts.push(format!("{key} {:.5}", d.length()));
+            }
+        }
+        if let Some(a) = self.angle(map) {
+            parts.push(format!("∠ABC {a:.3}°"));
+        }
+        Some(parts.join(" "))
     }
     fn segment(&self, map: &LocalMap, a: usize, b: usize) -> Option<DVec3> {
         let p = |i: usize| -> Option<_> {
@@ -58,7 +84,7 @@ impl Ruler {
             if let Some(a) = self.angle(map) {
                 ui.colored_label(emerald(), format!("∠ABC  {a:.3}°"));
             }
-            if ui.small_button(l.tr(Msg::Clear)).clicked() {
+            if compact_button(ui, l.tr(Msg::Clear)).clicked() {
                 self.0.clear();
             }
         });
@@ -82,5 +108,51 @@ mod tests {
         assert!((ruler.angle(&m).unwrap() - 120.).abs() < 0.001);
         ruler.pick(Some(100));
         assert_eq!(ruler.0, [100]);
+        ruler.pick(None);
+        assert_eq!(ruler.0, [100]);
+    }
+
+    #[test]
+    fn ruler_clear_button_meets_minimum_target_size() {
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let s = hive_core::CpuSimulation::new(&cfg, 5).snapshot();
+        let m = hive_analytics::local::local_map(&s, None, defaults(&cfg).0).unwrap();
+        let mut ruler = Ruler(vec![0, 1]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 120.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    ruler.show(ui, &m, UiLang::En);
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let clear_label = UiLang::En.tr(Msg::Clear);
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(clear_label))
+            .expect("Clear button node");
+        let b = node.bounds().expect("Clear button bounds");
+        let width = (b.x1 - b.x0) as f32 / out.pixels_per_point;
+        let height = (b.y1 - b.y0) as f32 / out.pixels_per_point;
+        assert!(
+            width >= 24.0 && height >= 24.0,
+            "Clear button too small: {width}x{height}"
+        );
     }
 }

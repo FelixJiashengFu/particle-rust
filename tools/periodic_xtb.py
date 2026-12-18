@@ -1,13 +1,13 @@
 """Periodic GFN-xTB labels and optional classical force errors for 3D HIVE cells."""
 
 import argparse
-import json
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 
 from hive_xyz import frames
+from qm_envelope import add_output_arguments, run_qm_cli
 
 BOHR_ANGSTROM = 0.529177210903
 HARTREE_EV = 27.211386245988
@@ -127,12 +127,9 @@ def parser():
     cli.add_argument("--angstrom-per-unit", required=True, type=float)
     cli.add_argument("--ev-per-energy-unit", type=float, help="also compare saved HIVE forces")
     cli.add_argument("--bond-threshold", type=float, default=0.3)
+    add_output_arguments(cli)
     return cli
 
 
 if __name__ == "__main__":
-    command = parser()
-    try:
-        print(json.dumps(analyze(command.parse_args()), indent=2, allow_nan=False))
-    except (ValueError, OSError, RuntimeError, ImportError, ArithmeticError) as error:
-        command.error(str(error))
+    run_qm_cli(parser(), analyze, tool="periodic_xtb", script_path=Path(__file__))

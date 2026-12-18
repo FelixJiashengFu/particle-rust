@@ -106,3 +106,110 @@ fn null_is_distinct_from_zero_for_contacts_and_random_labels() {
         assert!(mixing_series(&tr, r, 1).is_err());
     }
 }
+
+#[test]
+fn parallel_multi_frame_preserves_order_stride_and_propagates_errors() {
+    let n_frames = 32usize;
+    let make_positions = |idx: usize| -> Vec<DVec3> {
+        match idx % 3 {
+            // A-A close (1 same-species contact, 0 unlike, 2 domains, largest 2)
+            0 => vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.5, 0.0, 0.0),
+                DVec3::new(5.0, 0.0, 0.0),
+            ],
+            // A-B close (1 unlike contact, 3 domains, largest 1)
+            1 => vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(5.0, 0.0, 0.0),
+                DVec3::new(0.5, 0.0, 0.0),
+            ],
+            // All three mutually within cutoff: 1 A-A and 2 A-B (3 contacts, 2 unlike, 2 domains, largest 2)
+            _ => vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.4, 0.0, 0.0),
+                DVec3::new(0.8, 0.0, 0.0),
+            ],
+        }
+    };
+    let expected = |idx: usize| -> (u64, f64, u64, u64, usize, usize) {
+        let step = (idx as u64) * 10 + 3;
+        let time = idx as f64 * 0.25;
+        let (contacts, unlike, domains, largest) = match idx % 3 {
+            0 => (1, 0, 2, 2),
+            1 => (1, 1, 3, 1),
+            _ => (3, 2, 2, 2),
+        };
+        (step, time, contacts, unlike, domains, largest)
+    };
+    let make_trajectory = || Trajectory {
+        dimensions: 2,
+        cell: DVec3::new(10., 10., 1.),
+        identities: vec![
+            (0, "A".to_string()),
+            (1, "A".to_string()),
+            (2, "B".to_string()),
+        ],
+        frames: (0..n_frames)
+            .map(|idx| Frame {
+                step: (idx as u64) * 10 + 3,
+                time: idx as f64 * 0.25,
+                positions: make_positions(idx),
+                velocities: vec![],
+            })
+            .collect(),
+    };
+    let base = make_trajectory();
+
+    // Full series (every = 1) must preserve exact frame order and metrics.
+    let all = mixing_series(&base, 1.0, 1).unwrap();
+    assert_eq!(all.frames.len(), n_frames);
+    for (idx, row) in all.frames.iter().enumerate() {
+        assert_eq!(
+            (
+                row.step,
+                row.time,
+                row.contacts,
+                row.unlike,
+                row.domains,
+                row.largest_domain,
+            ),
+            expected(idx)
+        );
+    }
+
+    // Strided series (every = 3) must preserve exact sampled order and metrics.
+    let strided = mixing_series(&base, 1.0, 3).unwrap();
+    let sampled_indices: Vec<usize> = (0..n_frames).step_by(3).collect();
+    assert_eq!(strided.frames.len(), sampled_indices.len());
+    for (row, &idx) in strided.frames.iter().zip(&sampled_indices) {
+        assert_eq!(
+            (
+                row.step,
+                row.time,
+                row.contacts,
+                row.unlike,
+                row.domains,
+                row.largest_domain,
+            ),
+            expected(idx)
+        );
+    }
+
+    // Large stride (> frame count) returns only the first frame.
+    let single = mixing_series(&base, 1.0, 100).unwrap();
+    assert_eq!(single.frames.len(), 1);
+    assert_eq!(single.frames[0].step, expected(0).0);
+
+    // Non-finite time on a sampled frame must propagate an error.
+    let mut bad_time = make_trajectory();
+    bad_time.frames[21].time = f64::NAN;
+    assert!(mixing_series(&bad_time, 1.0, 1).is_err());
+    assert!(mixing_series(&bad_time, 1.0, 3).is_err());
+
+    // Non-finite position on a sampled frame must propagate an error.
+    let mut bad_pos = make_trajectory();
+    bad_pos.frames[27].positions[1].x = f64::INFINITY;
+    assert!(mixing_series(&bad_pos, 1.0, 1).is_err());
+    assert!(mixing_series(&bad_pos, 1.0, 3).is_err());
+}
