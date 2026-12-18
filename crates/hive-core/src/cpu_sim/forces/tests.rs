@@ -10,6 +10,7 @@ fn reference_full_shell_forces(sim: &CpuSimulation) -> (Vec<[f32; 4]>, f32) {
     let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
     let is_soft_wall = cfg.simulation.boundary == BoundaryMode::SoftWall;
     let box_arr = cfg.simulation.size.as_array(is_3d);
+    let inv_box = sim.grid.inv_box();
     let max_force = cfg.simulation.max_force.max(1e-3);
     let wall_sigma = cfg.simulation.wall_sigma;
     let wall_epsilon = cfg.simulation.wall_epsilon;
@@ -45,13 +46,13 @@ fn reference_full_shell_forces(sim: &CpuSimulation) -> (Vec<[f32; 4]>, f32) {
         }
 
         sim.grid
-            .for_each_neighbor(p_i.pos_radius, is_3d, is_pbc, VisitOrder::Full, |j| {
+            .for_each_neighbor(i, is_3d, is_pbc, VisitOrder::Full, |j| {
                 let p_j = &sim.particles[j];
                 if j == i {
                     return ControlFlow::Continue(());
                 }
                 let pos_j = Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-                let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
+                let dr = min_image_vec(pos_i, pos_j, box_arr, inv_box, is_3d, is_pbc);
                 let r2 = dr.length_squared();
                 if r2 < 1e-10 {
                     return ControlFlow::Continue(());
@@ -62,7 +63,8 @@ fn reference_full_shell_forces(sim: &CpuSimulation) -> (Vec<[f32; 4]>, f32) {
                 if let Some(entry) = sim.pair_table.get(pair_idx) {
                     let (v_pair, f_scalar) = eval_pairwise_entry(entry, r, lc_i, max_force);
                     if f_scalar != 0.0 || v_pair != 0.0 {
-                        net_force_i += (dr / r) * f_scalar;
+                        let inv_r = 1.0 / r;
+                        net_force_i += (dr * inv_r) * f_scalar;
                         pe_i += 0.5 * v_pair;
                         virial_i += 0.5 * r * f_scalar;
                     }
@@ -350,6 +352,50 @@ fn tersoff_simple_keeps_full_shell_path_bit_identical() {
         sim.last_virial,
         ref_virial
     );
+}
+
+#[test]
+fn r2_fast_path_matches_reference_on_tiny_separation_and_clamped_forces() {
+    let yaml = r#"
+simulation:
+  count: 4
+  minGridSize: 6.0
+  dT: 0.001
+  conversionRate: 0
+  maxVelocity: 10.0
+  maxForce: 25.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 18, height: 18, depth: 18 }
+particles:
+  A: { color: "ff4444", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.5 }
+  wca:
+    A-A: { sigma: 2.2, epsilon: 1.2 }
+"#;
+    let cfg = parse_yaml_config(yaml).expect("valid LJ+WCA config");
+    let make_p = |x: f32, y: f32, z: f32, id: u32| ParticleGpu {
+        pos_radius: [x, y, z, 1.0],
+        vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+        force_pot: [0.0; 4],
+        meta: [0, id, u32::MAX, 0],
+    };
+    let particles = vec![
+        // Pair 0-1: tiny separation (r = 5e-5 -> r2 = 2.5e-9 < R_SAFE_MIN^2)
+        make_p(4.0, 4.0, 4.0, 0),
+        make_p(4.0 + 5e-5, 4.0, 4.0, 1),
+        // Pair 2-3: strong repulsion triggering maxForce=25 clamping
+        make_p(12.0, 12.0, 12.0, 2),
+        make_p(13.0, 12.0, 12.0, 3),
+    ];
+    let aux = vec![AuxParticleGpu::default(); particles.len()];
+    let sim = CpuSimulation::from_particles(&cfg, particles, aux, 7);
+    assert!(sim.pair_cache.entries[0].r2_only);
+    assert_matches_reference_full_shell("lj_wca_tiny_and_clamped", &sim, 1e-5);
 }
 
 #[test]

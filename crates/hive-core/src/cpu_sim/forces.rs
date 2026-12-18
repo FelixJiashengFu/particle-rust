@@ -12,10 +12,13 @@ use crate::gpu_types::{
     PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE,
 };
 use crate::potentials::{
-    eval_individual_forces, eval_pairwise_entry_cached, eval_soft_wall_forces,
-    stillinger_weber_three_body_precomputed, tersoff_b_ij, tersoff_cutoff, CachedPairInvariants,
-    SwPrecomputedPair,
+    eval_individual_forces, eval_pairwise_entry_cached, eval_pairwise_r2_fast,
+    eval_soft_wall_forces, stillinger_weber_three_body_precomputed, tersoff_b_ij, tersoff_cutoff,
+    CachedPairInvariants, SwPrecomputedPair,
 };
+
+mod pair;
+use pair::{eval_pair_interaction, PairAccum, PairSample};
 
 use super::spatial_grid::{min_image_vec, SpatialGrid, VisitOrder, MAX_HISTOGRAM_CHUNKS};
 use super::{clamp_vec3_finite, CpuSimulation};
@@ -115,6 +118,7 @@ struct ForceEvalParams {
     is_pbc: bool,
     is_soft_wall: bool,
     box_arr: [f32; 3],
+    inv_box: [f32; 3],
     max_force: f32,
     wall_sigma: f32,
     wall_epsilon: f32,
@@ -165,7 +169,7 @@ fn eval_particle_forces<const HALF: bool, const SW: bool>(
     i: usize,
     bufs: ForceBuffers<'_>,
     params: ForceEvalParams,
-    mut scratch: Option<&mut ForceChunkScratch>,
+    scratch: Option<&mut ForceChunkScratch>,
 ) -> (Vec3, Vec3, f32, f32) {
     let p_i = &bufs.particles[i];
     let pos_i = Vec3::new(p_i.pos_radius[0], p_i.pos_radius[1], p_i.pos_radius[2]);
@@ -177,30 +181,33 @@ fn eval_particle_forces<const HALF: bool, const SW: bool>(
     let type_i = p_i.meta[0] as usize;
     let lc_i = bufs.aux[i].unwrapped_local[3];
 
-    let mut net_force = Vec3::ZERO;
-    let mut pe_i = 0.0f32;
-    let mut virial_i = 0.0f32;
+    let mut acc = PairAccum {
+        net_force: Vec3::ZERO,
+        pe: 0.0f32,
+        virial: 0.0f32,
+        scratch,
+        row: precompute_tersoff_b_row(
+            bufs.pair_cache,
+            bufs.pair_table,
+            type_i,
+            params.n_species,
+            lc_i,
+        ),
+    };
 
     if let Some(sp) = bufs.species_gpu.get(type_i) {
         let (pe_ind, f_ind) = eval_individual_forces(sp, pos_i, vel_i, params.is_3d);
-        pe_i += pe_ind;
-        net_force += f_ind;
+        acc.pe += pe_ind;
+        acc.net_force += f_ind;
     }
 
-    let row = precompute_tersoff_b_row(
-        bufs.pair_cache,
-        bufs.pair_table,
-        type_i,
-        params.n_species,
-        lc_i,
-    );
     let order = if HALF && !SW {
         VisitOrder::Half(i)
     } else {
         VisitOrder::Full
     };
     bufs.grid
-        .for_each_neighbor(p_i.pos_radius, params.is_3d, params.is_pbc, order, |j| {
+        .for_each_neighbor(i, params.is_3d, params.is_pbc, order, |j| {
             if i == j {
                 return ControlFlow::Continue(());
             }
@@ -217,47 +224,40 @@ fn eval_particle_forces<const HALF: bool, const SW: bool>(
                 return ControlFlow::Continue(());
             }
             let pos_j = Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-            let dr = min_image_vec(pos_i, pos_j, params.box_arr, params.is_3d, params.is_pbc);
+            let (bx, ib) = (params.box_arr, params.inv_box);
+            let dr = min_image_vec(pos_i, pos_j, bx, ib, params.is_3d, params.is_pbc);
             let r2 = dr.length_squared();
             if r2 < 1e-10 || r2 > cache.max_r_cut_sq {
                 return ControlFlow::Continue(());
             }
-            let r = r2.sqrt();
-            let entry = &bufs.pair_table[idx];
-            if evaluate {
-                let b = row.as_ref().map_or(0.0, |row| row[type_j]);
-                let (v, f) = eval_pairwise_entry_cached(entry, cache, r, b, params.max_force);
-                if f != 0.0 || v != 0.0 {
-                    let force = (dr / r) * f;
-                    net_force += force;
-                    pe_i += 0.5 * v;
-                    if HALF {
-                        let out = scratch.as_deref_mut().expect("half-shell workspace");
-                        out.force_pot[j] += (-force).extend(0.5 * v);
-                        virial_i += r * f;
-                    } else {
-                        virial_i += 0.5 * r * f;
-                    }
-                }
-            }
-            if collect {
-                let out = scratch.as_deref_mut().expect("angular workspace");
-                record_sw_neighbor(&mut out.neighbors, j, type_j, dr, r, entry);
-            }
+            eval_pair_interaction::<HALF, SW>(
+                PairSample {
+                    j,
+                    type_j,
+                    idx,
+                    dr,
+                    r2,
+                },
+                evaluate,
+                collect,
+                bufs,
+                params.max_force,
+                &mut acc,
+            );
             ControlFlow::Continue(())
         });
     if SW {
         accumulate_sw_triplets(
-            scratch.expect("angular workspace"),
+            acc.scratch.expect("angular workspace"),
             bufs,
             type_i,
             params.n_species,
-            &mut net_force,
-            &mut pe_i,
-            &mut virial_i,
+            &mut acc.net_force,
+            &mut acc.pe,
+            &mut acc.virial,
         );
     }
-    (pos_i, net_force, pe_i, virial_i)
+    (pos_i, acc.net_force, acc.pe, acc.virial)
 }
 #[inline]
 fn record_sw_neighbor(
@@ -351,6 +351,7 @@ impl CpuSimulation {
         };
         let particles = &self.particles;
         let grid = &self.grid;
+        let inv_box = grid.inv_box();
 
         self.aux.par_iter_mut().enumerate().for_each(|(i, a)| {
             let pos_i = Vec3::new(
@@ -359,29 +360,23 @@ impl CpuSimulation {
                 particles[i].pos_radius[2],
             );
             let mut lc = 0.0f32;
-            grid.for_each_neighbor(
-                particles[i].pos_radius,
-                is_3d,
-                is_pbc,
-                VisitOrder::Full,
-                |j| {
-                    if j == i {
-                        return ControlFlow::Continue(());
-                    }
-                    let p_j = &particles[j];
-                    let pos_j = Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-                    let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
-                    let r2 = dr.length_squared();
-                    if r2 >= 1e-10 && r2 <= upper_sq {
-                        lc += if lower > 0.0 && r2 <= lower_sq {
-                            1.0
-                        } else {
-                            tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0
-                        };
-                    }
-                    ControlFlow::Continue(())
-                },
-            );
+            grid.for_each_neighbor(i, is_3d, is_pbc, VisitOrder::Full, |j| {
+                if j == i {
+                    return ControlFlow::Continue(());
+                }
+                let p_j = &particles[j];
+                let pos_j = Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
+                let dr = min_image_vec(pos_i, pos_j, box_arr, inv_box, is_3d, is_pbc);
+                let r2 = dr.length_squared();
+                if r2 >= 1e-10 && r2 <= upper_sq {
+                    lc += if lower > 0.0 && r2 <= lower_sq {
+                        1.0
+                    } else {
+                        tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0
+                    };
+                }
+                ControlFlow::Continue(())
+            });
             a.unwrapped_local[3] = lc;
         });
     }
@@ -398,6 +393,7 @@ impl CpuSimulation {
             is_pbc: cfg.simulation.boundary == BoundaryMode::Periodic,
             is_soft_wall: cfg.simulation.boundary == BoundaryMode::SoftWall,
             box_arr: cfg.simulation.size.as_array(is_3d),
+            inv_box: self.grid.inv_box(),
             max_force: cfg.simulation.max_force.max(1e-3),
             wall_sigma: cfg.simulation.wall_sigma,
             wall_epsilon: cfg.simulation.wall_epsilon,
@@ -598,6 +594,5 @@ fn reduce_and_zero_blocks(
         || reduce_and_zero_blocks(p_right, &mut right_bufs[..count], params, min_block),
     );
 }
-
 #[cfg(test)]
 mod tests;
