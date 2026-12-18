@@ -95,7 +95,7 @@ impl AnalyticsController {
         }
     }
 
-    fn ingest_async_readbacks(&mut self, state: &StudioState, polled: AsyncReadbacks) {
+    pub(crate) fn ingest_async_readbacks(&mut self, state: &StudioState, polled: AsyncReadbacks) {
         let current_buf_gen = polled.buffer_generation;
         let current_epoch = polled.sim_epoch;
         if self

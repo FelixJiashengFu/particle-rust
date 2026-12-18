@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::init::{initialize_interface, load_app_icon};
 use super::*;
@@ -140,7 +141,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         })
         .unwrap();
 
-    poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+    poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
 
     assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
     assert_eq!(
@@ -182,7 +183,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         },
         &ctx,
         &mut session,
-        |_, _, _, _, _| Ok(()),
+        |_, _, _, _| Ok(Vec::new()),
     );
     assert!(session.io.load_generation() > gen_c);
     assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Live);
@@ -196,7 +197,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         })
         .unwrap();
 
-    poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+    poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
 
     assert_eq!(
         session.state.sim.playback_mode(),
@@ -278,7 +279,7 @@ fn dropped_trajectory_loads_asynchronously_and_commits_via_direct_snapshot_reloa
     // Wait for the background worker to finish and poll on the UI side.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && session.state.sim.playback_mode() != PlaybackMode::Replay {
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
         if session.state.sim.playback_mode() != PlaybackMode::Replay {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -326,7 +327,7 @@ fn background_trajectory_error_reports_toast_and_leaves_simulation_untouched() {
         },
         &ctx,
         &mut session,
-        |_, _, _, _, _| Ok(()),
+        |_, _, _, _| Ok(Vec::new()),
     );
     assert_eq!(session.io.load_generation(), 1);
 
@@ -339,7 +340,7 @@ fn background_trajectory_error_reports_toast_and_leaves_simulation_untouched() {
             .iter()
             .any(|t| t.kind == ToastKind::Error)
     {
-        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _, _| Ok(()));
+        poll_background_io_with_backend(&mut session, &ctx, |_, _, _, _| Ok(Vec::new()));
         std::thread::sleep(Duration::from_millis(5));
     }
 

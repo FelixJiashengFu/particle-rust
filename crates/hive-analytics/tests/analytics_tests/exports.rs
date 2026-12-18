@@ -88,6 +88,7 @@ fn test_curve_csv_writers_headers_rows_and_sanitization() {
         maxwell_boltzmann: vec![0.18, 0.49, 0.31],
         mean_speed: 1.5,
         rms_speed: 1.7,
+        per_species: Vec::new(),
     };
     write_velocity_csv(&speeds_path, &vh).unwrap();
     let speeds_text = std::fs::read_to_string(&speeds_path).unwrap();
@@ -717,6 +718,7 @@ fn all_nine_csv_writers_with_header_stream_comment_lines() {
     write_structure_factor_csv_with_header(
         &dir.join("sq.csv"),
         bundle.structure_factor.as_ref().unwrap(),
+        &bundle.pair_structure_factors,
         Some(header),
     )
     .unwrap();

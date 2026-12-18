@@ -182,21 +182,19 @@ pub fn process_global_inputs<B: SimulationBackend>(
 
 /// Non-character and modifier-based command shortcuts that remain active in every mode.
 pub(super) fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
-    if i.consume_key(Modifiers::COMMAND, Key::K) {
-        StudioAction::OpenPalette
-    } else if i.consume_key(Modifiers::COMMAND, Key::L) {
-        StudioAction::OpenLab
-    } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
-        StudioAction::SaveStudioScreenshot
-    } else if i.consume_key(Modifiers::COMMAND, Key::S) {
-        StudioAction::SaveYaml
-    } else if i.consume_key(Modifiers::COMMAND, Key::O) {
-        StudioAction::OpenYaml
-    } else if i.consume_key(Modifiers::NONE, Key::F1) {
-        StudioAction::ToggleHelp
-    } else {
-        StudioAction::None
-    }
+    let (cmd, shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
+    [
+        (cmd, Key::K, StudioAction::OpenPalette),
+        (cmd, Key::L, StudioAction::OpenLab),
+        (shift, Key::Z, StudioAction::OpenZao),
+        (shift, Key::S, StudioAction::SaveStudioScreenshot),
+        (cmd, Key::S, StudioAction::SaveYaml),
+        (cmd, Key::O, StudioAction::OpenYaml),
+        (Modifiers::NONE, Key::F1, StudioAction::ToggleHelp),
+    ]
+    .into_iter()
+    .find_map(|(m, k, a)| i.consume_key(m, k).then_some(a))
+    .unwrap_or(StudioAction::None)
 }
 
 /// Arrow-key camera/reticle steps, roll, Enter brush actuation, and Alt-based panel resizing:

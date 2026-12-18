@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
         Some(Command::Zao(args)) => zao::run(args),
-        Some(Command::Lab(args)) => lab::cli::lab(args),
+        Some(Command::Lab(args)) => lab::cli::lab(*args),
         Some(Command::Crystal(args)) => lab::cli::crystal(args),
         Some(Command::Presets) => config_io::cmd_presets(),
         Some(Command::Themes) => config_io::cmd_themes(),

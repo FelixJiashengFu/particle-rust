@@ -59,6 +59,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::OpenPalette
         | StudioAction::ToggleHelp
         | StudioAction::OpenLab
+        | StudioAction::OpenZao
         | StudioAction::OpenAppearance
         | StudioAction::ApplyLayout(_)
         | StudioAction::DockPanel(_, _)
@@ -247,6 +248,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
             }
         }
         StudioAction::OpenLab => session.open_lab(ctx),
+        StudioAction::OpenZao => session.open_zao(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);

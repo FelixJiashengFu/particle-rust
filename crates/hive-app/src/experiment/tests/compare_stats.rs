@@ -42,11 +42,7 @@ fn compare_filter_glob_and_sort_tie_breaking_and_single_seed_all_conditions() {
         steps: 10,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("single-seed sweep");
 
@@ -118,6 +114,7 @@ fn single_seed_sweep_propagates_caveats_and_writes_null_uncertainty() {
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("1-seed sweep on 01_morse_liquids");
 
@@ -218,6 +215,7 @@ fn sweep_manifest_round_trip_preserves_all_optional_fields() {
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("sweep with bundles should succeed");
 
@@ -283,6 +281,7 @@ fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode()
             equilibration_discard: 0.2,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("baseline electrolyte sweep");
 
@@ -317,6 +316,7 @@ fn compare_detects_mismatched_electrolyte_settings_welch_stats_and_strict_mode()
             equilibration_discard: 0.5,
             msd_fit_skip: 0.3,
         },
+        ..Default::default()
     })
     .expect("candidate electrolyte sweep");
 

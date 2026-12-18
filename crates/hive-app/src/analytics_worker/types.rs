@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,12 @@ pub struct AnalyticsJobOptions {
     pub dbscan_min_points: usize,
     /// RDF first-shell minimum used as the order-parameter neighbour cutoff (#39).
     pub order_cutoff: Option<f32>,
+    /// Explicit user-configured order cutoff radius overriding automatic/RDF estimation.
+    pub order_cutoff_override: Option<f32>,
+    /// Optional single-species filter for order-parameter computation.
+    pub order_species: Option<usize>,
+    /// Minimum neighbor count required for a particle to qualify for order metrics.
+    pub order_min_neighbors: usize,
 }
 
 /// Bitmask of targeted computations requested on an already-cached `ParticleSnapshot`.
@@ -161,7 +168,9 @@ pub struct OrderUploadResult {
 pub struct RdfBundle {
     pub rdf: RdfResult,
     pub shells: Option<RdfShells>,
+    pub pair_shells: BTreeMap<String, RdfShells>,
     pub structure: Option<StructureFactor>,
+    pub pair_structure: BTreeMap<String, StructureFactor>,
 }
 
 impl RdfBundle {

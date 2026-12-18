@@ -139,6 +139,7 @@ fn analyze_replay_and_bundle_produce_identical_hydration_with_and_without_embedd
             include_curves: true,
             out_json: Some(analyze_json.clone()),
             out_dir: None,
+            ..Default::default()
         };
         let analyzed = crate::headless::hydrate_analysis_trajectory(&analyze_args)
             .expect("headless analyze hydrate");

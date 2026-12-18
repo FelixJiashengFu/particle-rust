@@ -24,6 +24,9 @@ fn sweep_and_compare_retain_bonds_materials_pairs_and_tiers_on_bonded_multi_spec
         out_materials: false,
         include_curves: false,
         out_bundles: false,
+        out_xyz: false,
+        xyz_every: None,
+        xyz_include_analytics: false,
         materials: Default::default(),
         analytics: Default::default(),
         analysis: AnalysisWindowArgs {

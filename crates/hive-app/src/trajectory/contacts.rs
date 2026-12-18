@@ -1,14 +1,15 @@
 //! CLI adapter for `trajectory contact-survival`.
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use hive_analytics::contacts::{
     contact_scalars, contact_survival as compute_contacts, ContactSurvivalRow as ContactRow,
 };
 use hive_analytics::replicates::validate_replicates;
-use hive_analytics::trajectory::Fields;
+use hive_analytics::trajectory::{Fields, Trajectory};
 use serde_json::json;
 
+use super::enrich::{enrich_sweep_dir, SweepEnrichSpec};
 use super::{
     fmt_opt_f64, write_csv_provenance, write_json_summary, write_output, JsonSummaryMeta,
     OutputFormat, ReplicateOutput, Window,
@@ -46,6 +47,31 @@ pub(super) fn run(
     cutoff: f64,
     max_lag: Option<usize>,
 ) -> Result<()> {
+    if let Some(ref sweep_dir) = window.sweep_dir {
+        ensure!(
+            window.out.is_none(),
+            "--out cannot be combined with --sweep-dir"
+        );
+        let start_step = window.start_step;
+        let stop_step = window.stop_step;
+        let spec = SweepEnrichSpec {
+            analysis_key: "contact_survival",
+            params: json!({
+                "start_step": start_step,
+                "stop_step": stop_step,
+                "tracer": tracer,
+                "site": site,
+                "cutoff": cutoff,
+                "max_lag": max_lag,
+            }),
+        };
+        return enrich_sweep_dir(sweep_dir, spec, |xyz_path| {
+            let data = Trajectory::read(xyz_path, Fields::Positions, start_step, stop_step)?;
+            let (_, dt) = data.lag_grid(max_lag)?;
+            let rows = compute_contacts(&data, &tracer, &site, cutoff, max_lag)?;
+            Ok(contact_scalars(&rows, dt))
+        });
+    }
     match window.format {
         OutputFormat::Csv => {
             let data = window.read_single(Fields::Positions)?;

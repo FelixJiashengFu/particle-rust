@@ -119,6 +119,9 @@ impl AnalyticsController {
             dbscan_radius: state.analytics_sim.dbscan_radius,
             dbscan_min_points: state.analytics_sim.dbscan_min_points,
             order_cutoff: None,
+            order_cutoff_override: state.analytics_sim.order_cutoff_override,
+            order_species: state.analytics_sim.order_species,
+            order_min_neighbors: state.analytics_sim.order_min_neighbors,
         }
     }
 
@@ -217,8 +220,13 @@ impl AnalyticsController {
             self.cache.set_velocity_hist(Some(vh));
         }
         if let Some(bundle) = res.rdf {
-            self.cache
-                .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+            self.cache.set_rdf_precomputed(
+                bundle.rdf,
+                bundle.shells,
+                bundle.pair_shells,
+                bundle.structure,
+                bundle.pair_structure,
+            );
         }
         if let Some(materials) = res.materials {
             self.cache.materials_pending = None;

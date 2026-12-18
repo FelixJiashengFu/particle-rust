@@ -8,9 +8,7 @@ use hive_core::{
 };
 
 use super::super::{run, Analysis, BundleArgs};
-use crate::cli::{
-    AnalyticsCliArgs, AnalyzeArgs, CompareArgs, FrameSelector, MaterialsCliArgs, WindowFractionArgs,
-};
+use crate::cli::{AnalyzeArgs, CompareArgs, FrameSelector, MaterialsCliArgs};
 use crate::experiment::cmd_compare;
 
 pub(super) fn write_fixture_trajectory(
@@ -59,10 +57,7 @@ pub(super) fn default_bundle_args(trajectory: PathBuf) -> BundleArgs {
             out_materials: None,
             out_mixing: None,
             out_dir: None,
-            include_curves: false,
-            analysis: WindowFractionArgs::default(),
-            analytics: AnalyticsCliArgs::default(),
-            materials: MaterialsCliArgs::default(),
+            ..Default::default()
         },
     }
 }

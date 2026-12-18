@@ -98,16 +98,10 @@ impl Components {
     }
 }
 
-/// Unique contact pairs use a strict cutoff with the snapshot's boundary conditions.
-/// For identical species the mean degree is 2*pairs/N and isolated beads count as components.
-#[expect(
-    clippy::too_many_lines,
-    reason = "legacy function predating workspace too_many_lines gate"
-)]
-pub fn materials_morphology(
+fn validate_materials_inputs(
     snapshot: &ParticleSnapshot,
     options: MaterialsOptions,
-) -> Result<MaterialMorphology> {
+) -> Result<usize> {
     let dim = if snapshot.is_3d { 3 } else { 2 };
     ensure!(
         options.cutoff.is_finite() && options.cutoff > 0.0,
@@ -133,9 +127,21 @@ pub fn materials_morphology(
             .all(|&l| l.is_finite() && l > 0.0),
         "Invalid simulation box"
     );
+    Ok(dim)
+}
 
-    let same = options.species_a == options.species_b;
-    let periodic = snapshot.boundary == BoundaryMode::Periodic;
+struct SpeciesSelection {
+    indices_a: Vec<usize>,
+    indices_b: Vec<usize>,
+    axis_min: f64,
+    axis_max: f64,
+}
+
+fn collect_species_indices(
+    snapshot: &ParticleSnapshot,
+    options: MaterialsOptions,
+    periodic: bool,
+) -> Result<SpeciesSelection> {
     let mut axis_min = 0.0_f64;
     let mut axis_max = f64::from(snapshot.box_size[options.axis]);
     let mut indices_a = Vec::new();
@@ -161,15 +167,28 @@ pub fn materials_morphology(
             indices_b.push(i);
         }
     }
-    let count_a = indices_a.len();
-    let count_b = indices_b.len();
-    let mut components = same.then(|| Components::new(snapshot.len(), count_a));
-    let grid = SpatialGrid::build(snapshot, Some(&indices_b), options.cutoff);
-    let cutoff2 = f64::from(options.cutoff).powi(2);
+    Ok(SpeciesSelection {
+        indices_a,
+        indices_b,
+        axis_min,
+        axis_max,
+    })
+}
+
+fn count_contacts(
+    snapshot: &ParticleSnapshot,
+    indices_a: &[usize],
+    indices_b: &[usize],
+    cutoff: f32,
+    same: bool,
+) -> Result<(u64, Option<Components>)> {
+    const MAX_CANDIDATES: u64 = 25_000_000;
+    let mut components = same.then(|| Components::new(snapshot.len(), indices_a.len()));
+    let grid = SpatialGrid::build(snapshot, Some(indices_b), cutoff);
+    let cutoff2 = f64::from(cutoff).powi(2);
     let mut pair_count = 0_u64;
     let mut visits = 0_u64;
-    const MAX_CANDIDATES: u64 = 25_000_000;
-    for &i in &indices_a {
+    for &i in indices_a {
         let center = snapshot.positions[i];
         grid.for_each_candidate(center, |j| {
             visits += 1;
@@ -185,27 +204,76 @@ pub fn materials_morphology(
                 }
             }
         });
-        ensure!(visits <= MAX_CANDIDATES, "More than 25 million neighbour candidates; reduce the cutoff or select a smaller sample");
+        ensure!(
+            visits <= MAX_CANDIDATES,
+            "More than 25 million neighbour candidates; reduce the cutoff or select a smaller sample"
+        );
     }
+    Ok((pair_count, components))
+}
 
-    let axis_length = axis_max - axis_min;
-    let bin_counts = |indices: &[usize]| {
-        let mut bins = vec![0_usize; options.bins];
-        for &i in indices {
-            let x = f64::from(snapshot.positions[i][options.axis]);
-            let offset = if periodic {
-                x.rem_euclid(axis_length)
-            } else {
-                x - axis_min
-            };
-            let slot =
-                ((offset / axis_length * options.bins as f64) as usize).min(options.bins - 1);
-            bins[slot] += 1;
-        }
-        bins
-    };
-    let bins_a = bin_counts(&indices_a);
-    let bins_b = bin_counts(&indices_b);
+fn bin_axis_counts(
+    snapshot: &ParticleSnapshot,
+    indices: &[usize],
+    axis: usize,
+    bins: usize,
+    axis_min: f64,
+    axis_length: f64,
+    periodic: bool,
+) -> Vec<usize> {
+    let mut counts = vec![0_usize; bins];
+    for &i in indices {
+        let x = f64::from(snapshot.positions[i][axis]);
+        let offset = if periodic {
+            x.rem_euclid(axis_length)
+        } else {
+            x - axis_min
+        };
+        let slot = ((offset / axis_length * bins as f64) as usize).min(bins - 1);
+        counts[slot] += 1;
+    }
+    counts
+}
+
+/// Unique contact pairs use a strict cutoff with the snapshot's boundary conditions.
+/// For identical species the mean degree is 2*pairs/N and isolated beads count as components.
+pub fn materials_morphology(
+    snapshot: &ParticleSnapshot,
+    options: MaterialsOptions,
+) -> Result<MaterialMorphology> {
+    let dim = validate_materials_inputs(snapshot, options)?;
+    let same = options.species_a == options.species_b;
+    let periodic = snapshot.boundary == BoundaryMode::Periodic;
+    let sel = collect_species_indices(snapshot, options, periodic)?;
+    let count_a = sel.indices_a.len();
+    let count_b = sel.indices_b.len();
+    let (pair_count, components) = count_contacts(
+        snapshot,
+        &sel.indices_a,
+        &sel.indices_b,
+        options.cutoff,
+        same,
+    )?;
+
+    let axis_length = sel.axis_max - sel.axis_min;
+    let bins_a = bin_axis_counts(
+        snapshot,
+        &sel.indices_a,
+        options.axis,
+        options.bins,
+        sel.axis_min,
+        axis_length,
+        periodic,
+    );
+    let bins_b = bin_axis_counts(
+        snapshot,
+        &sel.indices_b,
+        options.axis,
+        options.bins,
+        sel.axis_min,
+        axis_length,
+        periodic,
+    );
     let overlap = (!same && count_a > 0 && count_b > 0).then(|| {
         bins_a
             .iter()
@@ -230,7 +298,7 @@ pub fn materials_morphology(
         coordination_b: (count_b > 0).then(|| ends / count_b as f64),
         aggregate_count: components.as_ref().map(|c| c.count),
         largest_aggregate: components.as_ref().map(|c| c.largest),
-        axis_min,
+        axis_min: sel.axis_min,
         axis_length,
         bins_a,
         bins_b,

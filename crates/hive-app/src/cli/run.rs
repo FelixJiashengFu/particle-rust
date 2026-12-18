@@ -187,6 +187,14 @@ pub struct AnalyzeArgs {
     #[arg(long, default_value_t = false)]
     pub include_curves: bool,
 
+    /// Optional deterministic PRNG seed recorded in provenance (default: 0)
+    #[arg(long)]
+    pub seed: Option<u64>,
+
+    /// Optional simulation parameter override recorded in provenance (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
+
     #[command(flatten)]
     pub analysis: WindowFractionArgs,
 
@@ -195,4 +203,34 @@ pub struct AnalyzeArgs {
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
+}
+
+impl Default for AnalyzeArgs {
+    fn default() -> Self {
+        Self {
+            trajectory: PathBuf::new(),
+            config: None,
+            preset: None,
+            frame: FrameSelector::Last,
+            start_step: None,
+            stop_step: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_mixing: None,
+            out_dir: None,
+            include_curves: false,
+            seed: None,
+            set: Vec::new(),
+            analysis: WindowFractionArgs::default(),
+            analytics: AnalyticsCliArgs::default(),
+            materials: MaterialsCliArgs::default(),
+        }
+    }
 }

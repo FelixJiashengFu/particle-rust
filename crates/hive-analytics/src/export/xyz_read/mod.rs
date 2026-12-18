@@ -1,0 +1,218 @@
+mod budget;
+mod header;
+mod reconcile;
+mod rows;
+
+#[cfg(test)]
+mod tests;
+
+use std::io::BufRead;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use hive_core::{BoundaryMode, ParticleSnapshot};
+
+use crate::order::OrderMetrics;
+
+pub use budget::estimate_extended_xyz_frame_bytes;
+pub(crate) use budget::trajectory_reader;
+pub(crate) use header::parse_extxyz_header_kv;
+
+use budget::ParsedBudget;
+use header::{parse_frame_header, read_next_particle_count, SpeciesMetadataAcc};
+use reconcile::{backfill_species_metadata, reconcile_order_metrics, resolve_box_size};
+use rows::read_frame_particle_rows;
+
+/// Maximum number of frames `read_extended_xyz_frames_from_reader` will load from a trajectory.
+pub const MAX_TRAJECTORY_FRAMES: usize = 50_000;
+
+/// Maximum cumulative particle count across all frames in a single loaded trajectory.
+pub const MAX_TRAJECTORY_TOTAL_PARTICLES: usize = 4_000_000;
+
+/// Largest trajectory payload (in uncompressed bytes) `read_extended_xyz` will read.
+pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum total number of columns allowed in an Extended XYZ `Properties` specification.
+pub const MAX_EXTXYZ_COLUMNS: usize = 4096;
+
+/// A single Extended XYZ trajectory frame with optional per-particle order metrics parsed from
+/// embedded `psi4`/`psi6`/`q4`/`q6` columns.
+#[derive(Debug, Clone)]
+pub struct ExtendedXyzFrame {
+    pub snapshot: ParticleSnapshot,
+    pub order: Option<OrderMetrics>,
+    /// All scalar metadata and dimension-appropriate local vectors came from this frame.
+    pub order_complete: bool,
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
+/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present,
+/// with a default parsed memory budget of [`MAX_TRAJECTORY_BYTES`].
+pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
+    reader: R,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_from_reader_with_budget(reader, default_budget)
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
+/// `Vec<ExtendedXyzFrame>`, aborting before allocating if the estimated parsed memory
+/// would exceed `max_bytes` or the frame count would exceed [`MAX_TRAJECTORY_FRAMES`].
+pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
+    reader: R,
+    max_bytes: usize,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    read_extended_xyz_frames_from_reader_with_limits(
+        reader,
+        MAX_TRAJECTORY_FRAMES,
+        MAX_TRAJECTORY_TOTAL_PARTICLES,
+        max_bytes,
+    )
+}
+
+fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
+    mut reader: R,
+    max_frames: usize,
+    max_total_particles: usize,
+    max_bytes: usize,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    let mut frames = Vec::new();
+    let mut total_particles = 0usize;
+    let mut budget = ParsedBudget {
+        frame_number: 0,
+        payload_bytes: 0,
+        max_bytes,
+    };
+    let mut species_meta = SpeciesMetadataAcc::default();
+    let mut line_buf = String::new();
+    let mut line_no = 0usize;
+
+    while let Some(n_particles) =
+        read_next_particle_count(&mut reader, &mut line_buf, &mut line_no)?
+    {
+        if frames.len() >= max_frames {
+            bail!(
+                "line {line_no}: trajectory frame count exceeds the maximum allowed ({max_frames})"
+            );
+        }
+        let next_total_particles = total_particles.checked_add(n_particles).ok_or_else(|| {
+            anyhow::anyhow!(
+                "line {line_no}: cumulative particle count overflows maximum allowed ({max_total_particles})"
+            )
+        })?;
+        if next_total_particles > max_total_particles {
+            bail!(
+                "line {line_no}: cumulative particle count {next_total_particles} exceeds the maximum allowed ({max_total_particles})"
+            );
+        }
+        total_particles = next_total_particles;
+
+        line_buf.clear();
+        if reader.read_line(&mut line_buf)? == 0 {
+            bail!(
+                "frame {}: unexpected EOF while reading header line after particle count {n_particles}",
+                frames.len() + 1
+            );
+        }
+        line_no += 1;
+        let header_line = line_buf.trim().to_string();
+        let header = parse_frame_header(&header_line, line_no, &mut species_meta)?;
+
+        let cols = read_frame_particle_rows(
+            &mut reader,
+            &mut line_buf,
+            &mut line_no,
+            &mut budget,
+            n_particles,
+            &header.prop_specs,
+            &mut species_meta,
+        )?;
+
+        let boundary = match header.pbc_flags {
+            Some([true, _, _]) | Some([_, true, _]) => BoundaryMode::Periodic,
+            _ => BoundaryMode::SoftWall,
+        };
+        let is_3d = match header.pbc_flags {
+            Some([true, true, true]) => true,
+            Some([true, true, false]) => false,
+            _ => cols.has_nonzero_z || header.lattice.is_some_and(|l| l[2] > 1.0 + 1e-4),
+        };
+        let box_size = resolve_box_size(header.lattice, &cols.positions, is_3d);
+        let order = cols.order_flags.any().then(|| OrderMetrics {
+            per_particle_psi4: cols.psi4_vals,
+            per_particle_psi6: cols.psi6_vals,
+            per_particle_q4: cols.q4_vals,
+            per_particle_q6: cols.q6_vals,
+            ..OrderMetrics::default()
+        });
+
+        let mut frame = ExtendedXyzFrame {
+            snapshot: ParticleSnapshot {
+                positions: cols.positions,
+                velocities: cols.velocities,
+                forces: cols.forces,
+                potential_energies: cols.potential_energies,
+                unwrapped_positions: cols.unwrapped_positions,
+                types: cols.types,
+                orig_ids: cols.orig_ids,
+                local_counts: cols.local_counts,
+                cluster_ids: cols.cluster_ids,
+                step: header.step_val.unwrap_or(frames.len() as u64),
+                sim_time: header.time_val.unwrap_or(0.0),
+                box_size,
+                is_3d,
+                boundary,
+                species_names: Vec::new().into(),
+                species_masses: Vec::new().into(),
+                species_radii: Vec::new().into(),
+            },
+            order,
+            order_complete: false,
+        };
+        reconcile_order_metrics(&mut frame, &header.kvs, cols.order_flags, line_no)?;
+        frames.push(frame);
+    }
+
+    if frames.is_empty() {
+        bail!("Extended XYZ file contains no frames");
+    }
+
+    budget.check(&species_meta.species_names)?;
+    backfill_species_metadata(&mut frames, species_meta);
+    Ok(frames)
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into `Vec<ParticleSnapshot>`.
+pub fn read_extended_xyz_from_reader<R: BufRead>(reader: R) -> Result<Vec<ParticleSnapshot>> {
+    read_extended_xyz_frames_from_reader(reader)
+        .map(|frames| frames.into_iter().map(|f| f.snapshot).collect())
+}
+
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
+/// aborting if the uncompressed stream exceeds [`MAX_TRAJECTORY_BYTES`], the frame count exceeds
+/// [`MAX_TRAJECTORY_FRAMES`], or the estimated parsed memory exceeds `max_bytes`.
+pub fn read_extended_xyz_frames_with_budget(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<ExtendedXyzFrame>> {
+    let (reader, compressed) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
+    let kind = if compressed {
+        "gzipped Extended XYZ"
+    } else {
+        "Extended XYZ"
+    };
+    read_extended_xyz_frames_from_reader_with_budget(reader, max_bytes)
+        .with_context(|| format!("failed to parse {kind} file {}", path.display()))
+}
+
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
+/// returning both `ParticleSnapshot`s and any parsed per-frame `OrderMetrics`.
+pub fn read_extended_xyz_frames(path: &Path) -> Result<Vec<ExtendedXyzFrame>> {
+    let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
+    read_extended_xyz_frames_with_budget(path, default_budget)
+}
+
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`.
+pub fn read_extended_xyz(path: &Path) -> Result<Vec<ParticleSnapshot>> {
+    read_extended_xyz_frames(path).map(|frames| frames.into_iter().map(|f| f.snapshot).collect())
+}

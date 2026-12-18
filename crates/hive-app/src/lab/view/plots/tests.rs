@@ -159,6 +159,8 @@ fn headless_map_diffraction_and_response_render_and_pick() {
     let mut cache = cache::ViewCache::default();
     let mut map_cursor = None;
     let mut peak_cursor = None;
+    let mut map_vp = viewport::Viewport2D::default();
+    let mut diff_vp = viewport::Viewport2D::default();
 
     let mut run_map =
         |events: Vec<egui::Event>, ruler: &mut ruler::Ruler, cursor: &mut Option<usize>| {
@@ -179,6 +181,7 @@ fn headless_map_diffraction_and_response_render_and_pick() {
                         cursor,
                         cache: &mut cache,
                         obs_key,
+                        viewport: &mut map_vp,
                     }
                     .draw(ui, 300.);
                 });
@@ -220,6 +223,7 @@ fn headless_map_diffraction_and_response_render_and_pick() {
                     &mut peak_cursor,
                     &mut cache,
                     obs_key,
+                    &mut diff_vp,
                 );
             }
             response(ui, UiLang::En, &study, Metric::Coordination, &mut case);
@@ -238,4 +242,130 @@ fn num_handles_non_finite_values_without_nan_output() {
     assert_eq!(num(Some(f64::INFINITY)), "—");
     assert_eq!(num(Some(f64::NEG_INFINITY)), "—");
     assert_eq!(num(Some(0.0)), "0");
+}
+
+#[test]
+fn wavevector_metrics_and_diffraction_readout_compute_k_and_d_spacing() {
+    let spacing = [0.5, 1.0];
+    let (k_mag, d_spacing) = wavevector_metrics(6, 4, spacing);
+    // (6 * 0.5).hypot(4 * 1.0) = 3.hypot(4) = 5.0
+    assert!((k_mag - 5.0).abs() < 1e-12);
+    assert!((d_spacing.unwrap() - std::f64::consts::TAU / 5.0).abs() < 1e-12);
+
+    let (zero_k, zero_d) = wavevector_metrics(0, 0, spacing);
+    assert_eq!(zero_k, 0.0);
+    assert!(zero_d.is_none());
+
+    let text = format_diffraction_readout(6, 4, 42.5, spacing);
+    assert!(text.contains("(6, 4)"), "missing (h,k) in {text}");
+    assert!(text.contains("S="), "missing S in {text}");
+    assert!(text.contains("|k|=5"), "missing |k| in {text}");
+    assert!(text.contains("d="), "missing d in {text}");
+}
+
+#[test]
+fn map_scroll_zooms_and_drag_pans_without_triggering_ruler_pick() {
+    let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+    let plan = Plan::new(&cfg);
+    let Output::Frame(obs) = worker::preview(&cfg, &plan, 42, 0, &|_, _| true).unwrap() else {
+        panic!("expected frame")
+    };
+    let ctx = egui::Context::default();
+    let mut ruler = ruler::Ruler::default();
+    let colors = vec![Palette::default().accent];
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(400., 300.));
+    let obs_key = cache::ObsKey::new(1, &obs, false, 0);
+    let mut cache = cache::ViewCache::default();
+    let mut map_vp = viewport::Viewport2D::default();
+    let mut map_cursor = None;
+
+    let mut run_map =
+        |events: Vec<egui::Event>, ruler: &mut ruler::Ruler, vp: &mut viewport::Viewport2D| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    MapView {
+                        lang: UiLang::En,
+                        map: &obs.map,
+                        axes: [0, 1],
+                        colors: &colors,
+                        mode: Paint::Species,
+                        ruler,
+                        cursor: &mut map_cursor,
+                        cache: &mut cache,
+                        obs_key,
+                        viewport: vp,
+                    }
+                    .draw(ui, 300.);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+    let center = pos2(200., 150.);
+    run_map(
+        vec![egui::Event::PointerMoved(center)],
+        &mut ruler,
+        &mut map_vp,
+    );
+    // Scroll wheel zooms in.
+    run_map(
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 200.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        &mut ruler,
+        &mut map_vp,
+    );
+    assert!(map_vp.zoom > 1.1, "scroll should zoom in: {}", map_vp.zoom);
+
+    // Dragging beyond threshold pans the viewport and does NOT pick a Ruler atom.
+    let pan_before = map_vp.pan;
+    run_map(
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        &mut ruler,
+        &mut map_vp,
+    );
+    let dragged = center + vec2(30.0, 20.0);
+    run_map(
+        vec![egui::Event::PointerMoved(dragged)],
+        &mut ruler,
+        &mut map_vp,
+    );
+    run_map(
+        vec![
+            egui::Event::PointerMoved(dragged),
+            egui::Event::PointerButton {
+                pos: dragged,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        &mut ruler,
+        &mut map_vp,
+    );
+    assert_ne!(map_vp.pan, pan_before, "drag should pan zoomed viewport");
+    assert!(
+        ruler.0.is_empty(),
+        "drag pan must not trigger Ruler selection"
+    );
 }

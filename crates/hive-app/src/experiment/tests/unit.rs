@@ -149,12 +149,7 @@ fn sweep_and_compare_end_to_end_cpu() {
         steps: 20,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analytics: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep");
 
@@ -375,8 +370,8 @@ fn sweep_and_compare_end_to_end_cpu() {
                 .lines()
                 .next()
                 .unwrap()
-                .ends_with(",sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"),
-            "CSV header should include sem_source, Welch/FDR stats, and observable_tier"
+                .ends_with(",sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier,compatibility_warning_count,caveat_warning_count,diagnostics_summary"),
+            "CSV header should include sem_source, Welch/FDR stats, observable_tier, and diagnostics columns"
         );
     assert!(cond_csv_text.contains("density_profile.segregation,"));
     assert!(cond_csv_text.contains("velocity_histogram.mean_speed,"));

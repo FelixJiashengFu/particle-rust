@@ -6,12 +6,8 @@ fn lab_is_usable_at_minimum_and_wide_sizes_in_all_locales() {
         for mut lang in UiLang::ALL {
             let ctx = egui::Context::default();
             let preset = hive_core::find_preset("21").unwrap();
-            let mut lab = Laboratory::new(
-                parse_yaml_config(preset.yaml).unwrap(),
-                Some(preset.id.into()),
-                None,
-                42,
-            );
+            let cfg = parse_yaml_config(preset.yaml).unwrap();
+            let mut lab = Laboratory::new(cfg, Some(preset.id.into()), None, None, 42);
             let Output::Frame(frame) =
                 worker::preview(&lab.cfg, &lab.plan, 42, 0, &|_, _| true).unwrap()
             else {
@@ -45,7 +41,7 @@ fn lab_is_usable_at_minimum_and_wide_sizes_in_all_locales() {
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(input, |ui| {
-                    lab.show(ui, &mut lang, false);
+                    lab.show(ui, &mut lang, false, false);
                 });
                 out.textures_delta.clear();
             }
@@ -69,7 +65,7 @@ fn draw(
         events,
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| action = lab.show(ui, &mut lang, dirty));
+    let mut output = ctx.run_ui(input, |ui| action = lab.show(ui, &mut lang, dirty, false));
     output.textures_delta.clear();
     (action, output)
 }
@@ -105,7 +101,7 @@ fn pointer_run_select_and_load_respects_unapplied_yaml() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.plan.steps = 4;
     lab.plan.discard = 2;
     lab.plan.samples = 2;
@@ -172,7 +168,7 @@ fn non_periodic_initial_cell_supports_full_lab_workflow_and_hides_crystal_contro
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let cfg = non_periodic_initial_cell_config(boundary);
-        let mut lab = Laboratory::new(cfg.clone(), None, None, 42);
+        let mut lab = Laboratory::new(cfg.clone(), None, None, None, 42);
         assert!(!lab.can_edit_crystal());
 
         // Entry via Laboratory::prepare succeeds without CrystalEdit::apply error.
@@ -231,7 +227,7 @@ fn periodic_initial_cell_keeps_crystal_controls_and_edits_and_switches_cleanly()
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let periodic = parse_yaml_config(hive_core::find_preset("22").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(periodic.clone(), Some("22_mos2".into()), None, 42);
+    let mut lab = Laboratory::new(periodic.clone(), Some("22_mos2".into()), None, None, 42);
     assert!(lab.can_edit_crystal());
 
     // Periodic model displays crystal edit controls.
@@ -327,7 +323,7 @@ fn drag_control(ctx: &egui::Context, lab: &mut Laboratory, msg: Msg, dx: f32) {
 
 fn lab_with_scan_example(ctx: &egui::Context) -> Laboratory {
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.plan.steps = 4;
     lab.plan.discard = 2;
     lab.plan.samples = 2;
@@ -487,12 +483,8 @@ fn model_override_notice_renders_at_minimum_and_wide_sizes_in_all_locales() {
         for mut lang in UiLang::ALL {
             let ctx = egui::Context::default();
             let preset = hive_core::find_preset("21").unwrap();
-            let mut lab = Laboratory::new(
-                parse_yaml_config(preset.yaml).unwrap(),
-                Some(preset.id.into()),
-                None,
-                42,
-            );
+            let cfg = parse_yaml_config(preset.yaml).unwrap();
+            let mut lab = Laboratory::new(cfg, Some(preset.id.into()), None, None, 42);
             lab.plan.steps = 4;
             lab.plan.discard = 2;
             lab.plan.samples = 2;
@@ -521,7 +513,7 @@ fn model_override_notice_renders_at_minimum_and_wide_sizes_in_all_locales() {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                lab.show(ui, &mut lang, false);
+                lab.show(ui, &mut lang, false, false);
             });
             out.textures_delta.clear();
         }

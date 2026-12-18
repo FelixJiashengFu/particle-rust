@@ -272,6 +272,7 @@ mod tests {
                     "run_c000_s17.json".to_string(),
                     format!("run_c000_s{}.json", u64::MAX),
                 ],
+                xyz_files: None,
                 caveats: Some(CaveatsSummary {
                     total_runs: 2,
                     canonical_fluctuations: false,
@@ -297,6 +298,7 @@ mod tests {
                     seed: 17,
                     file: "run_c000_s17.json".to_string(),
                     thermo_file: Some("run_c000_s17_thermo.csv".to_string()),
+                    xyz_file: None,
                     bundle_dir: None,
                     wall_seconds: 0.2,
                 },
@@ -305,6 +307,7 @@ mod tests {
                     seed: u64::MAX,
                     file: format!("run_c000_s{}.json", u64::MAX),
                     thermo_file: Some(format!("run_c000_s{}_thermo.csv", u64::MAX)),
+                    xyz_file: None,
                     bundle_dir: None,
                     wall_seconds: 0.22,
                 },

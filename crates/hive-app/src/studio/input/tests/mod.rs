@@ -118,6 +118,7 @@ pub(super) fn action_discriminant(action: StudioAction) -> &'static str {
         StudioAction::ToggleRight => "ToggleRight",
         StudioAction::OpenPalette => "OpenPalette",
         StudioAction::OpenLab => "OpenLab",
+        StudioAction::OpenZao => "OpenZao",
         StudioAction::OpenYaml => "OpenYaml",
         StudioAction::SaveYaml => "SaveYaml",
         StudioAction::SaveStudioScreenshot => "SaveStudioScreenshot",

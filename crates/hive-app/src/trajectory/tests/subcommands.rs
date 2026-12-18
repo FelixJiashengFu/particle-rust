@@ -71,7 +71,7 @@ fn csv_with_provenance_prepends_comment_lines() {
             out: Some(out.clone()),
             format: OutputFormat::Csv,
             with_provenance: true,
-            omit_curves: false,
+            ..Default::default()
         },
         tracer: "A".into(),
         site: "B".into(),
@@ -107,8 +107,7 @@ fn multi_replicate_json_summaries_all_subcommands() {
             stop_step: None,
             out: Some(out_cs.clone()),
             format: OutputFormat::Json,
-            with_provenance: false,
-            omit_curves: false,
+            ..Default::default()
         },
         tracer: "A".into(),
         site: "B".into(),
@@ -133,6 +132,7 @@ fn multi_replicate_json_summaries_all_subcommands() {
             format: OutputFormat::Json,
             with_provenance: false,
             omit_curves: true,
+            ..Default::default()
         },
         charge: vec!["A=1".into(), "B=-1".into()],
         kbt: 0.5,
@@ -159,8 +159,7 @@ fn multi_replicate_json_summaries_all_subcommands() {
             stop_step: None,
             out: Some(out_td.clone()),
             format: OutputFormat::Json,
-            with_provenance: false,
-            omit_curves: false,
+            ..Default::default()
         },
         species: "A".into(),
         max_lag: Some(2),
@@ -184,8 +183,7 @@ fn multi_replicate_json_summaries_all_subcommands() {
             stop_step: None,
             out: Some(out_sf.clone()),
             format: OutputFormat::Json,
-            with_provenance: false,
-            omit_curves: false,
+            ..Default::default()
         },
         species: None,
         k_max: Some(3.0),
@@ -210,8 +208,7 @@ fn multi_replicate_json_summaries_all_subcommands() {
             stop_step: None,
             out: Some(out_si.clone()),
             format: OutputFormat::Json,
-            with_provenance: false,
-            omit_curves: false,
+            ..Default::default()
         },
         species: "Si".into(),
         cutoff: 2.5,
@@ -242,6 +239,7 @@ fn rejects_mismatched_replicates_and_multi_file_csv() {
             format: OutputFormat::Json,
             with_provenance: false,
             omit_curves: true,
+            ..Default::default()
         },
         species: None,
         k_max: Some(2.0),
@@ -258,8 +256,7 @@ fn rejects_mismatched_replicates_and_multi_file_csv() {
             stop_step: None,
             out: None,
             format: OutputFormat::Csv,
-            with_provenance: false,
-            omit_curves: false,
+            ..Default::default()
         },
         species: None,
         k_max: Some(2.0),

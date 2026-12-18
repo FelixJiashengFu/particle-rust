@@ -111,7 +111,7 @@ fn cmd_sweep_rejects_oversized_jobs_without_creating_out_dir() {
         steps: 1,
         backend: BackendChoice::Cpu,
         out_dir: out_dir.clone(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .unwrap_err();
 
@@ -172,11 +172,7 @@ annealing:
         steps: 80,
         backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        include_curves: false,
-        out_bundles: false,
-        materials: Default::default(),
-        analytics: Default::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep with annealing overrides");
 
@@ -233,6 +229,7 @@ particles:
         bundle_dir: None,
         thermo_csv_path: tmp_root.join("run_c000_s1_thermo.csv"),
         materials_csv_path: None,
+        xyz_path: None,
     };
 
     let outcome = execute_sweep_job(
@@ -243,6 +240,8 @@ particles:
             backend: BackendChoice::Cpu,
             steps: 0,
             include_curves: false,
+            xyz_every: None,
+            xyz_include_analytics: false,
             materials_opts: None,
             analytics: &AnalyticsCliArgs::default(),
             analysis: &AnalysisWindowArgs::default(),
@@ -394,8 +393,8 @@ fn compare_single_run_uses_blocked_sem_fallback_and_validates_sems() {
         .find(|l| l.starts_with("statistics.thermo.temperature.mean,"))
         .expect("temperature mean CSV line");
     assert!(
-            temp_csv_line.ends_with(
-                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run,,,,equilibrated_mean"
+            temp_csv_line.contains(
+                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run,,,,equilibrated_mean,"
             ),
             "unexpected temperature mean CSV row: {temp_csv_line}"
         );

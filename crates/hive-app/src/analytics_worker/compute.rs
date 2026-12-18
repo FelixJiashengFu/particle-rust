@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, rdf_shells, structure_factor, ClusterOptions,
-    ClusterResult,
+    compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
+    dbscan_clusters, density_profile, number_density, pair_rdf_shells, pair_structure_factors,
+    rdf_shells, structure_factor, ClusterOptions, ClusterResult, OrderOptions,
 };
 use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot, SimulationConfig};
 use hive_gpu::build_particle_snapshot;
@@ -269,11 +269,14 @@ fn execute_targeted_job(
         .density
         .then(|| density_profile(snapshot, options.density_axis, options.density_bins));
     let order = targets.order.then(|| {
-        let cutoff = rdf
-            .as_ref()
-            .and_then(RdfBundle::order_cutoff)
-            .or(options.order_cutoff);
-        compute_order_bundle(snapshot, cutoff)
+        let cutoff = options.order_cutoff_override.or_else(|| {
+            options.order_species.is_none().then(|| {
+                rdf.as_ref()
+                    .and_then(RdfBundle::order_cutoff)
+                    .or(options.order_cutoff)
+            })?
+        });
+        compute_order_bundle(snapshot, options, cutoff)
     });
     let clusters = targets
         .clusters
@@ -305,16 +308,31 @@ fn compute_rdf_bundle(
     let rdf = compute_rdf(snap, cfg, r_max, bins);
     let rho = number_density(snap);
     let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d);
+    let pair_shells = pair_rdf_shells(&rdf, snap, Some(cfg));
     let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d, 140);
+    let pair_structure = pair_structure_factors(&rdf, snap, Some(cfg), 140);
     RdfBundle {
         rdf,
         shells,
+        pair_shells,
         structure,
+        pair_structure,
     }
 }
 
-fn compute_order_bundle(snap: &ParticleSnapshot, cutoff: Option<f32>) -> OrderUploadResult {
-    let order = compute_order_metrics(snap, cutoff);
+fn compute_order_bundle(
+    snap: &ParticleSnapshot,
+    options: &AnalyticsJobOptions,
+    cutoff: Option<f32>,
+) -> OrderUploadResult {
+    let order = compute_order_metrics_with_options(
+        snap,
+        &OrderOptions {
+            cutoff,
+            species_filter: options.order_species.map(|idx| vec![idx as u32]),
+            min_neighbors: options.order_min_neighbors.max(1),
+        },
+    );
     let primary_by_orig_id = order.primary_by_orig_id(snap);
     OrderUploadResult {
         order,

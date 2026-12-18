@@ -59,7 +59,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         });
 
         assert!(
-            !poll_background_io_if_studio_active(&mut session, &ctx, |_, _, _, _, _| Ok(())),
+            !poll_background_io_if_studio_active(&mut session, &ctx, |_, _, _, _| Ok(Vec::new())),
             "background I/O must not poll while lab_open={lab_open}, zao_open={zao_open}"
         );
         assert_eq!(session.state.runtime.lab_open, lab_open);
@@ -72,7 +72,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(
             session.state.sim.active_file_path.as_deref(),
@@ -103,7 +103,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(!poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(session.state.runtime.lab_open, lab_open);
         assert_eq!(session.state.runtime.zao_open, zao_open);
@@ -115,7 +115,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
-            |_, _, _, _, _| Ok(())
+            |_, _, _, _| Ok(Vec::new())
         ));
         assert_eq!(session.state.sim.playback_mode(), PlaybackMode::Replay);
         assert_eq!(
@@ -127,7 +127,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
 }
 
 #[test]
-fn clearing_lab_open_drops_laboratory_cancels_job_and_reinitializes_fresh_lab() {
+fn clearing_lab_open_keeps_laboratory_cancels_job_and_queues_studio_sync() {
     let ctx = egui::Context::default();
     let mut session = make_mock_session(0, 11);
     let mut laboratory = None;
@@ -144,13 +144,13 @@ fn clearing_lab_open_drops_laboratory_cancels_job_and_reinitializes_fresh_lab() 
     lab.test_spawn_cancellable_job(&ctx, Arc::clone(&cancelled));
     assert!(lab.busy());
 
-    // Clearing lab_open and enforcing the lifecycle invariant drops Laboratory and cancels Job.
+    // Clearing lab_open keeps the Lab session but cancels its job.
     session.state.runtime.lab_open = false;
     sync_laboratory_lifecycle(&mut laboratory, session.state.runtime.lab_open);
-    assert!(
-        laboratory.is_none(),
-        "Laboratory must be dropped when lab_open is false"
-    );
+    let kept = laboratory
+        .as_ref()
+        .expect("Laboratory session persists when lab_open is false");
+    assert!(!kept.busy(), "closing Lab must drop its active job");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && !cancelled.load(Ordering::Acquire) {
@@ -158,7 +158,7 @@ fn clearing_lab_open_drops_laboratory_cancels_job_and_reinitializes_fresh_lab() 
     }
     assert!(
         cancelled.load(Ordering::Acquire),
-        "dropping Laboratory must cancel its active lab::worker::Job"
+        "closing Lab must cancel its active lab::worker::Job"
     );
 
     // Change StudioState (new preset and seed) and reopen Materials Lab.
@@ -172,9 +172,12 @@ fn clearing_lab_open_drops_laboratory_cancels_job_and_reinitializes_fresh_lab() 
         true,
     ));
     session.state.runtime.lab_open = true;
-    let fresh = ensure_laboratory(&mut laboratory, &mut session, &ctx, &mut lab_demo);
-    assert_eq!(fresh.test_seed(), 99);
-    assert_eq!(fresh.test_preset_id(), Some(next_preset.id));
+    crate::lab::view::open_or_sync_from_studio(&mut laboratory, &mut session, &ctx, false);
+    let resumed = laboratory.as_ref().unwrap();
+    // The persisted session is untouched until the user chooses to sync with Studio.
+    assert_eq!(resumed.test_seed(), 11);
+    assert_eq!(resumed.test_preset_id(), Some(builtin_presets()[0].id));
+    assert!(resumed.test_has_pending_studio_sync());
 }
 
 fn find_button_center(output: &egui::FullOutput, label_contains: &str) -> Option<Pos2> {
@@ -220,7 +223,7 @@ fn workbench_lab_and_zao_buttons_stop_active_recording_before_entering_workspace
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
         assert!(session.state.runtime.is_recording());
         assert!(session.io.has_recording_worker());

@@ -4,6 +4,8 @@ use hive_gpu::{BrushMode, BrushState};
 use super::gestures::{handle_viewport_gestures, CameraDrag, ViewportMotion};
 use super::*;
 use crate::app_state::InteractiveTool;
+use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::camera_controller::CameraController;
 
 fn wheel(unit: MouseWheelUnit, source: MouseWheelSource, delta: Vec2) -> Event {
     Event::MouseWheel {

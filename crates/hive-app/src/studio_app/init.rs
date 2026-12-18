@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use egui::ViewportCommand;
-use hive_gpu::{GlassCompositor, SceneRenderer};
+use hive_gpu::{FrameReadbackRing, GlassCompositor, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
 use crate::choices::UiDemo;
@@ -125,6 +125,7 @@ fn init_gpu_session(
     rs.renderer.write().callback_resources.insert(StudioGpu {
         scene: SceneRenderer::new(&rs.device, rs.target_format),
         glass: GlassCompositor::new(&rs.device, rs.target_format),
+        frame_ring: FrameReadbackRing::new(),
     });
 
     let is_3d = state.sim.effective_config().simulation.three_dimensions;
@@ -143,14 +144,16 @@ fn init_gpu_session(
     }
 
     state.runtime.lab_open |= gui_args.lab;
-    let _ = gui_args.zao.then(|| state.runtime.open_zao(ctx));
+    let _ = (gui_args.zao || gui_args.zao_bundle.is_some()).then(|| state.runtime.open_zao(ctx));
+    let mut io = IoWorker::new();
+    io.attach_render_state(rs.clone());
     Ok(StudioSession {
         sim,
         state,
         camera,
         panels: PanelController::default(),
         analytics,
-        io: IoWorker::new(),
+        io,
         palette,
         help_focus,
     })
@@ -223,14 +226,14 @@ impl StudioApp {
         let ui = init_studio_state(cc, loaded, prepared.as_ref(), &gui_args)?;
         let applied_font = ui.applied_font;
         let session = init_gpu_session(&cc.egui_ctx, &rs, ui, prepared, &gui_args)?;
-        let zao = gui_args.zao.then(|| {
-            crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
-        });
+        let zao = crate::zao::view::Panel::from_gui_args(&gui_args);
         let lab_demo = gui_args.ui_demo == Some(UiDemo::LabScan);
 
         Ok(Self {
             session,
             laboratory: None,
+            lab_focus: ModalFocusState::default(),
+            lab_was_open: false,
             zao,
             lab_demo,
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
