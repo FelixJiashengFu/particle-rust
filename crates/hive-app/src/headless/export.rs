@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
+
 use anyhow::Result;
+use hive_analytics::mixing::{mixing_snapshot, MixingFrame};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, structure_factor, AnalyticsExportConfig,
-    ClusterOptions, ClusterResult, DensityProfile, OrderMetrics, RdfResult, RunProvenance,
-    StructureFactor, VelocityHistogram,
+    compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
+    dbscan_clusters, density_profile, number_density, pair_structure_factors, structure_factor,
+    AnalyticsExportConfig, ClusterOptions, ClusterResult, DensityProfile, OrderMetrics,
+    OrderOptions, RdfResult, RunProvenance, StructureFactor, VelocityHistogram,
+    DEFAULT_MIN_NEIGHBORS,
 };
 use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 
@@ -25,7 +29,9 @@ pub(crate) struct ComputedObservables {
     pub clusters: Option<ClusterResult>,
     pub velocity_hist: Option<VelocityHistogram>,
     pub structure_factor: Option<StructureFactor>,
+    pub pair_structure_factors: Option<BTreeMap<String, StructureFactor>>,
     pub density_profile: Option<DensityProfile>,
+    pub mixing: Option<MixingFrame>,
 }
 
 impl ComputedObservables {
@@ -50,8 +56,19 @@ impl ComputedObservables {
 
         let rdf = need_rdf.then(|| compute_rdf(snap, cfg, params.rdf_r_max, params.rdf_bins));
         let order = need_order.then(|| {
-            let cutoff = rdf_first_shell_cutoff(snap, cfg, rdf.as_ref());
-            compute_order_metrics(snap, cutoff)
+            let cutoff = if params.order_species_filter.is_some() {
+                None
+            } else {
+                rdf_first_shell_cutoff(snap, cfg, rdf.as_ref())
+            };
+            compute_order_metrics_with_options(
+                snap,
+                &OrderOptions {
+                    cutoff,
+                    species_filter: params.order_species_filter.clone(),
+                    min_neighbors: params.order_min_neighbors.unwrap_or(DEFAULT_MIN_NEIGHBORS),
+                },
+            )
         });
         let cluster_opts = ClusterOptions {
             species_filter: params.dbscan_species_filter.clone(),
@@ -74,8 +91,23 @@ impl ComputedObservables {
             None
         };
 
+        let pair_structure_factors = if args.out_sq.is_some() {
+            rdf.as_ref()
+                .map(|r| pair_structure_factors(r, snap, Some(cfg), params.sq_q_points))
+        } else {
+            None
+        };
+
         let density_profile = if args.out_density.is_some() {
             density_profile(snap, params.density_axis, params.density_bins)
+        } else {
+            None
+        };
+
+        let mixing = if args.out_mixing.is_some() {
+            params
+                .materials
+                .and_then(|opts| mixing_snapshot(snap, opts.cutoff).ok())
         } else {
             None
         };
@@ -86,7 +118,9 @@ impl ComputedObservables {
             clusters,
             velocity_hist,
             structure_factor,
+            pair_structure_factors,
             density_profile,
+            mixing,
         }
     }
 
@@ -112,6 +146,7 @@ impl ComputedObservables {
             order: heavy_allowed.then_some(self.order.as_ref()).flatten(),
             clusters: heavy_allowed.then_some(self.clusters.as_ref()).flatten(),
             materials: None,
+            mixing: heavy_allowed.then_some(self.mixing.as_ref()).flatten(),
             bonds: None,
         }
     }
@@ -121,9 +156,11 @@ impl ComputedObservables {
             velocity_hist: self.velocity_hist.as_ref(),
             rdf: self.rdf.as_ref(),
             structure_factor: self.structure_factor.as_ref(),
+            pair_structure_factors: self.pair_structure_factors.as_ref(),
             density_profile: self.density_profile.as_ref(),
             order: self.order.as_ref(),
             clusters: self.clusters.as_ref(),
+            mixing: self.mixing.as_ref(),
         }
     }
 }

@@ -90,7 +90,7 @@ pub enum Command {
     /// Parse and validate one or more YAML simulation configuration files
     Validate(ValidateArgs),
     /// Compare matched seeds and export shell measurements, local deformation and S(k)
-    Lab(crate::lab::cli::Lab),
+    Lab(Box<crate::lab::cli::Lab>),
     /// Generate molecular conformers and optional ZAO embeddings with local ZAO Workbench
     Zao(crate::zao::Args),
     /// Build an editable supercell with strain, vacancies or substitutions

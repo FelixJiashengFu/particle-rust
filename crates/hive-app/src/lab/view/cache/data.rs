@@ -39,6 +39,7 @@ impl MapGeometryCache {
 
 pub(in crate::lab::view) struct MapPaintCache {
     pub max: f64,
+    pub has_data: bool,
     pub site_colors: Vec<Color32>,
     pub mismatch_flags: Vec<bool>,
 }
@@ -119,34 +120,7 @@ impl DiffractionDataCache {
     }
 }
 
-pub(in crate::lab::view) fn top_three_peaks(
-    points: &[ReciprocalPoint],
-) -> ([ReciprocalPoint; 3], usize) {
-    let dummy = ReciprocalPoint {
-        index: [0, 0],
-        intensity: f64::NEG_INFINITY,
-    };
-    let mut top = [dummy; 3];
-    let mut len = 0usize;
-    for &pt in points {
-        let mut insert_at = len;
-        for (i, existing) in top.iter().enumerate().take(len) {
-            if pt.intensity.total_cmp(&existing.intensity).is_gt() {
-                insert_at = i;
-                break;
-            }
-        }
-        if insert_at < 3 {
-            let new_len = (len + 1).min(3);
-            for j in (insert_at + 1..new_len).rev() {
-                top[j] = top[j - 1];
-            }
-            top[insert_at] = pt;
-            len = new_len;
-        }
-    }
-    (top, len)
-}
+pub(in crate::lab::view) use super::super::plots::top_three_peaks;
 
 pub(super) fn build_map_geometry(map: &LocalMap, axes: [usize; 2]) -> MapGeometryCache {
     let [a, b] = axes;
@@ -195,35 +169,34 @@ pub(super) fn build_map_geometry(map: &LocalMap, axes: [usize; 2]) -> MapGeometr
 
 pub(super) fn build_map_paint(map: &LocalMap, colors: &[Color32], mode: Paint) -> MapPaintCache {
     let theme = PlotTheme::from_palette(&pal());
-    let max = map
-        .sites
-        .iter()
-        .filter_map(|s| spot(mode, s, map.probe.target))
-        .fold(0.0_f64, f64::max);
+    let target = map.probe.target;
+    let vals = map.sites.iter().filter_map(|s| spot(mode, s, target));
+    let (max, has_data) = vals.fold((0.0_f64, mode == Paint::Species), |(m, _), v| {
+        (m.max(v), true)
+    });
     let denom = max.max(1e-15);
-
     let mut site_colors = Vec::with_capacity(map.sites.len());
     let mut mismatch_flags = Vec::with_capacity(map.sites.len());
     for site in &map.sites {
-        let color = match mode {
-            Paint::Species => colors
+        site_colors.push(if mode == Paint::Species {
+            colors
                 .get(site.kind as usize)
                 .copied()
-                .unwrap_or(theme.primary),
-            _ => spot(mode, site, map.probe.target)
-                .map_or(theme.grid, |v| theme.heat((v / denom) as f32)),
-        };
-        site_colors.push(color);
-        let mismatch = mode == Paint::Species
-            && site
-                .neighbors
-                .as_ref()
-                .is_some_and(|q| map.probe.target.is_some_and(|n| q.len() != n as usize));
-        mismatch_flags.push(mismatch);
+                .unwrap_or(theme.primary)
+        } else {
+            spot(mode, site, target).map_or(theme.grid, |v| theme.heat((v / denom) as f32))
+        });
+        mismatch_flags.push(
+            mode == Paint::Species
+                && site
+                    .neighbors
+                    .as_ref()
+                    .is_some_and(|q| target.is_some_and(|n| q.len() != n as usize)),
+        );
     }
-
     MapPaintCache {
         max,
+        has_data,
         site_colors,
         mismatch_flags,
     }

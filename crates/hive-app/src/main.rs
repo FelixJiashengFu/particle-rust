@@ -22,11 +22,56 @@ mod trajectory;
 mod ui;
 mod zao;
 
+use std::path::PathBuf;
+
 use clap::Parser;
 
-use crate::cli::{Cli, Command};
-use crate::config_io::load_config_source;
+use crate::cli::{Cli, Command, GuiArgs};
+use crate::config_io::{load_config_source, LoadedConfig};
+use crate::studio::replay;
 use crate::studio_app::StudioApp;
+
+pub(crate) struct GuiStartup {
+    pub loaded: Option<LoadedConfig>,
+    pub startup_trajectory: Option<PathBuf>,
+}
+
+pub(crate) fn resolve_gui_startup(gui_args: &GuiArgs) -> anyhow::Result<GuiStartup> {
+    let default_preset = if gui_args.lab {
+        "21_graphene"
+    } else {
+        "01_morse_liquids"
+    };
+    if let Some(path) = gui_args.file.as_deref() {
+        if replay::is_trajectory_path(path) {
+            let loaded = if gui_args.config.is_some() || gui_args.preset.is_some() {
+                Some(load_config_source(
+                    gui_args.config.as_deref(),
+                    gui_args.preset.as_deref(),
+                    default_preset,
+                )?)
+            } else {
+                None
+            };
+            return Ok(GuiStartup {
+                loaded,
+                startup_trajectory: Some(path.to_path_buf()),
+            });
+        }
+        if gui_args.config.is_some() {
+            anyhow::bail!(
+                "Cannot specify both a positional YAML file `{}` and `--config`",
+                path.display()
+            );
+        }
+    }
+    let yaml_path = gui_args.file.as_deref().or(gui_args.config.as_deref());
+    let loaded = load_config_source(yaml_path, gui_args.preset.as_deref(), default_preset)?;
+    Ok(GuiStartup {
+        loaded: Some(loaded),
+        startup_trajectory: None,
+    })
+}
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -34,28 +79,12 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse_from(crate::cli::sanitized_os_args());
     match cli.command {
         None => {
-            let loaded = load_config_source(
-                cli.gui.file.as_deref(),
-                cli.gui.preset.as_deref(),
-                if cli.gui.lab {
-                    "21_graphene"
-                } else {
-                    "01_morse_liquids"
-                },
-            )?;
-            StudioApp::launch(loaded, cli.gui)
+            let startup = resolve_gui_startup(&cli.gui)?;
+            StudioApp::launch(startup.loaded, startup.startup_trajectory, cli.gui)
         }
         Some(Command::Gui(gui_args)) => {
-            let loaded = load_config_source(
-                gui_args.file.as_deref(),
-                gui_args.preset.as_deref(),
-                if gui_args.lab {
-                    "21_graphene"
-                } else {
-                    "01_morse_liquids"
-                },
-            )?;
-            StudioApp::launch(loaded, gui_args)
+            let startup = resolve_gui_startup(&gui_args)?;
+            StudioApp::launch(startup.loaded, startup.startup_trajectory, gui_args)
         }
         Some(Command::Run(args)) => headless::cmd_run(*args),
         Some(Command::Analyze(args)) => headless::cmd_analyze(*args),
@@ -67,7 +96,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
         Some(Command::Zao(args)) => zao::run(args),
-        Some(Command::Lab(args)) => lab::cli::lab(args),
+        Some(Command::Lab(args)) => lab::cli::lab(*args),
         Some(Command::Crystal(args)) => lab::cli::crystal(args),
         Some(Command::Presets) => config_io::cmd_presets(),
         Some(Command::Themes) => config_io::cmd_themes(),

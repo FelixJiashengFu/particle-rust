@@ -15,8 +15,13 @@ pub(super) fn load_ensemble_observables(
     let mut valid_files = Vec::new();
     let mut metadata = Vec::new();
     let mut seen = BTreeSet::new();
-    for CompareInputFile { path, required } in files {
-        let text = read_json_file_bounded(&path, label)?;
+    for input in files {
+        let text = if input.no_follow {
+            read_json_file_bounded_no_follow(&input.path, label)?
+        } else {
+            read_json_file_bounded(&input.path, label)?
+        };
+        let CompareInputFile { path, required, .. } = input;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if !val.get("thermodynamics").is_some_and(Value::is_object) {
@@ -56,67 +61,6 @@ pub(super) fn load_ensemble_observables(
         blocked_sems,
         metadata,
     })
-}
-
-pub(super) fn format_optional(value: Option<f64>, decimals: usize) -> String {
-    value
-        .map(|v| {
-            if v != 0.0 && v.abs() < 10f64.powi(-(decimals as i32)) {
-                format!("{v:.decimals$e}")
-            } else {
-                format!("{v:.decimals$}")
-            }
-        })
-        .unwrap_or_default()
-}
-
-pub(super) fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let file =
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-    let mut w = BufWriter::new(file);
-    writeln!(
-        w,
-        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"
-    )?;
-    for r in rows {
-        let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
-        let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
-        writeln!(
-            w,
-            "{},{},{:.8},{},{},{},{:.8},{},{},{:.8},{},{},{},{},{},{},{},{},{},{}",
-            format_csv_field(&r.observable),
-            r.baseline.n,
-            r.baseline.mean,
-            format_optional(r.baseline.std, 8),
-            format_optional(r.baseline.sem, 8),
-            r.candidate.n,
-            r.candidate.mean,
-            format_optional(r.candidate.std, 8),
-            format_optional(r.candidate.sem, 8),
-            r.delta,
-            rel,
-            format_optional(r.combined_sem, 8),
-            z,
-            r.sem_source(),
-            r.baseline_sem_source.as_str(),
-            r.candidate_sem_source.as_str(),
-            format_optional(r.welch_df, 6),
-            format_optional(r.p_value, 6),
-            format_optional(r.fdr_q_value, 6),
-            r.observable_tier.as_str()
-        )?;
-    }
-    w.flush()?;
-    Ok(())
-}
-
-pub(super) fn format_condition_params(params: &BTreeMap<String, Value>) -> String {
-    params
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 pub(super) fn glob_match_chars(text: &[char], pat: &[char]) -> bool {
@@ -242,185 +186,6 @@ pub(super) fn comparison_rows_to_json(rows: &[ObservableComparison]) -> Result<V
         .collect()
 }
 
-pub(super) fn print_compare_table(
-    rows: &[ObservableComparison],
-    matched_count: usize,
-    total_shared: usize,
-    show_footer: bool,
-) {
-    println!(
-        "{:<42} {:>22} {:>22} {:>13} {:>10} {:>12} {:>10} {:<18}",
-        "OBSERVABLE",
-        "BASELINE (mean±sem)",
-        "CANDIDATE (mean±sem)",
-        "DELTA",
-        "REL %",
-        "COMB SEM",
-        "Z-SCORE",
-        "SEM SRC (base/cand)"
-    );
-    println!("{}", "-".repeat(156));
-    for r in rows {
-        let base_str = format!(
-            "{:.4} ± {}",
-            r.baseline.mean,
-            r.baseline
-                .sem
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "n/a".into())
-        );
-        let cand_str = format!(
-            "{:.4} ± {}",
-            r.candidate.mean,
-            r.candidate
-                .sem
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "n/a".into())
-        );
-        let rel_str = match r.rel_delta {
-            Some(v) => format!("{:+.2}%", v * 100.0),
-            None => "n/a".to_string(),
-        };
-        let z_str = match r.z_score {
-            Some(v) => format!("{v:+.2}"),
-            None => "n/a".to_string(),
-        };
-        println!(
-            "{:<42} {:>22} {:>22} {:>+13.4} {:>10} {:>12} {:>10} {}",
-            r.observable,
-            base_str,
-            cand_str,
-            r.delta,
-            rel_str,
-            r.combined_sem
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "n/a".into()),
-            z_str,
-            format_args!(
-                "{}/{}",
-                r.baseline_sem_source.as_str(),
-                r.candidate_sem_source.as_str(),
-            )
-        );
-    }
-    if show_footer {
-        if matched_count < total_shared {
-            println!(
-                "Showing {} of {} matched observables ({} total shared).",
-                rows.len(),
-                matched_count,
-                total_shared
-            );
-        } else {
-            println!(
-                "Showing {} of {} matched observables.",
-                rows.len(),
-                matched_count
-            );
-        }
-    }
-}
-
-pub(super) fn format_compare_markdown_table(rows: &[ObservableComparison]) -> String {
-    let mut md = String::from(
-        "| observable | baseline (mean ± SEM) | candidate (mean ± SEM) | delta | rel % | comb SEM | z-score | SEM source |\n\
-         |:---|---:|---:|---:|---:|---:|---:|:---|\n",
-    );
-    for r in rows {
-        let base_str = format!(
-            "{:.4} ± {}",
-            r.baseline.mean,
-            r.baseline
-                .sem
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "—".into())
-        );
-        let cand_str = format!(
-            "{:.4} ± {}",
-            r.candidate.mean,
-            r.candidate
-                .sem
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "—".into())
-        );
-        let rel_str = match r.rel_delta {
-            Some(v) => format!("{:+.2}%", v * 100.0),
-            None => "—".to_string(),
-        };
-        let comb_str = r
-            .combined_sem
-            .map(|v| format!("{v:.4}"))
-            .unwrap_or_else(|| "—".into());
-        let z_str = match r.z_score {
-            Some(v) => format!("{v:+.2}"),
-            None => "—".to_string(),
-        };
-        md.push_str(&format!(
-            "| `{}` | {} | {} | {:+.4} | {} | {} | {} | {}/{} |\n",
-            r.observable,
-            base_str,
-            cand_str,
-            r.delta,
-            rel_str,
-            comb_str,
-            z_str,
-            r.baseline_sem_source.as_str(),
-            r.candidate_sem_source.as_str()
-        ));
-    }
-    md
-}
-
-pub(super) struct CompareViewOpts<'a> {
-    pub(super) filters: &'a [String],
-    pub(super) sort_by: CompareSortBy,
-    pub(super) top: Option<usize>,
-}
-
-pub(super) fn format_compare_metadata_lines(view: &CompareViewOpts<'_>) -> String {
-    let filter_desc = if view.filters.is_empty() {
-        "none".to_string()
-    } else {
-        view.filters.join(", ")
-    };
-    let top_desc = view
-        .top
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| "all".to_string());
-    format!(
-        "- **Filter**: `{filter_desc}`\n- **Sort**: `{}`\n- **Top**: `{top_desc}`\n",
-        view.sort_by.as_str()
-    )
-}
-
-pub(super) fn write_compare_markdown(
-    path: &Path,
-    baseline_count: usize,
-    candidate_count: usize,
-    rows: &[ObservableComparison],
-    matched_count: usize,
-    total_shared: usize,
-    view: &CompareViewOpts<'_>,
-) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let mut md = String::new();
-    md.push_str("# Observable Comparison\n\n");
-    md.push_str(&format!(
-        "- **Runs**: baseline `n={baseline_count}` vs candidate `n={candidate_count}`\n"
-    ));
-    md.push_str(&format_compare_metadata_lines(view));
-    md.push('\n');
-    md.push_str(&format_compare_markdown_table(rows));
-    md.push_str(&format!(
-        "\nShowing {} of {} matched observables ({} shared).\n",
-        rows.len(),
-        matched_count,
-        total_shared
-    ));
-    fs::write(path, md).with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
-}
-
 pub(super) struct ConditionComparison {
     pub(super) diagnostics: ComparisonDiagnostics,
     pub(super) condition_index: usize,
@@ -429,116 +194,6 @@ pub(super) struct ConditionComparison {
     pub(super) rows: Vec<ObservableComparison>,
     pub(super) matched_count: usize,
     pub(super) total_shared: usize,
-}
-
-pub(super) fn write_multi_condition_compare_csv(
-    path: &Path,
-    comparisons: &[ConditionComparison],
-) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let file =
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-    let mut w = BufWriter::new(file);
-    writeln!(
-        w,
-        "condition_index,condition_params,observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source,welch_df,p_value,fdr_q_value,observable_tier"
-    )?;
-    for comp in comparisons {
-        let params_cell = format_csv_field(&format_condition_params(&comp.params));
-        for r in &comp.rows {
-            let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
-            let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
-            writeln!(
-                w,
-                "{},{},{},{},{:.8},{},{},{},{:.8},{},{},{:.8},{},{},{},{},{},{},{},{},{},{}",
-                comp.condition_index,
-                params_cell,
-                format_csv_field(&r.observable),
-                r.baseline.n,
-                r.baseline.mean,
-                format_optional(r.baseline.std, 8),
-                format_optional(r.baseline.sem, 8),
-                r.candidate.n,
-                r.candidate.mean,
-                format_optional(r.candidate.std, 8),
-                format_optional(r.candidate.sem, 8),
-                r.delta,
-                rel,
-                format_optional(r.combined_sem, 8),
-                z,
-                r.sem_source(),
-                r.baseline_sem_source.as_str(),
-                r.candidate_sem_source.as_str(),
-                format_optional(r.welch_df, 8),
-                format_optional(r.p_value, 8),
-                format_optional(r.fdr_q_value, 8),
-                r.observable_tier.as_str()
-            )?;
-        }
-    }
-    w.flush()?;
-    Ok(())
-}
-
-pub(super) fn write_multi_condition_compare_markdown(
-    path: &Path,
-    sweep_dir: &Path,
-    baseline_condition: usize,
-    baseline_params: &BTreeMap<String, Value>,
-    baseline_count: usize,
-    comparisons: &[ConditionComparison],
-    view: &CompareViewOpts<'_>,
-) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let mut md = String::new();
-    let base_params_str = format_condition_params(baseline_params);
-    md.push_str("# Multi-Condition Sweep Comparison\n\n");
-    md.push_str(&format!(
-        "- **Sweep directory**: `{}`\n",
-        sweep_dir.display()
-    ));
-    if base_params_str.is_empty() {
-        md.push_str(&format!(
-            "- **Baseline condition**: `{baseline_condition}` (`n={baseline_count}`)\n"
-        ));
-    } else {
-        md.push_str(&format!(
-            "- **Baseline condition**: `{baseline_condition}` ({base_params_str}, `n={baseline_count}`)\n"
-        ));
-    }
-    md.push_str(&format!(
-        "- **Compared conditions**: `{}`\n",
-        comparisons.len()
-    ));
-    md.push_str(&format_compare_metadata_lines(view));
-
-    for comp in comparisons {
-        let params_str = format_condition_params(&comp.params);
-        if params_str.is_empty() {
-            md.push_str(&format!(
-                "\n## Condition {} (n={} vs baseline n={})\n\n",
-                comp.condition_index,
-                comp.candidate_files.len(),
-                baseline_count
-            ));
-        } else {
-            md.push_str(&format!(
-                "\n## Condition {} ({params_str}; n={} vs baseline n={})\n\n",
-                comp.condition_index,
-                comp.candidate_files.len(),
-                baseline_count
-            ));
-        }
-        md.push_str(&format_compare_markdown_table(&comp.rows));
-        md.push_str(&format!(
-            "\nShowing {} of {} matched observables ({} shared).\n",
-            comp.rows.len(),
-            comp.matched_count,
-            comp.total_shared
-        ));
-    }
-    fs::write(path, md).with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
 }
 
 #[expect(
@@ -568,16 +223,7 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             sweep_dir.display()
         );
     }
-    let manifest_path = sweep_dir.join(SWEEP_SUMMARY_FILENAME);
-    if !manifest_path.try_exists()? {
-        bail!(
-            "`--all-conditions` requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.",
-            sweep_dir.display()
-        );
-    }
-    let manifest_text = read_json_file_bounded(&manifest_path, "sweep manifest")?;
-    let manifest: SweepManifest = serde_json::from_str(&manifest_text)
-        .with_context(|| format!("Invalid sweep manifest `{}`", manifest_path.display()))?;
+    let (manifest_path, manifest) = load_required_sweep_manifest(sweep_dir, "`--all-conditions`")?;
     let mut ids = BTreeSet::new();
     for cond in &manifest.conditions {
         if !ids.insert(cond.condition_index) {
@@ -682,6 +328,7 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             comp.matched_count,
             args.sort_by.as_str()
         );
+        print_diagnostics_terminal(&comp.diagnostics);
         print_compare_table(
             &comp.rows,
             comp.matched_count,
@@ -808,6 +455,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         cand_ensemble.files.len(),
         matched_count
     );
+    print_diagnostics_terminal(&diagnostics);
     print_compare_table(&rows, matched_count, total_shared, args.top.is_some());
 
     if let Some(json_path) = &args.out_json {
@@ -827,7 +475,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     }
 
     if let Some(csv_path) = &args.out_csv {
-        write_compare_csv(csv_path, &rows)?;
+        write_compare_csv(csv_path, &rows, &diagnostics)?;
         println!("Wrote Comparison CSV: {}", csv_path.display());
     }
 
@@ -845,6 +493,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             matched_count,
             total_shared,
             &view,
+            &diagnostics,
         )?;
         println!("Wrote Comparison Markdown: {}", md_path.display());
     }

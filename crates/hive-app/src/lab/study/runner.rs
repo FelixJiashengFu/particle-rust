@@ -1,12 +1,14 @@
+use super::super::equilibration::{compute_equilibration, ThermoSample};
 use super::super::provenance::{ProvenanceInput, StudyProvenance};
 use super::super::reading::{Reading, Trial};
-use super::analysis::{compute_equilibration, compute_example_outlier, populate_metrics_and_power};
-use super::{scan_config, Condition, Observation, Plan, Study, ThermoSample};
+use super::analysis::{compute_example_outlier, populate_metrics_and_power};
+use super::{scan_config, Condition, Observation, Plan, Study};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{anyhow, ensure, Context, Result};
 use hive_analytics::local::local_map;
 use hive_core::{serialize_yaml_config, CpuSimulation, SimulationConfig, MAX_YAML_BYTES};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -43,6 +45,7 @@ fn record_thermo(sim: &CpuSimulation, cfg: &SimulationConfig) -> Result<ThermoSa
         "Non-finite thermodynamic scalar at step {step}"
     );
     Ok(ThermoSample {
+        step,
         time,
         temperature,
         potential_per_site,
@@ -103,7 +106,6 @@ pub(super) struct TrialOutput {
     pub(super) condition_index: usize,
     pub(super) replica_index: usize,
     pub(super) trial: Trial,
-    pub(super) trace: Vec<ThermoSample>,
     pub(super) example: Option<Observation>,
 }
 
@@ -129,6 +131,18 @@ pub(super) fn execute_trial(
     }
 }
 
+/// Returns `(start, stride)` for uniform integer sample spacing after `plan.discard`.
+///
+/// Sample `0` advances to `start` without recording data, and samples `1..=plan.samples`
+/// land at `start + stride * sample` so every consecutive pair has step delta `stride`
+/// and the final sample lands on `plan.steps`.
+pub(super) fn sample_schedule(plan: &Plan) -> (u32, u32) {
+    let span = plan.steps - plan.discard;
+    let stride = span / plan.samples;
+    let start = plan.discard + span % plan.samples;
+    (start, stride)
+}
+
 fn execute_trial_inner(
     cfg: &SimulationConfig,
     ctx: &TrialContext<'_>,
@@ -142,18 +156,28 @@ fn execute_trial_inner(
     let mut sim = CpuSimulation::try_new(cfg, seed).map_err(TrialError::Failed)?;
     let start = sim.snapshot();
     let plan = ctx.plan;
+    let (schedule_start, stride) = sample_schedule(plan);
     let mut readings = Vec::with_capacity(plan.samples as usize);
     let mut example = None;
-    // Sample zero advances to the discard boundary, without recording discarded data.
-    let mut trace = Vec::new();
+    // Sample zero advances to the uniform-stride start boundary without recording discarded data.
+    let window = u64::from(plan.steps - plan.discard);
+    let trace_stride = CANCELLABLE_STEP_CHUNK.min((window / u64::from(plan.samples)).max(1));
+    let mut next_trace_step = u64::from(plan.discard) + trace_stride;
+    let mut trace = Vec::with_capacity((window / trace_stride) as usize);
     for sample in 0..=plan.samples {
-        let target = plan.discard + (plan.steps - plan.discard) * sample / plan.samples;
-        while sim.step_count() < u64::from(target) {
+        let target = u64::from(schedule_start + stride * sample);
+        while sim.step_count() < target {
             if ctx.stop.load(Ordering::Acquire) {
                 return Err(TrialError::Cancelled);
             }
-            let batch = (u64::from(target) - sim.step_count()).min(CANCELLABLE_STEP_CHUNK);
-            let mut local_done = sim.step_count();
+            let cur = sim.step_count();
+            let stop_at = if sample != 0 && next_trace_step <= target {
+                next_trace_step
+            } else {
+                target
+            };
+            let batch = (stop_at - cur).min(CANCELLABLE_STEP_CHUNK);
+            let mut local_done = cur;
             step_cpu_cancellable(
                 &mut sim,
                 batch,
@@ -165,8 +189,9 @@ fn execute_trial_inner(
             .map_err(|_| TrialError::Cancelled)?;
             ctx.done.fetch_add(batch, Ordering::Release);
             ctx.signal.notify_progress();
-            if sample != 0 {
+            if sample != 0 && sim.step_count() == next_trace_step {
                 trace.push(record_thermo(&sim, cfg).map_err(TrialError::Failed)?);
+                next_trace_step += trace_stride;
             }
         }
         if sample == 0 {
@@ -203,8 +228,7 @@ fn execute_trial_inner(
     Ok(TrialOutput {
         condition_index,
         replica_index,
-        trial: Trial::new(seed, readings),
-        trace,
+        trial: Trial::with_trace(seed, readings, trace),
         example,
     })
 }
@@ -328,8 +352,7 @@ fn assemble_conditions(
     for outcome in outcomes {
         match outcome {
             Ok(out) => {
-                trials_by_cond[out.condition_index][out.replica_index] =
-                    Some((out.trial, out.trace));
+                trials_by_cond[out.condition_index][out.replica_index] = Some(out.trial);
                 if out.replica_index == 0 {
                     examples_by_cond[out.condition_index] = out.example;
                 }
@@ -346,13 +369,13 @@ fn assemble_conditions(
         .zip(trials_by_cond.into_iter().zip(examples_by_cond))
         .enumerate()
     {
-        let (trials, traces): (Vec<_>, Vec<_>) = trials
+        let trials: Vec<Trial> = trials
             .into_iter()
             .map(|t| t.context("Missing trial output"))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .unzip();
-        let equilibration = compute_equilibration(&plan.seeds, &traces);
+            .collect::<Result<Vec<_>>>()?;
+        let trace_refs: Vec<&[ThermoSample]> =
+            trials.iter().map(|t| t.thermo_trace.as_slice()).collect();
+        let equilibration = compute_equilibration(&plan.seeds, &trace_refs);
         let example_outlier = compute_example_outlier(&trials);
         conditions.push(Condition {
             equilibration,
@@ -399,7 +422,7 @@ pub fn run_with_provenance(
     let power = populate_metrics_and_power(&mut conditions, &plan);
 
     Ok(Study {
-        version: env!("CARGO_PKG_VERSION"),
+        version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
         name: source.name.clone(),
         provenance,
         power,

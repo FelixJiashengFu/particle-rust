@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
 use hive_core::{BoundaryMode, ParticleSnapshot, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::materials::Components;
+use crate::replicates::mean_finite;
 use crate::spatial::{is_finite_pos, PeriodicGridF64, SpatialGrid};
 use crate::trajectory::{minimum_image, Trajectory};
 
@@ -237,30 +239,34 @@ pub fn mixing_series(tr: &Trajectory, cutoff: f64, every: usize) -> Result<Mixin
         .map(|(_, s)| index[s.as_str()])
         .collect::<Vec<_>>();
     let all = (0..tags.len()).collect::<Vec<_>>();
-    let mut frames = Vec::with_capacity(rows);
     let r2 = cutoff * cutoff;
     ensure!(
         r2.is_finite() && r2 > 0.,
         "cutoff outside supported numeric range"
     );
-    for frame in tr.frames.iter().step_by(every) {
-        ensure!(
-            frame.time.is_finite() && frame.positions.iter().all(|p| p.is_finite()),
-            "non-finite trajectory frame"
-        );
-        let mut acc = Contacts::new(&tags, k)?;
-        let grid =
-            PeriodicGridF64::build(&frame.positions, &all, tr.cell, tr.dimensions == 3, cutoff);
-        for (i, &p) in frame.positions.iter().enumerate() {
-            grid.for_each_candidate(p, |j| {
-                acc.consider(i, j, || {
-                    minimum_image(p - frame.positions[j], tr.cell).length_squared() < r2
-                })
-            });
-            acc.check_budget()?;
-        }
-        frames.push(acc.finish(frame.step, frame.time));
-    }
+    let frames = tr
+        .frames
+        .par_iter()
+        .step_by(every)
+        .map(|frame| {
+            ensure!(
+                frame.time.is_finite() && frame.positions.iter().all(|p| p.is_finite()),
+                "non-finite trajectory frame"
+            );
+            let mut acc = Contacts::new(&tags, k)?;
+            let grid =
+                PeriodicGridF64::build(&frame.positions, &all, tr.cell, tr.dimensions == 3, cutoff);
+            for (i, &p) in frame.positions.iter().enumerate() {
+                grid.for_each_candidate(p, |j| {
+                    acc.consider(i, j, || {
+                        minimum_image(p - frame.positions[j], tr.cell).length_squared() < r2
+                    })
+                });
+                acc.check_budget()?;
+            }
+            Ok(acc.finish(frame.step, frame.time))
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(MixingSeries {
         schema: "hive-mixing/1",
         dimensions: tr.dimensions,
@@ -269,6 +275,46 @@ pub fn mixing_series(tr: &Trajectory, cutoff: f64, every: usize) -> Result<Mixin
         species: index.into_keys().map(str::to_owned).collect(),
         frames,
     })
+}
+
+/// Scalar summary observables for a mixing time series.
+///
+/// Equilibrated means discard the leading 20% of retained frames (`frames.len() / 5`, which is 0
+/// for fewer than 5 frames) so transient initial mixing does not bias steady-state averages.
+pub fn mixing_scalars(frames: &[MixingFrame]) -> BTreeMap<String, Option<f64>> {
+    let discard = frames.len() / 5;
+    let tail = &frames[discard..];
+
+    let mean_mixing_ratio = mean_finite(&tail.iter().map(|f| f.mixing_ratio).collect::<Vec<_>>());
+    let mean_unlike_fraction =
+        mean_finite(&tail.iter().map(|f| f.unlike_fraction).collect::<Vec<_>>());
+    let mean_largest_domain = mean_finite(
+        &tail
+            .iter()
+            .map(|f| Some(f.largest_domain as f64))
+            .collect::<Vec<_>>(),
+    );
+    let mean_domains = mean_finite(
+        &tail
+            .iter()
+            .map(|f| Some(f.domains as f64))
+            .collect::<Vec<_>>(),
+    );
+
+    let last = frames.last();
+    let final_mixing_ratio = last.and_then(|f| f.mixing_ratio);
+    let final_unlike_fraction = last.and_then(|f| f.unlike_fraction);
+    let final_largest_domain = last.map(|f| f.largest_domain as f64);
+
+    let mut scalars = BTreeMap::new();
+    scalars.insert("mean_mixing_ratio".into(), mean_mixing_ratio);
+    scalars.insert("mean_unlike_fraction".into(), mean_unlike_fraction);
+    scalars.insert("mean_largest_domain".into(), mean_largest_domain);
+    scalars.insert("mean_domains".into(), mean_domains);
+    scalars.insert("final_mixing_ratio".into(), final_mixing_ratio);
+    scalars.insert("final_unlike_fraction".into(), final_unlike_fraction);
+    scalars.insert("final_largest_domain".into(), final_largest_domain);
+    scalars
 }
 
 #[cfg(test)]

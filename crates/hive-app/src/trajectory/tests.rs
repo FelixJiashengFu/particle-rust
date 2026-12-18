@@ -15,7 +15,6 @@ use super::{run, Analysis, BundleArgs, OutputFormat, Window};
 mod subcommand_tests {
     use super::*;
     use tempfile::TempDir;
-
     fn write_2d_ions(path: &Path, shift: f64) {
         let mut s = String::new();
         for t in 0..4 {
@@ -35,7 +34,6 @@ mod subcommand_tests {
         }
         fs::write(path, s).unwrap();
     }
-
     fn write_3d_silicon(path: &Path, jitter: f64) {
         let mut s = String::new();
         let base = [
@@ -71,7 +69,6 @@ mod subcommand_tests {
         let traj = dir.path().join("ions.xyz");
         let out = dir.path().join("out.csv");
         write_2d_ions(&traj, 0.0);
-
         run(Analysis::ContactSurvival {
             window: Window {
                 trajectories: vec![traj],
@@ -80,7 +77,7 @@ mod subcommand_tests {
                 out: Some(out.clone()),
                 format: OutputFormat::Csv,
                 with_provenance: true,
-                omit_curves: false,
+                ..Default::default()
             },
             tracer: "A".into(),
             site: "B".into(),
@@ -88,7 +85,6 @@ mod subcommand_tests {
             max_lag: Some(2),
         })
         .unwrap();
-
         let text = fs::read_to_string(&out).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[0].starts_with("# command: particle-hive-rs trajectory contact-survival"));
@@ -116,8 +112,7 @@ mod subcommand_tests {
                 stop_step: None,
                 out: Some(out_cs.clone()),
                 format: OutputFormat::Json,
-                with_provenance: false,
-                omit_curves: false,
+                ..Default::default()
             },
             tracer: "A".into(),
             site: "B".into(),
@@ -142,6 +137,7 @@ mod subcommand_tests {
                 format: OutputFormat::Json,
                 with_provenance: false,
                 omit_curves: true,
+                ..Default::default()
             },
             charge: vec!["A=1".into(), "B=-1".into()],
             kbt: 0.5,
@@ -168,8 +164,7 @@ mod subcommand_tests {
                 stop_step: None,
                 out: Some(out_td.clone()),
                 format: OutputFormat::Json,
-                with_provenance: false,
-                omit_curves: false,
+                ..Default::default()
             },
             species: "A".into(),
             max_lag: Some(2),
@@ -193,8 +188,7 @@ mod subcommand_tests {
                 stop_step: None,
                 out: Some(out_sf.clone()),
                 format: OutputFormat::Json,
-                with_provenance: false,
-                omit_curves: false,
+                ..Default::default()
             },
             species: None,
             k_max: Some(3.0),
@@ -219,8 +213,7 @@ mod subcommand_tests {
                 stop_step: None,
                 out: Some(out_si.clone()),
                 format: OutputFormat::Json,
-                with_provenance: false,
-                omit_curves: false,
+                ..Default::default()
             },
             species: "Si".into(),
             cutoff: 2.5,
@@ -251,6 +244,7 @@ mod subcommand_tests {
                 format: OutputFormat::Json,
                 with_provenance: false,
                 omit_curves: true,
+                ..Default::default()
             },
             species: None,
             k_max: Some(2.0),
@@ -267,8 +261,7 @@ mod subcommand_tests {
                 stop_step: None,
                 out: None,
                 format: OutputFormat::Csv,
-                with_provenance: false,
-                omit_curves: false,
+                ..Default::default()
             },
             species: None,
             k_max: Some(2.0),
@@ -293,8 +286,7 @@ mod bundle_tests {
     };
 
     use crate::cli::{
-        AnalyticsCliArgs, AnalyzeArgs, CompareArgs, FrameSelector, MaterialsCliArgs,
-        WindowFractionArgs,
+        AnalyzeArgs, CompareArgs, FrameSelector, MaterialsCliArgs, WindowFractionArgs,
     };
     use crate::experiment::cmd_compare;
     use crate::studio::analytics_controller::AnalyticsController;
@@ -344,11 +336,9 @@ mod bundle_tests {
                 out_sq: None,
                 out_density: None,
                 out_materials: None,
+                out_mixing: None,
                 out_dir: None,
-                include_curves: false,
-                analysis: WindowFractionArgs::default(),
-                analytics: AnalyticsCliArgs::default(),
-                materials: MaterialsCliArgs::default(),
+                ..Default::default()
             },
         }
     }
@@ -636,12 +626,9 @@ mod bundle_tests {
             }
 
             // 1. Studio replay preparation
-            let replay = crate::studio::replay::prepare_trajectory_from_path(
-                &traj_path,
-                64 * 1024 * 1024,
-                512,
-            )
-            .expect("studio replay prepare");
+            use crate::studio::replay::prepare_trajectory_from_path as prep;
+            let fb = hive_analytics::ConfigMismatchPolicy::FallbackToSynthesized;
+            let replay = prep(&traj_path, 64 << 20, 512, None, fb).expect("studio replay prepare");
 
             // 2. Headless `analyze` hydration + JSON bundle
             let analyze_json = dir.join(format!("analyze_{label}.json"));
@@ -660,12 +647,14 @@ mod bundle_tests {
                 out_sq: None,
                 out_density: None,
                 out_materials: None,
+                out_mixing: None,
                 materials: MaterialsCliArgs::default(),
                 analysis: WindowFractionArgs::default(),
                 analytics: Default::default(),
                 include_curves: true,
                 out_json: Some(analyze_json.clone()),
                 out_dir: None,
+                ..Default::default()
             };
             let analyzed = crate::headless::hydrate_analysis_trajectory(&analyze_args)
                 .expect("headless analyze hydrate");

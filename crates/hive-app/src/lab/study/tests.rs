@@ -1,11 +1,6 @@
-use super::super::provenance::{ProvenanceInput, StudyProvenance};
-use super::super::reading::{Metric, Trial};
-use super::analysis::{compute_equilibration, compute_example_outlier, populate_metrics_and_power};
-use super::runner::{execute_trial, ProgressSignal, TrialContext};
+use super::super::equilibration::EquilibrationStatus;
 use super::*;
-use hive_core::{find_preset, parse_yaml_config, serialize_yaml_config};
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use hive_core::{find_preset, parse_yaml_config};
 
 fn setup() -> (SimulationConfig, Plan) {
     let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
@@ -18,6 +13,86 @@ fn setup() -> (SimulationConfig, Plan) {
     p.samples = 3;
     p.order = 8;
     (cfg, p)
+}
+
+#[test]
+fn sample_schedule_uses_constant_stride_and_respects_bounds() {
+    let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+    let cases = [
+        // Default 600/300/8 parameters (300 % 8 == 4 -> start 304, stride 37).
+        (600, 300, 8, 304, 37),
+        // Other non-divisible combinations.
+        (10, 0, 3, 1, 3),
+        (50, 17, 6, 20, 5),
+        (100, 33, 7, 37, 9),
+        (25, 10, 4, 13, 3),
+        // Divisible and boundary edge cases.
+        (24, 8, 8, 8, 2),
+        (10, 3, 1, 3, 7),
+        (10, 6, 4, 6, 1),
+    ];
+
+    for (steps, discard, samples, expected_start, expected_stride) in cases {
+        let mut plan = Plan::new(&cfg);
+        plan.steps = steps;
+        plan.discard = discard;
+        plan.samples = samples;
+        plan.validate(&cfg).unwrap();
+
+        let (start, stride) = sample_schedule(&plan);
+        assert_eq!(
+            (start, stride),
+            (expected_start, expected_stride),
+            "case ({steps}, {discard}, {samples})"
+        );
+        let targets: Vec<u32> = (1..=samples)
+            .map(|sample| start + stride * sample)
+            .collect();
+        assert_eq!(targets.len(), samples as usize);
+        assert!(
+            targets[0] > discard,
+            "first reading {} must exceed discard {discard}",
+            targets[0]
+        );
+        assert_eq!(*targets.last().unwrap(), steps);
+        for pair in targets.windows(2) {
+            assert_eq!(pair[1] - pair[0], stride);
+        }
+    }
+}
+
+#[test]
+fn non_divisible_and_default_schedules_record_uniform_step_deltas() {
+    let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+    for (steps, discard, samples, expected_stride) in [(600, 300, 8, 37), (50, 17, 6, 5)] {
+        let mut plan = Plan::new(&cfg);
+        plan.seeds = vec![17];
+        plan.steps = steps;
+        plan.discard = discard;
+        plan.samples = samples;
+        plan.order = 4;
+
+        let expected_total = u64::from(steps);
+        let mut done = 0;
+        let study = run(&cfg, plan, |n, total| {
+            assert_eq!(total, expected_total);
+            assert!(n >= done && n <= total);
+            done = n;
+            true
+        })
+        .unwrap();
+
+        assert_eq!(done, expected_total);
+        let readings = &study.conditions[0].trials[0].readings;
+        let recorded: Vec<u64> = readings.iter().map(|r| r.step).collect();
+        assert_eq!(recorded.len(), samples as usize);
+        assert!(recorded[0] > u64::from(discard));
+        assert_eq!(*recorded.last().unwrap(), u64::from(steps));
+        for pair in recorded.windows(2) {
+            assert_eq!(pair[1] - pair[0], expected_stride);
+        }
+        assert_eq!(study.conditions[0].example.map.step, u64::from(steps));
+    }
 }
 
 #[test]
@@ -219,7 +294,6 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
             let cfg = scan_config(source, plan, index).unwrap();
             let yaml = serialize_yaml_config(&cfg).unwrap();
             let mut trials = Vec::with_capacity(plan.seeds.len());
-            let mut traces = Vec::with_capacity(plan.seeds.len());
             let mut example = None;
             for (replica, &seed) in plan.seeds.iter().enumerate() {
                 let out = execute_trial(&cfg, &ctx, index, replica, seed)
@@ -229,10 +303,11 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
                     example = out.example;
                 }
                 trials.push(out.trial);
-                traces.push(out.trace);
             }
+            let trace_refs: Vec<&[ThermoSample]> =
+                trials.iter().map(|t| t.thermo_trace.as_slice()).collect();
             conditions.push(Condition {
-                equilibration: compute_equilibration(&plan.seeds, &traces),
+                equilibration: compute_equilibration(&plan.seeds, &trace_refs),
                 example_outlier: compute_example_outlier(&trials),
                 metrics: BTreeMap::new(),
                 value: plan.values.get(index).copied(),
@@ -247,7 +322,7 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
                 ProvenanceInput::default(),
                 &serialize_yaml_config(source).unwrap(),
             ),
-            version: env!("CARGO_PKG_VERSION"),
+            version: env!("CARGO_PKG_VERSION").into(),
             name: source.name.clone(),
             plan: plan.clone(),
             conditions,
@@ -351,9 +426,22 @@ fn nested_study_keeps_progress_on_the_caller_and_skips_discarded_samples() {
         .unwrap();
         assert_eq!(last, 55 * 2 * 2);
         for condition in study.conditions {
-            // Two intervals of 19 steps each with a 16-step maximum batch size.
-            assert_eq!(condition.equilibration.samples_per_seed, 4);
+            // Uniform 16-step trace stride across (17, 55] records at steps 33 and 49.
+            assert_eq!(condition.equilibration.samples_per_seed, 2);
+            assert_eq!(
+                condition.equilibration.status,
+                EquilibrationStatus::Inconclusive
+            );
+            assert!(!condition.equilibration.equilibrated);
             for trial in condition.trials {
+                assert_eq!(
+                    trial
+                        .thermo_trace
+                        .iter()
+                        .map(|s| s.step)
+                        .collect::<Vec<_>>(),
+                    [33, 49]
+                );
                 assert_eq!(
                     trial.readings.iter().map(|r| r.step).collect::<Vec<_>>(),
                     [36, 55]

@@ -1,14 +1,8 @@
 use super::super::reading::{
     estimate_with_counts, Estimate, Metric, MetricSummary, PairedTest, Trial,
 };
-use super::{
-    Condition, ConditionEquilibration, ExampleOutlier, ObservableEquilibration, Plan,
-    PowerDiagnostics, SeedEquilibration, ThermoSample,
-};
-use hive_analytics::{
-    holm_bonferroni, is_drift_significant, local::Probe, paired_t_ci95, series_stats, sign_test,
-    split_rhat,
-};
+use super::{Condition, ExampleOutlier, Plan, PowerDiagnostics};
+use hive_analytics::{holm_bonferroni, local::Probe, paired_t_ci95, sign_test};
 use std::collections::BTreeMap;
 
 pub(super) struct PairedTrialSummary {
@@ -86,124 +80,6 @@ fn trial_frame_counts(trials: &[Trial], metric: Metric) -> (usize, usize) {
     let valid = trials.iter().map(|t| t.valid_frames_for(metric)).sum();
     let total = trials.iter().map(Trial::total_frames).sum();
     (valid, total)
-}
-
-fn push_unique(warnings: &mut Vec<String>, code: &str) {
-    if !warnings.iter().any(|w| w == code) {
-        warnings.push(code.to_owned());
-    }
-}
-
-fn compute_observable_equilibration(
-    seeds: &[u64],
-    traces: &[Vec<ThermoSample>],
-    extract: fn(&ThermoSample) -> f64,
-) -> ObservableEquilibration {
-    let mut seed_stats = Vec::new();
-    let mut warnings = Vec::new();
-    let mut max_abs_drift_z: Option<f64> = None;
-    let mut any_drift_significant = false;
-    let mut g_sum = 0.0;
-    let mut min_n_eff: Option<f64> = None;
-    let mut value_chains: Vec<Vec<f64>> = Vec::with_capacity(traces.len());
-
-    for (&seed, trace) in seeds.iter().zip(traces) {
-        let times: Vec<f64> = trace.iter().map(|s| s.time).collect();
-        let values: Vec<f64> = trace.iter().map(extract).collect();
-        if let Some(st) = series_stats(&times, &values, 0.0) {
-            let drift_significant = is_drift_significant(&st);
-            if drift_significant {
-                any_drift_significant = true;
-            }
-            if let Some(err) = st.drift_err.filter(|&e| e > 0.0 && e.is_finite()) {
-                let z = (st.drift / err).abs();
-                if z.is_finite() {
-                    max_abs_drift_z = Some(max_abs_drift_z.map_or(z, |cur| cur.max(z)));
-                }
-            }
-            let n_eff = st.n as f64 / st.inefficiency.max(1.0);
-            g_sum += st.inefficiency;
-            min_n_eff = Some(min_n_eff.map_or(n_eff, |cur| cur.min(n_eff)));
-            seed_stats.push(SeedEquilibration {
-                seed,
-                n: st.n,
-                drift: st.drift,
-                drift_err: st.drift_err,
-                drift_significant,
-                g: st.inefficiency,
-                n_eff,
-            });
-        }
-        value_chains.push(values);
-    }
-
-    if seed_stats.is_empty() {
-        push_unique(&mut warnings, "insufficient_samples");
-    }
-    if any_drift_significant {
-        push_unique(&mut warnings, "significant_drift");
-    }
-    if min_n_eff.is_some_and(|n| n < 20.0) {
-        push_unique(&mut warnings, "low_effective_samples");
-    }
-
-    let mean_g = (!seed_stats.is_empty()).then(|| g_sum / seed_stats.len() as f64);
-    let chain_refs: Vec<&[f64]> = value_chains.iter().map(Vec::as_slice).collect();
-    let (rhat_bulk, rhat_folded, rhat) = if let Some(rh) = split_rhat(&chain_refs) {
-        for w in rh.warnings {
-            let code = if w == "check_replica_agreement" {
-                "high_rhat"
-            } else {
-                w.as_str()
-            };
-            push_unique(&mut warnings, code);
-        }
-        (rh.rhat_bulk, rh.rhat_folded, rh.rhat)
-    } else {
-        (None, None, None)
-    };
-
-    ObservableEquilibration {
-        seeds: seed_stats,
-        max_abs_drift_z,
-        any_drift_significant,
-        mean_g,
-        min_n_eff,
-        rhat_bulk,
-        rhat_folded,
-        rhat,
-        warnings,
-    }
-}
-
-pub(super) fn compute_equilibration(
-    seeds: &[u64],
-    traces: &[Vec<ThermoSample>],
-) -> ConditionEquilibration {
-    let samples_per_seed = traces.iter().map(Vec::len).min().unwrap_or(0);
-    let temperature = compute_observable_equilibration(seeds, traces, |s| s.temperature);
-    let potential_per_site =
-        compute_observable_equilibration(seeds, traces, |s| s.potential_per_site);
-    let mut warnings = Vec::new();
-    for w in temperature
-        .warnings
-        .iter()
-        .chain(&potential_per_site.warnings)
-    {
-        push_unique(&mut warnings, w);
-    }
-    let equilibrated = samples_per_seed >= 4
-        && !temperature.any_drift_significant
-        && !potential_per_site.any_drift_significant
-        && temperature.rhat.is_none_or(|r| r <= 1.01)
-        && potential_per_site.rhat.is_none_or(|r| r <= 1.01);
-    ConditionEquilibration {
-        samples_per_seed,
-        temperature,
-        potential_per_site,
-        equilibrated,
-        warnings,
-    }
 }
 
 pub(crate) fn compute_example_outlier(trials: &[Trial]) -> ExampleOutlier {
@@ -351,26 +227,6 @@ fn build_condition_metrics(
     map
 }
 
-fn build_power_diagnostics(total_seeds: usize, comparisons_tested: usize) -> PowerDiagnostics {
-    let low_seed_power = total_seeds < 6;
-    let multiple_testing = comparisons_tested > 1;
-    let mut warnings = Vec::new();
-    if low_seed_power {
-        warnings.push("low_seed_power".to_owned());
-    }
-    if multiple_testing {
-        warnings.push("multiple_testing".to_owned());
-    }
-    PowerDiagnostics {
-        seed_count: total_seeds,
-        min_sign_test_p: sign_test(total_seeds, 0),
-        low_seed_power,
-        comparisons_tested,
-        multiple_testing,
-        warnings,
-    }
-}
-
 pub(super) fn populate_metrics_and_power(
     conditions: &mut [Condition],
     plan: &Plan,
@@ -393,5 +249,5 @@ pub(super) fn populate_metrics_and_power(
         }
     }
 
-    build_power_diagnostics(plan.seeds.len(), comparisons_tested)
+    PowerDiagnostics::from_counts(plan.seeds.len(), comparisons_tested)
 }

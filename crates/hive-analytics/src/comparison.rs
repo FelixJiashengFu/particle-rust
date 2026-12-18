@@ -5,7 +5,7 @@ use crate::stats::{
 };
 use anyhow::{bail, Result};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, f64>) {
     match val {
         Value::Number(n) => {
@@ -48,9 +48,101 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
     }
 }
 
+fn unique_pair_label(base: String, used: &mut BTreeSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}#{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn species_label_from_entry(
+    entry: &Value,
+    name_key: &str,
+    id_key: &str,
+    legacy_key: &str,
+) -> Option<String> {
+    if let Some(name) = entry
+        .get(name_key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    for key in [id_key, legacy_key] {
+        if let Some(v) = entry.get(key) {
+            if let Some(id) = v.as_u64() {
+                return Some(id.to_string());
+            }
+            if let Some(id) = v.as_i64() {
+                return Some(id.to_string());
+            }
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_bonds_per_pair(summary: &Value, out: &mut BTreeMap<String, f64>) {
+    let Some(entries) = summary
+        .get("bonds")
+        .and_then(|b| b.get("per_pair"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let mut used_labels = BTreeSet::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if !entry.is_object() {
+            continue;
+        }
+        let base = entry
+            .get("pair")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("pair_{idx}"));
+        let label = unique_pair_label(base, &mut used_labels);
+        collect_numeric_leaves(&format!("bonds.per_pair.{label}"), entry, out);
+    }
+}
+
+fn extract_materials_pairs(summary: &Value, out: &mut BTreeMap<String, f64>) {
+    let Some(entries) = summary.get("materials_pairs").and_then(Value::as_array) else {
+        return;
+    };
+    let mut used_labels = BTreeSet::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if !entry.is_object() {
+            continue;
+        }
+        let a = species_label_from_entry(entry, "species_a_name", "species_a_id", "species_a");
+        let b = species_label_from_entry(entry, "species_b_name", "species_b_id", "species_b");
+        let base = match (a, b) {
+            (Some(sa), Some(sb)) => format!("{sa}-{sb}"),
+            (Some(sa), None) => format!("{sa}-unknown"),
+            (None, Some(sb)) => format!("unknown-{sb}"),
+            (None, None) => format!("pair_{idx}"),
+        };
+        let label = unique_pair_label(base, &mut used_labels);
+        collect_numeric_leaves(&format!("materials_pairs.{label}"), entry, out);
+    }
+}
+
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
-/// `clusters`, `materials`, `density_profile`, `velocity_histogram`, and `order_history` sections
-/// of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
+/// `clusters`, `bonds` (including pair-keyed `bonds.per_pair`), `materials`, pair-keyed
+/// `materials_pairs`, `density_profile`, `velocity_histogram`, `order_history`, and `trajectory`
+/// sections of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -58,15 +150,19 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "order_parameters",
         "statistics",
         "clusters",
+        "bonds",
         "materials",
         "density_profile",
         "velocity_histogram",
         "order_history",
+        "trajectory",
     ] {
         if let Some(val) = summary.get(section) {
             collect_numeric_leaves(section, val, &mut out);
         }
     }
+    extract_bonds_per_pair(summary, &mut out);
+    extract_materials_pairs(summary, &mut out);
     out
 }
 
@@ -153,6 +249,26 @@ pub fn classify_observable_tier(key: &str) -> ObservableTier {
         } else {
             ObservableTier::Diagnostic
         }
+    } else if let Some(rest) = key.strip_prefix("statistics.per_species_diffusion.") {
+        if rest.rsplit_once('.').is_some_and(|(species, field)| {
+            !species.is_empty() && matches!(field, "d" | "alpha" | "slope")
+        }) {
+            ObservableTier::EquilibratedMean
+        } else {
+            ObservableTier::Diagnostic
+        }
+    } else if key.starts_with("order_history.stats.") {
+        if key == "order_history.stats.mean" {
+            ObservableTier::EquilibratedMean
+        } else {
+            ObservableTier::Diagnostic
+        }
+    } else if key.starts_with("trajectory.") {
+        if key.starts_with("trajectory.mixing.final_") {
+            ObservableTier::InstantaneousFinalFrame
+        } else {
+            ObservableTier::EquilibratedMean
+        }
     } else if key == "statistics.number_density"
         || matches!(
             key,
@@ -165,9 +281,12 @@ pub fn classify_observable_tier(key: &str) -> ObservableTier {
         || key.starts_with("density_profile.")
         || key.starts_with("velocity_histogram.")
         || key.starts_with("clusters.")
+        || key.starts_with("bonds.")
         || key.starts_with("materials.")
-        || key.starts_with("order_history.")
+        || key.starts_with("materials_pairs.")
+        || key.starts_with("order_history.latest.")
         || key.starts_with("statistics.rdf_shells.")
+        || key.starts_with("statistics.pair_rdf_shells.")
         || key.starts_with("statistics.structure_factor_peak.")
     {
         ObservableTier::InstantaneousFinalFrame
@@ -325,96 +444,4 @@ pub fn compare_ensembles(
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn extract_numeric_observables_skips_metadata_and_non_finite() {
-        let summary = json!({
-            "thermodynamics": { "temperature": 1.25, "pressure": 0.5 },
-            "density_profile": { "axis": 0, "bins": 32, "species_count": 2, "segregation": 0.4 },
-            "order_history": { "samples_recorded": 10, "latest": { "time": 2.0, "value": 0.65 } },
-            "statistics": { "equilibration_discard": 0.2, "msd_fit_skip": 0.3, "number_density": 0.8 },
-            "ignored_section": { "value": 99.0 }
-        });
-        let obs = extract_numeric_observables(&summary);
-        assert_eq!(obs.get("thermodynamics.temperature"), Some(&1.25));
-        assert_eq!(obs.get("density_profile.segregation"), Some(&0.4));
-        assert_eq!(obs.get("order_history.latest.value"), Some(&0.65));
-        assert_eq!(obs.get("statistics.number_density"), Some(&0.8));
-        assert!(!obs.contains_key("density_profile.axis"));
-        assert!(!obs.contains_key("density_profile.bins"));
-        assert!(!obs.contains_key("order_history.latest.time"));
-        assert!(!obs.contains_key("statistics.equilibration_discard"));
-        assert!(!obs.contains_key("ignored_section.value"));
-    }
-
-    #[test]
-    fn extract_blocked_thermo_sems_filters_negative_and_missing_means() {
-        let summary = json!({
-            "statistics": {
-                "thermo": {
-                    "temperature": { "mean": 1.0, "sem": 0.03 },
-                    "pressure": { "mean": 0.5, "sem": -0.01 },
-                    "energy": { "mean": 2.0, "sem": 0.0 },
-                    "missing_mean": { "sem": 0.05 }
-                }
-            }
-        });
-        let sems = extract_blocked_thermo_sems(&summary);
-        assert_eq!(sems.get("statistics.thermo.temperature.mean"), Some(&0.03));
-        assert_eq!(sems.get("statistics.thermo.energy.mean"), Some(&0.0));
-        assert!(!sems.contains_key("statistics.thermo.pressure.mean"));
-        assert!(!sems.contains_key("statistics.thermo.missing_mean.mean"));
-    }
-
-    #[test]
-    fn compare_ensembles_handles_ensemble_blocked_mixed_and_zero_baseline() {
-        let mut base_obs = BTreeMap::new();
-        base_obs.insert("temp".to_string(), vec![1.0]);
-        base_obs.insert("zero".to_string(), vec![0.0, 0.0]);
-        base_obs.insert("only_base".to_string(), vec![5.0]);
-
-        let mut cand_obs = BTreeMap::new();
-        cand_obs.insert("temp".to_string(), vec![1.4, 1.8]);
-        cand_obs.insert("zero".to_string(), vec![1.0, 1.0]);
-
-        let mut base_blocked = BTreeMap::new();
-        base_blocked.insert("temp".to_string(), vec![0.03]);
-        let cand_blocked = BTreeMap::new();
-
-        let rows =
-            compare_ensembles(&base_obs, &base_blocked, &cand_obs, &cand_blocked).expect("compare");
-        assert_eq!(rows.len(), 2);
-
-        let temp = rows.iter().find(|r| r.observable == "temp").unwrap();
-        assert_eq!(temp.baseline_sem_source, SemSource::BlockedSingleRun);
-        assert_eq!(temp.candidate_sem_source, SemSource::Ensemble);
-        assert_eq!(temp.sem_source(), "mixed");
-        assert!((temp.delta - 0.6).abs() < 1e-12);
-        assert!((temp.rel_delta.unwrap() - 0.6).abs() < 1e-12);
-        let expected_comb = 0.03_f64.hypot(0.2);
-        assert!((temp.combined_sem.unwrap() - expected_comb).abs() < 1e-12);
-        assert!((temp.z_score.unwrap() - 0.6 / expected_comb).abs() < 1e-12);
-
-        let zero = rows.iter().find(|r| r.observable == "zero").unwrap();
-        assert_eq!(zero.sem_source(), "ensemble");
-        assert!(zero.rel_delta.is_none());
-        assert_eq!(zero.combined_sem, Some(0.0));
-        assert!(zero.z_score.is_none());
-    }
-
-    #[test]
-    fn compare_ensembles_rejects_overflowing_statistics() {
-        let mut base_obs = BTreeMap::new();
-        base_obs.insert("huge".to_string(), vec![-f64::MAX]);
-        let mut cand_obs = BTreeMap::new();
-        cand_obs.insert("huge".to_string(), vec![f64::MAX]);
-
-        let err = compare_ensembles(&base_obs, &BTreeMap::new(), &cand_obs, &BTreeMap::new())
-            .unwrap_err();
-        assert!(err.to_string().contains("overflow"));
-    }
-}
+mod tests;

@@ -41,7 +41,8 @@ def frame(stream, ids, symbols, x, v, f, record):
 
 
 def calculate(args):
-    if args.steps < 1 or not 0 < args.dt_fs <= 2 or args.seed < 0:
+    seed = 42 if args.seed is None else args.seed
+    if args.steps < 1 or not 0 < args.dt_fs <= 2 or seed < 0:
         raise ValueError("require positive step count, 0 < dt <= 2 fs and nonnegative seed")
     if not 0 <= args.temperature <= 10000:
         raise ValueError("initial temperature must be between 0 and 10000 K")
@@ -61,7 +62,7 @@ def calculate(args):
         kb = nist.BOLTZMANN / nist.HARTREE2J
         dt = args.dt_fs / fs_per_au
         x = xyz / nist.BOHR
-        v = initial_velocity(mass, args.temperature * kb, args.seed)
+        v = initial_velocity(mass, args.temperature * kb, seed)
         dof = v.size - 3
         records = []
 
@@ -107,7 +108,7 @@ def calculate(args):
         backend=engine.info,
         ensemble="NVE",
         masses_u=masses.tolist(),
-        seed=args.seed,
+        seed=seed,
         initial_temperature_k=args.temperature,
         dt_fs=args.dt_fs,
         degrees_of_freedom=dof,
@@ -132,7 +133,6 @@ def command():
     cli.add_argument("--steps", type=int, required=True)
     cli.add_argument("--dt-fs", type=float, default=0.1)
     cli.add_argument("--temperature", type=float, default=300.0, help="initial kelvin only")
-    cli.add_argument("--seed", type=int, default=42)
     cli.add_argument("--max-drift", type=positive, help="abort above this absolute energy drift in Eh")
     cli.add_argument("--out", type=Path, required=True, help="new nonperiodic Extended XYZ")
     return cli

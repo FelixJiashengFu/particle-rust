@@ -1,6 +1,7 @@
 //! HiDPI CPU 2D software rasterizer for Materials Laboratory map and diffraction plots.
 use super::cache::{DiffractionDataCache, MapGeometryCache, MapPaintCache};
 use super::plots::{aspect, PlotTheme};
+use super::viewport::Viewport2D;
 use crate::ui::themes::pal;
 use egui::{vec2, Color32, ColorImage, Pos2, Rect};
 use hive_analytics::scattering::ReciprocalPlane;
@@ -13,6 +14,7 @@ pub(super) fn rasterize_map(
     outer_rect: Rect,
     pixel_size: [usize; 2],
     ppp: f32,
+    viewport: Viewport2D,
 ) -> ColorImage {
     let theme = PlotTheme::from_palette(&pal());
     let mut canvas = Canvas::new(pixel_size[0], pixel_size[1], theme.canvas);
@@ -26,7 +28,7 @@ pub(super) fn rasterize_map(
     };
 
     let ppp = ppp.min(sx.max(sy));
-    let inner = aspect(outer_rect.shrink(23.0), geom.ratio);
+    let inner = viewport.transform_rect(aspect(outer_rect.shrink(23.0), geom.ratio));
     let (ix0, iy0) = to_px(inner.min);
     let (ix1, iy1) = to_px(inner.max);
     canvas.stroke_rect_inside(ix0, iy0, ix1, iy1, 1.0 * ppp, theme.grid);
@@ -74,6 +76,7 @@ pub(super) fn rasterize_diffraction(
     outer_rect: Rect,
     pixel_size: [usize; 2],
     ppp: f32,
+    viewport: Viewport2D,
 ) -> ColorImage {
     let theme = PlotTheme::from_palette(&pal());
     let mut canvas = Canvas::new(pixel_size[0], pixel_size[1], theme.canvas);
@@ -86,9 +89,12 @@ pub(super) fn rasterize_diffraction(
         )
     };
 
-    let ppp = ppp.min(sx.max(sy));
     let [sp_x, sp_y] = section.spacing.map(|s| s as f32);
-    let inner = aspect(outer_rect.shrink(23.0), (sp_x / sp_y).clamp(1e-4, 1e4));
+    let ppp = ppp.min(sx.max(sy));
+    let inner = viewport.transform_rect(aspect(
+        outer_rect.shrink(23.0),
+        (sp_x / sp_y).clamp(1e-4, 1e4),
+    ));
     let mid = inner.center();
     let n = section.order.max(1) as f32;
     let scale = inner.size() / (2.0 * n);

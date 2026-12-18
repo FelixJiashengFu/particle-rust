@@ -1,4 +1,5 @@
 mod anchor_guard;
+mod force_suggestions;
 mod param_tags;
 mod parser;
 mod serializer;

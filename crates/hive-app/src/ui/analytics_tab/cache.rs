@@ -1,64 +1,24 @@
-use egui_plot::PlotPoint;
+use std::collections::BTreeMap;
+
 use hive_analytics::{
-    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
-    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, HydratedTrajectory,
+    density_profile, number_density, pair_rdf_shells, pair_structure_factors, rdf_shells,
+    structure_factor, ClusterResult, DensityProfile, DiffusionFit, Ensemble, HydratedTrajectory,
     MsdPoint, MsdTracker, OrderMetrics, RdfResult, RdfShells, StructureFactor, ThermoHistory,
     ThermoPoint, ThermoSummary, VelocityHistogram,
 };
 use hive_core::ParticleSnapshot;
 
+mod fits;
+
+use super::mixing_history::MixingHistoryPoint;
+pub use super::plot_buffers::{PlotBufferCache, PlotBufferId};
 use super::robust_range_series;
 
 type RobustRangeKey = (u64, u8);
 type ThermoSummaryKey = (u64, usize, bool, Ensemble, u64);
 type DiffusionFitKey = (u64, bool, u64);
+type PerSpeciesDiffusionKey = (u64, bool, u64, u64);
 pub(super) type ThermoField = fn(&ThermoPoint) -> f32;
-
-/// Identifies one cached plot series: a static name plus an index (pair, species, ...).
-pub type PlotBufferId = (&'static str, usize);
-
-/// `egui_plot` point buffers built from analytics data and drawn with `PlotPoints::Borrowed`,
-/// so a frame whose data and options are unchanged allocates and converts nothing.
-#[derive(Default)]
-pub struct PlotBufferCache {
-    entries: std::collections::HashMap<PlotBufferId, (Option<u64>, Vec<PlotPoint>)>,
-    #[cfg(test)]
-    rebuilds: usize,
-}
-
-impl PlotBufferCache {
-    /// Hashes the generation and options a buffer depends on into its cache key.
-    pub fn key(parts: impl std::hash::Hash) -> u64 {
-        use std::hash::Hasher;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        parts.hash(&mut h);
-        h.finish()
-    }
-
-    /// Rebuilds the buffer for `id` only when `key` changed since it was last built.
-    pub fn ensure(&mut self, id: PlotBufferId, key: u64, build: impl FnOnce(&mut Vec<PlotPoint>)) {
-        let entry = self.entries.entry(id).or_insert((None, Vec::new()));
-        if entry.0 != Some(key) {
-            entry.1.clear();
-            build(&mut entry.1);
-            entry.0 = Some(key);
-            #[cfg(test)]
-            {
-                self.rebuilds += 1;
-            }
-        }
-    }
-
-    /// The buffer last built for `id` (empty if never built).
-    pub fn get(&self, id: PlotBufferId) -> &[PlotPoint] {
-        self.entries.get(&id).map_or(&[], |(_, pts)| pts.as_slice())
-    }
-
-    #[cfg(test)]
-    pub fn rebuild_count(&self) -> usize {
-        self.rebuilds
-    }
-}
 
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
@@ -74,6 +34,7 @@ pub struct AnalyticsCache {
     pub clusters: Option<ClusterResult>,
     pub materials: Option<hive_analytics::MaterialMorphology>,
     pub mixing: Option<crate::analytics_worker::MixingResult>,
+    pub mixing_history: Vec<MixingHistoryPoint>,
     pub materials_pending: Option<u64>,
     pub materials_error: Option<String>,
     pub last_sample_step: u64,
@@ -81,8 +42,12 @@ pub struct AnalyticsCache {
     pub energy_reference: Option<f64>,
     /// The first coordination shell of the current `g(r)`.
     pub shells: Option<RdfShells>,
+    /// Per-pair first coordination shells derived from `rdf.pair_gr`.
+    pub pair_shells: BTreeMap<String, RdfShells>,
     /// `S(q)` transformed from the current `g(r)`.
     pub structure: Option<StructureFactor>,
+    /// Per-pair partial `S(q)` transformed from `rdf.pair_gr`.
+    pub pair_structure: BTreeMap<String, StructureFactor>,
     pub density: Option<DensityProfile>,
     /// `(time, ψ₆ or q₆)` each time order parameters were computed.
     pub order_history: Vec<[f64; 2]>,
@@ -100,11 +65,14 @@ pub struct AnalyticsCache {
     pub rdf_gen: u64,
     pub density_gen: u64,
     pub cluster_gen: u64,
+    pub mixing_gen: u64,
     /// Plot point buffers derived from the series above, rebuilt only when their key changes.
     pub plot_buffers: PlotBufferCache,
     pub(super) cached_robust_range: Option<(RobustRangeKey, Option<(f64, f64)>)>,
     pub(super) cached_thermo_summary: Option<(ThermoSummaryKey, Option<ThermoSummary>)>,
     pub(super) cached_diffusion_fit: Option<(DiffusionFitKey, Option<DiffusionFit>)>,
+    pub(super) cached_per_species_diffusion_fits:
+        Option<(PerSpeciesDiffusionKey, BTreeMap<String, DiffusionFit>)>,
 }
 
 impl Default for AnalyticsCache {
@@ -127,12 +95,15 @@ impl AnalyticsCache {
             clusters: None,
             materials: None,
             mixing: None,
+            mixing_history: Vec::new(),
             materials_pending: None,
             materials_error: None,
             last_sample_step: 0,
             energy_reference: None,
             shells: None,
+            pair_shells: BTreeMap::new(),
             structure: None,
+            pair_structure: BTreeMap::new(),
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
@@ -145,28 +116,42 @@ impl AnalyticsCache {
             rdf_gen: 0,
             density_gen: 0,
             cluster_gen: 0,
+            mixing_gen: 0,
             plot_buffers: PlotBufferCache::default(),
             cached_robust_range: None,
             cached_thermo_summary: None,
             cached_diffusion_fit: None,
+            cached_per_species_diffusion_fits: None,
         }
     }
 
-    /// Appends a thermodynamic sample and invalidates derived thermo caches.
+    /// Returns the thermodynamic sample nearest to `active_sim_time`, falling back to `latest()`.
+    pub fn active_thermo(&self) -> Option<&ThermoPoint> {
+        self.active_sim_time
+            .and_then(|t| self.thermo_history.at_time(t))
+            .or_else(|| self.thermo_history.latest())
+    }
+
+    /// Returns the MSD sample nearest to `active_sim_time`, falling back to `latest()`.
+    pub fn active_msd(&self) -> Option<&MsdPoint> {
+        self.active_sim_time
+            .and_then(|t| self.msd_tracker.at_time(t))
+            .or_else(|| self.msd_tracker.latest())
+    }
+
+    /// Appends a thermodynamic sample monotonically and invalidates derived thermo caches.
+    /// Out-of-order or duplicate samples are ignored; explicit resets call `clear_thermo`
+    /// or `clear_all`.
     pub fn push_thermo(&mut self, point: ThermoPoint) {
-        let restarted = self
-            .thermo_history
-            .latest()
-            .is_some_and(|p| point.step < p.step || point.time < p.time);
-        self.thermo_history.push(point);
-        if restarted
-            || self.kinetic_only_pressure_through_step.is_some_and(|step| {
-                self.thermo_history
-                    .points()
-                    .first()
-                    .is_some_and(|p| p.step > step)
-            })
-        {
+        if !self.thermo_history.push_monotonic(point) {
+            return;
+        }
+        if self.kinetic_only_pressure_through_step.is_some_and(|step| {
+            self.thermo_history
+                .points()
+                .first()
+                .is_some_and(|p| p.step > step)
+        }) {
             self.kinetic_only_pressure_through_step = None;
         }
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
@@ -208,6 +193,7 @@ impl AnalyticsCache {
         let pt = self.msd_tracker.sample(snapshot);
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
         pt
     }
 
@@ -217,6 +203,7 @@ impl AnalyticsCache {
         self.msd_tracker.push_sample(point);
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
     }
 
     /// Resets the MSD reference frame to `snapshot` and invalidates the cached diffusion fit.
@@ -224,6 +211,7 @@ impl AnalyticsCache {
         self.msd_tracker.reset(snapshot);
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
     }
 
     /// Replaces the MSD tracker with a precomputed tracker (e.g. hydrated on a background
@@ -232,6 +220,7 @@ impl AnalyticsCache {
         self.msd_tracker = tracker;
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
     }
 
     /// Cached robust y-range for the enabled thermodynamic series bitmask.
@@ -259,58 +248,6 @@ impl AnalyticsCache {
         }
         let val = robust_range_series(&series);
         self.cached_robust_range = Some((key, val));
-        val
-    }
-
-    /// Cached thermodynamic statistics summary keyed by history generation and parameters.
-    pub fn thermo_summary(
-        &mut self,
-        n_particles: usize,
-        is_3d: bool,
-        ensemble: Ensemble,
-        stats_discard: f64,
-    ) -> Option<&ThermoSummary> {
-        let key = (
-            self.thermo_gen,
-            n_particles,
-            is_3d,
-            ensemble,
-            stats_discard.to_bits(),
-        );
-        let hit = self
-            .cached_thermo_summary
-            .as_ref()
-            .is_some_and(|(k, _)| *k == key);
-        if !hit {
-            let computed = thermo_summary(
-                self.thermo_history.points(),
-                n_particles,
-                is_3d,
-                ensemble,
-                stats_discard,
-            );
-            self.cached_thermo_summary = Some((key, computed));
-        }
-        self.cached_thermo_summary
-            .as_ref()
-            .and_then(|(_, v)| v.as_ref())
-    }
-
-    /// Cached Einstein diffusion fit keyed by MSD generation and fit parameters.
-    pub fn diffusion_fit(&mut self, is_3d: bool, msd_fit_skip: f64) -> Option<DiffusionFit> {
-        let key = (self.msd_gen, is_3d, msd_fit_skip.to_bits());
-        if let Some((cached_key, cached_val)) = self.cached_diffusion_fit {
-            if cached_key == key {
-                return cached_val;
-            }
-        }
-        let val = diffusion_fit_with_origin(
-            self.msd_tracker.history(),
-            is_3d,
-            msd_fit_skip,
-            Some(self.msd_tracker.origin_time()),
-        );
-        self.cached_diffusion_fit = Some((key, val));
         val
     }
 
@@ -385,12 +322,14 @@ impl AnalyticsCache {
         self.order_gen = self.order_gen.wrapping_add(1);
     }
 
-    /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
+    /// Stores a fresh `g(r)` and what follows from it: the first shells and `S(q)` curves.
     pub fn set_rdf(&mut self, rdf: RdfResult, snapshot: &ParticleSnapshot) {
         let rho = number_density(snapshot);
         let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
+        let pair_shells = pair_rdf_shells(&rdf, snapshot, None);
         let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
-        self.set_rdf_precomputed(rdf, shells, structure);
+        let pair_structure = pair_structure_factors(&rdf, snapshot, None, 140);
+        self.set_rdf_precomputed(rdf, shells, pair_shells, structure, pair_structure);
     }
 
     /// Stores precomputed `g(r)`, coordination shells, and `S(q)` from the background worker.
@@ -398,10 +337,14 @@ impl AnalyticsCache {
         &mut self,
         rdf: RdfResult,
         shells: Option<RdfShells>,
+        pair_shells: BTreeMap<String, RdfShells>,
         structure: Option<StructureFactor>,
+        pair_structure: BTreeMap<String, StructureFactor>,
     ) {
         self.shells = shells;
+        self.pair_shells = pair_shells;
         self.structure = structure;
+        self.pair_structure = pair_structure;
         self.rdf = Some(rdf);
         self.rdf_gen = self.rdf_gen.wrapping_add(1);
     }
@@ -459,6 +402,8 @@ impl AnalyticsCache {
             kinetic_only_pressure_through_step,
             msd_tracker,
             order_history,
+            mixing_history,
+            mixing_cutoff,
             first_order,
             first_order_complete,
             ..
@@ -477,6 +422,7 @@ impl AnalyticsCache {
             self.order_history = order_history;
             self.order_gen = self.order_gen.wrapping_add(1);
         }
+        self.replace_mixing_history(&mixing_history, mixing_cutoff);
         if first_order_complete {
             if let (Some(ord), Some(first_frame)) = (first_order, frames.first()) {
                 self.set_order_precomputed(
@@ -494,35 +440,21 @@ impl AnalyticsCache {
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
-        self.velocity_hist = None;
-        self.rdf = None;
         self.msd_tracker.clear();
-        self.order = None;
-        self.order_orig_ids.clear();
-        self.order_by_orig_id.clear();
-        self.clusters = None;
-        self.materials = None;
-        self.mixing = None;
-        self.materials_pending = None;
-        self.materials_error = None;
+        self.mixing_history.clear();
         self.last_sample_step = 0;
         self.energy_reference = None;
-        self.shells = None;
-        self.structure = None;
-        self.density = None;
         self.order_history.clear();
         self.active_sim_time = None;
         self.last_heavy_step = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.msd_gen = self.msd_gen.wrapping_add(1);
-        self.order_gen = self.order_gen.wrapping_add(1);
-        self.velocity_gen = self.velocity_gen.wrapping_add(1);
-        self.rdf_gen = self.rdf_gen.wrapping_add(1);
-        self.density_gen = self.density_gen.wrapping_add(1);
-        self.cluster_gen = self.cluster_gen.wrapping_add(1);
+        self.mixing_gen = self.mixing_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
         self.cached_diffusion_fit = None;
+        self.cached_per_species_diffusion_fits = None;
+        self.clear_stale_distributions(false, false);
     }
 
     /// Clears single-frame distribution/observable caches when the active snapshot changes
@@ -531,7 +463,9 @@ impl AnalyticsCache {
         self.velocity_hist = None;
         self.rdf = None;
         self.shells = None;
+        self.pair_shells.clear();
         self.structure = None;
+        self.pair_structure.clear();
         self.density = None;
         self.materials = None;
         self.mixing = None;

@@ -1,11 +1,12 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 use hive_gpu::{
-    BrushMode, BrushPreview, BrushState, Camera3D, GlassCompositor, GlassFrame, GlassShape,
-    OffscreenRenderContext, SceneRenderer, VisualOptions,
+    BrushMode, BrushPreview, BrushState, Camera3D, FrameReadbackRing, GlassCompositor, GlassShape,
+    SceneRenderer, TrailReplaySeed, VisualOptions,
 };
 
 use crate::app_state::{InteractiveTool, RuntimeStatusState, StudioState, ToolState};
@@ -14,24 +15,27 @@ use crate::orchestration::{
 };
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
+use crate::studio::recording_capture::{prepare_scene_callback, FrameCaptureRequest};
+use crate::studio::replay::ReplayTrailSeedCache;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::ui::glass;
 
-/// GPU objects of the studio, kept in egui_wgpu's callback resources.
 pub struct StudioGpu {
     pub scene: SceneRenderer,
     pub glass: GlassCompositor,
+    pub frame_ring: FrameReadbackRing,
 }
 
-/// Renders the scene to the whole window, then the liquid glass of this frame over it.
 pub struct ScenePaintCallback {
-    sim: GpuSimHandle,
-    camera: Camera3D,
-    visual: VisualOptions,
-    glass: Vec<GlassShape>,
-    pixels_per_point: f32,
-    frost_taps: u32,
-    surface: [f32; 3],
+    pub(crate) sim: GpuSimHandle,
+    pub(crate) camera: Camera3D,
+    pub(crate) visual: VisualOptions,
+    pub(crate) replay_trail_seed: Option<Arc<TrailReplaySeed>>,
+    pub(crate) capture: Option<FrameCaptureRequest>,
+    pub(crate) glass: Vec<GlassShape>,
+    pub(crate) pixels_per_point: f32,
+    pub(crate) frost_taps: u32,
+    pub(crate) surface: [f32; 3],
 }
 
 impl egui_wgpu::CallbackTrait for ScenePaintCallback {
@@ -43,37 +47,14 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let [w, h] = screen.size_in_pixels;
-        let (w, h) = (w.max(1), h.max(1));
-        if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
-            let _ = self.sim.with_sim("render_to_offscreen", |sim| {
-                gpu.scene.render_to_offscreen(OffscreenRenderContext {
-                    device,
-                    queue,
-                    encoder: egui_encoder,
-                    sim,
-                    camera: &self.camera,
-                    visual: &self.visual,
-                    width: w,
-                    height: h,
-                });
-            });
-            let frame = GlassFrame {
-                target_px: [w, h],
-                scene_rect_px: [0.0, 0.0, w as f32, h as f32],
-                pixels_per_point: self.pixels_per_point,
-                surface: self.surface,
-                frost_taps: self.frost_taps,
-            };
-            gpu.glass.prepare(
-                device,
-                queue,
-                egui_encoder,
-                gpu.scene.color_texture(),
-                &frame,
-                &self.glass,
-            );
-        }
+        prepare_scene_callback(
+            self,
+            device,
+            queue,
+            screen,
+            egui_encoder,
+            callback_resources,
+        );
         Vec::new()
     }
 
@@ -244,16 +225,12 @@ impl CameraDrag {
 /// Owns `egui_wgpu` render state, viewport interaction, visual options, and offscreen PNG export.
 pub struct ViewportController {
     render_state: Option<egui_wgpu::RenderState>,
-    /// Of the last frame: the backdrop's patterns are drawn in physical pixels.
     pub pixels_per_point: f32,
     last_spawn_time: Instant,
-    /// Latch camera modifiers at mouse-down so releasing one cannot start painting mid-drag.
     primary_override: Option<CameraDrag>,
-    /// A button held during a modal must be released before the scene can use it again.
     suspend_until_release: bool,
-    /// Last pointer position observed over the viewport, so a stationary cursor does not
-    /// overwrite keyboard or popover reticle nudges on subsequent frames.
     last_pointer_pos: Option<egui::Pos2>,
+    replay_trail_cache: ReplayTrailSeedCache,
 }
 
 impl ViewportController {
@@ -265,6 +242,7 @@ impl ViewportController {
             primary_override: None,
             suspend_until_release: false,
             last_pointer_pos: None,
+            replay_trail_cache: ReplayTrailSeedCache::default(),
         }
     }
 
@@ -319,6 +297,7 @@ impl ViewportController {
     }
 
     /// Renders the scene offscreen at `size` and returns tightly packed RGBA8 pixels.
+    #[allow(dead_code)]
     pub fn render_scene_rgba(
         &self,
         state: &StudioState,
@@ -378,7 +357,12 @@ impl ViewportController {
         Some(ui.allocate_rect(ui.max_rect(), egui::Sense::click_and_drag()))
     }
 
+    pub fn render_state(&self) -> Option<&egui_wgpu::RenderState> {
+        self.render_state.as_ref()
+    }
+
     /// Viewport interaction (camera, brushes, picking) over the whole window, under the glass.
+    #[allow(clippy::too_many_arguments)]
     pub fn viewport(
         &mut self,
         ui: &mut egui::Ui,
@@ -387,6 +371,7 @@ impl ViewportController {
         sim: &GpuSimHandle,
         camera: &mut CameraController,
         analytics: &mut AnalyticsController,
+        capture: Option<FrameCaptureRequest>,
     ) {
         let rect = ui.max_rect();
         let (brush_preview, active_brush) = self
@@ -398,16 +383,17 @@ impl ViewportController {
         }
         let glass_layer = glass::take_layer(ui.ctx());
         let ppp = ui.ctx().pixels_per_point();
+        let replay_trail_seed = self.replay_trail_cache.resolve(state, &analytics.history);
+        let visual =
+            self.build_visual_options(state, brush_preview, analytics.cache.clusters.as_ref());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ScenePaintCallback {
                 sim: sim.clone(),
                 camera: camera.camera,
-                visual: self.build_visual_options(
-                    state,
-                    brush_preview,
-                    analytics.cache.clusters.as_ref(),
-                ),
+                visual,
+                replay_trail_seed,
+                capture,
                 glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
                 pixels_per_point: ppp,
                 frost_taps: state.chrome.glass.frost_taps,
@@ -670,7 +656,7 @@ impl ViewportController {
 }
 
 /// Maps the UI's active 2D plot brush selection to GPU shader uniform parameters.
-fn resolve_plot_brush(
+pub(crate) fn resolve_plot_brush(
     brush: Option<crate::app_state::ActivePlotBrush>,
     clusters: Option<&hive_analytics::ClusterResult>,
 ) -> (hive_gpu::PlotBrushMode, f32, f32) {

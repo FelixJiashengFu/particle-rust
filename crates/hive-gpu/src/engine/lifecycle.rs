@@ -69,6 +69,7 @@ impl GpuSimulation {
                     .prefix_sum
                     .commit_dispatch(&self.queue, &new_buffers.prefix_sum_dispatch);
                 self.buffers = *new_buffers;
+                self.invalidate_visual_cache(true);
                 true
             }
             PreparedBufferTransition::Reuse { prefix_sum, sw } => {
@@ -130,6 +131,7 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.refresh_snapshot_stats();
+        self.invalidate_visual_cache(true);
         Ok(())
     }
 
@@ -190,35 +192,6 @@ impl GpuSimulation {
         self.clear_overlay_buffers();
     }
 
-    fn clear_cluster_upload_tail(&self, start_idx: usize) {
-        const CLEAR_CHUNK: [i32; 4096] = [-1; 4096];
-        let mut cursor = start_idx.min(self.buffers.cluster_upload_cap);
-        while cursor < self.buffers.cluster_upload_cap {
-            let count = (self.buffers.cluster_upload_cap - cursor).min(CLEAR_CHUNK.len());
-            self.queue.write_buffer(
-                &self.buffers.cluster_upload,
-                (cursor * 4) as u64,
-                bytemuck::cast_slice(&CLEAR_CHUNK[..count]),
-            );
-            cursor += count;
-        }
-    }
-
-    fn clear_order_params_tail(&self, start_idx: usize) {
-        let start = start_idx.min(self.buffers.order_params_cap);
-        if start >= self.buffers.order_params_cap {
-            return;
-        }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.clear_buffer(&self.buffers.order_params, (start * 4) as u64, None);
-        self.queue.submit(Some(encoder.finish()));
-    }
-
-    fn clear_overlay_buffers(&self) {
-        self.clear_cluster_upload_tail(0);
-        self.clear_order_params_tail(0);
-    }
-
     fn clamp_spawn_pos_vel(&self, pos: [f32; 3], vel: [f32; 3]) -> ([f32; 3], [f32; 3]) {
         let is_3d = self.effective_config.simulation.three_dimensions;
         let mut p_pos = pos;
@@ -247,24 +220,6 @@ impl GpuSimulation {
         max_cap: usize,
         sw_enabled: bool,
     ) -> bool {
-        // Growing reallocates the buffers: without a complete readback every particle
-        // would be lost, so a failed or short readback refuses the spawn instead.
-        let (snap_particles, snap_aux) = match (
-            self.readback_raw_particles(),
-            self.readback_raw_aux(),
-        ) {
-            (Ok(p), Ok(a)) if p.len() == old_count && a.len() == old_count => (p, a),
-            (Err(err), _) | (_, Err(err)) => {
-                log::error!("Failed to read back particles before growing GPU buffers: {err:#}");
-                return false;
-            }
-            _ => {
-                log::error!(
-                        "Particle readback length mismatch before growing GPU buffers (expected {old_count})"
-                    );
-                return false;
-            }
-        };
         let new_cap = (self.buffers.particle_cap.saturating_mul(2))
             .max(new_count)
             .min(max_cap);
@@ -288,15 +243,30 @@ impl GpuSimulation {
                 return false;
             }
         };
-        self.buffers = new_buffers;
+        let old_buffers = std::mem::replace(&mut self.buffers, new_buffers);
+        if old_count > 0 {
+            let p_bytes = (old_count * std::mem::size_of::<ParticleGpu>()) as u64;
+            let a_bytes = (old_count * std::mem::size_of::<AuxParticleGpu>()) as u64;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(
+                &old_buffers.particles_a,
+                0,
+                &self.buffers.particles_a,
+                0,
+                p_bytes,
+            );
+            encoder.copy_buffer_to_buffer(&old_buffers.aux_a, 0, &self.buffers.aux_a, 0, a_bytes);
+            self.queue.submit(Some(encoder.finish()));
+        }
+        drop(old_buffers);
         self.invalidate_readback_rings();
         let species_data = self.effective_config.to_gpu_species();
         let pair_data = self.effective_config.to_gpu_pair_table();
         let sw_triplet_data = self.effective_config.to_gpu_sw_triplets();
         let rxn_data = self.effective_config.to_gpu_reactions();
         self.upload_initial_buffers(
-            &snap_particles,
-            &snap_aux,
+            &[],
+            &[],
             &species_data,
             &pair_data,
             &sw_triplet_data,
@@ -377,61 +347,8 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
         self.queue
             .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
+        self.invalidate_visual_cache(true);
         orig_id
-    }
-
-    /// Uploads cluster IDs (`-1` = noise/unassigned, `>= 0` = cluster ID) indexed by `orig_id`.
-    pub fn upload_clusters(&mut self, cluster_by_orig_id: &[i32]) {
-        if self.particle_count == 0 {
-            return;
-        }
-        let upload_len = self.buffers.ensure_cluster_upload_capacity(
-            &self.device,
-            &self.pipelines,
-            cluster_by_orig_id.len(),
-        );
-        if upload_len > 0 {
-            self.queue.write_buffer(
-                &self.buffers.cluster_upload,
-                0,
-                bytemuck::cast_slice(&cluster_by_orig_id[..upload_len]),
-            );
-        }
-        self.clear_cluster_upload_tail(upload_len);
-
-        let u = self.build_step_uniforms(self.step_count);
-        self.queue
-            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
-
-        let part_wg = self.particle_count.div_ceil(64).max(1);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("apply_clusters"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.pipelines.apply_clusters);
-            cpass.set_bind_group(0, &self.buffers.bg_verlet, &[0]);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-        }
-        self.queue.submit(Some(encoder.finish()));
-    }
-
-    /// Uploads per-particle order parameters (`psi4`/`psi6`/`q4`/`q6`) indexed by `orig_id`.
-    pub fn upload_order_params(&mut self, order_by_orig_id: &[f32]) {
-        let upload_len = self.buffers.ensure_order_params_capacity(
-            &self.device,
-            &self.pipelines,
-            order_by_orig_id.len(),
-        );
-        if upload_len > 0 {
-            self.queue.write_buffer(
-                &self.buffers.order_params,
-                0,
-                bytemuck::cast_slice(&order_by_orig_id[..upload_len]),
-            );
-        }
-        self.clear_order_params_tail(upload_len);
     }
 }
 
@@ -449,34 +366,38 @@ fn sanitize_vec3(v: [f32; 3]) -> [f32; 3] {
     [sanitize_f32(v[0]), sanitize_f32(v[1]), sanitize_f32(v[2])]
 }
 
+#[inline]
+fn finite_at_least(v: f32, lo: f32) -> f32 {
+    if v.is_finite() {
+        v.max(lo)
+    } else {
+        1.0
+    }
+}
+
 fn resolve_snapshot_radius_inv_mass(
     config: &SimulationConfig,
     snapshot: &ParticleSnapshot,
     type_id: u32,
 ) -> (f32, f32) {
+    let idx = type_id as usize;
+    let sp = config.particles.get(idx).map(|s| &s.def);
     let raw_radius = snapshot
         .species_radii
-        .get(type_id as usize)
+        .get(idx)
         .copied()
-        .or_else(|| config.particles.get(type_id as usize).map(|s| s.def.radius))
+        .or_else(|| sp.map(|d| d.radius))
         .unwrap_or(1.0);
-    let radius = if raw_radius.is_finite() {
-        raw_radius.max(0.0)
-    } else {
-        1.0
-    };
     let raw_mass = snapshot
         .species_masses
-        .get(type_id as usize)
+        .get(idx)
         .copied()
-        .or_else(|| config.particles.get(type_id as usize).map(|s| s.def.mass))
+        .or_else(|| sp.map(|d| d.mass))
         .unwrap_or(1.0);
-    let mass = if raw_mass.is_finite() {
-        raw_mass.max(1e-4)
-    } else {
-        1.0
-    };
-    (radius, 1.0 / mass)
+    (
+        finite_at_least(raw_radius, 0.0),
+        1.0 / finite_at_least(raw_mass, 1e-4),
+    )
 }
 
 pub(super) fn pack_snapshot_particles(

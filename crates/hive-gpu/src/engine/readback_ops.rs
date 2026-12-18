@@ -3,11 +3,9 @@ use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot};
 
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectedParticle,
-    RawSnapshotReadback, SnapshotReadbackRequest,
+    RawSnapshotReadback, SnapshotReadbackRequest, SyncSnapshotReadbackRequest,
 };
-use crate::types::{
-    ColorMode, DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions, VisualUniformsGpu,
-};
+use crate::types::{DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions};
 
 use super::GpuSimulation;
 
@@ -107,25 +105,7 @@ impl GpuSimulation {
         .inspect_err(|err| log::error!("GPU readback `{label}` failed: {err:#}"))
     }
 
-    pub(super) fn readback_raw_particles(&self) -> anyhow::Result<Vec<ParticleGpu>> {
-        let n = self.particle_count as usize;
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
-        self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
-    }
-
-    pub(super) fn readback_raw_aux(&self) -> anyhow::Result<Vec<AuxParticleGpu>> {
-        let n = self.particle_count as usize;
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
-    }
-
-    fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if !self.grid_dirty || self.particle_count == 0 {
             return;
         }
@@ -143,7 +123,7 @@ impl GpuSimulation {
         self.grid_dirty = false;
     }
 
-    fn encode_local_count_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn encode_local_count_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let part_wg = self.particle_count.div_ceil(64).max(1);
         let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
         let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
@@ -186,11 +166,29 @@ impl GpuSimulation {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    fn lock_sync_staging(&self) -> std::sync::MutexGuard<'_, crate::readback::SyncSnapshotStaging> {
+        self.sync_staging
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
-    /// ordered canonically by `orig_id` when contiguous.
+    /// ordered canonically by `orig_id` when contiguous. Reuses `MAP_READ | COPY_DST`
+    /// staging buffers across calls in a single submission and single blocking poll.
     pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
-        let raw_p = self.readback_raw_particles()?;
-        let raw_a = self.readback_raw_aux()?;
+        let (raw_p, raw_a, _) = self.lock_sync_staging().readback_sync(
+            &self.device,
+            &self.queue,
+            SyncSnapshotReadbackRequest {
+                particles_src: &self.buffers.particles_a,
+                aux_src: &self.buffers.aux_a,
+                stats_src: &self.buffers.stats_out,
+                with_stats: false,
+                particle_cap: self.buffers.particle_cap,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+            },
+        )?;
         Ok(build_particle_snapshot(
             raw_p,
             raw_a,
@@ -206,15 +204,18 @@ impl GpuSimulation {
     pub fn readback_snapshot_with_stats(
         &mut self,
     ) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
-        let (raw_p, raw_a, stats) = self.sync_staging.readback_sync(
+        let (raw_p, raw_a, stats) = self.lock_sync_staging().readback_sync(
             &self.device,
             &self.queue,
-            &self.buffers.particles_a,
-            &self.buffers.aux_a,
-            &self.buffers.stats_out,
-            self.buffers.particle_cap,
-            self.particle_count,
-            self.buffer_generation,
+            SyncSnapshotReadbackRequest {
+                particles_src: &self.buffers.particles_a,
+                aux_src: &self.buffers.aux_a,
+                stats_src: &self.buffers.stats_out,
+                with_stats: true,
+                particle_cap: self.buffers.particle_cap,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+            },
         )?;
         let snap = build_particle_snapshot(
             raw_p,
@@ -223,19 +224,19 @@ impl GpuSimulation {
             self.step_count,
             self.sim_time,
         );
-        Ok((snap, stats))
+        Ok((snap, stats.unwrap_or_default()))
     }
 
     /// Returns `(allocated_particle_cap, allocation_count)` for the synchronous batched readback
     /// staging buffers (for diagnostics/tests).
     pub fn sync_readback_staging_metrics(&self) -> (usize, u64) {
-        self.sync_staging.metrics()
+        self.lock_sync_staging().metrics()
     }
 
     pub(super) fn invalidate_readback_rings(&mut self) {
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
         self.snapshot_ring.clear();
-        self.sync_staging.clear();
+        self.lock_sync_staging().clear();
         self.inspect_ring.clear();
     }
 
@@ -339,102 +340,5 @@ impl GpuSimulation {
         )?;
         let bond_count = indirect.first().map_or(0, |args| args.instance_count);
         Ok((colors, bond_count))
-    }
-
-    fn encode_color_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        visual: &VisualOptions,
-        part_wg: u32,
-    ) {
-        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
-        let needs_minmax = matches!(
-            visual.color_mode,
-            ColorMode::Speed
-                | ColorMode::Force
-                | ColorMode::PotentialEnergy
-                | ColorMode::Neighbors
-                | ColorMode::OrderParam
-        ) && !use_manual;
-
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("color_particles"),
-            timestamp_writes: None,
-        });
-        cpass.set_bind_group(0, &self.buffers.bg_color, &[]);
-        if needs_minmax {
-            let wg_256 = self.particle_count.div_ceil(256).max(1);
-            cpass.set_pipeline(&self.pipelines.reduce_metric_minmax);
-            cpass.dispatch_workgroups(wg_256, 1, 1);
-
-            cpass.set_pipeline(&self.pipelines.finalize_metric_minmax);
-            cpass.dispatch_workgroups(1, 1, 1);
-        }
-        cpass.set_pipeline(&self.pipelines.write_colors);
-        cpass.dispatch_workgroups(part_wg, 1, 1);
-    }
-
-    fn encode_bond_extraction_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        visual: &VisualOptions,
-        part_wg: u32,
-    ) {
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("extract_bonds"),
-            timestamp_writes: None,
-        });
-        cpass.set_bind_group(0, &self.buffers.bg_bonds, &[]);
-        cpass.set_pipeline(&self.pipelines.reset_bond_indirect);
-        cpass.dispatch_workgroups(1, 1, 1);
-
-        if visual.show_bonds && !self.effective_config.bond_rules.is_empty() {
-            cpass.set_pipeline(&self.pipelines.extract_bonds);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-
-            cpass.set_pipeline(&self.pipelines.clamp_bond_indirect);
-            cpass.dispatch_workgroups(1, 1, 1);
-        }
-    }
-
-    pub(crate) fn encode_color_and_bonds(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        visual: &VisualOptions,
-        cam_distance: f32,
-    ) {
-        let u = self.build_step_uniforms(self.step_count);
-        self.queue
-            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
-        self.queue
-            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
-
-        let vis_u = VisualUniformsGpu::from_options(visual, cam_distance);
-        self.queue
-            .write_buffer(&self.buffers.visual_uniforms, 0, bytemuck::bytes_of(&vis_u));
-
-        if self.particle_count == 0 {
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("reset_bonds_empty"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.pipelines.reset_bond_indirect);
-            cpass.set_bind_group(0, &self.buffers.bg_bonds, &[]);
-            cpass.dispatch_workgroups(1, 1, 1);
-            return;
-        }
-
-        let part_wg = self.particle_count.div_ceil(64).max(1);
-        self.encode_refresh_grid_if_dirty(encoder);
-
-        let needs_local_count = visual.color_mode == ColorMode::Neighbors
-            || (visual.scalar_filter_mode != crate::types::ScalarFilterMode::Off
-                && visual.scalar_filter_metric == ColorMode::Neighbors);
-        if needs_local_count && !self.local_count_fresh {
-            self.encode_local_count_pass(encoder);
-        }
-
-        self.encode_color_pass(encoder, visual, part_wg);
-        self.encode_bond_extraction_pass(encoder, visual, part_wg);
     }
 }

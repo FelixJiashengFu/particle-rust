@@ -38,7 +38,6 @@ fn cmd_run_xyz_include_analytics_roundtrip() {
     let dir = tempfile::tempdir().expect("create temp test dir");
     let cfg_path = dir.path().join("small.yml");
     fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
-
     let xyz_with = dir.path().join("with_analytics.xyz");
     let mut args_with = cpu_run_args(cfg_path.clone(), 15, dir.path().join("unused1.json"));
     args_with.out_json = None;
@@ -46,7 +45,6 @@ fn cmd_run_xyz_include_analytics_roundtrip() {
     args_with.xyz_every = Some(5);
     args_with.xyz_include_analytics = true;
     cmd_run(args_with).expect("cmd_run with --xyz-include-analytics");
-
     let frames_with = read_extended_xyz_frames(&xyz_with).expect("read xyz with analytics");
     assert_eq!(
         frames_with.len(),
@@ -66,7 +64,6 @@ fn cmd_run_xyz_include_analytics_roundtrip() {
         4,
         "every exported frame should include cluster_id column"
     );
-
     // Default (xyz_include_analytics = false) omits order and cluster columns on periodic frames
     let xyz_without = dir.path().join("without_analytics.xyz");
     let mut args_without = cpu_run_args(cfg_path, 15, dir.path().join("unused2.json"));
@@ -75,7 +72,6 @@ fn cmd_run_xyz_include_analytics_roundtrip() {
     args_without.xyz_every = Some(5);
     args_without.xyz_include_analytics = false;
     cmd_run(args_without).expect("cmd_run without --xyz-include-analytics");
-
     let frames_without =
         read_extended_xyz_frames(&xyz_without).expect("read xyz without analytics");
     assert_eq!(frames_without.len(), 4);
@@ -87,7 +83,6 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
     let dir = tempfile::tempdir().expect("create temp test dir");
     let cfg_path = dir.path().join("small.yml");
     fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write config");
-
     let xyz_path = dir.path().join("traj.xyz");
     let mut run_args = cpu_run_args(cfg_path.clone(), 20, dir.path().join("unused.json"));
     run_args.out_json = None;
@@ -95,12 +90,10 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
     run_args.xyz_every = Some(5);
     run_args.xyz_include_analytics = true;
     cmd_run(run_args).expect("generate multi-frame trajectory");
-
     // Write gzipped copy (.xyz.gz)
     let gz_path = dir.path().join("traj.xyz.gz");
     let xyz_bytes = fs::read(&xyz_path).expect("read xyz bytes");
     fs::write(&gz_path, gzip_stored(&xyz_bytes)).expect("write xyz.gz");
-
     // 1. Analyze plain .xyz with inferred config and full bundle directory
     let bundle_dir = dir.path().join("bundle_xyz");
     cmd_analyze(AnalyzeArgs {
@@ -119,14 +112,14 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: Some(bundle_dir.clone()),
         include_curves: true,
         analysis: crate::cli::WindowFractionArgs {
             equilibration_discard: 0.25,
             msd_fit_skip: 0.3,
         },
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze plain .xyz");
 
@@ -188,11 +181,11 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_sq: Some(sq_gz.clone()),
         out_density: Some(density_gz.clone()),
         out_materials: Some(materials_gz.clone()),
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze .xyz.gz at frame 1");
 
@@ -242,11 +235,11 @@ fn cmd_analyze_xyz_and_xyz_gz_roundtrip_and_frame_selection() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .unwrap_err()
     .to_string();
@@ -288,11 +281,11 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
-        analytics: Default::default(),
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze --frame 0");
 
@@ -328,6 +321,7 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
         out_sq: Some(window_sq.clone()),
         out_density: Some(window_density.clone()),
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         analysis: crate::cli::WindowFractionArgs::default(),
@@ -342,11 +336,11 @@ fn cmd_analyze_frame0_and_analytics_cli_overrides_and_step_window() {
             dbscan_min_points: Some(2),
             dbscan_species: Some(vec!["0".to_string()]),
             max_heavy_particles: Some(5000),
+            ..Default::default()
         },
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("analyze with step window and analytics overrides");
-
     let sum_w: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&window_json).expect("read window"))
             .expect("parse window");
@@ -863,8 +857,8 @@ fn computed_observables_populates_cached_observables_and_reuses_in_pipeline() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
+        thermo_history: Some(&history),
+        virial: Some(final_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,
@@ -941,8 +935,8 @@ fn computed_observables_respects_max_heavy_particles_guard() {
     let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        thermo_history: &history,
-        virial: sim.stats().sum_virial,
+        thermo_history: Some(&history),
+        virial: Some(sim.stats().sum_virial),
         msd_history: None,
         msd_origin_time: None,
         order_history: None,

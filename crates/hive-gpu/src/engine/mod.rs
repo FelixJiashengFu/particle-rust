@@ -4,9 +4,12 @@ mod readback_ops;
 mod step;
 #[cfg(test)]
 mod tests;
+mod visual_cache;
+#[cfg(test)]
+mod visual_cache_tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use hive_core::{
@@ -20,6 +23,9 @@ use crate::readback::{InspectReadbackRing, SnapshotReadbackRing, SyncSnapshotSta
 use crate::types::BrushState;
 
 use lifecycle::pack_snapshot_particles;
+use visual_cache::VisualCacheState;
+#[cfg(test)]
+pub use visual_cache::VisualPassStats;
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -64,7 +70,7 @@ pub struct GpuSimulation {
     /// CPU staging for the per-pass uniform ring, reused across `step` calls.
     pub(super) ring_staging: Vec<u8>,
     pub(super) snapshot_ring: SnapshotReadbackRing,
-    pub(super) sync_staging: SyncSnapshotStaging,
+    pub(super) sync_staging: Mutex<SyncSnapshotStaging>,
     pub(super) inspect_ring: InspectReadbackRing,
 
     pub(super) particle_count: u32,
@@ -75,6 +81,9 @@ pub struct GpuSimulation {
     pub(super) rng_seed: u32,
     pub(super) grid_dirty: bool,
     pub(super) local_count_fresh: bool,
+    visual_cache: VisualCacheState,
+    #[cfg(test)]
+    visual_pass_stats: VisualPassStats,
 }
 
 struct InitialPackedState {
@@ -207,7 +216,7 @@ impl GpuSimulation {
             ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
-            sync_staging: SyncSnapshotStaging::new(),
+            sync_staging: Mutex::new(SyncSnapshotStaging::new()),
             inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: state.next_orig_id,
@@ -217,6 +226,9 @@ impl GpuSimulation {
             rng_seed: state.rng_seed,
             grid_dirty: true,
             local_count_fresh: false,
+            visual_cache: VisualCacheState::default(),
+            #[cfg(test)]
+            visual_pass_stats: VisualPassStats::default(),
         };
 
         sim.upload_initial_buffers(

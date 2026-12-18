@@ -91,7 +91,7 @@ fn eval_buckingham(r: f32, a: f32, b: f32, c: f32, r_min: f32) -> vec2<f32> {
     if (r_min > 0.0 && r_safe < r_min) {
         let e_min = exp(clamp(-b * r_min, -60.0, 30.0));
         let rm2 = r_min * r_min;
-        let inv6_min = 1.0 / max(rm2 * rm2 * rm2, 1e-18);
+        let inv6_min = 1.0 / max(rm2 * rm2 * rm2, BUCKINGHAM_R6_MIN);
         let v_min = a * e_min - c * inv6_min;
         let f_min = a * b * e_min - 6.0 * c * inv6_min / r_min;
         let f_base = max(f_min, 10.0);
@@ -102,7 +102,7 @@ fn eval_buckingham(r: f32, a: f32, b: f32, c: f32, r_min: f32) -> vec2<f32> {
     }
     let e = exp(clamp(-b * r_safe, -60.0, 30.0));
     let r2 = r_safe * r_safe;
-    let inv6 = 1.0 / max(r2 * r2 * r2, 1e-18);
+    let inv6 = 1.0 / max(r2 * r2 * r2, BUCKINGHAM_R6_MIN);
     let v = a * e - c * inv6;
     let f = a * b * e - 6.0 * c * inv6 / r_safe;
     return vec2<f32>(v, f);
@@ -258,7 +258,7 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let nx = max(uniforms.grid_cells.x, 1u);
     let ny = max(uniforms.grid_cells.y, 1u);
     let nz = max(uniforms.grid_cells.z, 1u);
-    let max_f = max(uniforms.step_params.z, 100.0);
+    let max_f = max(uniforms.step_params.z, 1e-3);
     let sw_enabled = uniforms.flags.y != 0u;
 
     let pos_i = p_i.pos_radius.xyz;

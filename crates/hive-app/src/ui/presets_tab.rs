@@ -313,16 +313,19 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                     "yaml" => "YAML",
                     _ => &meta.force_summary,
                 };
-                ui.label(
-                    RichText::new(format!(
-                        "N={} | {} {sp_unit} | {force}{bonds_tag}",
-                        meta.count, meta.species_count
-                    ))
-                    .size(11.0)
-                    .monospace()
-                    .color(accent()),
-                )
-                .on_hover_text(&meta.force_summary);
+                let summary_text = format!(
+                    "N={} | {} {sp_unit} | {force}{bonds_tag}",
+                    meta.count, meta.species_count
+                );
+                glass::focusable_label_popover(
+                    ui,
+                    RichText::new(&summary_text)
+                        .size(11.0)
+                        .monospace()
+                        .color(accent()),
+                    &summary_text,
+                    &meta.force_summary,
+                );
             });
 
             ui.label(RichText::new(summary).size(11.5).color(text_secondary()));
@@ -386,7 +389,7 @@ fn preset_card_header(
                 pill_badge(ui, lang.tr(Msg::AnnealBadge), amber(), amber_dim());
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
+                let title_resp = ui.add(
                     egui::Label::new(
                         RichText::new(title)
                             .strong()
@@ -394,8 +397,8 @@ fn preset_card_header(
                             .color(if is_active { accent() } else { text_primary() }),
                     )
                     .truncate(),
-                )
-                .on_hover_text(title);
+                );
+                glass::accessible_popover_text(ui, &title_resp, title);
             });
         });
     });

@@ -1,30 +1,52 @@
+use super::equilibration::ConditionEquilibration;
 use super::provenance::StudyProvenance;
 use super::reading::{estimate_with_counts, Estimate, Metric, MetricSummary, Trial};
-use crate::config_io::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
-use anyhow::{ensure, Context, Result};
+pub use super::sweep::SweepAxis;
+use crate::config_io::{validate_finite_values, validate_unique_seeds};
+use anyhow::{ensure, Result};
+pub use hive_analytics::PowerDiagnostics;
 use hive_analytics::{
     local::{local_map, LocalMap, Probe, MAX_LAB_PARTICLES},
     scattering::{reciprocal_plane, ReciprocalPlane},
 };
 use hive_core::{
-    ensure_valid_config, find_preset_lab_defaults, BoundaryMode, LabMetricDefault,
-    ParticleSnapshot, SimulationConfig,
+    crystal::CrystalEdit, ensure_valid_config, find_preset_lab_defaults, BoundaryMode,
+    LabMetricDefault, ParticleSnapshot, SimulationConfig,
 };
-use serde::Serialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::{borrow::Cow, collections::BTreeMap};
 
 mod analysis;
+#[cfg(test)]
+mod equilibration_tests;
 mod runner;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub use runner::run;
 pub use runner::run_with_provenance;
 
-#[derive(Debug, Clone, Serialize)]
+#[cfg(test)]
+use super::equilibration::{compute_equilibration, ThermoSample};
+#[cfg(test)]
+use super::provenance::ProvenanceInput;
+#[cfg(test)]
+use analysis::{compute_example_outlier, populate_metrics_and_power};
+#[cfg(test)]
+use hive_core::serialize_yaml_config;
+#[cfg(test)]
+pub use runner::run;
+#[cfg(test)]
+use runner::{execute_trial, sample_schedule, ProgressSignal, TrialContext};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicU64};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub parameter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_axis: Option<SweepAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_edit: Option<CrystalEdit>,
     pub values: Vec<f32>,
     pub baseline: usize,
     pub seeds: Vec<u64>,
@@ -42,6 +64,8 @@ impl Plan {
     pub fn new(cfg: &SimulationConfig) -> Self {
         Self {
             parameter: None,
+            sweep_axis: None,
+            base_edit: None,
             values: vec![],
             baseline: 0,
             seeds: vec![17, 42, 73],
@@ -55,14 +79,14 @@ impl Plan {
         }
     }
 
-    pub(super) fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
+    pub fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
         let n = cfg.simulation.count as usize;
         ensure!(
             (1..=MAX_LAB_PARTICLES).contains(&n),
             "The laboratory supports 1–{MAX_LAB_PARTICLES} particles"
         );
         ensure!(
-            self.parameter.is_some() != self.values.is_empty(),
+            self.effective_axis().is_some() != self.values.is_empty(),
             "Specify both parameter and values for a scan"
         );
         let condition_count = self.values.len().max(1);
@@ -108,51 +132,12 @@ impl Plan {
             cfg.reactions.is_empty() && cfg.particles.iter().all(|p| p.def.convert_to.is_none()),
             "Select a fixed-species model for paired comparison"
         );
-        ensure_valid_config(cfg)
+        ensure_valid_config(cfg)?;
+        super::sweep::validate_plan_conditions(cfg, self)
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ThermoSample {
-    pub(super) time: f64,
-    pub(super) temperature: f64,
-    pub(super) potential_per_site: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SeedEquilibration {
-    pub seed: u64,
-    pub n: usize,
-    pub drift: f64,
-    pub drift_err: Option<f64>,
-    pub drift_significant: bool,
-    pub g: f64,
-    pub n_eff: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ObservableEquilibration {
-    pub seeds: Vec<SeedEquilibration>,
-    pub max_abs_drift_z: Option<f64>,
-    pub any_drift_significant: bool,
-    pub mean_g: Option<f64>,
-    pub min_n_eff: Option<f64>,
-    pub rhat_bulk: Option<f64>,
-    pub rhat_folded: Option<f64>,
-    pub rhat: Option<f64>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ConditionEquilibration {
-    pub samples_per_seed: usize,
-    pub temperature: ObservableEquilibration,
-    pub potential_per_site: ObservableEquilibration,
-    pub equilibrated: bool,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExampleOutlier {
     pub checked_metrics: usize,
     pub max_abs_z: Option<f64>,
@@ -162,17 +147,7 @@ pub struct ExampleOutlier {
     pub per_metric_z: BTreeMap<String, Option<f64>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct PowerDiagnostics {
-    pub seed_count: usize,
-    pub min_sign_test_p: Option<f64>,
-    pub low_seed_power: bool,
-    pub comparisons_tested: usize,
-    pub multiple_testing: bool,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub map: LocalMap,
     pub plane: Option<ReciprocalPlane>,
@@ -203,7 +178,7 @@ impl Observation {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Condition {
     pub value: Option<f32>,
     pub yaml: String,
@@ -247,9 +222,9 @@ impl Condition {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Study {
-    pub version: &'static str,
+    pub version: Cow<'static, str>,
     pub name: String,
     pub provenance: StudyProvenance,
     pub power: PowerDiagnostics,
@@ -303,22 +278,5 @@ pub fn scan_config(
     plan: &Plan,
     index: usize,
 ) -> Result<SimulationConfig> {
-    let mut cfg = source.clone();
-    if let Some(path) = &plan.parameter {
-        let &val = plan.values.get(index).context("Missing scan value")?;
-        let spec = cfg
-            .live_params
-            .iter()
-            .find(|p| p.path == *path)
-            .context("Choose an exposed !param path")?;
-        ensure!(
-            (spec.min..=spec.max).contains(&val),
-            "Value outside {}..{} for {path}",
-            spec.min,
-            spec.max
-        );
-        apply_param_mutation(&mut cfg, path, val, true, path)?;
-    }
-    ensure_valid_config(&cfg)?;
-    Ok(cfg)
+    super::sweep::scan_config(source, plan, index)
 }

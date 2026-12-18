@@ -1,4 +1,4 @@
-use std::ops::{ControlFlow, RangeInclusive};
+use std::ops::ControlFlow;
 
 use glam::Vec3;
 use rayon::prelude::*;
@@ -6,11 +6,18 @@ use rayon::prelude::*;
 use crate::config::{BoundaryMode, SimulationConfig, MAX_GRID_CELLS};
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
 
+mod radix;
+use radix::{
+    build_cell_bounds_parallel, prefix_sum_radix_hist, scatter_radix_pass, RADIX_BITS,
+    RADIX_BUCKETS, RADIX_MASK,
+};
+
 /// Minimum particle count to enable parallel spatial grid hashing, counting, and scatter.
 /// Below this threshold, serial counting sort avoids thread synchronization overhead.
 const PARALLEL_GRID_THRESHOLD: usize = 2048;
 
-/// Upper bound on histogram chunks so `chunk_offsets` stays bounded even at `MAX_GRID_CELLS` (262,144).
+/// Upper bound on histogram chunks so `radix_hist` stays capped at 64 KiB (`32 * 512 * 4` bytes)
+/// and force chunk scratch stays bounded.
 pub(super) const MAX_HISTOGRAM_CHUNKS: usize = 32;
 
 #[inline]
@@ -79,6 +86,7 @@ pub(super) fn min_image_vec(
     a: Vec3,
     b: Vec3,
     box_arr: [f32; 3],
+    inv_box: [f32; 3],
     is_3d: bool,
     is_pbc: bool,
 ) -> Vec3 {
@@ -87,69 +95,68 @@ pub(super) fn min_image_vec(
         d.z = 0.0;
     }
     if is_pbc {
-        d.x -= (d.x / box_arr[0]).round() * box_arr[0];
-        d.y -= (d.y / box_arr[1]).round() * box_arr[1];
+        d.x -= (d.x * inv_box[0]).round() * box_arr[0];
+        d.y -= (d.y * inv_box[1]).round() * box_arr[1];
         if is_3d {
-            d.z -= (d.z / box_arr[2]).round() * box_arr[2];
+            d.z -= (d.z * inv_box[2]).round() * box_arr[2];
         }
     }
     d
 }
 
-/// Wrapper for a raw mutable pointer into a pre-allocated slice that is written at
-/// strictly disjoint indices across Rayon worker threads.
-#[derive(Copy, Clone)]
-struct SendPtr<T> {
-    ptr: *mut T,
-    #[cfg(debug_assertions)]
-    len: usize,
-}
-
-// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
-unsafe impl<T: Send> Send for SendPtr<T> {}
-// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
-unsafe impl<T: Send> Sync for SendPtr<T> {}
-
-impl<T> SendPtr<T> {
-    #[inline]
-    fn from_mut_slice(slice: &mut [T]) -> Self {
-        Self {
-            ptr: slice.as_mut_ptr(),
-            #[cfg(debug_assertions)]
-            len: slice.len(),
+/// Precomputes the 1 to 3 valid strided neighbor cell offsets along a single axis
+/// without integer division, preserving exact `-1, 0, +1` (or `0`, `0, +1` for small PBC) order.
+#[inline]
+fn axis_neighbor_cells(coord: i32, nc: i32, stride: usize, is_pbc: bool) -> ([usize; 3], usize) {
+    if is_pbc {
+        if nc == 1 {
+            ([0, 0, 0], 1)
+        } else if nc == 2 {
+            let n0 = coord as usize * stride;
+            let n1 = (if coord + 1 == nc { 0 } else { coord + 1 }) as usize * stride;
+            ([n0, n1, 0], 2)
+        } else {
+            let nm = (if coord == 0 { nc - 1 } else { coord - 1 }) as usize * stride;
+            let n0 = coord as usize * stride;
+            let np = (if coord + 1 == nc { 0 } else { coord + 1 }) as usize * stride;
+            ([nm, n0, np], 3)
         }
-    }
-
-    /// # Safety
-    /// Caller must ensure `idx < len` and no other thread concurrently reads or writes `idx`.
-    #[inline]
-    unsafe fn write(&self, idx: usize, val: T) {
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            idx < self.len,
-            "SendPtr::write out of bounds: {idx} >= {}",
-            self.len
-        );
-        // SAFETY: Disjointness and bounds are guaranteed by caller.
-        unsafe {
-            self.ptr.add(idx).write(val);
+    } else {
+        let mut out = [0usize; 3];
+        let mut len = 0usize;
+        if coord > 0 {
+            out[len] = (coord - 1) as usize * stride;
+            len += 1;
         }
+        out[len] = coord as usize * stride;
+        len += 1;
+        if coord + 1 < nc {
+            out[len] = (coord + 1) as usize * stride;
+            len += 1;
+        }
+        (out, len)
     }
 }
 
 /// Persistent spatial grid workspace partitioning sorted particle buffers by grid cell.
 pub(super) struct SpatialGrid {
     box_size: [f32; 3],
+    inv_box: [f32; 3],
     cell_size: [f32; 3],
     cells: [u32; 3],
     cell_starts: Vec<u32>,
     cell_ends: Vec<u32>,
+    /// Cached 3D cell coordinates `(cx, cy, cz)` for each sorted particle index.
+    sorted_cell_coords: Vec<[i32; 3]>,
     /// Compact per-particle cell key (`u32`, safe since `total_cells <= MAX_GRID_CELLS`).
     keys: Vec<u32>,
     /// Per-cell counts / write cursors reused on the serial path.
     counts: Vec<u32>,
-    /// Flattened per-chunk histograms / disjoint write offsets (`actual_chunks * total_cells`).
-    chunk_offsets: Vec<u32>,
+    /// Packed `(cid << 32) | orig_idx` ping-pong buffers for 2-pass 9-bit parallel LSD radix sort.
+    radix_buf_a: Vec<u64>,
+    radix_buf_b: Vec<u64>,
+    /// Flattened per-chunk 512-bucket histograms (`actual_chunks * 512`, capped at 64 KiB).
+    radix_hist: Vec<u32>,
     /// Reusable double buffer for sorted `ParticleGpu` records.
     scratch_particles: Vec<ParticleGpu>,
     /// Reusable double buffer for sorted `AuxParticleGpu` records.
@@ -168,16 +175,26 @@ impl SpatialGrid {
     pub(super) fn cells(&self) -> [u32; 3] {
         self.cells
     }
+
+    #[inline]
+    pub(super) fn inv_box(&self) -> [f32; 3] {
+        self.inv_box
+    }
+
     pub(super) fn new() -> Self {
         Self {
             box_size: [1.0; 3],
+            inv_box: [1.0; 3],
             cell_size: [1.0; 3],
             cells: [1, 1, 1],
             cell_starts: Vec::new(),
             cell_ends: Vec::new(),
+            sorted_cell_coords: Vec::new(),
             keys: Vec::new(),
             counts: Vec::new(),
-            chunk_offsets: Vec::new(),
+            radix_buf_a: Vec::new(),
+            radix_buf_b: Vec::new(),
+            radix_hist: Vec::new(),
             scratch_particles: Vec::new(),
             scratch_aux: Vec::new(),
         }
@@ -213,6 +230,7 @@ impl SpatialGrid {
         let box_size = [box_arr[0], box_arr[1], if is_3d { box_arr[2] } else { 1.0 }];
 
         self.box_size = box_size;
+        self.inv_box = [1.0 / box_size[0], 1.0 / box_size[1], 1.0 / box_size[2]];
         self.cell_size = cell_size;
         self.cells = cells;
 
@@ -220,6 +238,9 @@ impl SpatialGrid {
             self.cell_starts.resize(total_cells, 0);
             self.cell_ends.resize(total_cells, 0);
             self.counts.resize(total_cells, 0);
+        }
+        if self.sorted_cell_coords.len() != n {
+            self.sorted_cell_coords.resize(n, [0; 3]);
         }
         if self.keys.len() != n {
             self.keys.resize(n, 0);
@@ -244,8 +265,34 @@ impl SpatialGrid {
             self.rebuild_parallel(particles, aux, total_cells, num_threads, is_3d, is_pbc);
         }
 
+        self.populate_sorted_cell_coords(total_cells);
+
         std::mem::swap(particles, &mut self.scratch_particles);
         std::mem::swap(aux, &mut self.scratch_aux);
+    }
+
+    fn populate_sorted_cell_coords(&mut self, total_cells: usize) {
+        let nx = self.cells[0] as i32;
+        let ny = self.cells[1] as i32;
+        let mut cx = 0i32;
+        let mut cy = 0i32;
+        let mut cz = 0i32;
+        for c in 0..total_cells {
+            let start = self.cell_starts[c] as usize;
+            let end = self.cell_ends[c] as usize;
+            if start < end {
+                self.sorted_cell_coords[start..end].fill([cx, cy, cz]);
+            }
+            cx += 1;
+            if cx == nx {
+                cx = 0;
+                cy += 1;
+                if cy == ny {
+                    cy = 0;
+                    cz += 1;
+                }
+            }
+        }
     }
 
     fn rebuild_serial(
@@ -295,140 +342,107 @@ impl SpatialGrid {
         is_pbc: bool,
     ) {
         let n = particles.len();
+        assert!(n <= u32::MAX as usize, "particle count exceeds u32 index");
         let box_size = self.box_size;
         let cell_size = self.cell_size;
         let cells = self.cells;
 
-        // Parallel deterministic counting sort across Rayon chunks.
+        // Stable 2-pass 9-bit parallel LSD radix sort over packed `(cid << 32) | orig_idx`.
+        // Histogram memory is capped at `MAX_HISTOGRAM_CHUNKS * 512 * 4 = 64 KiB`.
         let num_chunks = num_threads.clamp(2, MAX_HISTOGRAM_CHUNKS).min(n);
         let chunk_size = n.div_ceil(num_chunks);
         let actual_chunks = n.div_ceil(chunk_size);
-        let hist_len = actual_chunks * total_cells;
-        if self.chunk_offsets.len() != hist_len {
-            self.chunk_offsets.resize(hist_len, 0);
+        let hist_len = actual_chunks * RADIX_BUCKETS;
+        if self.radix_buf_a.len() != n {
+            self.radix_buf_a.resize(n, 0);
+        }
+        if self.radix_buf_b.len() != n {
+            self.radix_buf_b.resize(n, 0);
+        }
+        if self.radix_hist.len() != hist_len {
+            self.radix_hist.resize(hist_len, 0);
         }
 
-        // Phase A: Hash particles to cell keys and build per-chunk histograms in parallel.
+        // Pass 1A: Hash particles in parallel, pack `(cid << 32) | i` into `radix_buf_a`,
+        // and accumulate per-chunk histograms on the low 9-bit digit (`cid & 0x1FF`).
         particles
             .par_chunks(chunk_size)
-            .zip(self.keys.par_chunks_mut(chunk_size))
-            .zip(self.chunk_offsets.par_chunks_mut(total_cells))
-            .for_each(|((p_chunk, key_chunk), hist)| {
+            .enumerate()
+            .zip(self.radix_buf_a.par_chunks_mut(chunk_size))
+            .zip(self.radix_hist.par_chunks_mut(RADIX_BUCKETS))
+            .for_each(|(((chunk_idx, p_chunk), buf_chunk), hist)| {
                 hist.fill(0);
-                for (p, key) in p_chunk.iter().zip(key_chunk.iter_mut()) {
+                let base = chunk_idx * chunk_size;
+                for (local_i, (p, slot)) in p_chunk.iter().zip(buf_chunk.iter_mut()).enumerate() {
                     let cid =
                         pos_to_cell_id(p.pos_radius, box_size, cell_size, cells, is_3d, is_pbc);
-                    *key = cid as u32;
-                    hist[cid] += 1;
+                    *slot = ((cid as u64) << 32) | ((base + local_i) as u64);
+                    hist[cid & RADIX_MASK] += 1;
                 }
             });
 
-        // Phase B: Prefix sum across cells and chunks in chunk-index order,
-        // preserving the exact deterministic particle order of serial counting sort.
-        let mut offset = 0u32;
-        for c in 0..total_cells {
-            self.cell_starts[c] = offset;
-            for chunk in 0..actual_chunks {
-                let idx = chunk * total_cells + c;
-                let cnt = self.chunk_offsets[idx];
-                self.chunk_offsets[idx] = offset;
-                offset += cnt;
-            }
-            self.cell_ends[c] = offset;
-        }
+        // Pass 1B & 1C: Exclusive prefix sum and stable scatter `radix_buf_a -> radix_buf_b`.
+        prefix_sum_radix_hist(&mut self.radix_hist, actual_chunks);
+        scatter_radix_pass(
+            &self.radix_buf_a,
+            &mut self.radix_buf_b,
+            &mut self.radix_hist,
+            chunk_size,
+            32,
+        );
 
-        // Phase C: Scatter particles and aux records into disjoint destination slots in parallel.
-        let dst_particles = SendPtr::from_mut_slice(&mut self.scratch_particles);
-        let dst_aux = SendPtr::from_mut_slice(&mut self.scratch_aux);
-        particles
-            .par_chunks(chunk_size)
-            .zip(aux.par_chunks(chunk_size))
-            .zip(self.keys.par_chunks(chunk_size))
-            .zip(self.chunk_offsets.par_chunks_mut(total_cells))
-            .for_each(|(((p_chunk, a_chunk), key_chunk), offsets)| {
-                for ((p, a), &key) in p_chunk.iter().zip(a_chunk.iter()).zip(key_chunk.iter()) {
-                    let c = key as usize;
-                    let dst = offsets[c] as usize;
-                    offsets[c] += 1;
-                    // SAFETY: Phase B assigns each (chunk, cell) a strictly disjoint range
-                    // in `0..n` whose length equals the exact count of `key == c` in this chunk.
-                    unsafe {
-                        dst_particles.write(dst, *p);
-                        dst_aux.write(dst, *a);
+        // Pass 2: High 9-bit digit (`(cid >> 9) & 0x1FF`), skipped when 9 bits cover all cells.
+        let sorted: &[u64] = if total_cells <= RADIX_BUCKETS {
+            &self.radix_buf_b
+        } else {
+            let high_shift = 32 + RADIX_BITS;
+            self.radix_buf_b
+                .par_chunks(chunk_size)
+                .zip(self.radix_hist.par_chunks_mut(RADIX_BUCKETS))
+                .for_each(|(src_chunk, hist)| {
+                    hist.fill(0);
+                    for &entry in src_chunk {
+                        let bucket = ((entry >> high_shift) as usize) & RADIX_MASK;
+                        hist[bucket] += 1;
                     }
-                }
+                });
+            prefix_sum_radix_hist(&mut self.radix_hist, actual_chunks);
+            scatter_radix_pass(
+                &self.radix_buf_b,
+                &mut self.radix_buf_a,
+                &mut self.radix_hist,
+                chunk_size,
+                high_shift,
+            );
+            &self.radix_buf_a
+        };
+
+        // Gather particles and aux in parallel using the sorted original indices.
+        self.scratch_particles
+            .par_iter_mut()
+            .zip(self.scratch_aux.par_iter_mut())
+            .zip(sorted.par_iter())
+            .for_each(|((dst_p, dst_a), &entry)| {
+                let src_idx = (entry as u32) as usize;
+                *dst_p = particles[src_idx];
+                *dst_a = aux[src_idx];
             });
+
+        // Populate `cell_starts` and `cell_ends` in one parallel pass over cell boundaries.
+        build_cell_bounds_parallel(
+            sorted,
+            &mut self.cell_starts,
+            &mut self.cell_ends,
+            total_cells,
+        );
     }
 
-    #[inline]
-    fn cell_coords(&self, pos: [f32; 4], is_3d: bool, is_pbc: bool) -> [i32; 3] {
-        pos_to_cell_coords(
-            pos,
-            self.box_size,
-            self.cell_size,
-            self.cells,
-            is_3d,
-            is_pbc,
-        )
-    }
-
-    #[inline]
-    fn linear_cell(&self, cx: i32, cy: i32, cz: i32) -> usize {
-        (cx as usize)
-            + (cy as usize) * (self.cells[0] as usize)
-            + (cz as usize) * (self.cells[0] as usize) * (self.cells[1] as usize)
-    }
-
-    #[inline]
-    fn neighbor_offsets(&self, axis: usize, is_pbc: bool) -> RangeInclusive<i32> {
-        let nc = self.cells[axis] as i32;
-        if is_pbc {
-            if nc == 1 {
-                0..=0
-            } else if nc == 2 {
-                0..=1
-            } else {
-                -1..=1
-            }
-        } else {
-            -1..=1
-        }
-    }
-
-    #[inline]
-    fn resolve_neighbor_cell(
-        &self,
-        c: [i32; 3],
-        off: [i32; 3],
-        is_3d: bool,
-        is_pbc: bool,
-    ) -> Option<usize> {
-        let mut nx = c[0] + off[0];
-        let mut ny = c[1] + off[1];
-        let mut nz = if is_3d { c[2] + off[2] } else { 0 };
-        if is_pbc {
-            nx = nx.rem_euclid(self.cells[0] as i32);
-            ny = ny.rem_euclid(self.cells[1] as i32);
-            if is_3d {
-                nz = nz.rem_euclid(self.cells[2] as i32);
-            }
-        } else {
-            if nx < 0 || nx >= self.cells[0] as i32 || ny < 0 || ny >= self.cells[1] as i32 {
-                return None;
-            }
-            if is_3d && (nz < 0 || nz >= self.cells[2] as i32) {
-                return None;
-            }
-        }
-        Some(self.linear_cell(nx, ny, nz))
-    }
-
-    /// Visits every particle index `j` in the `3^d` spatial neighborhood of `pos`,
-    /// stopping early if `visit` returns `ControlFlow::Break(())`.
+    /// Visits every particle index `j` in the `3^d` spatial neighborhood of sorted
+    /// particle `particle_idx`, stopping early if `visit` returns `ControlFlow::Break(())`.
     #[inline]
     pub(super) fn for_each_neighbor<F>(
         &self,
-        pos: [f32; 4],
+        particle_idx: usize,
         is_3d: bool,
         is_pbc: bool,
         order: VisitOrder,
@@ -436,39 +450,41 @@ impl SpatialGrid {
     ) where
         F: FnMut(usize) -> ControlFlow<()>,
     {
-        let c = self.cell_coords(pos, is_3d, is_pbc);
-        let ox = self.neighbor_offsets(0, is_pbc);
-        let oy = self.neighbor_offsets(1, is_pbc);
-        let oz = if is_3d {
-            self.neighbor_offsets(2, is_pbc)
+        let c = self.sorted_cell_coords[particle_idx];
+        let nx = self.cells[0] as usize;
+        let ny = self.cells[1] as usize;
+        let stride_y = nx;
+        let stride_z = nx * ny;
+        let (xs, x_len) = axis_neighbor_cells(c[0], self.cells[0] as i32, 1, is_pbc);
+        let (ys, y_len) = axis_neighbor_cells(c[1], self.cells[1] as i32, stride_y, is_pbc);
+        let (zs, z_len) = if is_3d {
+            axis_neighbor_cells(c[2], self.cells[2] as i32, stride_z, is_pbc)
         } else {
-            0..=0
+            ([0; 3], 1)
         };
 
         // Reactions consume RNG in z/y/x order. Keep x/y/z order for the
         // force and coordination sums to preserve their rounding behavior.
-        let reaction_order = matches!(order, VisitOrder::Reactions);
-        let (outer, inner) = if reaction_order { (oz, ox) } else { (ox, oz) };
-        let center = self.linear_cell(c[0], c[1], c[2]);
-        for a in outer {
-            for dy in oy.clone() {
-                for b in inner.clone() {
-                    let delta = if reaction_order {
-                        [b, dy, a]
-                    } else {
-                        [a, dy, b]
+        let (outer, inner) = if matches!(order, VisitOrder::Reactions) {
+            (&zs[..z_len], &xs[..x_len])
+        } else {
+            (&xs[..x_len], &zs[..z_len])
+        };
+        let center = (c[0] as usize) + (c[1] as usize) * stride_y + (c[2] as usize) * stride_z;
+        for &a in outer {
+            for &cy in &ys[..y_len] {
+                let ab = a + cy;
+                for &b in inner {
+                    let nc = ab + b;
+                    let start = match order {
+                        VisitOrder::Half(_) if nc < center => continue,
+                        VisitOrder::Half(i) if nc == center => i + 1,
+                        _ => self.cell_starts[nc] as usize,
                     };
-                    if let Some(nc) = self.resolve_neighbor_cell(c, delta, is_3d, is_pbc) {
-                        let start = match order {
-                            VisitOrder::Half(_) if nc < center => continue,
-                            VisitOrder::Half(i) if nc == center => i + 1,
-                            _ => self.cell_starts[nc] as usize,
-                        };
-                        let end = self.cell_ends[nc] as usize;
-                        for j in start..end {
-                            if visit(j).is_break() {
-                                return;
-                            }
+                    let end = self.cell_ends[nc] as usize;
+                    for j in start..end {
+                        if visit(j).is_break() {
+                            return;
                         }
                     }
                 }

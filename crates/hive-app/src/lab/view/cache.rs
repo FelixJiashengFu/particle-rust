@@ -1,6 +1,7 @@
 //! Layered view cache for Materials Laboratory plots.
 use super::plots::PlotTheme;
 pub(super) use super::raster::{rasterize_diffraction, rasterize_map};
+use super::viewport::{Viewport2D, ViewportCacheKey};
 use super::{Observation, Paint};
 use crate::ui::themes::pal;
 use egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions};
@@ -51,6 +52,7 @@ struct MapTextureKey {
     mode: Paint,
     pixel_size: [usize; 2],
     ppp_bits: u32,
+    viewport: ViewportCacheKey,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,7 @@ struct DiffractionTextureKey {
     obs: ObsKey,
     pixel_size: [usize; 2],
     ppp_bits: u32,
+    viewport: ViewportCacheKey,
 }
 
 pub(super) struct MapCacheRequest<'a> {
@@ -67,6 +70,7 @@ pub(super) struct MapCacheRequest<'a> {
     pub colors: &'a [Color32],
     pub mode: Paint,
     pub outer_rect: Rect,
+    pub viewport: Viewport2D,
 }
 
 struct CacheSlot<K, V>(Option<(K, V)>);
@@ -215,10 +219,11 @@ impl ViewCache {
             mode: req.mode,
             pixel_size,
             ppp_bits: ppp.to_bits(),
+            viewport: req.viewport.cache_key(),
         };
 
         let (tex, tex_rebuilt) = self.map_tex.ensure(ctx, "lab-map-plot", tex_key, || {
-            rasterize_map(geom, paint, req.outer_rect, pixel_size, ppp)
+            rasterize_map(geom, paint, req.outer_rect, pixel_size, ppp, req.viewport)
         });
 
         #[cfg(test)]
@@ -257,6 +262,7 @@ impl ViewCache {
         obs_key: ObsKey,
         section: &ReciprocalPlane,
         outer_rect: Rect,
+        viewport: Viewport2D,
     ) -> (&DiffractionDataCache, &TextureHandle) {
         self.refresh_theme();
         let (data, data_rebuilt) = self
@@ -269,12 +275,13 @@ impl ViewCache {
             obs: obs_key,
             pixel_size,
             ppp_bits: ppp.to_bits(),
+            viewport: viewport.cache_key(),
         };
 
         let (tex, tex_rebuilt) = self
             .diff_tex
             .ensure(ctx, "lab-diffraction-plot", tex_key, || {
-                rasterize_diffraction(data, section, outer_rect, pixel_size, ppp)
+                rasterize_diffraction(data, section, outer_rect, pixel_size, ppp, viewport)
             });
 
         #[cfg(test)]
@@ -315,6 +322,7 @@ mod tests {
         let key = ObsKey::new(1, &obs, false, 0);
         let colors = [Color32::from_rgb(200, 100, 50)];
         let outer = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 240.0));
+        let vp = Viewport2D::default();
 
         let mut cache = ViewCache::default();
         let map_id_before = cache
@@ -327,11 +335,12 @@ mod tests {
                     colors: &colors,
                     mode: Paint::Species,
                     outer_rect: outer,
+                    viewport: vp,
                 },
             )
             .2
             .id();
-        let diff_id_before = cache.ensure_diffraction(&ctx, key, plane, outer).1.id();
+        let diff_id_before = cache.ensure_diffraction(&ctx, key, plane, outer, vp).1.id();
 
         assert_eq!(
             cache.stats,
@@ -355,11 +364,12 @@ mod tests {
                     colors: &colors,
                     mode: Paint::Species,
                     outer_rect: outer,
+                    viewport: vp,
                 },
             )
             .2
             .id();
-        let diff_id_after = cache.ensure_diffraction(&ctx, key, plane, outer).1.id();
+        let diff_id_after = cache.ensure_diffraction(&ctx, key, plane, outer, vp).1.id();
         set_pal(saved_pal);
 
         assert_eq!(map_id_before, map_id_after);

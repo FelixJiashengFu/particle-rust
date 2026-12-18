@@ -160,24 +160,31 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
             } else {
                 amber()
             };
-            crate::ui::math::formula_styled(
+            let drift_resp = crate::ui::math::formula_styled_focusable(
                 ui,
                 &format!(r"\frac{{\Delta E}}{{E_0}}={:+.3}\%", drift * 100.0),
                 12.0,
                 col,
-            )
-            .on_hover_text(lang.tr(Msg::RelativeDriftOfTheTotalEnergySinceThe));
+            );
+            glass::accessible_popover_text(
+                ui,
+                &drift_resp,
+                lang.tr(Msg::RelativeDriftOfTheTotalEnergySinceThe),
+            );
         }
         if wide && tl.bytes_used > 0 {
             let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
             let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
-            ui.label(
-                RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
+            let mem_txt = format!("{mb:.1}/{cap_mb:.0} MB");
+            glass::focusable_label_popover(
+                ui,
+                RichText::new(&mem_txt)
                     .size(11.0)
                     .monospace()
                     .color(text_muted()),
-            )
-            .on_hover_text(lang.tr(Msg::SnapshotRingBufferMemoryUsedCap));
+                &mem_txt,
+                lang.tr(Msg::SnapshotRingBufferMemoryUsedCap),
+            );
         }
         let dim = if state.sim.effective_config().simulation.three_dimensions {
             "3D"
@@ -202,10 +209,9 @@ fn timeline_transport_buttons(ui: &mut Ui, state: &StudioState, action: &mut Stu
     } else {
         lang.tr(Msg::StepBack)
     };
-    if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
+    if glass::icon_button_labeled(ui, 24.0, false, back_tip, |p, r, c| {
         icons::paint(p, Icon::StepBack, r, c)
     })
-    .on_hover_text(back_tip)
     .clicked()
     {
         *action = StudioAction::StepBack;
@@ -226,10 +232,9 @@ fn timeline_transport_buttons(ui: &mut Ui, state: &StudioState, action: &mut Stu
             lang.tr(Msg::KeySpace),
         )
     };
-    if glass::icon_button(ui, 24.0, !paused, &play_tip, |p, r, c| {
+    if glass::icon_button_labeled(ui, 24.0, !paused, &play_tip, |p, r, c| {
         icons::paint(p, play_icon, r, c)
     })
-    .on_hover_text(&play_tip)
     .clicked()
     {
         *action = StudioAction::TogglePlay;
@@ -240,10 +245,9 @@ fn timeline_transport_buttons(ui: &mut Ui, state: &StudioState, action: &mut Stu
     } else {
         lang.tr(Msg::StepForward)
     };
-    if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
+    if glass::icon_button_labeled(ui, 24.0, false, fwd_tip, |p, r, c| {
         icons::paint(p, Icon::Step, r, c)
     })
-    .on_hover_text(fwd_tip)
     .clicked()
     {
         *action = StudioAction::StepOnce;
@@ -283,12 +287,15 @@ fn timeline_row(
         let max_frame = tl.frame_count.max(1);
         let mut frame_1based = (tl.frame_index + 1).clamp(1, max_frame);
         ui.spacing_mut().slider_width = if wide { 220.0 } else { 130.0 };
-        let slider_resp = ui
-            .add_enabled(
-                max_frame > 1,
-                Slider::new(&mut frame_1based, 1..=max_frame).show_value(false),
-            )
-            .on_hover_text(lang.tr(Msg::ScrubTimelineAcrossBufferedFrames));
+        let slider_resp = ui.add_enabled(
+            max_frame > 1,
+            Slider::new(&mut frame_1based, 1..=max_frame).show_value(false),
+        );
+        glass::accessible_popover_text(
+            ui,
+            &slider_resp,
+            lang.tr(Msg::ScrubTimelineAcrossBufferedFrames),
+        );
         glass::a11y_name(&slider_resp, lang.tr(Msg::TimelineFrame));
         if slider_resp.changed() {
             *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
@@ -301,21 +308,24 @@ fn timeline_row(
                 .color(text_primary()),
         );
 
-        if is_replay
-            && ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(lang.tr(Msg::ResumeLive))
-                            .size(11.5)
-                            .strong()
-                            .color(emerald()),
-                    )
-                    .corner_radius(12),
+        if is_replay {
+            let resume_resp = ui.add(
+                egui::Button::new(
+                    RichText::new(lang.tr(Msg::ResumeLive))
+                        .size(11.5)
+                        .strong()
+                        .color(emerald()),
                 )
-                .on_hover_text(lang.tr(Msg::ContinueLiveGpuSimulationFromThisFrame))
-                .clicked()
-        {
-            *action = StudioAction::ReturnToLive;
+                .corner_radius(12),
+            );
+            glass::accessible_popover_text(
+                ui,
+                &resume_resp,
+                lang.tr(Msg::ContinueLiveGpuSimulationFromThisFrame),
+            );
+            if resume_resp.clicked() {
+                *action = StudioAction::ReturnToLive;
+            }
         }
         timeline_settings_popover(ui, state, tl, action);
     });
@@ -351,10 +361,9 @@ fn timeline_settings_popover(
 ) {
     let lang = state.chrome.lang;
     let tip = lang.tr(Msg::TimelineSettings);
-    let btn_resp = glass::icon_button(ui, 24.0, false, tip, |p, r, c| {
+    let btn_resp = glass::icon_button_labeled(ui, 24.0, false, tip, |p, r, c| {
         icons::paint(p, Icon::Settings, r, c)
-    })
-    .on_hover_text(tip);
+    });
     egui::Popup::menu(&btn_resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {

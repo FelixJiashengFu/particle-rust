@@ -1,6 +1,6 @@
+use super::super::sweep::*;
 #[allow(unused_imports)]
 use super::super::*;
-use super::super::{compare::*, sweep::*};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::parse_yaml_config;
@@ -17,7 +17,6 @@ fn cmd_sweep_gpu_reused_matches_fresh_runs_across_conditions_and_seeds() {
     let sweep_dir = tmp_root.join("sweep");
     let fresh_dir = tmp_root.join("fresh");
     fs::create_dir_all(&fresh_dir).unwrap();
-
     let cfg_path = tmp_root.join("morse.yml");
     let yaml = r#"
 name: "GPU Sweep Parity Test"
@@ -43,7 +42,6 @@ interactions:
 "#;
     fs::write(&cfg_path, yaml).unwrap();
     let base_cfg = parse_yaml_config(yaml).expect("valid yaml");
-
     let seeds = vec![10u64, 20, 30];
     let steps = 8u64;
     cmd_sweep(SweepArgs {
@@ -51,11 +49,7 @@ interactions:
             config: Some(cfg_path.clone()),
             preset: None,
         },
-        out_bundles: false,
-        include_curves: false,
-        analytics: Default::default(),
         params: vec!["simulation.count=32,72".to_string()],
-        linspace: vec![],
         set: vec!["simulation.target_velocity=3.0".to_string()],
         seeds: Some(seeds.clone()),
         seed_count: None,
@@ -64,8 +58,7 @@ interactions:
         steps,
         backend: BackendChoice::Gpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
-        materials: Default::default(),
+        ..Default::default()
     })
     .expect("GPU cmd_sweep should succeed");
 
@@ -73,6 +66,8 @@ interactions:
     let exec_ctx = SweepExecContext {
         analytics: &Default::default(),
         include_curves: false,
+        xyz_every: None,
+        xyz_include_analytics: false,
         base_cfg: &base_cfg,
         preset_id: None,
         config_path: cfg_path.to_str(),
@@ -97,6 +92,7 @@ interactions:
                 materials_csv_path: None,
                 bundle_dir: None,
                 thermo_csv_path: fresh_out.clone().with_extension("csv"),
+                xyz_path: None,
             };
             // Passing None forces a fresh GpuSimulation::new_headless run via SimBackend::try_new.
             let fresh_outcome =
@@ -167,6 +163,8 @@ interactions:
     let exec_ctx = SweepExecContext {
         analytics: &Default::default(),
         include_curves: false,
+        xyz_every: None,
+        xyz_include_analytics: false,
         base_cfg: &base_cfg,
         preset_id: None,
         config_path: None,
@@ -191,6 +189,7 @@ interactions:
         materials_csv_path: None,
         bundle_dir: None,
         thermo_csv_path: tmp_root.join("reused_c000_s5.json").with_extension("csv"),
+        xyz_path: None,
     };
     execute_sweep_job(&exec_ctx, &job0, Some(&mut gpu)).expect("reused cond0");
 
@@ -203,6 +202,7 @@ interactions:
         materials_csv_path: None,
         bundle_dir: None,
         thermo_csv_path: tmp_root.join("reused_c001_s9.json").with_extension("csv"),
+        xyz_path: None,
     };
     let reused_outcome =
         execute_sweep_job(&exec_ctx, &job1_reused, Some(&mut gpu)).expect("reused cond1");
@@ -215,6 +215,7 @@ interactions:
         materials_csv_path: None,
         bundle_dir: None,
         thermo_csv_path: tmp_root.join("fresh_c001_s9.json").with_extension("csv"),
+        xyz_path: None,
     };
     let fresh_outcome = execute_sweep_job(&exec_ctx, &job1_fresh, None).expect("fresh cond1");
 
@@ -273,6 +274,7 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: None,
         include_curves: false,
         render_png: None,
@@ -305,6 +307,7 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         out_materials: false,
         materials: Default::default(),
         analysis,
+        ..Default::default()
     })
     .expect("cmd_sweep");
 
@@ -392,7 +395,7 @@ fn write_compare_csv_encodes_untrusted_observable_keys_and_preserves_negative_nu
         make_row("\r=evil,\"q\"", 0.0),
     ];
 
-    write_compare_csv(&path, &rows).unwrap();
+    write_compare_csv(&path, &rows, &ComparisonDiagnostics::empty()).unwrap();
     let text = fs::read_to_string(&path).unwrap();
 
     // Normal alphanumeric observable and negative numeric values remain unquoted/unprefixed.
@@ -488,25 +491,18 @@ fn sweep_include_curves_and_out_bundles_work_and_compare_reads_sweep_dir() {
 
     // 3 conditions x 2 seeds with both --include-curves and --out-bundles
     cmd_sweep(SweepArgs {
-        analytics: Default::default(),
         source: crate::cli::ConfigSourceArgs {
             config: None,
             preset: Some("01_morse_liquids".to_string()),
         },
         params: vec!["simulation.targetVelocity=0.5,2.0,4.0".to_string()],
-        linspace: vec![],
         set: vec!["simulation.count=32".to_string()],
         seeds: Some(vec![1, 2]),
-        seed_count: None,
-        seed_start: 1,
         steps: 20,
-        backend: BackendChoice::Cpu,
         out_dir: sweep_dir.clone(),
-        out_materials: false,
         include_curves: true,
         out_bundles: true,
-        materials: Default::default(),
-        analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("cmd_sweep with --include-curves and --out-bundles");
 

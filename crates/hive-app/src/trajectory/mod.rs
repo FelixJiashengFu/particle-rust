@@ -1,18 +1,23 @@
 mod bundle;
 mod contacts;
 mod dynamics;
+mod enrich;
 pub(crate) mod mixing;
 mod silicon;
 mod structure_factor;
 mod transport;
 
 #[cfg(test)]
+mod atomic_output_tests;
+#[cfg(test)]
+mod provenance_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use hive_analytics::replicates::{aggregate_scalars, PlateauWindow, ValidatedReplicates};
@@ -26,13 +31,17 @@ pub use self::bundle::BundleArgs;
 pub enum OutputFormat {
     Csv,
     Json,
+    Html,
 }
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Window {
     /// One or more periodic HIVE Extended XYZ files, optionally gzip compressed
-    #[arg(required = true)]
+    #[arg(required_unless_present = "sweep_dir", conflicts_with = "sweep_dir")]
     pub(super) trajectories: Vec<PathBuf>,
+    /// Enrich an existing sweep output directory in place using its recorded per-run trajectories
+    #[arg(long, value_name = "DIR", conflicts_with = "trajectories")]
+    pub(super) sweep_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 0)]
     pub(super) start_step: u64,
     #[arg(long)]
@@ -40,7 +49,7 @@ pub struct Window {
     /// Write output to a file instead of stdout
     #[arg(long)]
     pub(super) out: Option<PathBuf>,
-    /// Output format: csv (default) or json
+    /// Output format: csv (default), json, or html (mixing only)
     #[arg(long, value_enum, default_value_t = OutputFormat::Csv)]
     pub(super) format: OutputFormat,
     /// Prepend `# ` provenance comment lines before the CSV header
@@ -49,6 +58,21 @@ pub struct Window {
     /// Omit per-replicate curve arrays from JSON output
     #[arg(long)]
     pub(super) omit_curves: bool,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            trajectories: Vec::new(),
+            sweep_dir: None,
+            start_step: 0,
+            stop_step: None,
+            out: None,
+            format: OutputFormat::Csv,
+            with_provenance: false,
+            omit_curves: false,
+        }
+    }
 }
 
 impl Window {
@@ -169,21 +193,54 @@ pub(super) struct JsonSummaryMeta<'a> {
     pub(super) scalar_keys: &'a [&'a str],
 }
 
-pub(super) fn open_writer(out: Option<&PathBuf>) -> Result<Box<dyn Write>> {
+pub(super) fn write_output(
+    out: Option<&Path>,
+    write_fn: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
     if let Some(path) = out {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)
+            .with_context(|| format!("create output directory {}", parent.display()))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("create temporary file in {}", parent.display()))?;
+        {
+            let mut writer = BufWriter::new(&mut tmp);
+            write_fn(&mut writer)?;
+            writer.flush()?;
         }
-        Ok(Box::new(BufWriter::new(File::create(path)?)))
+        tmp.persist(path)
+            .map_err(|err| err.error)
+            .with_context(|| format!("publish output {}", path.display()))?;
     } else {
-        Ok(Box::new(BufWriter::new(io::stdout().lock())))
+        let mut writer = BufWriter::new(io::stdout().lock());
+        write_fn(&mut writer)?;
+        writer.flush()?;
     }
+    Ok(())
+}
+
+fn sanitize_csv_comment_value(raw: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\n' => sanitized.push_str("\\n"),
+            '\r' => sanitized.push_str("\\r"),
+            '\t' => sanitized.push_str("\\t"),
+            '\0' => sanitized.push_str("\\0"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                sanitized.extend(c.escape_unicode());
+            }
+            c => sanitized.push(c),
+        }
+    }
+    sanitized
 }
 
 pub(super) fn write_csv_provenance(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     subcommand: &str,
     window: &Window,
     params: &str,
@@ -191,14 +248,16 @@ pub(super) fn write_csv_provenance(
     if !window.with_provenance {
         return Ok(());
     }
+    let subcommand = sanitize_csv_comment_value(subcommand);
     let inputs: Vec<String> = window
         .trajectories
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|p| sanitize_csv_comment_value(&p.display().to_string()))
         .collect();
     let stop = window
         .stop_step
         .map_or_else(|| "none".to_string(), |s| s.to_string());
+    let params = sanitize_csv_comment_value(params);
     writeln!(out, "# command: particle-hive-rs trajectory {subcommand}")?;
     writeln!(out, "# version: {}", env!("CARGO_PKG_VERSION"))?;
     writeln!(out, "# inputs: {}", inputs.join(", "))?;
@@ -212,7 +271,7 @@ pub(super) fn write_csv_provenance(
 }
 
 pub(super) fn write_json_summary(
-    out: &mut impl Write,
+    out: &mut (impl Write + ?Sized),
     meta: JsonSummaryMeta<'_>,
     replicates: Vec<ReplicateOutput>,
 ) -> Result<()> {
