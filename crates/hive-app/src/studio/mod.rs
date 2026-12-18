@@ -6,6 +6,7 @@ pub mod export_worker;
 pub mod input;
 pub mod io_worker;
 pub mod panel_controller;
+pub mod recording_capture;
 pub mod replay;
 pub mod session;
 pub mod sim_backend;

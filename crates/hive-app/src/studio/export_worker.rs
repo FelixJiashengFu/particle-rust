@@ -1,40 +1,243 @@
-//! Background export coordinator: stages async GPU snapshot readbacks, deduplicates active
-//! paths, bounds queued export memory, runs heavy analytics/disk writes on a worker thread,
-//! and applies completion outcomes with epoch/step-guarded cache synchronization.
-mod dispatch;
-mod jobs;
-mod outcomes;
+mod tasks;
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 
-use anyhow::{Context, Result};
-use hive_gpu::RawSnapshotReadback;
+use anyhow::Result;
+use hive_analytics::{
+    ClusterResult, DensityProfile, MaterialMorphology, MsdPoint, OrderMetrics, RdfResult,
+    StructureFactor, ThermoHistory, VelocityHistogram,
+};
+use hive_core::{serialize_yaml_config, ParticleSnapshot, SimulationConfig};
+use hive_gpu::{build_particle_snapshot, GpuStatsOut, RawSnapshotReadback};
 
-use self::dispatch::StagedSnapshotExport;
-use self::jobs::{execute_export_job, ExportJob, ExportJobEnvelope, ExportOutcome};
-use self::outcomes::apply_export_outcome;
-use crate::app_state::StudioState;
-use crate::studio::session::StudioSession;
-use crate::studio::sim_backend::SimulationBackend;
-use crate::ui::i18n::Msg;
-use crate::ui::toasts::ToastKind;
+use crate::app_state::{AnalyticsUiState, SimConfigState, StudioState};
+use crate::export_helpers::selection::ExportSelectionContext;
+use crate::export_helpers::{
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_order_history_csv,
+    save_rdf_csv, save_structure_factor_csv_with_pairs, save_thermo_csv, save_velocity_csv,
+};
+use crate::png_worker::{encode_and_write_png, PngEncodeJob};
+use crate::studio::io_worker::DialogKind;
+use crate::ui::analytics_tab::AnalyticsCache;
 
-/// Bounded number of staged + in-flight background export jobs.
-pub const EXPORT_WORKER_QUEUE_BOUND: usize = 8;
+use tasks::{run_summary_or_bundle_export, run_trajectory_export, run_xyz_export};
 
-/// Manages async snapshot staging and background export execution off the UI thread.
+/// Snapshot source passed to the background export worker.
+/// Paused/replay exports reuse an existing `Arc<ParticleSnapshot>`; live exports pass
+/// the raw GPU readback so `build_particle_snapshot` runs off the UI thread.
+pub enum ExportSnapshotSource {
+    Snapshot(Arc<ParticleSnapshot>),
+    Raw(RawSnapshotReadback),
+}
+
+impl ExportSnapshotSource {
+    fn into_snapshot(self, cfg: &SimulationConfig) -> (Arc<ParticleSnapshot>, Option<GpuStatsOut>) {
+        match self {
+            Self::Snapshot(snap) => (snap, None),
+            Self::Raw(raw) => {
+                let stats = raw.stats;
+                let snap =
+                    build_particle_snapshot(raw.particles, raw.aux, cfg, raw.step, raw.sim_time);
+                (Arc::new(snap), Some(stats))
+            }
+        }
+    }
+}
+
+/// Owned clone of cached analytics series and observables needed for `ExportJson` / `ExportBundle`.
+pub struct BundleCacheSnapshot {
+    pub thermo_history: ThermoHistory,
+    pub kinetic_only_pressure_through_step: Option<u64>,
+    pub msd_history: Vec<MsdPoint>,
+    pub msd_origin_time: f64,
+    pub order_history: Vec<[f64; 2]>,
+    pub last_heavy_step: Option<u64>,
+    pub velocity_hist: Option<VelocityHistogram>,
+    pub rdf: Option<RdfResult>,
+    pub structure: Option<StructureFactor>,
+    pub density: Option<DensityProfile>,
+    pub order: Option<OrderMetrics>,
+    pub clusters: Option<ClusterResult>,
+    pub materials: Option<MaterialMorphology>,
+    pub mixing: Option<hive_analytics::mixing::MixingFrame>,
+}
+
+impl BundleCacheSnapshot {
+    pub fn from_cache(cache: &AnalyticsCache) -> Self {
+        Self {
+            thermo_history: cache.thermo_history.clone(),
+            kinetic_only_pressure_through_step: cache.kinetic_only_pressure_through_step,
+            msd_history: cache.msd_tracker.history().to_vec(),
+            msd_origin_time: cache.msd_tracker.origin_time(),
+            order_history: cache.order_history.clone(),
+            last_heavy_step: cache.last_heavy_step,
+            velocity_hist: cache.velocity_hist.clone(),
+            rdf: cache.rdf.clone(),
+            structure: cache.structure.clone(),
+            density: cache.density.clone(),
+            order: cache.order.clone(),
+            clusters: cache.clusters.clone(),
+            materials: cache.materials.clone(),
+            mixing: cache
+                .mixing
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|r| r.frame.clone()),
+        }
+    }
+}
+
+/// Owned inputs for building an [`AnalyticsExportBundle`] on the background export thread.
+pub struct BundleExportContext {
+    pub sim_state: SimConfigState,
+    pub analytics_ui: AnalyticsUiState,
+    pub selection: ExportSelectionContext,
+    pub cache: BundleCacheSnapshot,
+    pub fallback_virial: f32,
+}
+
+impl BundleExportContext {
+    pub fn from_studio(state: &StudioState, cache: &AnalyticsCache, last_virial: f32) -> Self {
+        Self {
+            sim_state: state.sim.clone(),
+            analytics_ui: state.analytics.clone(),
+            selection: ExportSelectionContext::from_state(state),
+            cache: BundleCacheSnapshot::from_cache(cache),
+            fallback_virial: last_virial,
+        }
+    }
+}
+
+/// Refreshed observables produced by `ExportJson` / `ExportBundle` for live cache sync.
+pub struct RefreshedBundleCache {
+    pub snapshot: Arc<ParticleSnapshot>,
+    pub velocity_hist: VelocityHistogram,
+    pub rdf: Option<RdfResult>,
+    pub density_profile: Option<DensityProfile>,
+    pub order: Option<OrderMetrics>,
+    pub clusters: Option<ClusterResult>,
+    pub materials: Option<MaterialMorphology>,
+}
+
+/// All Studio export tasks executed on the dedicated background export worker thread.
+pub enum ExportTask {
+    SaveYaml {
+        path: PathBuf,
+        dirty: bool,
+        yaml_text: String,
+        config: Box<SimulationConfig>,
+    },
+    SavePng {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
+    ExportXyz {
+        path: PathBuf,
+        source: ExportSnapshotSource,
+        selection: Box<ExportSelectionContext>,
+        include_order: bool,
+        include_clusters: bool,
+    },
+    ExportTrajectoryXyz {
+        path: PathBuf,
+        frames: Vec<Arc<ParticleSnapshot>>,
+        tip: Option<ExportSnapshotSource>,
+        is_live: bool,
+        selection: Box<ExportSelectionContext>,
+    },
+    ExportSummaryOrBundle {
+        kind: DialogKind,
+        path: PathBuf,
+        source: ExportSnapshotSource,
+        bundle_ctx: Box<BundleExportContext>,
+    },
+    ExportThermoCsv {
+        path: PathBuf,
+        history: ThermoHistory,
+        species_names: Vec<String>,
+    },
+    ExportClustersCsv {
+        path: PathBuf,
+        clusters: ClusterResult,
+    },
+    ExportSpeedsCsv {
+        path: PathBuf,
+        velocity_hist: VelocityHistogram,
+    },
+    ExportRdfCsv {
+        path: PathBuf,
+        rdf: RdfResult,
+    },
+    ExportMsdCsv {
+        path: PathBuf,
+        history: Vec<MsdPoint>,
+        species_names: Vec<String>,
+    },
+    ExportOrderHistoryCsv {
+        path: PathBuf,
+        history: Vec<[f64; 2]>,
+        is_3d: bool,
+    },
+    ExportStructureFactorCsv {
+        path: PathBuf,
+        structure: StructureFactor,
+        pair_structure: BTreeMap<String, StructureFactor>,
+    },
+    ExportDensityProfileCsv {
+        path: PathBuf,
+        profile: DensityProfile,
+    },
+    ExportMaterialsCsv {
+        path: PathBuf,
+        morphology: MaterialMorphology,
+    },
+}
+
+pub struct ExportJob {
+    pub kind: DialogKind,
+    pub sim_epoch: u64,
+    pub ctx: egui::Context,
+    pub task: ExportTask,
+}
+
+/// Typed success payload for formatting localized Studio toasts on the UI thread.
+pub enum ExportSuccess {
+    SavedYaml,
+    SavedPng,
+    ExportedFile,
+    ExportedTrajectory { frames: usize },
+    ExportedBundle { files: usize },
+}
+
+/// Failure classification so the UI thread formats the exact localized error message.
+pub enum ExportError {
+    Message(String),
+    SelectionLimitExceeded,
+}
+
+/// Completed background export outcome polled on the UI thread.
+pub struct ExportOutcome {
+    pub kind: DialogKind,
+    pub sim_epoch: u64,
+    pub path: PathBuf,
+    pub empty_selection_warning: bool,
+    pub stats: Option<GpuStatsOut>,
+    pub refreshed_bundle: Option<RefreshedBundleCache>,
+    pub result: std::result::Result<ExportSuccess, ExportError>,
+}
+
+/// Dedicated background thread (`hive-export-worker`) executing snapshot conversion,
+/// analytics export computation, PNG compression, and disk writes off the Studio UI thread.
 pub struct ExportWorker {
-    job_tx: Option<SyncSender<ExportJobEnvelope>>,
+    req_tx: Option<mpsc::Sender<ExportJob>>,
     out_tx: mpsc::Sender<ExportOutcome>,
     out_rx: mpsc::Receiver<ExportOutcome>,
     handle: Option<JoinHandle<()>>,
-    capacity: usize,
-    in_flight: usize,
-    staged: Vec<StagedSnapshotExport>,
-    active_paths: HashSet<PathBuf>,
 }
 
 impl Default for ExportWorker {
@@ -45,265 +248,232 @@ impl Default for ExportWorker {
 
 impl ExportWorker {
     pub fn new() -> Self {
-        Self::with_capacity(EXPORT_WORKER_QUEUE_BOUND)
-    }
-
-    pub fn with_capacity(capacity: usize) -> Self {
         let (out_tx, out_rx) = mpsc::channel();
         Self {
-            job_tx: None,
+            req_tx: None,
             out_tx,
             out_rx,
             handle: None,
-            capacity: capacity.max(1),
-            in_flight: 0,
-            staged: Vec::new(),
-            active_paths: HashSet::new(),
         }
     }
 
-    pub fn has_staged_snapshot_exports(&self) -> bool {
-        !self.staged.is_empty()
-    }
-
-    pub fn has_pending_exports(&self) -> bool {
-        !self.staged.is_empty() || self.in_flight > 0
-    }
-
-    fn push_staged(&mut self, item: StagedSnapshotExport) {
-        self.staged.push(item);
-    }
-
-    fn release_path(&mut self, path: &Path) {
-        self.active_paths.remove(path);
-    }
-
-    fn ensure_worker(&mut self) -> Result<&SyncSender<ExportJobEnvelope>> {
-        if self.job_tx.is_none() {
-            let (tx, rx) = mpsc::sync_channel::<ExportJobEnvelope>(self.capacity);
+    /// Lazily spawns the background export worker thread and submits `job` without blocking.
+    pub fn submit(&mut self, job: ExportJob) -> Result<()> {
+        if self.req_tx.is_none() {
+            let (req_tx, req_rx) = mpsc::channel::<ExportJob>();
             let out_tx = self.out_tx.clone();
             let handle = std::thread::Builder::new()
                 .name("hive-export-worker".to_string())
                 .spawn(move || {
-                    while let Ok(envelope) = rx.recv() {
-                        let outcome = execute_export_job(envelope.job);
+                    while let Ok(job) = req_rx.recv() {
+                        let ctx = job.ctx.clone();
+                        let outcome = run_export_job(job);
                         let _ = out_tx.send(outcome);
-                        envelope.ctx.request_repaint();
+                        ctx.request_repaint();
                     }
-                })
-                .context("Failed to spawn background export worker thread")?;
-            self.job_tx = Some(tx);
+                })?;
+            self.req_tx = Some(req_tx);
             self.handle = Some(handle);
         }
-        Ok(self
-            .job_tx
-            .as_ref()
-            .expect("export worker channel initialized"))
+        let tx = self.req_tx.as_ref().expect("export worker initialized");
+        if let Err(err) = tx.send(job) {
+            self.req_tx = None;
+            return Err(anyhow::Error::from(err));
+        }
+        Ok(())
     }
 
-    fn reserve_slot(&mut self, path: &PathBuf, state: &mut StudioState) -> bool {
-        let lang = state.chrome.lang;
-        if self.active_paths.contains(path) {
-            state.notify(
-                format!(
-                    "{}: {}",
-                    lang.tr(Msg::ExportAlreadyInProgress),
-                    path.display()
-                ),
-                ToastKind::Info,
-            );
-            return false;
+    /// Non-blocking drain of all completed export outcomes.
+    pub fn poll_outcomes(&mut self) -> Vec<ExportOutcome> {
+        let mut ready = Vec::new();
+        while let Ok(outcome) = self.out_rx.try_recv() {
+            ready.push(outcome);
         }
-        if self.staged.len() + self.in_flight >= self.capacity {
-            state.set_status(lang.tr(Msg::ExportQueueFull).to_string(), true);
-            return false;
-        }
-        self.active_paths.insert(path.clone());
-        true
+        ready
     }
 
-    fn enqueue_job(
-        &mut self,
-        path: PathBuf,
-        job: ExportJob,
-        ctx: &egui::Context,
-        state: &mut StudioState,
-        start_msg: Msg,
-        fail_msg: Msg,
-    ) {
-        let lang = state.chrome.lang;
-        let tx = match self.ensure_worker() {
-            Ok(tx) => tx.clone(),
-            Err(err) => {
-                self.active_paths.remove(&path);
-                state.set_status(format!("{}: {err:#}", lang.tr(fail_msg)), true);
-                return;
-            }
-        };
-        let envelope = ExportJobEnvelope {
-            job,
-            ctx: ctx.clone(),
-        };
-        match tx.try_send(envelope) {
-            Ok(()) => {
-                self.in_flight += 1;
-                state.notify(
-                    format!("{}: {}", lang.tr(start_msg), path.display()),
-                    ToastKind::Info,
-                );
-                ctx.request_repaint();
-            }
-            Err(TrySendError::Full(_)) => {
-                self.active_paths.remove(&path);
-                state.set_status(lang.tr(Msg::ExportQueueFull).to_string(), true);
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                self.job_tx = None;
-                self.active_paths.remove(&path);
-                state.set_status(
-                    format!("{}: export worker thread stopped", lang.tr(fail_msg)),
-                    true,
-                );
-            }
-        }
-    }
-
-    /// Hands a completed non-blocking GPU snapshot readback to any staged snapshot exports
-    /// and dispatches them to the background export worker thread.
-    pub fn deliver_async_snapshot(&mut self, raw: RawSnapshotReadback, sim_epoch: u64) {
-        if self.staged.is_empty() {
-            return;
-        }
-        let staged = std::mem::take(&mut self.staged);
-        let mut raw_opt = Some(raw);
-        let mut iter = staged.into_iter().peekable();
-        while let Some(item) = iter.next() {
-            let path = item.path().clone();
-            let fail_msg = item.fail_msg();
-            if item.sim_epoch() != sim_epoch {
-                let _ = self.out_tx.send(ExportOutcome::io_err(
-                    path,
-                    fail_msg,
-                    "Simulation reset before snapshot readback completed",
-                ));
-                self.in_flight += 1;
-                continue;
-            }
-            let tx = match self.ensure_worker() {
-                Ok(tx) => tx.clone(),
-                Err(err) => {
-                    let _ =
-                        self.out_tx
-                            .send(ExportOutcome::io_err(path, fail_msg, format!("{err:#}")));
-                    self.in_flight += 1;
-                    continue;
-                }
-            };
-            let payload = if iter.peek().is_some() {
-                raw_opt.as_ref().expect("raw snapshot present").clone()
-            } else {
-                raw_opt.take().expect("raw snapshot present")
-            };
-            let envelope = item.into_envelope(payload);
-            let ctx = envelope.ctx.clone();
-            match tx.try_send(envelope) {
-                Ok(()) => {
-                    self.in_flight += 1;
-                    ctx.request_repaint();
-                }
-                Err(err) => {
-                    let _ =
-                        self.out_tx
-                            .send(ExportOutcome::io_err(path, fail_msg, err.to_string()));
-                    self.in_flight += 1;
-                    ctx.request_repaint();
-                }
-            }
-        }
-    }
-
-    /// Polls non-blocking GPU readbacks when snapshot exports are staged, forwarding the
-    /// polled payload to both the export worker and `AnalyticsController`.
-    pub fn poll_staged_readbacks<B: SimulationBackend>(session: &mut StudioSession<B>) {
-        if !session.io.exports.has_staged_snapshot_exports() {
-            return;
-        }
-        match session.sim.poll_async_readbacks() {
-            Ok(polled) => {
-                if let Some(raw) = polled
-                    .snapshot
-                    .as_ref()
-                    .filter(|r| r.buffer_generation == polled.buffer_generation)
-                {
-                    session
-                        .io
-                        .exports
-                        .deliver_async_snapshot(raw.clone(), polled.sim_epoch);
-                }
-                session
-                    .analytics
-                    .ingest_async_readbacks(&session.state, polled);
-            }
-            Err(err) => {
-                session.sim.report_lock_error(&mut session.state, &err);
-                return;
-            }
-        }
-        if session.io.exports.has_staged_snapshot_exports()
-            && !session.sim.has_inflight_readbacks().unwrap_or(false)
-        {
-            if let Err(err) = session.sim.request_snapshot_readback() {
-                session.sim.report_lock_error(&mut session.state, &err);
-            }
-        }
-    }
-
-    /// Advances staged async readbacks, drains completed export outcomes, and requests
-    /// another repaint while exports are still in flight.
-    pub fn poll_background_exports<B: SimulationBackend>(
-        session: &mut StudioSession<B>,
-        ctx: &egui::Context,
-    ) {
-        Self::poll_staged_readbacks(session);
-        Self::poll_and_apply_outcomes(session);
-        if session.io.exports.has_pending_exports() {
-            ctx.request_repaint();
-        }
-    }
-
-    /// Drains completed export outcomes, updates UI status/toasts, and performs epoch/step-guarded
-    /// cache synchronization for full-system JSON/bundle exports.
-    pub fn poll_and_apply_outcomes<B: SimulationBackend>(session: &mut StudioSession<B>) {
-        let mut outcomes = Vec::new();
-        while let Ok(outcome) = session.io.exports.out_rx.try_recv() {
-            session.io.exports.active_paths.remove(&outcome.path);
-            session.io.exports.in_flight = session.io.exports.in_flight.saturating_sub(1);
-            outcomes.push(outcome);
-        }
-        for outcome in outcomes {
-            apply_export_outcome(session, outcome);
-        }
-    }
-
-    /// Closes the job channel and waits for all queued background exports to finish cleanly.
-    pub fn shutdown(&mut self) {
-        for item in self.staged.drain(..) {
-            self.active_paths.remove(item.path());
-        }
-        self.job_tx.take();
+    /// Closes the job channel and blocks until all queued exports finish writing to disk.
+    /// Intended for `StudioApp::on_exit` shutdown flushing.
+    pub fn flush_and_shutdown(&mut self) {
+        self.req_tx.take();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        self.in_flight = 0;
-        self.active_paths.clear();
     }
 }
 
 impl Drop for ExportWorker {
     fn drop(&mut self) {
-        self.shutdown();
+        self.flush_and_shutdown();
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests;
+#[allow(clippy::too_many_lines)]
+fn run_export_job(job: ExportJob) -> ExportOutcome {
+    let kind = job.kind;
+    let sim_epoch = job.sim_epoch;
+    match job.task {
+        ExportTask::SaveYaml {
+            path,
+            dirty,
+            yaml_text,
+            config,
+        } => {
+            let text = if dirty {
+                yaml_text
+            } else {
+                serialize_yaml_config(&config).unwrap_or(yaml_text)
+            };
+            let result = std::fs::write(&path, text)
+                .map(|()| ExportSuccess::SavedYaml)
+                .map_err(|e| ExportError::Message(e.to_string()));
+            simple_outcome(kind, sim_epoch, path, result)
+        }
+        ExportTask::SavePng {
+            path,
+            width,
+            height,
+            pixels,
+        } => {
+            let result = encode_and_write_png(PngEncodeJob {
+                path: path.clone(),
+                width,
+                height,
+                pixels,
+            })
+            .map(|()| ExportSuccess::SavedPng)
+            .map_err(|e| ExportError::Message(e.to_string()));
+            simple_outcome(kind, sim_epoch, path, result)
+        }
+        ExportTask::ExportXyz {
+            path,
+            source,
+            selection,
+            include_order,
+            include_clusters,
+        } => run_xyz_export(
+            kind,
+            sim_epoch,
+            path,
+            source,
+            &selection,
+            include_order,
+            include_clusters,
+        ),
+        ExportTask::ExportTrajectoryXyz {
+            path,
+            frames,
+            tip,
+            is_live,
+            selection,
+        } => run_trajectory_export(kind, sim_epoch, path, frames, tip, is_live, &selection),
+        ExportTask::ExportSummaryOrBundle {
+            kind,
+            path,
+            source,
+            bundle_ctx,
+        } => run_summary_or_bundle_export(kind, sim_epoch, path, source, *bundle_ctx),
+        ExportTask::ExportThermoCsv {
+            path,
+            history,
+            species_names,
+        } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_thermo_csv(&path, &history, &species_names),
+        ),
+        ExportTask::ExportClustersCsv { path, clusters } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_clusters_csv(&path, &clusters),
+        ),
+        ExportTask::ExportSpeedsCsv {
+            path,
+            velocity_hist,
+        } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_velocity_csv(&path, &velocity_hist),
+        ),
+        ExportTask::ExportRdfCsv { path, rdf } => {
+            simple_file_outcome(kind, sim_epoch, path.clone(), save_rdf_csv(&path, &rdf))
+        }
+        ExportTask::ExportMsdCsv {
+            path,
+            history,
+            species_names,
+        } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_msd_csv(&path, &history, &species_names),
+        ),
+        ExportTask::ExportOrderHistoryCsv {
+            path,
+            history,
+            is_3d,
+        } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_order_history_csv(&path, &history, is_3d),
+        ),
+        ExportTask::ExportStructureFactorCsv {
+            path,
+            structure,
+            pair_structure,
+        } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_structure_factor_csv_with_pairs(&path, &structure, &pair_structure),
+        ),
+        ExportTask::ExportDensityProfileCsv { path, profile } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            save_density_profile_csv(&path, &profile),
+        ),
+        ExportTask::ExportMaterialsCsv { path, morphology } => simple_file_outcome(
+            kind,
+            sim_epoch,
+            path.clone(),
+            hive_analytics::export::write_materials_csv(&path, &morphology),
+        ),
+    }
+}
+
+pub(super) fn simple_outcome(
+    kind: DialogKind,
+    sim_epoch: u64,
+    path: PathBuf,
+    result: std::result::Result<ExportSuccess, ExportError>,
+) -> ExportOutcome {
+    ExportOutcome {
+        kind,
+        sim_epoch,
+        path,
+        empty_selection_warning: false,
+        stats: None,
+        refreshed_bundle: None,
+        result,
+    }
+}
+
+fn simple_file_outcome(
+    kind: DialogKind,
+    sim_epoch: u64,
+    path: PathBuf,
+    res: Result<()>,
+) -> ExportOutcome {
+    simple_outcome(
+        kind,
+        sim_epoch,
+        path,
+        res.map(|()| ExportSuccess::ExportedFile)
+            .map_err(|e| ExportError::Message(e.to_string())),
+    )
+}

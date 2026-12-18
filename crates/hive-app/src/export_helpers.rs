@@ -1,16 +1,20 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
+#[cfg(test)]
+use hive_analytics::AnalyticsExportBundle;
 use hive_analytics::{
     compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile, number_density,
-    structure_factor, write_clusters_csv, write_density_profile_csv, write_extended_xyz,
-    write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
-    write_rdf_csv, write_structure_factor_csv, write_thermo_csv, write_velocity_csv,
-    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    AnalyticsParams, CachedObservables, ClusterOptions, ClusterResult, DensityProfile,
-    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult,
+    pair_structure_factors, structure_factor, write_clusters_csv, write_density_profile_csv,
+    write_extended_xyz, write_extended_xyz_trajectory, write_materials_csv, write_msd_csv,
+    write_order_history_csv, write_rdf_csv, write_structure_factor_csv_with_pairs,
+    write_thermo_csv, write_velocity_csv, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, AnalyticsParams, CachedObservables, ClusterOptions, ClusterResult,
+    DensityProfile, MaterialMorphology, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult,
     RunProvenance, ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance,
     StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    DEFAULT_MIN_NEIGHBORS,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
@@ -19,9 +23,12 @@ use crate::app_state::{
 };
 use crate::choices::ColorModeChoice;
 use crate::cli::{AnalyzeArgs, RunArgs};
-#[cfg(test)]
 use crate::studio::viewport_controller::ViewportController;
+#[cfg(test)]
 use crate::ui::analytics_tab::AnalyticsCache;
+
+mod cli_params;
+pub use cli_params::{resolve_analytics_params, resolve_materials_options};
 
 /// Application version string recorded in `RunProvenance`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -30,181 +37,6 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXPORT_DISCARD: f64 = 0.2;
 /// Share of the MSD time span skipped before fitting the diffusive slope.
 pub const EXPORT_MSD_FIT_SKIP: f64 = 0.3;
-
-fn parse_species_index(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
-    let trimmed = raw.trim();
-    if let Some(idx) = cfg.particles.iter().position(|sp| sp.name == trimmed) {
-        return Ok(idx);
-    }
-    if let Some(idx) = cfg
-        .particles
-        .iter()
-        .position(|sp| sp.name.eq_ignore_ascii_case(trimmed))
-    {
-        return Ok(idx);
-    }
-    if let Ok(idx) = trimmed.parse::<usize>() {
-        if idx < cfg.particles.len() {
-            return Ok(idx);
-        }
-        bail!(
-            "{flag} index {idx} is out of range (simulation has {} species)",
-            cfg.particles.len()
-        );
-    }
-    let known: Vec<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
-    bail!(
-        "Unknown {flag} `{trimmed}` (available species: {})",
-        known.join(", ")
-    );
-}
-
-fn parse_axis_index(cfg: &SimulationConfig, raw: &str, flag: &str) -> Result<usize> {
-    let axis = match raw.trim().to_ascii_lowercase().as_str() {
-        "x" | "0" => 0,
-        "y" | "1" => 1,
-        "z" | "2" => 2,
-        other => bail!("Invalid {flag} `{other}` (expected x, y, z, 0, 1, or 2)"),
-    };
-    let dim = if cfg.simulation.three_dimensions {
-        3
-    } else {
-        2
-    };
-    if axis >= dim {
-        bail!("Invalid {flag} `{raw}` for {dim}D simulation");
-    }
-    Ok(axis)
-}
-
-/// Resolves CLI material morphology overrides against `cfg`, returning `None` only when the
-/// configuration defines no particle species.
-pub fn resolve_materials_options(
-    cfg: &SimulationConfig,
-    cli: &crate::cli::MaterialsCliArgs,
-) -> Result<Option<MaterialsOptions>> {
-    let Some(mut opts) = AnalyticsParams::for_config(cfg).materials else {
-        if cli.materials_species_a.is_some()
-            || cli.materials_species_b.is_some()
-            || cli.materials_cutoff.is_some()
-            || cli.materials_axis.is_some()
-            || cli.materials_slabs.is_some()
-        {
-            bail!("Cannot configure material morphology: simulation has no species.");
-        }
-        return Ok(None);
-    };
-
-    if let Some(ref a) = cli.materials_species_a {
-        opts.species_a = parse_species_index(cfg, a, "--materials-species-a")?;
-    }
-    if let Some(ref b) = cli.materials_species_b {
-        opts.species_b = parse_species_index(cfg, b, "--materials-species-b")?;
-    }
-    if let Some(cutoff) = cli.materials_cutoff {
-        if !cutoff.is_finite() || cutoff <= 0.0 {
-            bail!("--materials-cutoff must be positive and finite (got {cutoff})");
-        }
-        opts.cutoff = cutoff;
-    }
-    if let Some(ref axis_str) = cli.materials_axis {
-        opts.axis = parse_axis_index(cfg, axis_str, "--materials-axis")?;
-    }
-    if let Some(slabs) = cli.materials_slabs {
-        if !(2..=400).contains(&slabs) {
-            bail!("--materials-slabs must be in 2..=400 (got {slabs})");
-        }
-        opts.bins = slabs;
-    }
-    Ok(Some(opts))
-}
-
-/// Resolves CLI analytics and analysis window overrides against `cfg`, validating all ranges.
-pub fn resolve_analytics_params(
-    cfg: &SimulationConfig,
-    analysis: impl Into<crate::cli::WindowFractionArgs>,
-    cli: &crate::cli::AnalyticsCliArgs,
-    materials: Option<MaterialsOptions>,
-) -> Result<AnalyticsParams> {
-    let analysis = analysis.into();
-    let mut params = AnalyticsParams::for_config(cfg);
-    params.stats_discard = analysis.equilibration_discard;
-    params.msd_fit_skip = analysis.msd_fit_skip;
-    params.materials = materials;
-    params.materials_pairs = materials
-        .map(|opts| AnalyticsParams::default_materials_pairs(cfg, opts))
-        .unwrap_or_default();
-
-    if let Some(r_max) = cli.rdf_r_max {
-        if !r_max.is_finite() || r_max <= 0.0 {
-            bail!("--rdf-r-max must be positive and finite (got {r_max})");
-        }
-        params.rdf_r_max = r_max;
-    }
-    if let Some(bins) = cli.rdf_bins {
-        if !(8..=2000).contains(&bins) {
-            bail!("--rdf-bins must be in 8..=2000 (got {bins})");
-        }
-        params.rdf_bins = bins;
-    }
-    if let Some(q_points) = cli.sq_q_points {
-        if !(16..=2000).contains(&q_points) {
-            bail!("--sq-q-points must be in 16..=2000 (got {q_points})");
-        }
-        params.sq_q_points = q_points;
-    }
-    if let Some(ref axis_str) = cli.density_axis {
-        params.density_axis = parse_axis_index(cfg, axis_str, "--density-axis")?;
-    }
-    if let Some(bins) = cli.density_bins {
-        if !(4..=400).contains(&bins) {
-            bail!("--density-bins must be in 4..=400 (got {bins})");
-        }
-        params.density_bins = bins;
-    }
-    if let Some(bins) = cli.velocity_bins {
-        if !(8..=512).contains(&bins) {
-            bail!("--velocity-bins must be in 8..=512 (got {bins})");
-        }
-        params.velocity_bins = bins;
-    }
-    if let Some(radius) = cli.dbscan_radius {
-        if !radius.is_finite() || radius <= 0.0 {
-            bail!("--dbscan-radius must be positive and finite (got {radius})");
-        }
-        params.dbscan_radius = radius;
-    }
-    if let Some(min_points) = cli.dbscan_min_points {
-        if min_points < 1 {
-            bail!("--dbscan-min-points must be at least 1 (got {min_points})");
-        }
-        params.dbscan_min_points = min_points;
-    }
-    if let Some(ref species_list) = cli.dbscan_species {
-        if cfg.particles.is_empty() {
-            bail!("Cannot filter DBSCAN species: simulation has no species.");
-        }
-        if species_list.is_empty() {
-            bail!("--dbscan-species requires at least one species name or index");
-        }
-        let mut ids = Vec::with_capacity(species_list.len());
-        for raw in species_list {
-            if raw.trim().is_empty() {
-                bail!("--dbscan-species contains an empty species entry");
-            }
-            let idx = parse_species_index(cfg, raw, "--dbscan-species")? as u32;
-            if !ids.contains(&idx) {
-                ids.push(idx);
-            }
-        }
-        params.dbscan_species_filter = Some(ids);
-    }
-    if let Some(limit) = cli.max_heavy_particles {
-        params.max_heavy_particles = limit;
-    }
-
-    Ok(params.sanitized())
-}
 
 /// Optional precomputed observables supplied to [`ExportTargets::write_all`].
 ///
@@ -217,6 +49,7 @@ pub struct PrecomputedExportObservables<'a> {
     pub velocity_hist: Option<&'a VelocityHistogram>,
     pub rdf: Option<&'a RdfResult>,
     pub structure_factor: Option<&'a StructureFactor>,
+    pub pair_structure_factors: Option<&'a BTreeMap<String, StructureFactor>>,
     pub density_profile: Option<&'a DensityProfile>,
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
@@ -381,13 +214,29 @@ impl<'a> ExportTargets<'a> {
         };
         let sq_ref = input.precomputed.structure_factor.or(owned_sq.as_ref());
 
+        let owned_pair_sq = if self.out_sq.is_some()
+            && input.precomputed.pair_structure_factors.is_none()
+        {
+            rdf_ref.map(|rdf| {
+                pair_structure_factors(rdf, input.snapshot, Some(input.config), params.sq_q_points)
+            })
+        } else {
+            None
+        };
+        let empty_pair_sq = BTreeMap::new();
+        let pair_sq_ref = input
+            .precomputed
+            .pair_structure_factors
+            .or(owned_pair_sq.as_ref())
+            .unwrap_or(&empty_pair_sq);
+
         if let Some(sq_path) = self.out_sq {
             let empty = StructureFactor {
                 q: Vec::new(),
                 s: Vec::new(),
                 peak: None,
             };
-            save_structure_factor_csv(sq_path, sq_ref.unwrap_or(&empty))?;
+            save_structure_factor_csv_with_pairs(sq_path, sq_ref.unwrap_or(&empty), pair_sq_ref)?;
             println!("Wrote Structure Factor CSV: {}", sq_path.display());
         }
 
@@ -499,6 +348,9 @@ pub fn export_config_from_ui(
             dbscan_radius: sim.dbscan_radius,
             dbscan_min_points: sim.dbscan_min_points,
             dbscan_species_filter: sim.dbscan_species.map(|idx| vec![idx as u32]),
+            order_species_filter: sim.order_species.map(|idx| vec![idx as u32]),
+            order_min_neighbors: (sim.order_min_neighbors != DEFAULT_MIN_NEIGHBORS)
+                .then_some(sim.order_min_neighbors),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
             materials: Some(sim.materials),
             materials_pairs: Vec::new(),
@@ -535,7 +387,6 @@ pub fn provenance_from_studio(
 }
 
 /// Collects snapshot indices matching the active visual filters, slab slices, and plot brush.
-#[cfg(test)]
 pub fn selection_indices_for_snapshot(
     state: &StudioState,
     snapshot: &ParticleSnapshot,
@@ -559,15 +410,100 @@ pub fn selection_indices_for_snapshot(
         .collect()
 }
 
-pub mod bundle_snapshot;
 pub mod mixing;
 pub use mixing::{resolve_and_save_materials_csv, MixingExportSnapshot};
 pub mod selection;
 
-pub use bundle_snapshot::{build_studio_export_bundle_from_snapshot, StudioBundleSnapshot};
-#[cfg(test)]
-pub use selection::SelectionRequirements;
-pub use selection::{requirements as selection_requirements, SelectionSnapshot};
+/// Captures active filter, slab slice, and linked plot-brush criteria for subset export provenance.
+pub fn selection_provenance_from_studio(
+    state: &StudioState,
+    matched_particles: usize,
+    total_particles: usize,
+) -> SelectionProvenance {
+    let is_3d = state.sim.effective_config().simulation.three_dimensions;
+    let species = &state.sim.effective_config().particles;
+    let visible_species = state.filters.any_species_hidden(species.len()).then(|| {
+        species
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| state.filters.is_species_visible(idx))
+            .map(|(_, sp)| sp.name.clone())
+            .collect()
+    });
+    let scalar_filter =
+        (state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off).then(|| {
+            ScalarFilterProvenance {
+                mode: match state.filters.scalar_filter_mode {
+                    hive_gpu::ScalarFilterMode::Off => "off",
+                    hive_gpu::ScalarFilterMode::Hide => "hide",
+                    hive_gpu::ScalarFilterMode::Dim => "dim",
+                }
+                .to_string(),
+                metric: match state.filters.scalar_filter_metric {
+                    ColorModeChoice::Type => "species",
+                    ColorModeChoice::Speed => "speed",
+                    ColorModeChoice::Force => "force",
+                    ColorModeChoice::Energy => "potential_energy",
+                    ColorModeChoice::Neighbors => "neighbors",
+                    ColorModeChoice::Cluster => "cluster",
+                    ColorModeChoice::Order => "order_param",
+                }
+                .to_string(),
+                min: state.filters.scalar_filter_min,
+                max: state.filters.scalar_filter_max,
+            }
+        });
+    let slab_mask = state.filters.slab_axis_mask(is_3d);
+    let slab_slices = (slab_mask != 0).then(|| {
+        let axis_names = ["X", "Y", "Z"];
+        (0..if is_3d { 3 } else { 2 })
+            .filter(|&axis| (slab_mask & (1u32 << axis)) != 0)
+            .map(|axis| SlabSliceProvenance {
+                axis: axis_names[axis].to_string(),
+                min: state.filters.slab_min[axis],
+                max: state.filters.slab_max[axis],
+            })
+            .collect()
+    });
+    let plot_brush = state.analytics_sim.active_brush.map(|b| match b {
+        ActivePlotBrush::Velocity { min, max } => PlotBrushProvenance {
+            kind: "velocity".to_string(),
+            axis: None,
+            min: min.min(max),
+            max: min.max(max),
+        },
+        ActivePlotBrush::ClusterSize { min_size, max_size } => PlotBrushProvenance {
+            kind: "cluster_size".to_string(),
+            axis: None,
+            min: min_size.min(max_size),
+            max: min_size.max(max_size),
+        },
+        ActivePlotBrush::Density { axis, min, max } => PlotBrushProvenance {
+            kind: "density".to_string(),
+            axis: Some(
+                match axis {
+                    0 => "X",
+                    1 => "Y",
+                    _ => "Z",
+                }
+                .to_string(),
+            ),
+            min: min.min(max),
+            max: min.max(max),
+        },
+    });
+    SelectionProvenance {
+        scope: "active_selection".to_string(),
+        matched_particles,
+        total_particles,
+        visible_species,
+        scalar_filter,
+        hide_cluster_noise: state.filters.hide_cluster_noise.then_some(true),
+        isolate_cluster_id: state.filters.isolate_cluster_id,
+        slab_slices,
+        plot_brush,
+    }
+}
 
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
 /// missing or stale observables on demand (even when the Analytics tab is closed).
@@ -580,8 +516,99 @@ pub fn build_studio_export_bundle(
     backend: &str,
     include_curves: bool,
 ) -> AnalyticsExportBundle {
-    let input = StudioBundleSnapshot::capture(state, cache);
-    build_studio_export_bundle_from_snapshot(&input, snapshot, virial, backend, include_curves)
+    let mut export_config =
+        export_config_from_ui(&state.analytics, &state.analytics_sim, include_curves);
+    export_config.params.materials_pairs = AnalyticsParams::default_materials_pairs(
+        state.sim.effective_config(),
+        state.analytics_sim.materials,
+    );
+    export_config.params = export_config.params.sanitized();
+    let mut provenance = provenance_from_studio(
+        &state.sim,
+        &export_config,
+        backend,
+        cache.kinetic_only_pressure_through_step,
+    );
+    if state.export_uses_active_selection() {
+        let filtered_snap = selection::filtered_snapshot(state, snapshot);
+        // The cached series and interaction virial describe the entire system.
+        // A changing selection has no corresponding fixed-particle MSD history.
+        provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
+        provenance.selection = Some(selection_provenance_from_studio(
+            state,
+            filtered_snap.len(),
+            snapshot.len(),
+        ));
+        return AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: state.sim.effective_config(),
+            snapshot: &filtered_snap,
+            thermo_history: None,
+            virial: None,
+            msd_history: None,
+            msd_origin_time: None,
+            order_history: None,
+            wall_secs: None,
+            export_config,
+            provenance,
+            cached: CachedObservables::default(),
+            force_recompute: true,
+        });
+    }
+    // Export through the displayed frame, without altering the replay timeline.
+    let mut thermo = cache.thermo_history.clone();
+    thermo.truncate_after_step(snapshot.step);
+    if !thermo
+        .latest()
+        .is_some_and(|p| p.step == snapshot.step && p.time == snapshot.sim_time)
+    {
+        let frame_virial = if state.sim.is_live() {
+            virial
+        } else {
+            provenance.kinetic_only_pressure_through_step = Some(snapshot.step);
+            0.0
+        };
+        thermo.push(hive_analytics::compute_thermo(
+            snapshot,
+            state.sim.effective_config(),
+            frame_virial,
+        ));
+    }
+    provenance.kinetic_only_pressure_through_step = provenance
+        .kinetic_only_pressure_through_step
+        .map(|step| step.min(snapshot.step));
+    let msd = cache.msd_tracker.history();
+    let order = &cache.order_history;
+    let cached = CachedObservables {
+        step: cache.last_heavy_step,
+        velocity_hist: cache.velocity_hist.as_ref(),
+        rdf: cache.rdf.as_ref(),
+        structure_factor: cache.structure.as_ref(),
+        density_profile: cache.density.as_ref(),
+        order: cache.order.as_ref(),
+        clusters: cache.clusters.as_ref(),
+        materials: cache.materials.as_ref().filter(|m| m.step == snapshot.step),
+        mixing: cache
+            .mixing
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|r| &r.frame)
+            .filter(|f| f.step == snapshot.step),
+        bonds: None,
+    };
+    AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: state.sim.effective_config(),
+        snapshot,
+        thermo_history: Some(&thermo),
+        virial: Some(virial),
+        msd_history: Some(&msd[..msd.partition_point(|pt| pt.time <= snapshot.sim_time)]),
+        msd_origin_time: Some(cache.msd_tracker.origin_time()),
+        order_history: Some(&order[..order.partition_point(|pt| pt[0] <= snapshot.sim_time)]),
+        wall_secs: None,
+        export_config,
+        provenance,
+        cached,
+        force_recompute: false,
+    })
 }
 
 pub fn save_xyz(
@@ -632,8 +659,12 @@ pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
     write_clusters_csv(path, result)
 }
 
-pub fn save_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()> {
-    write_structure_factor_csv(path, sq)
+pub fn save_structure_factor_csv_with_pairs(
+    path: &Path,
+    sq: &StructureFactor,
+    pair_sq: &BTreeMap<String, StructureFactor>,
+) -> Result<()> {
+    write_structure_factor_csv_with_pairs(path, sq, pair_sq)
 }
 
 pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {

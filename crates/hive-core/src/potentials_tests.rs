@@ -244,3 +244,100 @@ fn mie_degenerate_exponents_fall_back_to_lj_12_6() {
         );
     }
 }
+
+#[test]
+fn cached_pair_invariants_r2_only_flag_gating() {
+    let base = sample_pair_entry();
+
+    // Empty flags -> false
+    assert!(!CachedPairInvariants::from_entry(&base).r2_only);
+
+    // Unshifted LJ, WCA, and LJ | WCA -> true
+    for flag in [PAIR_LENNARD_JONES, PAIR_WCA, PAIR_LENNARD_JONES | PAIR_WCA] {
+        let mut entry = base;
+        entry.meta[0] = flag;
+        entry.harm_gauss[2] = 0.0;
+        assert!(
+            CachedPairInvariants::from_entry(&entry).r2_only,
+            "flag {flag:#x} should enable r2_only"
+        );
+    }
+
+    // Shifted-force LJ (harm_gauss[2] > 0) -> false
+    let mut shifted_lj = base;
+    shifted_lj.meta[0] = PAIR_LENNARD_JONES;
+    shifted_lj.harm_gauss[2] = 5.0;
+    assert!(!CachedPairInvariants::from_entry(&shifted_lj).r2_only);
+
+    // Other potentials or combined potentials with non-LJ/WCA flags -> false
+    for flag in [
+        PAIR_MORSE,
+        PAIR_TERSOFF_SIMPLE,
+        PAIR_YUKAWA,
+        PAIR_BUCKINGHAM,
+        PAIR_HARMONIC,
+        PAIR_MIE,
+        PAIR_GAUSSIAN,
+        PAIR_STILLINGER_WEBER,
+        PAIR_LENNARD_JONES | PAIR_MORSE,
+        PAIR_WCA | PAIR_YUKAWA,
+        PAIR_WCA | PAIR_STILLINGER_WEBER,
+    ] {
+        let mut entry = base;
+        entry.meta[0] = flag;
+        assert!(
+            !CachedPairInvariants::from_entry(&entry).r2_only,
+            "flag {flag:#x} must disable r2_only"
+        );
+    }
+}
+
+#[test]
+fn eval_pairwise_r2_fast_matches_r_path_and_falls_back_on_edge_cases() {
+    let base = sample_pair_entry();
+    let max_force = 10_000.0f32;
+
+    for flag in [PAIR_LENNARD_JONES, PAIR_WCA, PAIR_LENNARD_JONES | PAIR_WCA] {
+        let mut entry = base;
+        entry.meta[0] = flag;
+        let cache = CachedPairInvariants::from_entry(&entry);
+        assert!(cache.r2_only);
+
+        // Separations inside WCA cutoff, across WCA cutoff, and in LJ attractive tail
+        for &r in &[1.6f32, 2.0, 2.4, 2.469, 2.47, 2.8, 4.0, 6.0] {
+            let r2 = r * r;
+            let (v_ref, f_ref) = eval_pairwise_entry_cached(&entry, &cache, r, 0.0, max_force);
+            let got = eval_pairwise_r2_fast(&entry, &cache, r2, max_force);
+            let (v_fast, f_over_r) = got.expect("regular separation should use r2 fast path");
+            let f_fast = f_over_r * r;
+
+            let v_scale = v_ref.abs().max(1.0);
+            let f_scale = f_ref.abs().max(1.0);
+            assert!(
+                (v_fast - v_ref).abs() <= 1e-5 * v_scale,
+                "flag={flag:#x} r={r}: v mismatch fast={v_fast} ref={v_ref}"
+            );
+            assert!(
+                (f_fast - f_ref).abs() <= 1e-5 * f_scale,
+                "flag={flag:#x} r={r}: f mismatch fast={f_fast} ref={f_ref}"
+            );
+        }
+
+        // Tiny separations (1e-10 <= r2 < R_SAFE_MIN^2) must fall back to None
+        assert!(
+            eval_pairwise_r2_fast(&entry, &cache, 1e-10, max_force).is_none(),
+            "flag={flag:#x}: r2=1e-10 must fall back"
+        );
+        assert!(
+            eval_pairwise_r2_fast(&entry, &cache, (0.5 * R_SAFE_MIN).powi(2), max_force).is_none(),
+            "flag={flag:#x}: r2 < R_SAFE_MIN^2 must fall back"
+        );
+
+        // Force clamping (small r where |f| > max_force) must fall back to None
+        let small_r = 0.8f32;
+        assert!(
+            eval_pairwise_r2_fast(&entry, &cache, small_r * small_r, 10.0).is_none(),
+            "flag={flag:#x}: clamped force must fall back"
+        );
+    }
+}

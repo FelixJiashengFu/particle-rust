@@ -7,6 +7,7 @@ pub(super) struct SweepJob {
     pub(super) bundle_dir: Option<PathBuf>,
     pub(super) thermo_csv_path: PathBuf,
     pub(super) materials_csv_path: Option<PathBuf>,
+    pub(super) xyz_path: Option<PathBuf>,
 }
 
 pub(super) struct SweepRunOutcome {
@@ -15,21 +16,12 @@ pub(super) struct SweepRunOutcome {
     pub(super) file_name: String,
     pub(super) bundle_dir: Option<String>,
     pub(super) thermo_file_name: String,
+    pub(super) xyz_file_name: Option<String>,
     pub(super) wall_secs: f64,
     pub(super) observables: BTreeMap<String, f64>,
     pub(super) provenance: RunProvenance,
     pub(super) caveats: ExportCaveats,
-}
-
-pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
-    if overrides.is_empty() {
-        return "no overrides".to_string();
-    }
-    overrides
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    pub(super) potential_series: DiagnosticSeriesInput,
 }
 
 pub(super) struct SweepExecContext<'a> {
@@ -39,6 +31,8 @@ pub(super) struct SweepExecContext<'a> {
     pub(super) backend: BackendChoice,
     pub(super) steps: u64,
     pub(super) include_curves: bool,
+    pub(super) xyz_every: Option<u64>,
+    pub(super) xyz_include_analytics: bool,
     pub(super) materials_opts: Option<MaterialsOptions>,
     pub(super) analytics: &'a AnalyticsCliArgs,
     pub(super) analysis: &'a AnalysisWindowArgs,
@@ -86,6 +80,16 @@ fn execute_sweep_job_with_gpu(
         None => SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?,
     };
     let backend_label = sim.backend_label();
+    let xyz_stride = job
+        .xyz_path
+        .is_some()
+        .then(|| ctx.xyz_every.filter(|&k| k > 0))
+        .flatten();
+    let cluster_opts = ClusterOptions {
+        species_filter: export_cfg.params.dbscan_species_filter.clone(),
+        radius: export_cfg.params.dbscan_radius,
+        min_points: export_cfg.params.dbscan_min_points,
+    };
     let run = drive_headless_simulation(
         &mut sim,
         &cfg,
@@ -101,9 +105,9 @@ fn execute_sweep_job_with_gpu(
                 || export_cfg.include_curves
                 || ctx.analysis.order_every.is_some(),
             max_heavy_particles: export_cfg.params.max_heavy_particles,
-            out_xyz: None,
-            xyz_stride: None,
-            xyz_clusters: None,
+            out_xyz: job.xyz_path.as_deref(),
+            xyz_stride,
+            xyz_clusters: ctx.xyz_include_analytics.then_some(&cluster_opts),
         },
     )?;
 
@@ -135,6 +139,23 @@ fn execute_sweep_job_with_gpu(
 
     // Stream per-run JSON and optional bundle directory directly to disk so full snapshots and
     // curve arrays are never retained in RAM after execute_sweep_job returns.
+    if let Some(xyz_path) = &job.xyz_path {
+        if run.last_xyz_step != Some(run.final_snap.step) {
+            let (ord_ref, cl_ref) = if xyz_stride.is_none() || ctx.xyz_include_analytics {
+                (bundle.order.as_ref(), bundle.clusters.as_ref())
+            } else {
+                (None, None)
+            };
+            save_xyz(
+                xyz_path,
+                &run.final_snap,
+                &cfg,
+                ord_ref,
+                cl_ref,
+                run.last_xyz_step.is_some(),
+            )?;
+        }
+    }
     bundle.write_summary_json(&job.out_path)?;
     if let Some(ref bundle_dir) = job.bundle_dir {
         bundle.write_bundle_dir(bundle_dir)?;
@@ -175,91 +196,31 @@ fn execute_sweep_job_with_gpu(
         .and_then(|s| s.to_str())
         .unwrap_or("run_thermo.csv")
         .to_string();
+    let xyz_file_name = job.xyz_path.as_ref().and_then(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map(ToString::to_string)
+    });
 
+    let potential_series = sweep_potential_series(
+        job.seed,
+        &thermo_file_name,
+        &run.history,
+        bundle.provenance.analytics_params.stats_discard,
+    );
     Ok(SweepRunOutcome {
         condition_index: job.condition_index,
         seed: job.seed,
         file_name,
         bundle_dir,
         thermo_file_name,
+        xyz_file_name,
         wall_secs: run.wall_secs,
         observables,
         provenance: bundle.provenance,
         caveats: bundle.caveats,
+        potential_series,
     })
-}
-
-pub(super) fn format_optional_fixed(value: Option<f64>, decimals: usize) -> String {
-    value.map(|v| format!("{v:.decimals$}")).unwrap_or_default()
-}
-
-pub(super) fn write_sweep_table_csv(
-    path: &Path,
-    axes: &[SweepAxis],
-    condition_params: &[BTreeMap<String, f32>],
-    condition_stats: &[BTreeMap<String, EnsembleStats>],
-    condition_caveats: &[CaveatsSummary],
-    seed_counts: &[usize],
-) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let file =
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
-    let mut w = BufWriter::new(file);
-
-    let mut obs_keys = BTreeSet::new();
-    for map in condition_stats {
-        for k in map.keys() {
-            obs_keys.insert(k.clone());
-        }
-    }
-    let obs_keys: Vec<String> = obs_keys.into_iter().collect();
-
-    write!(w, "condition_index")?;
-    for axis in axes {
-        write!(w, ",{}", format_csv_field(&axis.path))?;
-    }
-    write!(w, ",n_seeds")?;
-    for key in &obs_keys {
-        write!(
-            w,
-            ",{},{},{}",
-            format_csv_field(&format!("{key}_mean")),
-            format_csv_field(&format!("{key}_std")),
-            format_csv_field(&format!("{key}_sem"))
-        )?;
-    }
-    writeln!(w, ",canonical_fluctuations,any_drift_significant")?;
-
-    for (idx, params) in condition_params.iter().enumerate() {
-        write!(w, "{idx}")?;
-        for axis in axes {
-            let v = params.get(&axis.path).copied().unwrap_or(f32::NAN);
-            write!(w, ",{v}")?;
-        }
-        write!(w, ",{}", seed_counts[idx])?;
-        let stats_map = &condition_stats[idx];
-        for key in &obs_keys {
-            if let Some(st) = stats_map.get(key) {
-                write!(
-                    w,
-                    ",{:.8},{},{}",
-                    st.mean,
-                    format_optional_fixed(st.std, 8),
-                    format_optional_fixed(st.sem, 8)
-                )?;
-            } else {
-                write!(w, ",,,")?;
-            }
-        }
-        let cav = &condition_caveats[idx];
-        writeln!(
-            w,
-            ",{},{}",
-            cav.canonical_fluctuations, cav.any_drift_significant
-        )?;
-    }
-    w.flush()?;
-    Ok(())
 }
 
 /// Executes the `sweep` subcommand.
@@ -362,6 +323,9 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let bundle_dir = args
                 .out_bundles
                 .then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}")));
+            let xyz_path = args
+                .out_xyz
+                .then(|| stage_dir.join(sweep_run_xyz_filename(cond_idx, seed)));
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
@@ -370,6 +334,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 bundle_dir,
                 thermo_csv_path,
                 materials_csv_path,
+                xyz_path,
             });
         }
     }
@@ -393,6 +358,8 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         backend: args.backend,
         steps: args.steps,
         include_curves: args.include_curves,
+        xyz_every: args.xyz_every,
+        xyz_include_analytics: args.xyz_include_analytics,
         materials_opts,
         analytics: &args.analytics,
         analysis: &args.analysis,
@@ -438,6 +405,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut condition_caveats: Vec<CaveatsSummary> = Vec::with_capacity(conditions.len());
     let mut condition_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
     let mut condition_thermo_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
+    let mut condition_xyz_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
     let mut seed_counts: Vec<usize> = vec![0; conditions.len()];
 
     for cond_idx in 0..conditions.len() {
@@ -446,6 +414,9 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         for o in outcomes.iter().filter(|o| o.condition_index == cond_idx) {
             condition_files[cond_idx].push(o.file_name.clone());
             condition_thermo_files[cond_idx].push(o.thermo_file_name.clone());
+            if let Some(ref xyz) = o.xyz_file_name {
+                condition_xyz_files[cond_idx].push(xyz.clone());
+            }
             seed_counts[cond_idx] += 1;
             cond_run_caveats.push(Some(&o.caveats));
             for (k, &v) in &o.observables {
@@ -509,6 +480,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 params: params_to_sweep_params(params)?,
                 n_seeds: seed_counts[idx],
                 run_files: condition_files[idx].clone(),
+                xyz_files: args.out_xyz.then(|| condition_xyz_files[idx].clone()),
                 caveats: Some(condition_caveats[idx].clone()),
                 observables: condition_stats[idx].clone(),
             })
@@ -536,6 +508,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 seed: o.seed,
                 file: o.file_name.clone(),
                 thermo_file: Some(o.thermo_file_name.clone()),
+                xyz_file: o.xyz_file_name.clone(),
                 bundle_dir: o.bundle_dir.clone(),
                 wall_seconds: o.wall_secs,
             })
@@ -582,6 +555,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
                 run_files: Some(condition_files[idx].clone()),
                 thermo_files: Some(condition_thermo_files[idx].clone()),
+                xyz_files: args.out_xyz.then(|| condition_xyz_files[idx].clone()),
                 config_file: None,
             })
             .collect(),
@@ -589,13 +563,14 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             sweep_summary: Some("sweep_summary.json".to_string()),
             sweep_table: Some("sweep_table.csv".to_string()),
             report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
-            diagnostics: None,
+            diagnostics: Some(DIAGNOSTICS_FILENAME.to_string()),
             ro_crate: "ro-crate-metadata.json".to_string(),
             ..Default::default()
         },
-        diagnostics: DiagnosticsStatus::unavailable(),
+        diagnostics: DiagnosticsStatus::available("potential_energy"),
         openmm_passed: None,
     };
+    write_sweep_diagnostics(stage_dir, &conditions, &outcomes)?;
     write_manifest_json(stage_dir, &manifest)?;
     seal_bundle(
         stage_dir,

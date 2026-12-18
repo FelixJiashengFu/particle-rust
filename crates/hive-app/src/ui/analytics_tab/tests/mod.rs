@@ -14,6 +14,7 @@ use super::*;
 mod cache_and_helpers;
 mod interactions_and_brush;
 mod layout_and_a11y;
+mod per_species;
 
 pub(super) fn sample_thermo_point(i: usize, spike: bool) -> ThermoPoint {
     let base = -100.0 - i as f32 * 0.5;
@@ -67,6 +68,7 @@ pub(super) fn populated_analytics_cache() -> AnalyticsCache {
         maxwell_boltzmann: vec![0.18, 0.48, 0.26, 0.08],
         mean_speed: 1.6,
         rms_speed: 1.8,
+        per_species: Vec::new(),
     }));
     let snap0 = sample_snapshot(0.0, 0.0);
     cache.set_rdf(

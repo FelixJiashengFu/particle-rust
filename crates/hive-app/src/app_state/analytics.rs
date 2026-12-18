@@ -66,6 +66,11 @@ impl Default for AnalyticsUiState {
 pub struct AnalyticsSimState {
     pub rdf_r_max: f32,
     pub rdf_show_pairs: bool,
+    pub rdf_selected_pair: Option<String>,
+    pub sq_selected_pair: Option<String>,
+    pub order_species: Option<usize>,
+    pub order_cutoff_override: Option<f32>,
+    pub order_min_neighbors: usize,
     pub dbscan_species: Option<usize>,
     pub dbscan_radius: f32,
     pub dbscan_min_points: usize,
@@ -90,6 +95,13 @@ impl AnalyticsSimState {
     pub fn from_params(params: &hive_analytics::AnalyticsParams) -> Self {
         Self {
             rdf_r_max: params.rdf_r_max,
+            order_species: params
+                .order_species_filter
+                .as_ref()
+                .and_then(|v| v.first().copied().map(|id| id as usize)),
+            order_min_neighbors: params
+                .order_min_neighbors
+                .unwrap_or(hive_analytics::DEFAULT_MIN_NEIGHBORS),
             dbscan_species: params
                 .dbscan_species_filter
                 .as_ref()
@@ -108,6 +120,11 @@ impl Default for AnalyticsSimState {
         Self {
             rdf_r_max: 16.0,
             rdf_show_pairs: true,
+            rdf_selected_pair: None,
+            sq_selected_pair: None,
+            order_species: None,
+            order_cutoff_override: None,
+            order_min_neighbors: hive_analytics::DEFAULT_MIN_NEIGHBORS,
             dbscan_species: None,
             dbscan_radius: 3.6,
             dbscan_min_points: 3,

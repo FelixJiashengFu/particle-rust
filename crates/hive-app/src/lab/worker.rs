@@ -1,5 +1,6 @@
 //! One owned job per laboratory. A single terminal message bounds the queue.
 //! Replacing the lab cancels the old generation and drops its receiver.
+use super::load::{LoadedStudy, LoadedTrajectory, LoadedYaml};
 use super::study::{self, Observation, Plan, Study};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{ensure, Result};
@@ -14,6 +15,9 @@ pub enum Output {
     Frame(Box<Observation>),
     Run(Arc<Study>),
     Saved(Option<PathBuf>),
+    LoadedYaml(LoadedYaml),
+    LoadedTrajectory(LoadedTrajectory),
+    LoadedStudy(LoadedStudy),
 }
 
 pub struct Job {
@@ -99,9 +103,69 @@ pub fn preview(
     )?)))
 }
 
-pub fn captured(frame: &ParticleSnapshot, plan: &Plan) -> Result<Output> {
-    Ok(Output::Frame(Box::new(Observation::from_snapshot(
-        frame, None, plan,
+pub fn captured_observation(
+    frame: &ParticleSnapshot,
+    reference: Option<&ParticleSnapshot>,
+    plan: &Plan,
+) -> Result<Observation> {
+    if let Some(ref_snap) = reference {
+        if let Ok(obs) = Observation::from_snapshot(frame, Some(ref_snap), plan) {
+            return Ok(obs);
+        }
+    }
+    Observation::from_snapshot(frame, None, plan)
+}
+
+pub fn captured(
+    frame: &ParticleSnapshot,
+    reference: Option<&ParticleSnapshot>,
+    plan: &Plan,
+) -> Result<Output> {
+    Ok(Output::Frame(Box::new(captured_observation(
+        frame, reference, plan,
+    )?)))
+}
+
+pub fn replay_observation(
+    condition_yaml: &str,
+    plan: &Plan,
+    seed: u64,
+    target_step: u64,
+    progress: &dyn Fn(u64, u64) -> bool,
+) -> Result<Observation> {
+    let cfg = hive_core::parse_yaml_config(condition_yaml)?;
+    ensure!(
+        cfg.simulation.count as usize <= hive_analytics::local::MAX_LAB_PARTICLES,
+        "Replay limit: {} particles",
+        hive_analytics::local::MAX_LAB_PARTICLES
+    );
+    let mut sim = CpuSimulation::try_new(&cfg, seed)?;
+    let initial = sim.snapshot();
+    let mut done = 0;
+    step_cpu_cancellable(
+        &mut sim,
+        target_step,
+        CANCELLABLE_STEP_CHUNK,
+        &mut done,
+        target_step,
+        progress,
+    )?;
+    Observation::from_snapshot(&sim.snapshot(), Some(&initial), plan)
+}
+
+pub fn replay(
+    condition_yaml: &str,
+    plan: &Plan,
+    seed: u64,
+    target_step: u64,
+    progress: &dyn Fn(u64, u64) -> bool,
+) -> Result<Output> {
+    Ok(Output::Frame(Box::new(replay_observation(
+        condition_yaml,
+        plan,
+        seed,
+        target_step,
+        progress,
     )?)))
 }
 
@@ -130,10 +194,96 @@ mod tests {
         assert_eq!(x.map.step, 20);
         assert_eq!(x.map.reference_step, Some(0));
         let s = CpuSimulation::new(&cfg, 7).snapshot();
-        let Output::Frame(y) = captured(&s, &p).unwrap() else {
+        let Output::Frame(y) = captured(&s, None, &p).unwrap() else {
             panic!()
         };
         assert!(y.map.reference_step.is_none());
         assert_eq!(y.map.stats.mismatches, Some(0));
+    }
+
+    #[test]
+    fn captured_with_reference_populates_deformation_and_falls_back_on_mismatch() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let plan = Plan::new(&cfg);
+        let mut sim = CpuSimulation::new(&cfg, 7);
+        let ref_snap = sim.snapshot();
+        sim.step(20);
+        let live_snap = sim.snapshot();
+
+        let Output::Frame(with_ref) = captured(&live_snap, Some(&ref_snap), &plan).unwrap() else {
+            panic!()
+        };
+        assert_eq!(with_ref.map.step, 20);
+        assert_eq!(with_ref.map.reference_step, Some(0));
+        assert!(with_ref.map.sites.iter().any(|s| s.shift.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.d2_min.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.dilation.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.lost.is_some()));
+
+        // Incompatible reference (mismatched particle count) gracefully falls back to None.
+        let mut bad_ref = ref_snap.clone();
+        bad_ref.positions.pop();
+        bad_ref.types.pop();
+        bad_ref.orig_ids.pop();
+        bad_ref.unwrapped_positions.pop();
+        let Output::Frame(fallback) = captured(&live_snap, Some(&bad_ref), &plan).unwrap() else {
+            panic!()
+        };
+        assert_eq!(fallback.map.step, 20);
+        assert!(fallback.map.reference_step.is_none());
+        assert!(fallback.map.sites.iter().all(|s| s.shift.is_none()));
+        assert!(fallback.map.sites.iter().all(|s| s.d2_min.is_none()));
+    }
+
+    #[test]
+    fn replay_first_seed_final_step_matches_condition_example_exactly() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut plan = Plan::new(&cfg);
+        plan.steps = 12;
+        plan.discard = 4;
+        plan.samples = 2;
+        plan.seeds = vec![17, 42];
+        plan.order = 6;
+        let study = study::run(&cfg, plan, |_, _| true).unwrap();
+        let cond = &study.conditions[0];
+        let last_step = cond.trials[0].readings.last().unwrap().step;
+        let Output::Frame(replayed) = replay(
+            &cond.yaml,
+            &study.plan,
+            cond.trials[0].seed,
+            last_step,
+            &|_, _| true,
+        )
+        .unwrap() else {
+            panic!("expected replayed frame")
+        };
+        assert_eq!(replayed.map.step, cond.example.map.step);
+        assert_eq!(replayed.map.sites.len(), cond.example.map.sites.len());
+        for (a, b) in replayed.map.sites.iter().zip(&cond.example.map.sites) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.position, b.position);
+        }
+        assert_eq!(
+            serde_json::to_value(&replayed.map.stats).unwrap(),
+            serde_json::to_value(&cond.example.map.stats).unwrap()
+        );
+
+        // Replaying a non-first seed at an earlier step matches that reading's shell stats.
+        let mid_reading = &cond.trials[1].readings[0];
+        let Output::Frame(mid_obs) = replay(
+            &cond.yaml,
+            &study.plan,
+            cond.trials[1].seed,
+            mid_reading.step,
+            &|_, _| true,
+        )
+        .unwrap() else {
+            panic!("expected mid-run replayed frame")
+        };
+        assert_eq!(mid_obs.map.step, mid_reading.step);
+        assert_eq!(
+            serde_json::to_value(&mid_obs.map.stats).unwrap(),
+            serde_json::to_value(&mid_reading.shell).unwrap()
+        );
     }
 }

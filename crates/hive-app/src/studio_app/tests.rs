@@ -1,6 +1,5 @@
-use std::path::Path;
-
 use super::*;
+use std::path::Path;
 
 mod workspace_io;
 

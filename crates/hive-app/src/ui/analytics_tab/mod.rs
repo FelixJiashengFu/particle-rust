@@ -391,6 +391,12 @@ pub fn show_analytics_tab(
         }
     });
     ui.add_space(2.0);
+    ui.label(
+        RichText::new(lang.tr(Msg::AnalyticsAllParticlesNotice))
+            .size(10.5)
+            .color(text_muted()),
+    );
+    ui.add_space(2.0);
     if matches!(
         analytics_sim.active_brush,
         Some(ActivePlotBrush::Density { axis, .. })
@@ -424,11 +430,19 @@ pub fn show_analytics_tab(
             jump_anchor(ui, analytics_sim, 3);
             distributions::rdf_section(ui, analytics, analytics_sim, sim, lang, cache, &mut action);
             jump_anchor(ui, analytics_sim, 4);
-            order_msd::order_msd_section(ui, analytics, sim, lang, cache, &mut action);
+            order_msd::order_msd_section(
+                ui,
+                analytics,
+                analytics_sim,
+                sim,
+                lang,
+                cache,
+                &mut action,
+            );
             jump_anchor(ui, analytics_sim, 5);
             clusters::clusters_section(ui, analytics_sim, sim, lang, cache, selection, &mut action);
             jump_anchor(ui, analytics_sim, 6);
-            structure_density::structure_section(ui, lang, cache, &mut action);
+            structure_density::structure_section(ui, analytics_sim, lang, cache, &mut action);
             jump_anchor(ui, analytics_sim, 7);
             structure_density::density_section(
                 ui,

@@ -78,6 +78,7 @@ fn write_csv_provenance_sanitizes_subcommand_inputs_and_params() {
         let injected = "=1+1,MARKER";
         let window = Window {
             trajectories: vec![PathBuf::from(format!("/tmp/traj{sep}{injected}.xyz"))],
+            sweep_dir: None,
             start_step: 0,
             stop_step: None,
             out: None,
@@ -120,6 +121,7 @@ fn write_csv_provenance_sanitizes_non_utf8_paths_with_line_breaks() {
     let raw_path = OsString::from_vec(b"/tmp/bad\xff\ntraj\r=1+1,MARKER.xyz".to_vec());
     let window = Window {
         trajectories: vec![PathBuf::from(raw_path)],
+        sweep_dir: None,
         start_step: 0,
         stop_step: Some(10),
         out: None,
@@ -150,6 +152,7 @@ fn csv_with_provenance_blocks_filename_line_break_injection() {
         run(Analysis::StructureFactor {
             window: Window {
                 trajectories: vec![traj],
+                sweep_dir: None,
                 start_step: 0,
                 stop_step: None,
                 out: Some(out.clone()),
@@ -190,6 +193,7 @@ fn csv_with_provenance_blocks_param_line_break_injection() {
         let result = run(Analysis::ContactSurvival {
             window: Window {
                 trajectories: vec![traj.clone()],
+                sweep_dir: None,
                 start_step: 0,
                 stop_step: None,
                 out: Some(out.clone()),

@@ -7,6 +7,9 @@ use crate::gpu_types::{
     PAIR_YUKAWA,
 };
 
+mod pair_cache;
+pub use pair_cache::{eval_pairwise_r2_fast, CachedPairInvariants};
+
 /// Shared numeric guard constants mirrored in `crates/hive-gpu/src/shaders/common_physics.wgsl`.
 pub const R_SAFE_MIN: f32 = 1e-4;
 pub const SIGMA_RATIO_MAX: f32 = 20.0;
@@ -83,13 +86,13 @@ pub fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> (f32, f32) {
 /// 1. Lennard-Jones 12-6 potential: `(V(r), F(r) = -dV/dr)`.
 #[inline]
 pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
-    let r_safe = r.max(R_SAFE_MIN);
-    let sr = (sigma / r_safe).min(SIGMA_RATIO_MAX);
+    let inv_r = 1.0 / r.max(R_SAFE_MIN);
+    let sr = (sigma * inv_r).min(SIGMA_RATIO_MAX);
     let sr2 = sr * sr;
     let sr6 = sr2 * sr2 * sr2;
     let sr12 = sr6 * sr6;
     let v = 4.0 * epsilon * (sr12 - sr6);
-    let f = 24.0 * epsilon * (2.0 * sr12 - sr6) / r_safe;
+    let f = 24.0 * epsilon * (2.0 * sr12 - sr6) * inv_r;
     (v, f)
 }
 
@@ -548,110 +551,6 @@ pub fn stillinger_weber_three_body_precomputed(
     let f_b = -grad_b;
     let f_center = -(f_a + f_b);
     (energy, f_center, f_a, f_b)
-}
-
-/// CPU-only precomputed pair-invariant constants derived from a [`PairInteractionGpu`] entry.
-///
-/// Keeps [`PairInteractionGpu`] at its 240-byte WGSL ABI while allowing CPU force loops to
-/// skip empty/out-of-range pairs before `sqrt()` and avoid repeating transcendental setup.
-#[derive(Copy, Clone, Debug)]
-pub struct CachedPairInvariants {
-    pub flags: u32,
-    pub max_r_cut_sq: f32,
-    pub lj_vc: f32,
-    pub lj_fc: f32,
-    pub yukawa_v_shift: f32,
-    pub mie_n: f32,
-    pub mie_m: f32,
-    pub mie_c: f32,
-}
-
-impl CachedPairInvariants {
-    /// Precomputes CPU pair invariants and a conservative squared cutoff from `entry`.
-    pub fn from_entry(entry: &PairInteractionGpu) -> Self {
-        const TWO_POW_1_6: f32 = 1.122_462_1;
-        let flags = entry.meta[0];
-        let mut max_r_cut = 0.0f32;
-
-        let mut lj_vc = 0.0f32;
-        let mut lj_fc = 0.0f32;
-        if flags & PAIR_LENNARD_JONES != 0 {
-            let rc = entry.harm_gauss[2];
-            if rc > 0.0 {
-                max_r_cut = max_r_cut.max(rc);
-                let (vc, fc) = lennard_jones(rc, entry.lj_wca[0], entry.lj_wca[1]);
-                lj_vc = vc;
-                lj_fc = fc;
-            } else {
-                max_r_cut = f32::INFINITY;
-            }
-        }
-        if flags & (PAIR_MORSE | PAIR_BUCKINGHAM | PAIR_MIE | PAIR_GAUSSIAN) != 0 {
-            max_r_cut = f32::INFINITY;
-        }
-        if flags & PAIR_TERSOFF_SIMPLE != 0 {
-            let d = entry.tersoff_b[3].max(1e-5);
-            let upper = entry.tersoff_b[2] + d;
-            max_r_cut = max_r_cut.max(upper.max(0.0));
-        }
-        let yukawa_v_shift = if flags & PAIR_YUKAWA != 0 {
-            let cutoff = entry.yukawa_harm[2];
-            if cutoff > 0.0 {
-                max_r_cut = max_r_cut.max(cutoff);
-                yukawa_v_shift(entry.yukawa_harm[0], entry.yukawa_harm[1], cutoff)
-            } else {
-                max_r_cut = f32::INFINITY;
-                0.0
-            }
-        } else {
-            0.0
-        };
-        if flags & PAIR_WCA != 0 {
-            let r_cut = TWO_POW_1_6 * entry.lj_wca[2];
-            max_r_cut = max_r_cut.max(r_cut.max(0.0));
-        }
-        if flags & PAIR_HARMONIC != 0 {
-            let cutoff = entry.harm_gauss[1];
-            if cutoff > 0.0 {
-                max_r_cut = max_r_cut.max(cutoff);
-            } else {
-                max_r_cut = f32::INFINITY;
-            }
-        }
-        let (mie_n, mie_m, mie_c) = if flags & PAIR_MIE != 0 {
-            mie_validated_norm(entry.mie_gauss[2], entry.mie_gauss[3])
-        } else {
-            (12.0, 6.0, 4.0)
-        };
-        if flags & PAIR_STILLINGER_WEBER != 0 {
-            let sig = entry.sw_two[1].max(R_SAFE_MIN);
-            let r_cut = entry.sw_two[2] * sig;
-            max_r_cut = max_r_cut.max(r_cut.max(0.0));
-        }
-
-        let max_r_cut_sq = if flags == 0 {
-            0.0
-        } else if max_r_cut.is_finite() {
-            if max_r_cut > 0.0 {
-                (max_r_cut * max_r_cut).next_up()
-            } else {
-                0.0
-            }
-        } else {
-            f32::INFINITY
-        };
-
-        Self {
-            flags,
-            max_r_cut_sq,
-            lj_vc,
-            lj_fc,
-            yukawa_v_shift,
-            mie_n,
-            mie_m,
-            mie_c,
-        }
-    }
 }
 
 #[inline(always)]

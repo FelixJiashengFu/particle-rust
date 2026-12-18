@@ -1,52 +1,134 @@
 //! Resolve active filters on the exact frame being exported. A dialog may remain
 //! open for several steps, so the live analysis cache is not a selection mask.
 use super::*;
-use crate::app_state::VisualFilterState;
-use crate::studio::viewport_controller::resolve_plot_brush;
-#[cfg(test)]
 use crate::ui::i18n::Msg;
 
-/// Heavy per-particle observables required to evaluate the active selection filters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SelectionRequirements {
-    pub need_order: bool,
-    pub need_clusters: bool,
+pub fn needs_order(state: &StudioState) -> bool {
+    state.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+        && state.filters.scalar_filter_metric == ColorModeChoice::Order
 }
 
-impl SelectionRequirements {
-    pub fn any(self) -> bool {
-        self.need_order || self.need_clusters
+pub fn needs_clusters(state: &StudioState) -> bool {
+    state.filters.hide_cluster_noise
+        || state.filters.isolate_cluster_id.is_some()
+        || matches!(
+            state.analytics_sim.active_brush,
+            Some(ActivePlotBrush::ClusterSize { .. })
+        )
+}
+
+/// Never silently drop an expensive filter or use a previous frame's labels.
+pub fn can_export(state: &mut StudioState, count: usize) -> bool {
+    if count > DEFAULT_MAX_HEAVY_PARTICLES
+        && state.export_uses_active_selection()
+        && (needs_order(state) || needs_clusters(state))
+    {
+        state.set_status(
+            state
+                .chrome
+                .lang
+                .tr(Msg::ExportSelectionLimit)
+                .replace("{limit}", &DEFAULT_MAX_HEAVY_PARTICLES.to_string()),
+            true,
+        );
+        return false;
     }
+    true
 }
 
-/// Owned, thread-safe snapshot of the active Studio selection filter configuration.
-#[derive(Debug, Clone)]
-pub struct SelectionSnapshot {
+pub fn clusters(state: &StudioState, snapshot: &ParticleSnapshot) -> ClusterResult {
+    dbscan_clusters(
+        snapshot,
+        &ClusterOptions {
+            species_filter: state.analytics_sim.dbscan_species.map(|s| vec![s as u32]),
+            radius: state.analytics_sim.dbscan_radius,
+            min_points: state.analytics_sim.dbscan_min_points,
+        },
+    )
+}
+
+pub fn filtered_snapshot(state: &StudioState, snapshot: &ParticleSnapshot) -> ParticleSnapshot {
+    let order = needs_order(state).then(|| {
+        hive_analytics::compute_order_metrics_with_options(
+            snapshot,
+            &hive_analytics::OrderOptions {
+                cutoff: state.analytics_sim.order_cutoff_override,
+                species_filter: state.analytics_sim.order_species.map(|s| vec![s as u32]),
+                min_neighbors: state.analytics_sim.order_min_neighbors.max(1),
+            },
+        )
+    });
+    let clusters = needs_clusters(state).then(|| clusters(state, snapshot));
+    // IDs outside the bounded GPU table still have an exact sparse label.
+    // Supply it via the predicate's per-particle fallback, retaining the original IDs.
+    let mut annotated;
+    let source = match &clusters {
+        Some(c)
+            if snapshot
+                .orig_ids
+                .iter()
+                .any(|&id| id as usize >= c.assignments_by_orig_id.len()) =>
+        {
+            annotated = snapshot.clone();
+            annotated.cluster_ids = Some(
+                snapshot
+                    .orig_ids
+                    .iter()
+                    .map(|&id| c.assignment_for_id(id).unwrap_or(-1) as u32)
+                    .collect(),
+            );
+            &annotated
+        }
+        _ => snapshot,
+    };
+    let indices = selection_indices_for_snapshot(state, source, order.as_ref(), clusters.as_ref());
+    snapshot.filter_by_indices(&indices)
+}
+
+/// Owned, `Send`-safe snapshot of the UI filter/selection state needed to run active-selection
+/// filtering, DBSCAN clustering, and provenance generation on the background export worker.
+#[derive(Clone)]
+pub struct ExportSelectionContext {
     pub config: SimulationConfig,
-    pub filters: VisualFilterState,
+    pub visuals: crate::app_state::VisualSettingsState,
+    pub filters: crate::app_state::VisualFilterState,
+    pub appearance: crate::ui::themes::AppearanceState,
     pub analytics_sim: AnalyticsSimState,
-    pub use_active_selection: bool,
+    pub selected_orig_id: Option<u32>,
+    pub use_selection: bool,
 }
 
-impl SelectionSnapshot {
+impl ExportSelectionContext {
     pub fn from_state(state: &StudioState) -> Self {
-        let _ = super::selection_requirements(state);
         Self {
             config: state.sim.effective_config().clone(),
+            visuals: state.visuals.clone(),
             filters: state.filters.clone(),
+            appearance: state.appearance.clone(),
             analytics_sim: state.analytics_sim.clone(),
-            use_active_selection: state.export_uses_active_selection(),
+            selected_orig_id: state.tool.selected_orig_id,
+            use_selection: state.export_uses_active_selection(),
         }
     }
 
-    pub fn requirements(&self) -> SelectionRequirements {
-        requirements_from_parts(&self.filters, self.analytics_sim.active_brush)
+    pub fn needs_order(&self) -> bool {
+        self.filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
+            && self.filters.scalar_filter_metric == ColorModeChoice::Order
+    }
+
+    pub fn needs_clusters(&self) -> bool {
+        self.filters.hide_cluster_noise
+            || self.filters.isolate_cluster_id.is_some()
+            || matches!(
+                self.analytics_sim.active_brush,
+                Some(ActivePlotBrush::ClusterSize { .. })
+            )
     }
 
     pub fn exceeds_heavy_limit(&self, count: usize) -> bool {
         count > DEFAULT_MAX_HEAVY_PARTICLES
-            && self.use_active_selection
-            && self.requirements().any()
+            && self.use_selection
+            && (self.needs_order() || self.needs_clusters())
     }
 
     pub fn clusters(&self, snapshot: &ParticleSnapshot) -> ClusterResult {
@@ -61,11 +143,27 @@ impl SelectionSnapshot {
     }
 
     fn visual_options(&self, clusters: Option<&ClusterResult>) -> hive_gpu::VisualOptions {
+        use crate::orchestration::{
+            backdrop_from_appearance, build_visual_options as build_shared_visual_options,
+        };
+        use crate::studio::viewport_controller::resolve_plot_brush;
+
+        let (bg_color, bg) = backdrop_from_appearance(&self.appearance, 1.0);
         let is_3d = self.config.simulation.three_dimensions;
+        let base = build_shared_visual_options(
+            &self.visuals,
+            is_3d,
+            bg_color,
+            bg,
+            self.selected_orig_id,
+            None,
+        );
         let v = &self.filters;
         let (plot_brush_mode, plot_brush_min, plot_brush_max) =
             resolve_plot_brush(self.analytics_sim.active_brush, clusters);
         hive_gpu::VisualOptions {
+            color_range_min: v.range_lock.then_some(v.range_min),
+            color_range_max: v.range_lock.then_some(v.range_max),
             species_visibility_mask: v.species_visibility_mask,
             scalar_filter_mode: v.scalar_filter_mode,
             scalar_filter_metric: v.scalar_filter_metric.to_gpu(),
@@ -79,41 +177,15 @@ impl SelectionSnapshot {
             plot_brush_mode,
             plot_brush_min,
             plot_brush_max,
-            ..hive_gpu::VisualOptions::default()
+            ..base
         }
     }
 
-    pub fn matching_indices(
-        &self,
-        snapshot: &ParticleSnapshot,
-        order: Option<&OrderMetrics>,
-        clusters: Option<&ClusterResult>,
-    ) -> Vec<usize> {
-        let vis = self.visual_options(clusters);
-        let clusters_by_orig_id = clusters.map(|c| c.assignments_by_orig_id.as_slice());
-        let order_slice = order.map(|o| {
-            if snapshot.is_3d {
-                o.per_particle_q6.as_slice()
-            } else {
-                o.per_particle_psi6.as_slice()
-            }
-        });
-        (0..snapshot.len())
-            .filter(|&idx| {
-                let order_val = order_slice.and_then(|s| s.get(idx).copied());
-                vis.matches_active_selection(snapshot, idx, order_val, clusters_by_orig_id)
-            })
-            .collect()
-    }
-
     pub fn filtered_snapshot(&self, snapshot: &ParticleSnapshot) -> ParticleSnapshot {
-        let req = self.requirements();
-        let order = req
-            .need_order
+        let order = self
+            .needs_order()
             .then(|| hive_analytics::compute_order_metrics(snapshot, None));
-        let clusters = req.need_clusters.then(|| self.clusters(snapshot));
-        // IDs outside the bounded GPU table still have an exact sparse label.
-        // Supply it via the predicate's per-particle fallback, retaining the original IDs.
+        let clusters = self.needs_clusters().then(|| self.clusters(snapshot));
         let mut annotated;
         let source = match &clusters {
             Some(c)
@@ -134,11 +206,27 @@ impl SelectionSnapshot {
             }
             _ => snapshot,
         };
-        let indices = self.matching_indices(source, order.as_ref(), clusters.as_ref());
+        let vis = self.visual_options(clusters.as_ref());
+        let clusters_by_orig_id = clusters
+            .as_ref()
+            .map(|c| c.assignments_by_orig_id.as_slice());
+        let order_slice = order.as_ref().map(|o| {
+            if source.is_3d {
+                o.per_particle_q6.as_slice()
+            } else {
+                o.per_particle_psi6.as_slice()
+            }
+        });
+        let indices: Vec<usize> = (0..source.len())
+            .filter(|&idx| {
+                let order_val = order_slice.and_then(|s| s.get(idx).copied());
+                vis.matches_active_selection(source, idx, order_val, clusters_by_orig_id)
+            })
+            .collect();
         snapshot.filter_by_indices(&indices)
     }
 
-    pub fn provenance(
+    pub fn selection_provenance(
         &self,
         matched_particles: usize,
         total_particles: usize,
@@ -225,47 +313,4 @@ impl SelectionSnapshot {
             plot_brush,
         }
     }
-}
-
-fn requirements_from_parts(
-    filters: &VisualFilterState,
-    active_brush: Option<ActivePlotBrush>,
-) -> SelectionRequirements {
-    SelectionRequirements {
-        need_order: filters.scalar_filter_mode != hive_gpu::ScalarFilterMode::Off
-            && filters.scalar_filter_metric == ColorModeChoice::Order,
-        need_clusters: filters.hide_cluster_noise
-            || filters.isolate_cluster_id.is_some()
-            || matches!(active_brush, Some(ActivePlotBrush::ClusterSize { .. })),
-    }
-}
-
-/// Shared selection-requirement check used by XYZ, trajectory, and bundle exports.
-pub fn requirements(state: &StudioState) -> SelectionRequirements {
-    requirements_from_parts(&state.filters, state.analytics_sim.active_brush)
-}
-
-/// Never silently drop an expensive filter or use a previous frame's labels.
-#[cfg(test)]
-pub fn can_export(state: &mut StudioState, count: usize) -> bool {
-    if count > DEFAULT_MAX_HEAVY_PARTICLES
-        && state.export_uses_active_selection()
-        && requirements(state).any()
-    {
-        state.set_status(
-            state
-                .chrome
-                .lang
-                .tr(Msg::ExportSelectionLimit)
-                .replace("{limit}", &DEFAULT_MAX_HEAVY_PARTICLES.to_string()),
-            true,
-        );
-        return false;
-    }
-    true
-}
-
-#[cfg(test)]
-pub fn filtered_snapshot(state: &StudioState, snapshot: &ParticleSnapshot) -> ParticleSnapshot {
-    SelectionSnapshot::from_state(state).filtered_snapshot(snapshot)
 }

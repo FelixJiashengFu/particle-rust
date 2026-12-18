@@ -190,6 +190,12 @@ pub trait SimulationBackend {
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError>;
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError>;
+    /// Snapshot plus, only when `include_stats` is set, the GPU stats readback.
+    #[allow(dead_code)]
+    fn readback_snapshot_with_stats(
+        &self,
+        include_stats: bool,
+    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError>;
     /// Bumps only on full simulation resets/reloads or snapshot uploads; stale analytics
     /// worker jobs and MSD histories from older epochs are discarded, while buffer growth
     /// during interactive particle spawning keeps the same epoch.
@@ -238,11 +244,11 @@ impl SimulationBackend for GpuSimHandle {
     ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError> {
         self.with_sim("step_once", |sim| {
             sim.step(1);
-            let stats = sim.readback_stats()?;
             if with_local_count {
                 sim.ensure_local_count();
             }
-            Ok((stats, sim.readback_snapshot()?))
+            let (snap, stats) = sim.readback_snapshot_with_stats()?;
+            Ok((stats, snap))
         })
     }
 
@@ -269,7 +275,7 @@ impl SimulationBackend for GpuSimHandle {
     ) -> Result<ReloadResult, SimLockError> {
         self.with_sim("reload_config", |sim| {
             sim.reload_config_with_overrides(config, overrides, seed)?;
-            Ok((sim.readback_snapshot()?, sim.readback_stats()?))
+            sim.readback_snapshot_with_stats()
         })
     }
 
@@ -317,6 +323,20 @@ impl SimulationBackend for GpuSimHandle {
 
     fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError> {
         self.with_sim("readback_snapshot", |sim| sim.readback_snapshot())
+    }
+
+    fn readback_snapshot_with_stats(
+        &self,
+        include_stats: bool,
+    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError> {
+        self.with_sim("readback_snapshot_with_stats", |sim| {
+            if include_stats {
+                let (snap, stats) = sim.readback_snapshot_with_stats()?;
+                Ok((snap, Some(stats)))
+            } else {
+                Ok((sim.readback_snapshot()?, None))
+            }
+        })
     }
 
     fn sim_epoch(&self) -> Result<u64, SimLockError> {

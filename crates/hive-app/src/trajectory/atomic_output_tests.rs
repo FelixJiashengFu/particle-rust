@@ -99,6 +99,7 @@ fn structure_factor_radial_average_failure_leaves_no_partial_or_provenance_file(
     let err = run(Analysis::StructureFactor {
         window: Window {
             trajectories: vec![traj.clone()],
+            sweep_dir: None,
             start_step: 0,
             stop_step: None,
             out: Some(existing.clone()),
@@ -122,6 +123,7 @@ fn structure_factor_radial_average_failure_leaves_no_partial_or_provenance_file(
     let err = run(Analysis::StructureFactor {
         window: Window {
             trajectories: vec![traj],
+            sweep_dir: None,
             start_step: 0,
             stop_step: None,
             out: Some(absent.clone()),

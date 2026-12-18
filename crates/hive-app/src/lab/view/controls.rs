@@ -42,10 +42,20 @@ fn wide(ui: &mut Ui, label: &str, primary: bool) -> bool {
         .clicked()
 }
 
+pub(super) fn progress_bucket_percent(fraction: f32) -> u8 {
+    let pct = if fraction.is_finite() {
+        (fraction.clamp(0.0, 1.0) * 100.0).floor() as u8
+    } else {
+        0
+    };
+    (pct / 10) * 10
+}
+
 impl Laboratory {
     pub(super) fn choose(&mut self, ui: &mut Ui, l: UiLang) {
         let title = self.title(l);
         let mut change = None;
+        let mut open_action = None;
         let r = ComboBox::from_id_salt("lab-model")
             .width(ui.available_width())
             .selected_text(title)
@@ -62,13 +72,39 @@ impl Laboratory {
                         change = Some(preset);
                     }
                 }
+                ui.separator();
+                if ui.selectable_label(false, l.tr(Msg::LabOpenYaml)).clicked() {
+                    open_action = Some(LabDialog::OpenYaml);
+                }
+                if ui
+                    .selectable_label(false, l.tr(Msg::LabOpenTrajectory))
+                    .clicked()
+                {
+                    open_action = Some(LabDialog::OpenTrajectory);
+                }
+                if ui
+                    .selectable_label(false, l.tr(Msg::LabOpenStudy))
+                    .clicked()
+                {
+                    open_action = Some(LabDialog::OpenStudy);
+                }
             })
             .response;
         glass::a11y_name(&r, l.tr(Msg::LabChoose));
+        match open_action {
+            Some(LabDialog::OpenYaml) => self.open_yaml_dialog(ui.ctx()),
+            Some(LabDialog::OpenTrajectory) => self.open_trajectory_dialog(ui.ctx()),
+            Some(LabDialog::OpenStudy) => self.open_study_dialog(ui.ctx()),
+            _ => {}
+        }
         if let Some(p) = change {
             match parse_yaml_config(p.yaml) {
                 Ok(cfg) => {
-                    *self = Self::new(cfg, Some(p.id.to_string()), None, self.seed);
+                    let studio_fp = self.studio_fingerprint.clone();
+                    let pending = self.pending_studio_sync.take();
+                    *self = Self::new(cfg, Some(p.id.to_string()), None, None, self.seed);
+                    self.studio_fingerprint = studio_fp;
+                    self.pending_studio_sync = pending;
                     self.preview(ui.ctx(), l);
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -194,11 +230,13 @@ impl Laboratory {
         self.analysis_changed |= prev != *probe;
         if self.cfg.simulation.three_dimensions {
             ui.horizontal_wrapped(|ui| {
-                ui.label(l.tr(Msg::LabPlane));
+                let plane_label = ui.label(l.tr(Msg::LabPlane));
                 for (name, axes) in [("XY", [0, 1]), ("XZ", [0, 2]), ("YZ", [1, 2])] {
-                    self.analysis_changed |= ui
+                    let r = ui
                         .selectable_value(&mut self.plan.axes, axes, name)
-                        .changed();
+                        .labelled_by(plane_label.id);
+                    glass::a11y_name(&r, format!("{} {name}", l.tr(Msg::LabPlane)));
+                    self.analysis_changed |= r.changed();
                 }
             });
         }
@@ -219,75 +257,6 @@ impl Laboratory {
 }
 
 impl Laboratory {
-    fn scan_controls(&mut self, ui: &mut Ui, l: UiLang) {
-        section_header(ui, l.tr(Msg::LabVariable));
-        let specs = &self.cfg.live_params;
-        let prev = self.variable;
-        let selected = self.variable.map_or(l.tr(Msg::LabSingle), |i| {
-            specs[i].path.trim_start_matches("interactions.")
-        });
-        let combo = ComboBox::from_id_salt("sweep-param")
-            .width(ui.available_width())
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.variable, None, l.tr(Msg::LabSingle));
-                for (i, s) in specs.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut self.variable,
-                        Some(i),
-                        s.path.trim_start_matches("interactions."),
-                    );
-                }
-            })
-            .response;
-        glass::a11y_name(&combo, l.tr(Msg::LabVariable));
-        if let Some(i) = self.variable {
-            let p = &specs[i];
-            if prev != self.variable {
-                self.range = [p.min, p.max];
-            }
-            ui.horizontal(|ui| {
-                let t = ui.label(l.tr(Msg::LabRange));
-                for x in &mut self.range {
-                    ui.add(
-                        DragValue::new(x)
-                            .range(p.min..=p.max)
-                            .speed((p.max - p.min) / 160.),
-                    )
-                    .labelled_by(t.id);
-                }
-            });
-            ui.add(Slider::new(&mut self.points, 2..=9).text(l.tr(Msg::LabConditions)));
-        }
-        let r = ui.label(l.tr(Msg::LabReplicas));
-        ui.add(egui::TextEdit::singleline(&mut self.seeds).desired_width(ui.available_width()))
-            .labelled_by(r.id);
-        let p = &mut self.plan;
-        labeled_row(ui, l.tr(Msg::LabDuration), |ui, id| {
-            ui.add(DragValue::new(&mut p.steps).range(1..=100000).speed(10.))
-                .labelled_by(id)
-        });
-        p.discard = p.discard.min(p.steps - 1);
-        labeled_row(ui, l.tr(Msg::LabDiscard), |ui, id| {
-            ui.add(
-                DragValue::new(&mut p.discard)
-                    .range(0..=p.steps - 1)
-                    .speed(10.),
-            )
-            .labelled_by(id)
-        });
-        let max = (p.steps - p.discard).min(64);
-        p.samples = p.samples.min(max);
-        labeled_row(ui, l.tr(Msg::LabSamples), |ui, id| {
-            ui.add(DragValue::new(&mut p.samples).range(1..=max))
-                .labelled_by(id)
-        });
-        if wide(ui, l.tr(Msg::LabRun), true) {
-            self.launch(ui, Work::Study, l);
-        }
-        ui.small(l.tr(Msg::LabMeasured));
-    }
-
     fn launch(&mut self, ui: &Ui, kind: Work, l: UiLang) {
         if let Err(e) = self.start(ui.ctx(), kind, l) {
             self.error = Some(e.to_string());
@@ -301,7 +270,7 @@ impl Laboratory {
                 .as_ref()
                 .and_then(|study| study.conditions.get(self.case))
                 .context("No selected condition")?;
-            return Ok((c.yaml.clone(), c.trials[0].seed));
+            return Ok((c.yaml.clone(), self.active_condition_seed(c)));
         }
         let cfg = self.prepared()?;
         let yaml = serialize_yaml_config(&cfg)?;
@@ -319,7 +288,8 @@ impl Laboratory {
                 FileDialogSpec::pick_folder(),
                 ui.ctx(),
             ) {
-                self.pending_study_export = Some(study);
+                let target = self.active_export_target(&study);
+                self.pending_study_export = Some((study, target));
                 self.error = None;
                 self.status.clear();
             }
@@ -396,16 +366,30 @@ impl Laboratory {
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
-            ui.small(l.tr(if dirty {
+            let note = l.tr(if dirty {
                 Msg::LabDirty
             } else {
                 Msg::LabRebuild
-            }));
+            });
+            let resp = ui.small(note);
+            if dirty {
+                glass::a11y_live_region(&resp, false, note);
+            }
         }
         if ui.link(l.tr(Msg::LabReset)).clicked() {
             let scan = self.scan;
             let last = self.last.clone();
-            *self = Self::new(self.cfg.clone(), self.id.clone(), self.live.clone(), 42);
+            let studio_fp = self.studio_fingerprint.clone();
+            let pending = self.pending_studio_sync.take();
+            *self = Self::new(
+                self.cfg.clone(),
+                self.id.clone(),
+                self.live.clone(),
+                self.reference.clone(),
+                42,
+            );
+            self.studio_fingerprint = studio_fp;
+            self.pending_studio_sync = pending;
             self.scan = scan;
             self.last = last;
             self.preview(ui.ctx(), l);
@@ -414,5 +398,7 @@ impl Laboratory {
     }
 }
 
+mod banners;
+mod scan;
 #[cfg(test)]
 mod tests;

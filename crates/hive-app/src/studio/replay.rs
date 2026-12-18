@@ -499,10 +499,35 @@ pub fn is_trajectory_path(path: &Path) -> bool {
     false
 }
 
-mod export;
-pub use export::assemble_trajectory_frames_for_export;
+/// The frames to export as a trajectory: the buffered history, extended by the live tip when
+/// the run has advanced past the last captured frame (and the tip is compatible).
+/// With an active-selection export scope, each frame is filtered by the CPU selection predicate.
 #[cfg(test)]
-pub use export::trajectory_frames_for_export;
+pub fn trajectory_frames_for_export(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &AnalyticsController,
+) -> Option<Vec<Arc<ParticleSnapshot>>> {
+    let mut frames = analytics.history.frames_vec();
+    let tip = readback_or_report(state, sim, sim.readback_snapshot())?;
+    let extends_history = frames.last().is_some_and(|last| {
+        AnalyticsController::is_live(state) && tip.step > last.step && tip.len() == last.len()
+    });
+    if analytics.history.is_empty() || extends_history {
+        frames.push(Arc::new(tip));
+    }
+    if state.export_uses_active_selection() {
+        use crate::export_helpers::selection;
+        if !selection::can_export(state, frames.iter().map(|f| f.len()).max().unwrap_or(0)) {
+            return None;
+        }
+        frames = frames
+            .into_iter()
+            .map(|frame| Arc::new(selection::filtered_snapshot(state, &frame)))
+            .collect();
+    }
+    Some(frames)
+}
 
 pub mod trails;
 pub use trails::ReplayTrailSeedCache;

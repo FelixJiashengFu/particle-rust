@@ -47,6 +47,7 @@ impl CpuSimulation {
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
         let box_arr = cfg.simulation.size.as_array(is_3d);
         let grid = &self.grid;
+        let inv_box = grid.inv_box();
         let species_gpu = &self.species_gpu;
         let reactions_gpu = &self.reactions_gpu;
         let particles = &mut self.particles;
@@ -67,14 +68,14 @@ impl CpuSimulation {
             let ti = p_i.meta[0];
             let mut salt = 1u32;
 
-            grid.for_each_neighbor(p_i.pos_radius, is_3d, is_pbc, VisitOrder::Reactions, |j| {
+            grid.for_each_neighbor(i, is_3d, is_pbc, VisitOrder::Reactions, |j| {
                 if j <= i || claimed[j] {
                     return ControlFlow::Continue(());
                 }
                 let p_j = particles[j];
                 let tj = p_j.meta[0];
                 let pos_j = Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-                let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
+                let dr = min_image_vec(pos_i, pos_j, box_arr, inv_box, is_3d, is_pbc);
                 let d2 = dr.length_squared();
 
                 for rxn in reactions_gpu {

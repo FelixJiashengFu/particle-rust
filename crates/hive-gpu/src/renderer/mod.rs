@@ -37,6 +37,7 @@ pub struct OffscreenRenderContext<'a> {
 /// Lightweight per-renderer telemetry recorded cleanly for diagnostics and tests.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderFrameStats {
+    pub offscreen_render_count: u64,
     pub trail_update_dispatch_count: u64,
     pub trail_seed_upload_count: u64,
     pub last_line_vbuf_upload_bytes: usize,
@@ -191,6 +192,8 @@ impl SceneRenderer {
             self.overlays.rebuild(device, queue, sim, camera, visual);
 
         self.encode_scene_render_pass(encoder, sim, visual);
+        self.frame_stats.offscreen_render_count =
+            self.frame_stats.offscreen_render_count.saturating_add(1);
     }
 
     fn encode_scene_render_pass(

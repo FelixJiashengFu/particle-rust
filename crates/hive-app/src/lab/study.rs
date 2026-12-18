@@ -1,33 +1,40 @@
+use super::equilibration::{compute_equilibration, ConditionEquilibration, ThermoSample};
 use super::provenance::{ProvenanceInput, StudyProvenance};
 use super::reading::{
     estimate_with_counts, Estimate, Metric, MetricSummary, PairedTest, Reading, Trial,
 };
-use crate::config_io::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
+pub use super::sweep::SweepAxis;
+use crate::config_io::{validate_finite_values, validate_unique_seeds};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{anyhow, ensure, Context, Result};
 pub use hive_analytics::PowerDiagnostics;
 use hive_analytics::{
-    holm_bonferroni, is_drift_significant,
+    holm_bonferroni,
     local::{local_map, LocalMap, Probe, MAX_LAB_PARTICLES},
     paired_t_ci95,
     scattering::{reciprocal_plane, ReciprocalPlane},
-    series_stats, sign_test, split_rhat,
+    sign_test,
 };
 use hive_core::{
-    ensure_valid_config, find_preset_lab_defaults, serialize_yaml_config, BoundaryMode,
-    CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig, MAX_YAML_BYTES,
+    crystal::CrystalEdit, ensure_valid_config, find_preset_lab_defaults, serialize_yaml_config,
+    BoundaryMode, CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig,
+    MAX_YAML_BYTES,
 };
 use rayon::prelude::*;
-use serde::Serialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Condvar, Mutex,
 };
+use std::{borrow::Cow, collections::BTreeMap};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub parameter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_axis: Option<SweepAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_edit: Option<CrystalEdit>,
     pub values: Vec<f32>,
     pub baseline: usize,
     pub seeds: Vec<u64>,
@@ -45,6 +52,8 @@ impl Plan {
     pub fn new(cfg: &SimulationConfig) -> Self {
         Self {
             parameter: None,
+            sweep_axis: None,
+            base_edit: None,
             values: vec![],
             baseline: 0,
             seeds: vec![17, 42, 73],
@@ -58,14 +67,14 @@ impl Plan {
         }
     }
 
-    fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
+    pub fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
         let n = cfg.simulation.count as usize;
         ensure!(
             (1..=MAX_LAB_PARTICLES).contains(&n),
             "The laboratory supports 1–{MAX_LAB_PARTICLES} particles"
         );
         ensure!(
-            self.parameter.is_some() != self.values.is_empty(),
+            self.effective_axis().is_some() != self.values.is_empty(),
             "Specify both parameter and values for a scan"
         );
         let condition_count = self.values.len().max(1);
@@ -111,53 +120,12 @@ impl Plan {
             cfg.reactions.is_empty() && cfg.particles.iter().all(|p| p.def.convert_to.is_none()),
             "Select a fixed-species model for paired comparison"
         );
-        ensure_valid_config(cfg)
+        ensure_valid_config(cfg)?;
+        super::sweep::validate_plan_conditions(cfg, self)
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ThermoSample {
-    #[allow(dead_code)]
-    step: u64,
-    time: f64,
-    temperature: f64,
-    potential_per_site: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SeedEquilibration {
-    pub seed: u64,
-    pub n: usize,
-    pub drift: f64,
-    pub drift_err: Option<f64>,
-    pub drift_significant: bool,
-    pub g: f64,
-    pub n_eff: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ObservableEquilibration {
-    pub seeds: Vec<SeedEquilibration>,
-    pub max_abs_drift_z: Option<f64>,
-    pub any_drift_significant: bool,
-    pub mean_g: Option<f64>,
-    pub min_n_eff: Option<f64>,
-    pub rhat_bulk: Option<f64>,
-    pub rhat_folded: Option<f64>,
-    pub rhat: Option<f64>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ConditionEquilibration {
-    pub samples_per_seed: usize,
-    pub temperature: ObservableEquilibration,
-    pub potential_per_site: ObservableEquilibration,
-    pub equilibrated: bool,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExampleOutlier {
     pub checked_metrics: usize,
     pub max_abs_z: Option<f64>,
@@ -167,7 +135,7 @@ pub struct ExampleOutlier {
     pub per_metric_z: BTreeMap<String, Option<f64>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub map: LocalMap,
     pub plane: Option<ReciprocalPlane>,
@@ -196,7 +164,7 @@ impl Observation {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Condition {
     pub value: Option<f32>,
     pub yaml: String,
@@ -254,9 +222,9 @@ impl Condition {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Study {
-    pub version: &'static str,
+    pub version: Cow<'static, str>,
     pub name: String,
     pub provenance: StudyProvenance,
     pub power: PowerDiagnostics,
@@ -310,24 +278,7 @@ pub fn scan_config(
     plan: &Plan,
     index: usize,
 ) -> Result<SimulationConfig> {
-    let mut cfg = source.clone();
-    if let Some(path) = &plan.parameter {
-        let &val = plan.values.get(index).context("Missing scan value")?;
-        let spec = cfg
-            .live_params
-            .iter()
-            .find(|p| p.path == *path)
-            .context("Choose an exposed !param path")?;
-        ensure!(
-            (spec.min..=spec.max).contains(&val),
-            "Value outside {}..{} for {path}",
-            spec.min,
-            spec.max
-        );
-        apply_param_mutation(&mut cfg, path, val, true, path)?;
-    }
-    ensure_valid_config(&cfg)?;
-    Ok(cfg)
+    super::sweep::scan_config(source, plan, index)
 }
 
 fn record_thermo(sim: &CpuSimulation, cfg: &SimulationConfig) -> Result<ThermoSample> {
@@ -365,121 +316,6 @@ fn record_thermo(sim: &CpuSimulation, cfg: &SimulationConfig) -> Result<ThermoSa
         temperature,
         potential_per_site,
     })
-}
-
-fn push_unique(warnings: &mut Vec<String>, code: &str) {
-    if !warnings.iter().any(|w| w == code) {
-        warnings.push(code.to_owned());
-    }
-}
-
-fn compute_observable_equilibration(
-    seeds: &[u64],
-    traces: &[Vec<ThermoSample>],
-    extract: fn(&ThermoSample) -> f64,
-) -> ObservableEquilibration {
-    let mut seed_stats = Vec::new();
-    let mut warnings = Vec::new();
-    let mut max_abs_drift_z: Option<f64> = None;
-    let mut any_drift_significant = false;
-    let mut g_sum = 0.0;
-    let mut min_n_eff: Option<f64> = None;
-    let mut value_chains: Vec<Vec<f64>> = Vec::with_capacity(traces.len());
-
-    for (&seed, trace) in seeds.iter().zip(traces) {
-        let times: Vec<f64> = trace.iter().map(|s| s.time).collect();
-        let values: Vec<f64> = trace.iter().map(extract).collect();
-        if let Some(st) = series_stats(&times, &values, 0.0) {
-            let drift_significant = is_drift_significant(&st);
-            if drift_significant {
-                any_drift_significant = true;
-            }
-            if let Some(err) = st.drift_err.filter(|&e| e > 0.0 && e.is_finite()) {
-                let z = (st.drift / err).abs();
-                if z.is_finite() {
-                    max_abs_drift_z = Some(max_abs_drift_z.map_or(z, |cur| cur.max(z)));
-                }
-            }
-            let n_eff = st.n as f64 / st.inefficiency.max(1.0);
-            g_sum += st.inefficiency;
-            min_n_eff = Some(min_n_eff.map_or(n_eff, |cur| cur.min(n_eff)));
-            seed_stats.push(SeedEquilibration {
-                seed,
-                n: st.n,
-                drift: st.drift,
-                drift_err: st.drift_err,
-                drift_significant,
-                g: st.inefficiency,
-                n_eff,
-            });
-        }
-        value_chains.push(values);
-    }
-
-    if seed_stats.is_empty() {
-        push_unique(&mut warnings, "insufficient_samples");
-    }
-    if any_drift_significant {
-        push_unique(&mut warnings, "significant_drift");
-    }
-    if min_n_eff.is_some_and(|n| n < 20.0) {
-        push_unique(&mut warnings, "low_effective_samples");
-    }
-
-    let mean_g = (!seed_stats.is_empty()).then(|| g_sum / seed_stats.len() as f64);
-    let chain_refs: Vec<&[f64]> = value_chains.iter().map(Vec::as_slice).collect();
-    let (rhat_bulk, rhat_folded, rhat) = if let Some(rh) = split_rhat(&chain_refs) {
-        for w in rh.warnings {
-            let code = if w == "check_replica_agreement" {
-                "high_rhat"
-            } else {
-                w.as_str()
-            };
-            push_unique(&mut warnings, code);
-        }
-        (rh.rhat_bulk, rh.rhat_folded, rh.rhat)
-    } else {
-        (None, None, None)
-    };
-
-    ObservableEquilibration {
-        seeds: seed_stats,
-        max_abs_drift_z,
-        any_drift_significant,
-        mean_g,
-        min_n_eff,
-        rhat_bulk,
-        rhat_folded,
-        rhat,
-        warnings,
-    }
-}
-
-fn compute_equilibration(seeds: &[u64], traces: &[Vec<ThermoSample>]) -> ConditionEquilibration {
-    let samples_per_seed = traces.iter().map(Vec::len).min().unwrap_or(0);
-    let temperature = compute_observable_equilibration(seeds, traces, |s| s.temperature);
-    let potential_per_site =
-        compute_observable_equilibration(seeds, traces, |s| s.potential_per_site);
-    let mut warnings = Vec::new();
-    for w in temperature
-        .warnings
-        .iter()
-        .chain(&potential_per_site.warnings)
-    {
-        push_unique(&mut warnings, w);
-    }
-    let equilibrated = samples_per_seed >= 4
-        && !temperature.any_drift_significant
-        && !potential_per_site.any_drift_significant
-        && temperature.rhat.is_none_or(|r| r <= 1.01)
-        && potential_per_site.rhat.is_none_or(|r| r <= 1.01);
-    ConditionEquilibration {
-        samples_per_seed,
-        temperature,
-        potential_per_site,
-        equilibrated,
-        warnings,
-    }
 }
 
 pub(crate) fn compute_example_outlier(trials: &[Trial]) -> ExampleOutlier {
@@ -743,7 +579,6 @@ struct TrialOutput {
     condition_index: usize,
     replica_index: usize,
     trial: Trial,
-    trace: Vec<ThermoSample>,
     example: Option<Observation>,
 }
 
@@ -798,15 +633,24 @@ fn execute_trial_inner(
     let mut readings = Vec::with_capacity(plan.samples as usize);
     let mut example = None;
     // Sample zero advances to the uniform-stride start boundary without recording discarded data.
-    let mut trace = Vec::new();
+    let window = u64::from(plan.steps - plan.discard);
+    let trace_stride = CANCELLABLE_STEP_CHUNK.min((window / u64::from(plan.samples)).max(1));
+    let mut next_trace_step = u64::from(plan.discard) + trace_stride;
+    let mut trace = Vec::with_capacity((window / trace_stride) as usize);
     for sample in 0..=plan.samples {
-        let target = schedule_start + stride * sample;
-        while sim.step_count() < u64::from(target) {
+        let target = u64::from(schedule_start + stride * sample);
+        while sim.step_count() < target {
             if ctx.stop.load(Ordering::Acquire) {
                 return Err(TrialError::Cancelled);
             }
-            let batch = (u64::from(target) - sim.step_count()).min(CANCELLABLE_STEP_CHUNK);
-            let mut local_done = sim.step_count();
+            let cur = sim.step_count();
+            let stop_at = if sample != 0 && next_trace_step <= target {
+                next_trace_step
+            } else {
+                target
+            };
+            let batch = (stop_at - cur).min(CANCELLABLE_STEP_CHUNK);
+            let mut local_done = cur;
             step_cpu_cancellable(
                 &mut sim,
                 batch,
@@ -818,8 +662,9 @@ fn execute_trial_inner(
             .map_err(|_| TrialError::Cancelled)?;
             ctx.done.fetch_add(batch, Ordering::Release);
             ctx.signal.notify_progress();
-            if sample != 0 {
+            if sample != 0 && sim.step_count() == next_trace_step {
                 trace.push(record_thermo(&sim, cfg).map_err(TrialError::Failed)?);
+                next_trace_step += trace_stride;
             }
         }
         if sample == 0 {
@@ -856,8 +701,7 @@ fn execute_trial_inner(
     Ok(TrialOutput {
         condition_index,
         replica_index,
-        trial: Trial::new(seed, readings),
-        trace,
+        trial: Trial::with_trace(seed, readings, trace),
         example,
     })
 }
@@ -984,8 +828,7 @@ pub fn run_with_provenance(
     for outcome in outcomes {
         match outcome {
             Ok(out) => {
-                trials_by_cond[out.condition_index][out.replica_index] =
-                    Some((out.trial, out.trace));
+                trials_by_cond[out.condition_index][out.replica_index] = Some(out.trial);
                 if out.replica_index == 0 {
                     examples_by_cond[out.condition_index] = out.example;
                 }
@@ -1002,13 +845,13 @@ pub fn run_with_provenance(
         .zip(trials_by_cond.into_iter().zip(examples_by_cond))
         .enumerate()
     {
-        let (trials, traces): (Vec<_>, Vec<_>) = trials
+        let trials: Vec<Trial> = trials
             .into_iter()
             .map(|t| t.context("Missing trial output"))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .unzip();
-        let equilibration = compute_equilibration(&plan.seeds, &traces);
+            .collect::<Result<Vec<_>>>()?;
+        let trace_refs: Vec<&[ThermoSample]> =
+            trials.iter().map(|t| t.thermo_trace.as_slice()).collect();
+        let equilibration = compute_equilibration(&plan.seeds, &trace_refs);
         let example_outlier = compute_example_outlier(&trials);
         conditions.push(Condition {
             equilibration,
@@ -1022,7 +865,7 @@ pub fn run_with_provenance(
     }
     let power = populate_metrics_and_power(&mut conditions, &plan);
     Ok(Study {
-        version: env!("CARGO_PKG_VERSION"),
+        version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
         name: source.name.clone(),
         provenance,
         power,
@@ -1031,5 +874,7 @@ pub fn run_with_provenance(
     })
 }
 
+#[cfg(test)]
+mod equilibration_tests;
 #[cfg(test)]
 mod tests;

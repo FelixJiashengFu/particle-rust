@@ -1,3 +1,4 @@
+mod audit_and_reports;
 mod bonds_and_pairs;
 mod compare;
 mod report;

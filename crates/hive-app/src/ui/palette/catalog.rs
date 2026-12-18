@@ -52,6 +52,18 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     };
     out.push(entry(StudioAction::OpenLab,lang.tr(Msg::LabName),lang.tr(Msg::Action),lab_key,
         "materials lab crystal strain vacancies diffraction experiment 材料实验室 晶胞 缺陷 空位 倒空间 参数扫描 Лабораторія матеріалів"));
+    let zao_key = if cfg!(target_os = "macos") {
+        "⇧⌘ Z"
+    } else {
+        "Ctrl+Shift+Z"
+    };
+    out.push(entry(
+        StudioAction::OpenZao,
+        lang.tr(Msg::ZaoOpen),
+        lang.tr(Msg::Action),
+        zao_key,
+        "zao workbench molecules conformers smiles embedding 3d sdf xyz rmsd boltzmann 分子工作台 构象 嵌入 Молекули конформери",
+    ));
     push_preset_and_tool_entries(&cx, &mut out);
     push_brush_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);
