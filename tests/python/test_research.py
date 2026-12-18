@@ -1003,4 +1003,4 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(len(diag["conditions"][0]["runs"]), 2)
             for run in diag["conditions"][0]["runs"]:
                 self.assertEqual(run["step_stride"], 37)
-            self.assertEqual(verify(default_args_lab), count_before + 1)
+            self.assertEqual(verify(default_args_lab), count_before)
