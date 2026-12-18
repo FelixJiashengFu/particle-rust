@@ -2,16 +2,15 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile,
-    materials_morphology, number_density, structure_factor, write_clusters_csv,
-    write_density_profile_csv, write_extended_xyz, write_extended_xyz_trajectory,
-    write_materials_csv, write_msd_csv, write_order_history_csv, write_rdf_csv,
-    write_structure_factor_csv, write_thermo_csv, write_velocity_csv, AnalyticsExportBundle,
-    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, AnalyticsParams,
-    CachedObservables, ClusterOptions, ClusterResult, DensityProfile, MaterialMorphology,
-    MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult, RunProvenance,
-    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, StructureFactor,
-    ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    compute_rdf, compute_velocity_histogram, dbscan_clusters, density_profile, number_density,
+    structure_factor, write_clusters_csv, write_density_profile_csv, write_extended_xyz,
+    write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
+    write_rdf_csv, write_structure_factor_csv, write_thermo_csv, write_velocity_csv,
+    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    AnalyticsParams, CachedObservables, ClusterOptions, ClusterResult, DensityProfile,
+    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, PlotBrushProvenance, RdfResult,
+    RunProvenance, ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance,
+    StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
@@ -221,6 +220,7 @@ pub struct PrecomputedExportObservables<'a> {
     pub density_profile: Option<&'a DensityProfile>,
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
+    pub mixing: Option<&'a hive_analytics::mixing::MixingFrame>,
 }
 
 /// Inputs required to execute the shared CLI export fan-out across `run`, `analyze`,
@@ -251,6 +251,7 @@ pub struct ExportTargets<'a> {
     pub out_sq: Option<&'a Path>,
     pub out_density: Option<&'a Path>,
     pub out_materials: Option<&'a Path>,
+    pub out_mixing: Option<&'a Path>,
     pub out_json: Option<&'a Path>,
     pub out_dir: Option<&'a Path>,
 }
@@ -266,6 +267,7 @@ impl<'a> ExportTargets<'a> {
             out_sq: args.out_sq.as_deref(),
             out_density: args.out_density.as_deref(),
             out_materials: args.out_materials.as_deref(),
+            out_mixing: args.out_mixing.as_deref(),
             out_json: args.out_json.as_deref(),
             out_dir: args.out_dir.as_deref(),
         }
@@ -281,6 +283,7 @@ impl<'a> ExportTargets<'a> {
             out_sq: args.out_sq.as_deref(),
             out_density: args.out_density.as_deref(),
             out_materials: args.out_materials.as_deref(),
+            out_mixing: args.out_mixing.as_deref(),
             out_json: args.out_json.as_deref(),
             out_dir: args.out_dir.as_deref(),
         }
@@ -408,7 +411,7 @@ impl<'a> ExportTargets<'a> {
             println!("Wrote Density Profile CSV: {}", density_path.display());
         }
 
-        let mut bundle_materials = None;
+        let (mut bundle_materials, mut bundle_mixing) = (None, None);
         if self.needs_bundle() {
             let heavy_allowed = input.snapshot.len() <= params.max_heavy_particles;
             let cached = CachedObservables {
@@ -420,13 +423,14 @@ impl<'a> ExportTargets<'a> {
                 order: heavy_allowed.then_some(input.precomputed.order).flatten(),
                 clusters: heavy_allowed.then_some(clusters_ref).flatten(),
                 materials: None,
+                mixing: heavy_allowed.then_some(input.precomputed.mixing).flatten(),
                 bonds: None,
             };
             let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
                 config: input.config,
                 snapshot: input.snapshot,
-                thermo_history: input.thermo_history,
-                virial: input.virial,
+                thermo_history: Some(input.thermo_history),
+                virial: Some(input.virial),
                 msd_history: Some(input.msd_history),
                 msd_origin_time: input.msd_origin_time,
                 order_history: Some(input.order_history),
@@ -449,6 +453,7 @@ impl<'a> ExportTargets<'a> {
                 );
             }
             bundle_materials = bundle.materials;
+            bundle_mixing = bundle.mixing;
         }
 
         if let Some(materials_path) = self.out_materials {
@@ -459,6 +464,16 @@ impl<'a> ExportTargets<'a> {
                 params.materials,
             )?;
             println!("Wrote Materials CSV: {}", materials_path.display());
+        }
+        if let Some(mixing_path) = self.out_mixing {
+            let mix_ref = input.precomputed.mixing.or(bundle_mixing.as_ref());
+            mixing::resolve_and_save_mixing_csv(
+                mixing_path,
+                mix_ref,
+                input.snapshot,
+                params.materials,
+            )?;
+            println!("Wrote Mixing CSV: {}", mixing_path.display());
         }
 
         Ok(())
@@ -545,6 +560,8 @@ pub fn selection_indices_for_snapshot(
 }
 
 pub mod bundle_snapshot;
+pub mod mixing;
+pub use mixing::{resolve_and_save_materials_csv, MixingExportSnapshot};
 pub mod selection;
 
 pub use bundle_snapshot::{build_studio_export_bundle_from_snapshot, StudioBundleSnapshot};
@@ -625,26 +642,6 @@ pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result
 
 pub fn save_materials_csv(path: &Path, morphology: &MaterialMorphology) -> Result<()> {
     write_materials_csv(path, morphology)
-}
-
-/// Resolves material morphology from a precomputed value or computes it on demand from
-/// `snapshot`, then writes the materials CSV to `path`.
-pub fn resolve_and_save_materials_csv(
-    path: &Path,
-    precomputed: Option<&MaterialMorphology>,
-    snapshot: &ParticleSnapshot,
-    options: Option<MaterialsOptions>,
-) -> Result<()> {
-    match precomputed {
-        Some(morphology) => save_materials_csv(path, morphology),
-        None => {
-            let opts = options.ok_or_else(|| {
-                anyhow::anyhow!("No particle species available for material morphology")
-            })?;
-            let morphology = materials_morphology(snapshot, opts)?;
-            save_materials_csv(path, &morphology)
-        }
-    }
 }
 
 #[cfg(test)]

@@ -96,6 +96,10 @@ pub(super) enum ExportJob {
         path: PathBuf,
         morphology: MaterialMorphology,
     },
+    ExportMixingCsv {
+        path: PathBuf,
+        mixing: crate::export_helpers::MixingExportSnapshot,
+    },
 }
 
 pub(super) struct ExportJobEnvelope {
@@ -265,6 +269,10 @@ fn execute_csv_export_job(job: ExportJob) -> ExportOutcome {
         ExportJob::ExportMaterialsCsv { path, morphology } => {
             let r = save_materials_csv(&path, &morphology);
             (path, r, Msg::MaterialsCsvFailed)
+        }
+        ExportJob::ExportMixingCsv { path, mixing } => {
+            let r = mixing.write_csv(&path);
+            (path, r, Msg::MixingCsvFailed)
         }
         _ => unreachable!("non-CSV ExportJob dispatched to execute_csv_export_job"),
     };

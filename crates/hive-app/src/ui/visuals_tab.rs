@@ -1,9 +1,10 @@
 use crate::ui::i18n::Msg;
 mod legend;
+mod slab;
 
 use egui::{ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_analytics::ClusterResult;
-use hive_gpu::ScalarFilterMode;
+use hive_gpu::{ScalarFilterMode, MAX_TRAIL_PARTICLES};
 
 use crate::app_state::{
     SimConfigState, SingleKeyShortcutMode, TimingState, UiChromeState, VisualFilterState,
@@ -11,7 +12,7 @@ use crate::app_state::{
 };
 use crate::choices::{ColorModeChoice, ColormapChoice};
 use crate::studio::analytics_controller::SelectionCounts;
-use crate::ui::glass;
+use crate::ui::glass::{self, accessible_popover_text as tip};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
@@ -71,9 +72,9 @@ pub fn show_visuals_tab(
             coloring_section(ui, lang, visuals, filters, ctx.legend);
             filters_section(ui, lang, visuals.color_mode, filters, ctx);
             lighting_section(ui, lang, visuals);
-            bonds_and_trails_section(ui, lang, visuals, ctx.sim);
+            bonds_and_trails_section(ui, lang, visuals, ctx.sim, ctx.selection);
             viewport_section(ui, visuals, chrome);
-            slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
+            slab::slab_slice_section(ui, lang, filters, ctx.sim, ctx.selection);
             fps_calibration_section(ui, lang, timing, ctx.sim);
             ui.add_space(8.0);
         });
@@ -203,8 +204,8 @@ fn cluster_filter_controls(
     filters: &mut VisualFilterState,
     clusters: Option<&ClusterResult>,
 ) {
-    ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise))
-        .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
+    let r = ui.checkbox(&mut filters.hide_cluster_noise, lang.tr(Msg::HideNoise));
+    tip(ui, &r, lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
     let mut iso_on = filters.isolate_cluster_id.is_some();
     let max_cid = clusters
         .map(|cl| cl.num_clusters.saturating_sub(1) as u32)
@@ -246,11 +247,10 @@ fn scalar_filter_controls(
 ) {
     let mut filter_on = filters.scalar_filter_mode != ScalarFilterMode::Off;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
-            .on_hover_text(lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls))
-            .changed()
-        {
+        let r = ui.checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange));
+        let t = lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls);
+        tip(ui, &r, t);
+        if r.changed() {
             filters.scalar_filter_mode = if filter_on {
                 if ColorModeChoice::SCALAR_MODES.contains(&color_mode) {
                     filters.scalar_filter_metric = color_mode;
@@ -337,8 +337,8 @@ fn scalar_colormap_controls(
     };
     colormap_legend_bar(ui, visuals.colormap, lang, range);
     let was_locked = filters.range_lock;
-    ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange))
-        .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
+    let r = ui.checkbox(&mut filters.range_lock, lang.tr(Msg::LockTheColorRange));
+    tip(ui, &r, lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
     if filters.range_lock && !was_locked {
         if let LegendRange::Auto(lo, hi) = legend {
             filters.range_min = lo;
@@ -409,6 +409,7 @@ fn bonds_and_trails_section(
     lang: UiLang,
     visuals: &mut VisualSettingsState,
     sim: &SimConfigState,
+    selection: SelectionCounts,
 ) {
     section_header(ui, lang.tr(Msg::BondsHiddenSitesTrails));
     ui.checkbox(&mut visuals.show_bonds, lang.tr(Msg::DynamicBonds));
@@ -438,19 +439,35 @@ fn bonds_and_trails_section(
             }
         }
     }
-    ui.checkbox(
+    let r = ui.checkbox(
         &mut visuals.show_hidden_sites,
         lang.tr(Msg::ShowZeroRadiusSites),
-    )
-    .on_hover_text(lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater));
+    );
+    let t = lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater);
+    tip(ui, &r, t);
+
+    let active_particles = if selection.total > 0 {
+        selection.total
+    } else {
+        sim.effective_config().simulation.count as usize
+    };
+    let trails_over_cap = active_particles > MAX_TRAIL_PARTICLES as usize;
     ui.checkbox(&mut visuals.show_trails, lang.tr(Msg::MotionTrails));
-    if visuals.show_trails {
-        slider_row(
-            ui,
-            lang.tr(Msg::TrailLength),
-            &mut visuals.trail_length,
-            4..=64,
+    if trails_over_cap {
+        ui.label(
+            RichText::new(lang.tr(Msg::MotionTrailsParticleCapNotice))
+                .size(11.0)
+                .color(amber()),
         );
+    }
+    if visuals.show_trails {
+        labeled_row(ui, lang.tr(Msg::TrailLength), |ui, label_id| {
+            ui.add_enabled(
+                !trails_over_cap,
+                Slider::new(&mut visuals.trail_length, 4..=64),
+            )
+            .labelled_by(label_id);
+        });
     }
 }
 
@@ -461,11 +478,11 @@ fn viewport_section(ui: &mut Ui, visuals: &mut VisualSettingsState, chrome: &mut
     let ortho_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
         lang.tr(Msg::OrthographicProjectionO).to_string()
     } else {
-        let ortho_base = lang.tr(Msg::OrthoProjection);
-        shortcut_mode.format_tooltip(ortho_base, "O")
+        shortcut_mode.format_tooltip(lang.tr(Msg::OrthoProjection), "O")
     };
-    ui.checkbox(&mut visuals.orthographic, ortho_label)
-        .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
+    let r = ui.checkbox(&mut visuals.orthographic, &ortho_label);
+    let t = lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal);
+    tip(ui, &r, t);
     ui.checkbox(&mut visuals.show_box, lang.tr(Msg::SimulationBox));
     ui.checkbox(&mut visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
     let auto_rotate_label = if shortcut_mode == SingleKeyShortcutMode::Enabled {
@@ -517,104 +534,6 @@ fn fps_calibration_section(
             .monospace()
             .color(accent()),
     );
-}
-
-/// Axis-aligned X/Y/Z slab slice controls under `Viewport & camera`.
-fn slab_slice_section(
-    ui: &mut Ui,
-    lang: UiLang,
-    filters: &mut VisualFilterState,
-    sim: &SimConfigState,
-    selection: SelectionCounts,
-) {
-    let is_3d = sim.effective_config().simulation.three_dimensions;
-    let box_arr = sim.effective_config().simulation.size.as_array(is_3d);
-    let extents = [
-        box_arr[0].max(1.0),
-        box_arr[1].max(1.0),
-        box_arr[2].max(1.0),
-    ];
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(lang.tr(Msg::SliceSlab))
-                .size(11.0)
-                .strong()
-                .color(text_secondary()),
-        );
-        if filters.slab_axis_mask(is_3d) != 0 {
-            if selection.total > 0 {
-                ui.label(
-                    RichText::new(format!("{} / {}", selection.visible, selection.total))
-                        .size(11.0)
-                        .monospace()
-                        .color(text_secondary()),
-                );
-            }
-            if compact_button(ui, lang.tr(Msg::ResetSlab)).clicked() {
-                filters.reset_slab(extents);
-            }
-        }
-    });
-
-    let axes: &[(usize, &str)] = if is_3d {
-        &[(0, "X"), (1, "Y"), (2, "Z")]
-    } else {
-        &[(0, "X"), (1, "Y")]
-    };
-    for &(axis, name) in axes {
-        let max_ext = extents[axis];
-        let mut enabled = filters.slab_enabled[axis];
-        if ui
-            .checkbox(&mut enabled, format!("{} {}", name, lang.tr(Msg::Slab)))
-            .changed()
-        {
-            filters.slab_enabled[axis] = enabled;
-            if enabled {
-                filters.slab_min[axis] = filters.slab_min[axis].clamp(0.0, max_ext);
-                filters.slab_max[axis] = filters.slab_max[axis].clamp(0.0, max_ext);
-                if filters.slab_max[axis] <= filters.slab_min[axis] {
-                    filters.slab_min[axis] = 0.0;
-                    filters.slab_max[axis] = max_ext;
-                }
-            }
-        }
-        if filters.slab_enabled[axis] {
-            let lo = &mut filters.slab_min[axis];
-            let hi = &mut filters.slab_max[axis];
-            *lo = lo.clamp(0.0, max_ext);
-            *hi = hi.clamp(0.0, max_ext);
-            labeled_row(
-                ui,
-                &format!("{name} {}", lang.tr(Msg::RangeMin)),
-                |ui, label_id| {
-                    if ui
-                        .add(Slider::new(lo, 0.0..=max_ext))
-                        .labelled_by(label_id)
-                        .changed()
-                        && *lo > *hi
-                    {
-                        *hi = *lo;
-                    }
-                },
-            );
-            labeled_row(
-                ui,
-                &format!("{name} {}", lang.tr(Msg::RangeMax)),
-                |ui, label_id| {
-                    if ui
-                        .add(Slider::new(hi, 0.0..=max_ext))
-                        .labelled_by(label_id)
-                        .changed()
-                        && *hi < *lo
-                    {
-                        *lo = *hi;
-                    }
-                },
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1070,5 +989,75 @@ particles:
             has_count,
             "expected matched count `42 / 100` in visuals tab"
         );
+    }
+
+    #[test]
+    fn motion_trails_cap_notice_and_disabled_slider_when_over_max_particles() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let assert_cap_state = |lang: UiLang, total: usize, expect_over: bool| {
+            let mut state = test_state();
+            state.chrome.lang = lang;
+            state.visuals.show_trails = true;
+            let counts = SelectionCounts {
+                visible: total,
+                brushed: total,
+                selected: total,
+                total,
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_visuals_tab(
+                        ui,
+                        &mut state.visuals,
+                        &mut state.filters,
+                        &mut state.chrome,
+                        &mut state.timing,
+                        VisualsTabCtx {
+                            sim: &state.sim,
+                            legend: LegendRange::Species,
+                            clusters: None,
+                            selection: counts,
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            let notice = lang.tr(Msg::MotionTrailsParticleCapNotice);
+            let has_notice = update.nodes.iter().any(|(_, n)| {
+                n.value()
+                    .or_else(|| n.label())
+                    .is_some_and(|t| t.contains(notice))
+            });
+            assert_eq!(has_notice, expect_over, "{lang:?}: cap notice mismatch");
+            let slider_label = lang.tr(Msg::TrailLength);
+            let slider = update
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == egui::Role::Slider
+                        && crate::ui::theme::accesskit_resolved_name(&update, n).as_deref()
+                            == Some(slider_label)
+                })
+                .map(|(_, n)| n)
+                .expect("Trail Length slider");
+            assert_eq!(
+                slider.is_disabled(),
+                expect_over,
+                "{lang:?}: slider disabled mismatch"
+            );
+        };
+        for lang in UiLang::ALL {
+            assert_cap_state(lang, MAX_TRAIL_PARTICLES as usize + 1, true);
+            assert_cap_state(lang, MAX_TRAIL_PARTICLES as usize, false);
+        }
     }
 }

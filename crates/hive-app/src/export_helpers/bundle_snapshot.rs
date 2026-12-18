@@ -32,6 +32,7 @@ pub struct StudioBundleSnapshot {
     pub order: Option<OrderMetrics>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<MaterialMorphology>,
+    pub mixing: Option<hive_analytics::mixing::MixingFrame>,
 }
 
 impl StudioBundleSnapshot {
@@ -58,6 +59,11 @@ impl StudioBundleSnapshot {
             order: cache.order.clone(),
             clusters: cache.clusters.clone(),
             materials: cache.materials.clone(),
+            mixing: cache
+                .mixing
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|r| r.frame.clone()),
         }
     }
 
@@ -114,8 +120,8 @@ pub fn build_studio_export_bundle_from_snapshot(
         return AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &input.selection.config,
             snapshot: &filtered_snap,
-            thermo_history: &ThermoHistory::new(1),
-            virial: 0.0,
+            thermo_history: None,
+            virial: None,
             msd_history: None,
             msd_origin_time: None,
             order_history: None,
@@ -159,13 +165,14 @@ pub fn build_studio_export_bundle_from_snapshot(
         order: input.order.as_ref(),
         clusters: input.clusters.as_ref(),
         materials: input.materials.as_ref().filter(|m| m.step == snapshot.step),
+        mixing: input.mixing.as_ref().filter(|f| f.step == snapshot.step),
         bonds: None,
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &input.selection.config,
         snapshot,
-        thermo_history: &thermo,
-        virial,
+        thermo_history: Some(&thermo),
+        virial: Some(virial),
         msd_history: Some(&msd[..msd.partition_point(|pt| pt.time <= snapshot.sim_time)]),
         msd_origin_time: Some(input.msd_origin_time),
         order_history: Some(&order[..order.partition_point(|pt| pt[0] <= snapshot.sim_time)]),

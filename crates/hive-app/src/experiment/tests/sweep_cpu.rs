@@ -11,7 +11,6 @@ fn sweep_oled_populates_materials_columns_and_per_run_csv() {
     let tmp_root = _tmp_dir.path().to_path_buf();
     let _ = fs::remove_dir_all(&tmp_root);
     let sweep_dir = tmp_root.join("sweep");
-
     cmd_sweep(SweepArgs {
         source: crate::cli::ConfigSourceArgs {
             config: None,
@@ -34,7 +33,6 @@ fn sweep_oled_populates_materials_columns_and_per_run_csv() {
         analysis: AnalysisWindowArgs::default(),
     })
     .expect("oled sweep");
-
     assert!(sweep_dir.join("run_c000_s1_materials.csv").is_file());
     assert!(sweep_dir.join("run_c000_s2_materials.csv").is_file());
 
@@ -211,6 +209,7 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
         out_sq: None,
         out_density: None,
         out_materials: None,
+        out_mixing: None,
         out_dir: Some(run_dir.clone()),
         include_curves: false,
         render_png: None,

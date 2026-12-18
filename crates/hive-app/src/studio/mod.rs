@@ -9,4 +9,5 @@ pub mod panel_controller;
 pub mod replay;
 pub mod session;
 pub mod sim_backend;
+pub mod startup;
 pub mod viewport_controller;

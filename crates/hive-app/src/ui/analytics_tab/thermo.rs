@@ -74,23 +74,27 @@ pub(super) fn thermo_section(
         !cache.thermo_history.is_empty(),
         action,
     );
-    if let Some(latest) = cache.thermo_history.latest() {
+    if let Some(active) = cache.active_thermo() {
         ui.horizontal_wrapped(|ui| {
             for expression in [
-                format!("T = {:.3}", latest.temperature),
-                format!("⟨v^2⟩ = {:.3}", latest.msqv),
-                format!("P = {:.3}", latest.pressure),
-                format!(r"E_{{\mathrm{{tot}}}} = {:.1}", latest.total_energy),
+                format!("T = {:.3}", active.temperature),
+                format!("⟨v^2⟩ = {:.3}", active.msqv),
+                format!("P = {:.3}", active.pressure),
+                format!(r"E_{{\mathrm{{tot}}}} = {:.1}", active.total_energy),
             ] {
                 formula_styled(ui, &expression, 14.0, accent());
             }
         });
     }
-    ui.checkbox(
+    let robust_resp = ui.checkbox(
         &mut analytics.robust_y,
         lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
-    )
-    .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
+    );
+    crate::ui::glass::accessible_popover_text(
+        ui,
+        &robust_resp,
+        lang.tr(Msg::OverlappingParticlesInARandomStartCanPut),
+    );
     thermo_plot(ui, analytics, lang, cache, action);
 }
 
@@ -122,7 +126,8 @@ fn thermo_toggles_row(
             ),
             (&mut analytics.show_pressure, lang.tr(Msg::Pressure), "P"),
         ] {
-            ui.checkbox(enabled, caption).on_hover_ui(|ui| {
+            let resp = ui.checkbox(enabled, caption);
+            crate::ui::glass::accessible_popover(ui, &resp, |ui| {
                 formula(ui, symbol);
             });
         }

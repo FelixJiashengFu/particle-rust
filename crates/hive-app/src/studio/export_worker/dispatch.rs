@@ -389,6 +389,14 @@ fn build_csv_export_job<B: SimulationBackend>(
                 .map(|morphology| ExportJob::ExportMaterialsCsv { path, morphology }),
             Msg::MaterialsCsvFailed,
         ),
+        DialogKind::ExportMixingCsv => (
+            session
+                .io
+                .mixing_to_export
+                .take()
+                .map(|mixing| ExportJob::ExportMixingCsv { path, mixing }),
+            Msg::MixingCsvFailed,
+        ),
         _ => (
             cache
                 .density
