@@ -142,14 +142,13 @@ fn top_bar_left(
     } else {
         lang.tr(Msg::RecordAPngFrameSequence)
     };
-    let rec = glass::icon_button(ui, 32.0, recording, rec_tip, |p, r, c| {
+    let rec = glass::icon_button_labeled(ui, 32.0, recording, rec_tip, |p, r, c| {
         if recording {
             icons::paint(p, Icon::Stop, r, rose());
         } else {
             icons::paint(p, Icon::Record, r, c.gamma_multiply(0.9));
         }
-    })
-    .on_hover_text(rec_tip);
+    });
     if rec.clicked() {
         *action = StudioAction::ToggleRecording;
     }
@@ -161,11 +160,15 @@ fn top_bar_left(
     );
     let mut passes = sim.effective_config().simulation.passes_per_frame;
     ui.spacing_mut().slider_width = 96.0;
-    if ui
+    let passes_resp = ui
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
-        .labelled_by(passes_label.id)
-        .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
-        .changed()
+        .labelled_by(passes_label.id);
+    glass::accessible_popover_text(
+        ui,
+        &passes_resp,
+        lang.tr(Msg::SimulationPassesPerRenderedFrame),
+    );
+    if passes_resp.changed()
         && sim.update_sim_overrides(|s| s.passes_per_frame = Some(passes), chrome)
     {
         *action = StudioAction::PassesChanged;
@@ -202,17 +205,15 @@ fn top_bar_center(
             for p in builtin_presets() {
                 let selected = sim.active_preset_id.as_deref() == Some(p.id);
                 let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
-                if ui
-                    .selectable_label(selected, title)
-                    .on_hover_text(summary)
-                    .clicked()
-                {
+                let item_resp = ui.selectable_label(selected, title);
+                glass::accessible_popover_text(ui, &item_resp, summary);
+                if item_resp.clicked() {
                     *action = StudioAction::SelectPreset(p);
                 }
             }
         })
-        .response
-        .on_hover_text(current);
+        .response;
+    glass::accessible_popover_text(ui, &preset_combo_resp, current);
     glass::a11y_name(
         &preset_combo_resp,
         format!("{}: {current}", lang.tr(Msg::Preset)),
@@ -324,16 +325,19 @@ fn top_bar_right(
     } else {
         "Ctrl K"
     };
-    let search = ui
-        .add(
-            egui::Button::new(
-                RichText::new(format!("⌕  {}   {search_key}", lang.tr(Msg::Search)))
-                    .size(12.5)
-                    .color(text_secondary()),
-            )
-            .corner_radius(14),
+    let search = ui.add(
+        egui::Button::new(
+            RichText::new(format!("⌕  {}   {search_key}", lang.tr(Msg::Search)))
+                .size(12.5)
+                .color(text_secondary()),
         )
-        .on_hover_text(lang.tr(Msg::CommandPalettePresetsToolsAndActions));
+        .corner_radius(14),
+    );
+    glass::accessible_popover_text(
+        ui,
+        &search,
+        lang.tr(Msg::CommandPalettePresetsToolsAndActions),
+    );
     if search.clicked() {
         *action = StudioAction::OpenPalette;
     }
@@ -345,19 +349,17 @@ fn top_bar_right(
     ) {
         *action = StudioAction::ToggleHelp;
     }
-    if ui
-        .add(
-            egui::Button::new(
-                RichText::new(lang.toggle_label())
-                    .strong()
-                    .size(12.0)
-                    .color(accent()),
-            )
-            .corner_radius(14),
+    let lang_resp = ui.add(
+        egui::Button::new(
+            RichText::new(lang.toggle_label())
+                .strong()
+                .size(12.0)
+                .color(accent()),
         )
-        .on_hover_text(UiLang::SWITCH_HINT)
-        .clicked()
-    {
+        .corner_radius(14),
+    );
+    glass::accessible_popover_text(ui, &lang_resp, UiLang::SWITCH_HINT);
+    if lang_resp.clicked() {
         *action = StudioAction::ToggleLanguage;
     }
     let appearance_active =

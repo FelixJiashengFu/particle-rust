@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::bonds::BondAnalysis;
 use crate::clustering::{default_cluster_radius, ClusterResult};
 use crate::materials::{MaterialMorphology, MaterialsOptions};
+use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
@@ -373,25 +374,6 @@ pub struct ExportCaveats {
     pub omitted_observables: Vec<String>,
 }
 
-impl ExportCaveats {
-    /// Records omitted full-system time-series datasets when exporting an active selection.
-    pub fn record_active_selection_omissions(&mut self) {
-        for name in ["thermo_stats", "msd", "order_history"] {
-            if !self.omitted_observables.iter().any(|o| o == name) {
-                self.omitted_observables.push(name.to_string());
-            }
-        }
-        let reason = "active selection exports snapshot-only observables; full-system time-series histories (thermo_stats, msd, order_history) are omitted";
-        match self.omitted_reason.as_mut() {
-            Some(existing) => {
-                existing.push_str("; ");
-                existing.push_str(reason);
-            }
-            None => self.omitted_reason = Some(reason.to_string()),
-        }
-    }
-}
-
 /// The ensemble a configuration samples, and whether its energy fluctuations are canonical
 /// enough for a heat capacity: Berendsen damps them, annealing moves the target.
 pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) {
@@ -456,6 +438,7 @@ pub struct CachedObservables<'a> {
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
     pub materials: Option<&'a MaterialMorphology>,
+    pub mixing: Option<&'a MixingFrame>,
     pub bonds: Option<&'a BondAnalysis>,
 }
 
@@ -463,8 +446,10 @@ pub struct CachedObservables<'a> {
 pub struct AnalyticsExportInput<'a> {
     pub config: &'a SimulationConfig,
     pub snapshot: &'a ParticleSnapshot,
-    pub thermo_history: &'a ThermoHistory,
-    pub virial: f32,
+    /// Full-system thermodynamic time series, or `None` when exporting a particle subset.
+    pub thermo_history: Option<&'a ThermoHistory>,
+    /// Full-system instantaneous virial, or `None` when exporting a particle subset (kinetic-only pressure).
+    pub virial: Option<f32>,
     pub msd_history: Option<&'a [MsdPoint]>,
     /// Simulation time of the MSD origin (keeps the anomalous exponent correct once the MSD ring buffer wrapped).
     pub msd_origin_time: Option<f64>,
@@ -475,6 +460,13 @@ pub struct AnalyticsExportInput<'a> {
     pub cached: CachedObservables<'a>,
     /// If true, always recompute snapshot observables regardless of `cached` (still guarded by `max_heavy_particles`).
     pub force_recompute: bool,
+}
+
+impl AnalyticsExportInput<'_> {
+    /// Returns true when this export targets an active particle selection subset rather than the full system.
+    pub fn is_subset_export(&self) -> bool {
+        self.provenance.selection.is_some()
+    }
 }
 
 /// Entry describing a single file written by [`super::AnalyticsExportBundle::write_bundle_dir`].

@@ -1,13 +1,13 @@
 use crate::bonds::{summarize_bonds, BondAnalysis};
 use crate::spatial::effective_box_volume;
 use crate::stats::{per_species_diffusion_fits, series_stats, SeriesStats};
-use anyhow::Result;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 use crate::export::to_finite_json_value;
 use crate::materials::{materials_morphology, MaterialMorphology};
+use crate::mixing::{mixing_snapshot, MixingFrame};
 use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
@@ -16,7 +16,7 @@ use crate::stats::{
     thermo_summary, DensityProfile, DiffusionFit, Ensemble, RdfShells, StructureFactor,
     ThermoSummary,
 };
-use crate::thermo::{compute_thermo, ThermoHistory, ThermoPoint};
+use crate::thermo::{compute_thermo, compute_thermo_kinetic_only, ThermoHistory, ThermoPoint};
 use crate::velocity::{compute_velocity_histogram, VelocityHistogram};
 
 use super::bundle::AnalyticsExportBundle;
@@ -24,88 +24,9 @@ use super::config::{
     ensemble_of, non_canonical_reason, AnalyticsExportInput, AnalyticsParams, DriftSignificance,
     ExportCaveats, RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
+use super::guard::{append_subset_omissions, HeavyObservableGuard};
+use super::reconcile_order_history;
 use super::summary::{build_summary_report, SummaryReportInputs};
-
-struct HeavyObservableGuard {
-    cache_is_fresh: bool,
-    heavy_allowed: bool,
-    particle_count: usize,
-    max_heavy_particles: usize,
-    omitted_observables: Vec<String>,
-    omitted_reason: Option<String>,
-}
-
-impl HeavyObservableGuard {
-    fn new(cache_is_fresh: bool, particle_count: usize, max_heavy_particles: usize) -> Self {
-        Self {
-            cache_is_fresh,
-            heavy_allowed: particle_count <= max_heavy_particles,
-            particle_count,
-            max_heavy_particles,
-            omitted_observables: Vec::new(),
-            omitted_reason: None,
-        }
-    }
-
-    fn guard_reason(&self) -> String {
-        format!(
-            "particle count {} exceeds max_heavy_particles guard ({})",
-            self.particle_count, self.max_heavy_particles
-        )
-    }
-
-    fn record_guard_omission(&mut self, name: &str) {
-        self.omitted_observables.push(name.to_string());
-        let reason = self.guard_reason();
-        self.omitted_reason.get_or_insert(reason);
-    }
-
-    fn record_error_omission(&mut self, name: &str, err: &anyhow::Error) {
-        self.omitted_observables.push(name.to_string());
-        let msg = format!("{name}: {err}");
-        match self.omitted_reason.as_mut() {
-            Some(existing) => {
-                existing.push_str("; ");
-                existing.push_str(&msg);
-            }
-            None => self.omitted_reason = Some(msg),
-        }
-    }
-
-    fn resolve<T: Clone>(
-        &mut self,
-        name: &str,
-        cached: Option<&T>,
-        compute: impl FnOnce() -> T,
-    ) -> Option<T> {
-        self.resolve_fallible(name, cached, || Ok(compute()))
-    }
-
-    fn resolve_fallible<T: Clone>(
-        &mut self,
-        name: &str,
-        cached: Option<&T>,
-        compute: impl FnOnce() -> Result<T>,
-    ) -> Option<T> {
-        if self.cache_is_fresh {
-            if let Some(val) = cached {
-                return Some(val.clone());
-            }
-        }
-        if self.heavy_allowed {
-            match compute() {
-                Ok(val) => Some(val),
-                Err(err) => {
-                    self.record_error_omission(name, &err);
-                    None
-                }
-            }
-        } else {
-            self.record_guard_omission(name);
-            None
-        }
-    }
-}
 
 struct LightweightObservables {
     thermo_history: ThermoHistory,
@@ -127,6 +48,7 @@ struct HeavyObservables {
     order_history: Vec<[f64; 2]>,
     clusters: Option<ClusterResult>,
     materials: Option<MaterialMorphology>,
+    mixing: Option<MixingFrame>,
     omitted_reason: Option<String>,
     omitted_observables: Vec<String>,
 }
@@ -145,17 +67,34 @@ fn compute_lightweight_observables(
     input: &AnalyticsExportInput<'_>,
     params: &AnalyticsParams,
     cache_is_fresh: bool,
+    is_subset: bool,
 ) -> LightweightObservables {
-    let (snap, cfg, is_3d) = (input.snapshot, input.config, input.snapshot.is_3d);
-    // Ensure thermo history has at least the latest snapshot point for export.
-    let mut thermo_history = input.thermo_history.clone();
-    if thermo_history.is_empty() {
-        thermo_history.push(compute_thermo(snap, cfg, input.virial));
-    }
-    let latest_thermo = thermo_history
-        .latest()
-        .cloned()
-        .unwrap_or_else(|| compute_thermo(snap, cfg, input.virial));
+    let snap = input.snapshot;
+    let cfg = input.config;
+    let is_3d = snap.is_3d;
+
+    // Subset exports compute instantaneous thermodynamics directly from the filtered snapshot
+    // with kinetic-only pressure (excluding full-system history and full-system interaction virial).
+    let (thermo_history, latest_thermo) = if is_subset {
+        let point = compute_thermo_kinetic_only(snap, cfg);
+        let mut history = ThermoHistory::new(1);
+        history.push(point.clone());
+        (history, point)
+    } else {
+        let virial = input.virial.unwrap_or(0.0);
+        let mut history = input
+            .thermo_history
+            .cloned()
+            .unwrap_or_else(|| ThermoHistory::new(1));
+        if history.is_empty() {
+            history.push(compute_thermo(snap, cfg, virial));
+        }
+        let latest = history
+            .latest()
+            .cloned()
+            .unwrap_or_else(|| compute_thermo(snap, cfg, virial));
+        (history, latest)
+    };
 
     // O(N) observables are always fast and safe to compute.
     let velocity_hist = if cache_is_fresh {
@@ -191,34 +130,6 @@ fn compute_lightweight_observables(
     }
 }
 
-fn reconcile_order_history(
-    input_history: Option<&[[f64; 2]]>,
-    order: Option<&OrderMetrics>,
-    sim_time: f64,
-    is_3d: bool,
-) -> Vec<[f64; 2]> {
-    let mut order_history: Vec<[f64; 2]> = input_history.map(|h| h.to_vec()).unwrap_or_default();
-    if let Some(ord) = order {
-        let primary = if is_3d {
-            ord.q6_global as f64
-        } else {
-            ord.psi6_global as f64
-        };
-        if primary.is_finite() {
-            match order_history.last_mut() {
-                Some(last) if (sim_time - last[0]).abs() <= 1e-12 => {
-                    *last = [sim_time, primary];
-                }
-                Some(last) if sim_time <= last[0] + 1e-12 => {}
-                _ => {
-                    order_history.push([sim_time, primary]);
-                }
-            }
-        }
-    }
-    order_history
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "legacy function predating workspace too_many_lines gate"
@@ -227,6 +138,7 @@ fn compute_heavy_observables(
     input: &AnalyticsExportInput<'_>,
     params: &AnalyticsParams,
     cache_is_fresh: bool,
+    is_subset: bool,
 ) -> HeavyObservables {
     let snap = input.snapshot;
     let cfg = input.config;
@@ -325,10 +237,11 @@ fn compute_heavy_observables(
     let order = guard.resolve("order_metrics", input.cached.order, || {
         compute_order_metrics(snap, order_cutoff)
     });
+    let order_history_input = if is_subset { None } else { input.order_history };
     let order_history =
-        reconcile_order_history(input.order_history, order.as_ref(), snap.sim_time, is_3d);
+        reconcile_order_history(order_history_input, order.as_ref(), snap.sim_time, is_3d);
 
-    let order_stats = if order_history.len() >= 4 {
+    let order_stats = if !is_subset && order_history.len() >= 4 {
         let times: Vec<f64> = order_history.iter().map(|p| p[0]).collect();
         let values: Vec<f64> = order_history.iter().map(|p| p[1]).collect();
         series_stats(&times, &values, params.stats_discard)
@@ -384,6 +297,14 @@ fn compute_heavy_observables(
         }
     }
 
+    let mixing = params
+        .materials
+        .filter(|_| snap.species_names.len() > 1)
+        .and_then(|opts| {
+            let cached = input.cached.mixing.filter(|m| m.step == snap.step);
+            guard.resolve_fallible("mixing", cached, || mixing_snapshot(snap, opts.cutoff))
+        });
+
     HeavyObservables {
         pair_rdf_shells,
         order_stats,
@@ -397,6 +318,7 @@ fn compute_heavy_observables(
         order_history,
         clusters,
         materials,
+        mixing,
         omitted_reason: guard.omitted_reason,
         omitted_observables: guard.omitted_observables,
     }
@@ -407,37 +329,46 @@ fn compute_summary_statistics(
     params: &AnalyticsParams,
     provenance: &RunProvenance,
     thermo_history: &ThermoHistory,
-    omitted_reason: Option<String>,
-    omitted_observables: Vec<String>,
+    mut omitted_reason: Option<String>,
+    mut omitted_observables: Vec<String>,
+    is_subset: bool,
 ) -> SummaryStatisticsStage {
-    let (snap, cfg, is_3d) = (input.snapshot, input.config, input.snapshot.is_3d);
-    let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
-    let diffusion = (!msd_history.is_empty())
-        .then(|| {
-            diffusion_fit_with_origin(
+    let snap = input.snapshot;
+    let cfg = input.config;
+    let is_3d = snap.is_3d;
+
+    let (msd_history, diffusion, per_species_diffusion) = if is_subset {
+        (Vec::new(), None, BTreeMap::new())
+    } else {
+        let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
+        let diffusion = (!msd_history.is_empty())
+            .then(|| {
+                diffusion_fit_with_origin(
+                    &msd_history,
+                    is_3d,
+                    params.msd_fit_skip,
+                    input.msd_origin_time,
+                )
+            })
+            .flatten();
+
+        let species_names = cfg.species_names();
+        let per_species_diffusion = if !msd_history.is_empty() {
+            per_species_diffusion_fits(
                 &msd_history,
+                &species_names,
                 is_3d,
                 params.msd_fit_skip,
                 input.msd_origin_time,
             )
-        })
-        .flatten();
-    let species_names = cfg.species_names();
-    let per_species_diffusion = if !msd_history.is_empty() {
-        per_species_diffusion_fits(
-            &msd_history,
-            &species_names,
-            is_3d,
-            params.msd_fit_skip,
-            input.msd_origin_time,
-        )
-    } else {
-        BTreeMap::new()
+        } else {
+            BTreeMap::new()
+        };
+        (msd_history, diffusion, per_species_diffusion)
     };
     let (ensemble, canonical) = ensemble_of(cfg, provenance.annealing);
     let nc_reason = non_canonical_reason(cfg, provenance.annealing);
-    let selection_active = provenance.selection.is_some();
-    let thermo_stats = if selection_active {
+    let thermo_stats = if is_subset {
         None
     } else {
         thermo_summary(
@@ -451,16 +382,18 @@ fn compute_summary_statistics(
     let drift_significant = thermo_stats
         .as_ref()
         .map(DriftSignificance::from_thermo_summary);
-    let mut caveats = ExportCaveats {
+
+    if is_subset {
+        append_subset_omissions(&mut omitted_observables, &mut omitted_reason);
+    }
+
+    let caveats = ExportCaveats {
         canonical_fluctuations: canonical,
         non_canonical_reason: nc_reason,
         drift_significant,
         omitted_reason,
         omitted_observables,
     };
-    if selection_active {
-        caveats.record_active_selection_omissions();
-    }
     SummaryStatisticsStage {
         per_species_diffusion,
         msd_history,
@@ -482,15 +415,25 @@ impl AnalyticsExportPipeline {
         let mut export_config = input.export_config.clone();
         export_config.params = params.clone();
 
+        let snap = input.snapshot;
+        let is_subset = input.is_subset_export();
+
         let mut provenance = input.provenance.clone();
         provenance.schema_version = ANALYTICS_SCHEMA_VERSION.to_string();
         provenance.analytics_params = params.clone();
+        if is_subset || input.virial.is_none() {
+            provenance.kinetic_only_pressure_through_step = Some(
+                provenance
+                    .kinetic_only_pressure_through_step
+                    .map_or(snap.step, |prev| prev.max(snap.step)),
+            );
+        }
 
-        let snap = input.snapshot;
-        let cache_is_fresh = !input.force_recompute && input.cached.step == Some(snap.step);
+        let cache_is_fresh =
+            !is_subset && !input.force_recompute && input.cached.step == Some(snap.step);
 
-        let light = compute_lightweight_observables(input, &params, cache_is_fresh);
-        let heavy = compute_heavy_observables(input, &params, cache_is_fresh);
+        let light = compute_lightweight_observables(input, &params, cache_is_fresh, is_subset);
+        let heavy = compute_heavy_observables(input, &params, cache_is_fresh, is_subset);
         let stats = compute_summary_statistics(
             input,
             &params,
@@ -498,6 +441,7 @@ impl AnalyticsExportPipeline {
             &light.thermo_history,
             heavy.omitted_reason,
             heavy.omitted_observables,
+            is_subset,
         );
 
         let report = build_summary_report(&SummaryReportInputs {
@@ -526,6 +470,7 @@ impl AnalyticsExportPipeline {
             density_profile: light.density_prof.as_ref(),
             clusters: heavy.clusters.as_ref(),
             materials: heavy.materials.as_ref(),
+            mixing: heavy.mixing.as_ref(),
             thermo_stats: stats.thermo_stats.as_ref(),
             rho: heavy.rho,
             ensemble: stats.ensemble,
@@ -554,6 +499,7 @@ impl AnalyticsExportPipeline {
             density_profile: light.density_prof,
             clusters: heavy.clusters,
             materials: heavy.materials,
+            mixing: heavy.mixing,
             thermo_stats: stats.thermo_stats,
             provenance,
             caveats: stats.caveats,

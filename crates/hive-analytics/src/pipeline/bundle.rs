@@ -10,12 +10,13 @@ use crate::clustering::ClusterResult;
 use crate::export::{
     write_bonds_csv_with_header, write_clusters_csv_with_header,
     write_density_profile_csv_with_header, write_finite_json_pretty,
-    write_materials_pairs_csv_with_header, write_msd_csv_with_header,
-    write_order_history_csv_with_header, write_rdf_csv_with_header,
+    write_materials_pairs_csv_with_header, write_mixing_pairs_csv_with_header,
+    write_msd_csv_with_header, write_order_history_csv_with_header, write_rdf_csv_with_header,
     write_structure_factor_csv_with_header, write_thermo_csv_with_header,
     write_velocity_histogram_csv_with_header,
 };
 use crate::materials::MaterialMorphology;
+use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
@@ -46,6 +47,7 @@ pub struct AnalyticsExportBundle {
     pub bonds: Option<BondAnalysis>,
     pub materials: Option<MaterialMorphology>,
     pub materials_pairs: Vec<MaterialMorphology>,
+    pub mixing: Option<MixingFrame>,
     pub thermo_stats: Option<ThermoSummary>,
     pub provenance: RunProvenance,
     pub caveats: ExportCaveats,
@@ -223,6 +225,28 @@ impl AnalyticsExportBundle {
                 path: "materials.csv".to_string(),
                 format: "csv".to_string(),
                 rows: Some(total_rows),
+            });
+        }
+
+        if let Some(ref mixing) = self.mixing {
+            let cutoff = self
+                .export_config
+                .params
+                .materials
+                .map_or(0.0, |o| f64::from(o.cutoff));
+            let mixing_path = dir.join("mixing.csv");
+            write_mixing_pairs_csv_with_header(
+                &mixing_path,
+                &self.species_names,
+                cutoff,
+                mixing,
+                comment_ref,
+            )?;
+            files.push(ManifestFileEntry {
+                dataset: "mixing".to_string(),
+                path: "mixing.csv".to_string(),
+                format: "csv".to_string(),
+                rows: Some(mixing.pairs.len()),
             });
         }
 

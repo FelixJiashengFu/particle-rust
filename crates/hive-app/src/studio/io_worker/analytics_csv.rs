@@ -35,6 +35,7 @@ fn failed_label(kind: DialogKind, lang: UiLang) -> &'static str {
         DialogKind::ExportOrderHistoryCsv => lang.tr(Msg::OrderHistoryCsvFailed),
         DialogKind::ExportStructureFactorCsv => lang.tr(Msg::SQCsvFailed),
         DialogKind::ExportMaterialsCsv => lang.tr(Msg::MaterialsCsvFailed),
+        DialogKind::ExportMixingCsv => lang.tr(Msg::MixingCsvFailed),
         _ => lang.tr(Msg::DensityCsvFailed),
     }
 }
@@ -46,6 +47,7 @@ fn is_heavy_snapshot_csv(kind: DialogKind) -> bool {
             | DialogKind::ExportStructureFactorCsv
             | DialogKind::ExportClustersCsv
             | DialogKind::ExportMaterialsCsv
+            | DialogKind::ExportMixingCsv
     )
 }
 
@@ -165,6 +167,17 @@ fn write_active_selection_snapshot_csv(
             materials_morphology(filtered, state.analytics_sim.materials)
                 .and_then(|m| save_materials_csv(path, &m))
         }
+        DialogKind::ExportMixingCsv => {
+            let cutoff = state.analytics_sim.materials.cutoff;
+            hive_analytics::mixing::mixing_snapshot(filtered, cutoff).and_then(|frame| {
+                hive_analytics::write_mixing_pairs_csv(
+                    path,
+                    &filtered.species_names,
+                    f64::from(cutoff),
+                    &frame,
+                )
+            })
+        }
         _ => {
             let profile = density_profile(filtered, params.density_axis, params.density_bins)
                 .unwrap_or(DensityProfile {
@@ -187,6 +200,8 @@ pub(super) fn apply_active_selection_snapshot_csv<B: SimulationBackend>(
 ) {
     if kind == DialogKind::ExportMaterialsCsv {
         session.io.materials_to_export = None;
+    } else if kind == DialogKind::ExportMixingCsv {
+        session.io.mixing_to_export = None;
     }
     let Some(snap) = readback_or_report(
         &mut session.state,
@@ -260,6 +275,11 @@ pub(super) fn apply_full_system_csv_export<B: SimulationBackend>(
             .materials_to_export
             .take()
             .map(|m| save_materials_csv(&path, &m)),
+        DialogKind::ExportMixingCsv => session
+            .io
+            .mixing_to_export
+            .take()
+            .map(|m| m.write_csv(&path)),
         _ => cache
             .density
             .as_ref()

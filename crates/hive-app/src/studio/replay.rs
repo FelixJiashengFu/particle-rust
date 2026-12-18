@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hive_analytics::{
-    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget, HydratedTrajectory,
-    TrajectoryHydrationOptions,
+    compute_thermo, hydrate_trajectory, read_extended_xyz_frames_with_budget, ConfigMismatchPolicy,
+    HydratedTrajectory, TrajectoryHydrationOptions,
 };
-use hive_core::{ParticleSnapshot, RuntimeOverrides};
+use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::CameraPreset;
 
 use crate::app_state::StudioState;
@@ -250,8 +250,10 @@ pub fn return_to_live(
     }
     analytics.cache.truncate_thermo_after_step(snap.step);
     analytics.cache.truncate_order_after_time(snap.sim_time);
+    analytics.cache.truncate_mixing_after_step(snap.step);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
+    analytics.bump_msd_gen();
     analytics.set_cached_snapshot(snap);
     match sim.sim_epoch() {
         Ok(generation) => analytics.attach_epoch(generation),
@@ -261,10 +263,12 @@ pub fn return_to_live(
     state.sim.enter_live();
     state.sim.resume();
     sync_overrides_to_gpu(state, sim);
-    state.notify(
-        lang.tr(Msg::ResumedLiveSimulationFromFrame),
-        ToastKind::Info,
-    );
+    let (msg, kind) = if state.sim.used_fallback_config || state.sim.is_force_free_config() {
+        (Msg::ResumedLiveForceFreeWarning, ToastKind::Error)
+    } else {
+        (Msg::ResumedLiveSimulationFromFrame, ToastKind::Info)
+    };
+    state.notify(lang.tr(msg), kind);
 }
 
 /// Parsed trajectory frames, synthesized config, and precomputed multi-frame analytics
@@ -290,6 +294,8 @@ pub fn prepare_trajectory_from_path(
     path: &Path,
     max_bytes: usize,
     thermo_capacity: usize,
+    config: Option<&SimulationConfig>,
+    mismatch_policy: ConfigMismatchPolicy,
 ) -> Result<PreparedTrajectory, String> {
     match std::fs::metadata(path) {
         Ok(meta) if !meta.is_file() => {
@@ -318,8 +324,11 @@ pub fn prepare_trajectory_from_path(
         parsed_frames,
         &TrajectoryHydrationOptions {
             name: Some(name),
+            config,
+            config_mismatch_policy: mismatch_policy,
             thermo_capacity: Some(thermo_capacity),
             order_history_capacity: Some(1024),
+            mixing_history_capacity: Some(1024),
             ..Default::default()
         },
     )
@@ -329,6 +338,40 @@ pub fn prepare_trajectory_from_path(
         hydrated,
         parsed_bytes,
     })
+}
+
+/// Attaches a hydrated trajectory's frames, analytics series, camera framing, and load notice.
+pub fn attach_hydrated_trajectory(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    path: &Path,
+    hydrated: HydratedTrajectory,
+) {
+    let lang = state.chrome.lang;
+    let frame_count = hydrated.frames.len();
+    let used_fallback = hydrated.used_fallback_config;
+    analytics.replay_temperature = Some(hydrated.first_temperature);
+    let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
+    analytics.history.load_trajectory(frames);
+    analytics.on_color_mode_changed(state, sim);
+
+    camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
+    camera.pending_fit = true;
+    let summary = format!(
+        "{}: {} ({frame_count} {})",
+        lang.tr(Msg::LoadedTrajectory),
+        path.display(),
+        lang.tr(Msg::Frames)
+    );
+    if used_fallback {
+        let warn = format!("{summary} — {}", lang.tr(Msg::TrajectoryFallbackNoForces));
+        state.notify(warn, ToastKind::Error);
+    } else {
+        state.notify(summary, ToastKind::Success);
+    }
 }
 
 /// Commit only a complete, current trajectory. Budget changes while the worker
@@ -350,14 +393,16 @@ pub fn commit_prepared_trajectory(
         return false;
     }
     let hydrated = prepared.hydrated;
-    let frame_count = hydrated.frames.len();
     let mut new_state = match StudioState::from_config(
         hydrated.config.clone(),
         Some(prepared.path.clone()),
         state.sim.seed,
         lang,
     ) {
-        Ok(s) => s,
+        Ok(mut s) => {
+            s.sim.used_fallback_config = hydrated.used_fallback_config;
+            s
+        }
         Err(e) => {
             report_trajectory_load_failed(state, &format!("{e:#}"));
             return false;
@@ -395,25 +440,15 @@ pub fn commit_prepared_trajectory(
     state.runtime.clear_for_reset();
 
     let first_frame = Arc::clone(&hydrated.frames[0]);
-    let first_temperature = hydrated.first_temperature;
     analytics.restart_analytics(state, first_frame, stats, sim_epoch);
-    analytics.replay_temperature = Some(first_temperature);
-    let frames = analytics.cache.apply_hydrated_trajectory(hydrated);
-
-    analytics.history.load_trajectory(frames);
-    analytics.on_color_mode_changed(state, sim);
-
-    camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
-    camera.pending_fit = true;
-    state.notify(
-        format!(
-            "{}: {} ({} {})",
-            lang.tr(Msg::LoadedTrajectory),
-            prepared.path.display(),
-            frame_count,
-            lang.tr(Msg::Frames)
-        ),
-        ToastKind::Success,
+    attach_hydrated_trajectory(
+        state,
+        sim,
+        camera,
+        analytics,
+        layout,
+        &prepared.path,
+        hydrated,
     );
     true
 }
@@ -429,10 +464,13 @@ pub fn load_trajectory_from_path(
     layout: Option<&StudioLayout>,
     path: &Path,
 ) -> bool {
+    let active_config = (!state.sim.used_fallback_config).then(|| state.sim.effective_config());
     match prepare_trajectory_from_path(
         path,
         analytics.history.max_bytes(),
         analytics.cache.thermo_history.capacity(),
+        active_config,
+        ConfigMismatchPolicy::FallbackToSynthesized,
     ) {
         Ok(prepared) => commit_prepared_trajectory(state, sim, camera, analytics, layout, prepared),
         Err(detail) => {
@@ -490,6 +528,9 @@ pub fn trajectory_frames_for_export(
     }
     Some(frames)
 }
+
+pub mod trails;
+pub use trails::ReplayTrailSeedCache;
 
 #[cfg(test)]
 mod tests;
