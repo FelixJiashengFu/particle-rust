@@ -119,7 +119,7 @@ flowchart LR
     K --> M["CLI and export<br/>Runs, sweeps, comparison, benchmarks<br/>XYZ, CSV, JSON and PNG"]
 ```
 
-[Model and physics](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/src/lib.rs) · [GPU dispatch](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-gpu/src/engine.rs) · [Analysis pipeline](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/pipeline.rs) · [Application entry point](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-app/src/main.rs)
+[Model and physics](crates/hive-core/src/lib.rs) · [GPU dispatch](crates/hive-gpu/src/engine/mod.rs) · [Analysis pipeline](crates/hive-analytics/src/pipeline/mod.rs) · [Application entry point](crates/hive-app/src/main.rs)
 
 
 ## Visual & Physics Gallery
@@ -380,7 +380,7 @@ Let $c=\hat{\mathbf u}\cdot\hat{\mathbf v}$, $r_u=\lVert\mathbf u\rVert$, $r_c=a
 +2C(c-\cos\theta_0)\frac{\hat{\mathbf v}-c\hat{\mathbf u}}{r_u}.
 ```
 
-The second gradient exchanges the arms. Before clipping, the force on the apex is the negative sum of the arm forces. The virial is $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$, and each particle contributes $V_3/3$ to the energy tally. One global parameter set gives a common model across both backends. Mixed-species scopes are packed by the first two names, so they cannot express arbitrary triplet-specific terms. A CPU test compares the forces against a finite-difference gradient and checks a particular NVE trajectory against a 0.3% drift tolerance. [Physics tests](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs)
+The second gradient exchanges the arms. Before clipping, the force on the apex is the negative sum of the arm forces. The virial is $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$, and each particle contributes $V_3/3$ to the energy tally. One global parameter set gives a common model across both backends. Mixed-species scopes are packed by the first two names, so they cannot express arbitrary triplet-specific terms. A CPU test compares the forces against a finite-difference gradient and checks a particular NVE trajectory against a 0.3% drift tolerance. [Physics tests](crates/hive-core/tests/physics_and_yaml/stillinger_weber.rs)
 
 ### 4. All 5 Individual / External Forces
 
@@ -426,11 +426,11 @@ Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{
 
   - **Langevin**: Applies the OU velocity update at the end of each Verlet step.
 
-Pair reactions with an energy barrier compare it with the energy of relative motion. Writing $\mu=(1/m_i+1/m_j)^{-1}$ gives $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$. A regression test places a pair of masses 2 and 8 in range with relative speed 2. The pair reacts at barrier 2 and remains unchanged at barrier 4, consistent with $K_{\rm rel}=3.2$. [CPU regression test](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs#L2179)
+Pair reactions with an energy barrier compare it with the energy of relative motion. Writing $\mu=(1/m_i+1/m_j)^{-1}$ gives $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$. A regression test places a pair of masses 2 and 8 in range with relative speed 2. The pair reacts at barrier 2 and remains unchanged at barrier 4, consistent with $K_{\rm rel}=3.2$. [CPU regression test](crates/hive-core/tests/physics_and_yaml/reactions_and_thermostat.rs)
 
 ### 6. Statistical Mechanics & Structural Analytics
 
-- **Thermodynamics & Virial Pressure** ([thermo.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/thermo.rs)):
+- **Thermodynamics & Virial Pressure** ([thermo.rs](crates/hive-analytics/src/thermo.rs)):
 
 ```math
 K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}
@@ -438,26 +438,26 @@ K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \
 
   Here $W$ is the pair and angular virial, with no contribution from wall stress or external fields. The DOF count is $dN$ and includes center-of-mass motion.
 
-- **Maxwell–Boltzmann Speed Distribution** ([velocity.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/velocity.rs)): For species mass $`m_s`$ ($`T_{\text{eff}} = T / m_s`$):
+- **Maxwell–Boltzmann Speed Distribution** ([velocity.rs](crates/hive-analytics/src/velocity.rs)): For species mass $`m_s`$ ($`T_{\text{eff}} = T / m_s`$):
 
 ```math
 f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right)
 ```
 
-- **Radial Distribution Function $`g(r)`$** ([rdf.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/rdf.rs)): Spatial-grid MIC histogram normalized by exact 2D shell $`2\pi r_{\text{mid}}\Delta r`$ or 3D shell $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ (samples up to `8,000` reference centers when $`N \gt 8,000`$). The histogram divides the directed pair count by the reference-center count, bulk number density and shell measure. Under periodic boundaries, use radii at most half the shortest box length for complete shells. Nonperiodic boxes have no edge correction.
-- **Mean Squared Displacement & Diffusion** ([msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
+- **Radial Distribution Function $`g(r)`$** ([rdf.rs](crates/hive-analytics/src/rdf.rs)): Spatial-grid MIC histogram normalized by exact 2D shell $`2\pi r_{\text{mid}}\Delta r`$ or 3D shell $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ (samples up to `8,000` reference centers when $`N \gt 8,000`$). The histogram divides the directed pair count by the reference-center count, bulk number density and shell measure. Under periodic boundaries, use radii at most half the shortest box length for complete shells. Nonperiodic boxes have no edge correction.
+- **Mean Squared Displacement & Diffusion** ([msd.rs](crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
 
 ```math
 \mathrm{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\mathrm{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **Orientational Order Parameters** ([order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$:
+- **Orientational Order Parameters** ([order.rs](crates/hive-analytics/src/order/mod.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$:
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **Correlated samples and drift**. Adjacent samples are repeatedly averaged in pairs. The estimated SEM is the largest among eligible blocking levels, with the independent-sample SEM as a floor. Statistical inefficiency is $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$. The code flags a least-squares drift over three times the heuristic slope error $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$. The first 20% of finite samples are discarded by default. [Statistics implementation](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **Correlated samples and drift**. Adjacent samples are repeatedly averaged in pairs. The estimated SEM is the largest among eligible blocking levels, with the independent-sample SEM as a floor. Statistical inefficiency is $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$. The code flags a least-squares drift over three times the heuristic slope error $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$. The first 20% of finite samples are discarded by default. [Statistics implementation](crates/hive-analytics/src/stats/mod.rs)
 - **Heat capacity from fluctuations**. The first estimator follows from differentiating the canonical mean energy with respect to temperature. The second uses the microcanonical Lebowitz–Percus–Verlet kinetic fluctuation relation. Interpret them under the stated ensemble assumptions. Export flags include Berendsen coupling, annealing, minimization, and zero-friction Langevin.
 
 ```math
@@ -472,7 +472,7 @@ S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r
 ```
 
 - **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which tracks changes in orientational order during annealing. The JSON fields `density_profile` and `order_history` summarize these measurements. Add `--include-curves` to export the sampled values under `curves`.
-- **Universal DBSCAN Clustering** ([clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
+- **Universal DBSCAN Clustering** ([clustering.rs](crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
 
 ---
 
