@@ -47,13 +47,17 @@ pub(super) fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) 
             changed |= srgb_edit(ui, &mut b.stops[i])
                 .labelled_by(label_id)
                 .changed();
-            if i == 0
-                && compact_button(ui, lang.tr(Msg::Flat))
-                    .on_hover_text(lang.tr(Msg::UseTheMiddleColourEverywhere))
-                    .clicked()
-            {
-                b.stops = [b.stops[1]; 3];
-                changed = true;
+            if i == 0 {
+                let flat_resp = compact_button(ui, lang.tr(Msg::Flat));
+                glass::accessible_popover_text(
+                    ui,
+                    &flat_resp,
+                    lang.tr(Msg::UseTheMiddleColourEverywhere),
+                );
+                if flat_resp.clicked() {
+                    b.stops = [b.stops[1]; 3];
+                    changed = true;
+                }
             }
         });
     }
@@ -118,28 +122,33 @@ pub(super) fn glass_editor(
     single_key_shortcuts: &mut SingleKeyShortcutMode,
 ) {
     let mut reduce = !glass_prefs.transparency;
-    if ui
-        .checkbox(&mut reduce, lang.tr(Msg::ReduceTransparency))
-        .on_hover_text(lang.tr(Msg::NearlyOpaquePanelsForTheHighestText))
-        .changed()
-    {
+    let reduce_resp = ui.checkbox(&mut reduce, lang.tr(Msg::ReduceTransparency));
+    glass::accessible_popover_text(
+        ui,
+        &reduce_resp,
+        lang.tr(Msg::NearlyOpaquePanelsForTheHighestText),
+    );
+    if reduce_resp.changed() {
         glass_prefs.transparency = !reduce;
     }
     let mut reduce_motion = !glass_prefs.motion;
-    if ui
-        .checkbox(&mut reduce_motion, lang.tr(Msg::ReduceMotion))
-        .on_hover_text(lang.tr(Msg::TurnsOffSpringsAndCameraGlides))
-        .changed()
-    {
+    let motion_resp = ui.checkbox(&mut reduce_motion, lang.tr(Msg::ReduceMotion));
+    glass::accessible_popover_text(
+        ui,
+        &motion_resp,
+        lang.tr(Msg::TurnsOffSpringsAndCameraGlides),
+    );
+    if motion_resp.changed() {
         glass_prefs.motion = !reduce_motion;
     }
     labeled_row(ui, lang.tr(Msg::SingleKey), |ui, label_id| {
         let tip = lang.tr(Msg::ControlsSingleCharacterGlobalShortcuts);
         ui.horizontal_wrapped(|ui| {
             for mode in SingleKeyShortcutMode::ALL {
-                ui.selectable_value(single_key_shortcuts, mode, mode.label(lang))
-                    .labelled_by(label_id)
-                    .on_hover_text(tip);
+                let resp = ui
+                    .selectable_value(single_key_shortcuts, mode, mode.label(lang))
+                    .labelled_by(label_id);
+                glass::accessible_popover_text(ui, &resp, tip);
             }
         });
     });
@@ -161,9 +170,14 @@ pub(super) fn glass_editor(
                 .labelled_by(label_id);
         });
         labeled_row(ui, lang.tr(Msg::FrostTaps), |ui, label_id| {
-            ui.add(Slider::new(&mut glass_prefs.frost_taps, 8..=32))
-                .labelled_by(label_id)
-                .on_hover_text(lang.tr(Msg::TapsPerPixelFewerIsFaster12OnWeakGpus));
+            let resp = ui
+                .add(Slider::new(&mut glass_prefs.frost_taps, 8..=32))
+                .labelled_by(label_id);
+            glass::accessible_popover_text(
+                ui,
+                &resp,
+                lang.tr(Msg::TapsPerPixelFewerIsFaster12OnWeakGpus),
+            );
         });
     });
     ui.label(
@@ -174,28 +188,41 @@ pub(super) fn glass_editor(
 }
 
 pub(super) fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
-    ui.checkbox(
+    let auto_resp = ui.checkbox(
         &mut prefs.auto_dismiss,
         lang.tr(Msg::AutoDismissNotifications),
-    )
-    .on_hover_text(lang.tr(Msg::WhenOffAllNotificationsStayVisibleUntil));
-    ui.checkbox(
+    );
+    glass::accessible_popover_text(
+        ui,
+        &auto_resp,
+        lang.tr(Msg::WhenOffAllNotificationsStayVisibleUntil),
+    );
+    let err_resp = ui.checkbox(
         &mut prefs.persist_errors,
         lang.tr(Msg::KeepErrorNoticesUntilDismissed),
-    )
-    .on_hover_text(lang.tr(Msg::ErrorNotificationsStayOnScreenUntilClosed));
+    );
+    glass::accessible_popover_text(
+        ui,
+        &err_resp,
+        lang.tr(Msg::ErrorNotificationsStayOnScreenUntilClosed),
+    );
     ui.add_enabled_ui(prefs.auto_dismiss, |ui| {
         labeled_row(ui, lang.tr(Msg::Duration), |ui, label_id| {
-            ui.add(
-                Slider::new(
-                    &mut prefs.timeout_scale,
-                    MIN_TIMEOUT_SCALE..=MAX_TIMEOUT_SCALE,
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut prefs.timeout_scale,
+                        MIN_TIMEOUT_SCALE..=MAX_TIMEOUT_SCALE,
+                    )
+                    .suffix("×")
+                    .fixed_decimals(1),
                 )
-                .suffix("×")
-                .fixed_decimals(1),
-            )
-            .labelled_by(label_id)
-            .on_hover_text(lang.tr(Msg::MultiplierForNotificationAutoDismiss));
+                .labelled_by(label_id);
+            glass::accessible_popover_text(
+                ui,
+                &resp,
+                lang.tr(Msg::MultiplierForNotificationAutoDismiss),
+            );
         });
     });
 }

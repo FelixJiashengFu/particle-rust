@@ -6,6 +6,7 @@
 @group(0) @binding(1) var<uniform> trail: TrailUniformsGpu;
 @group(0) @binding(2) var<storage, read> trail_meta: array<TrailMetaGpu>;
 @group(0) @binding(3) var<storage, read> trail_positions: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> trail_style: array<vec4<f32>>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -21,8 +22,13 @@ fn vs_main(
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.color = vec4<f32>(0.0);
 
-    let max_particles = min(trail.counts.y, arrayLength(&trail_meta));
+    let max_particles = min(trail.counts.y, min(arrayLength(&trail_meta), arrayLength(&trail_style)));
     if (iid >= max_particles) {
+        return out;
+    }
+
+    let style = trail_style[iid];
+    if (style.a <= 0.0) {
         return out;
     }
 
@@ -61,7 +67,7 @@ fn vs_main(
     let pos = select(pos_a, pos_b, endpoint == 1u);
     let t = f32(seg_idx + endpoint) / f32(seg_count);
     out.clip_pos = camera.view_proj * vec4<f32>(pos, 1.0);
-    out.color = vec4<f32>(0.35, 0.85, 1.0, 0.55 * t);
+    out.color = vec4<f32>(style.rgb, 0.55 * style.a * t);
     return out;
 }
 

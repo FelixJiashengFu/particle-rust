@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::clustering::ClusterResult;
 use crate::materials::MaterialMorphology;
+use crate::mixing::{MixingFrame, PairMix};
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
@@ -167,6 +168,21 @@ struct SummaryMaterials<'a> {
 }
 
 #[derive(Serialize)]
+struct SummaryMixing<'a> {
+    cutoff: f32,
+    contacts: u64,
+    unlike: u64,
+    unlike_fraction: Option<f64>,
+    random_unlike: Option<f64>,
+    mixing_ratio: Option<f64>,
+    domains: usize,
+    largest_domain: usize,
+    species_counts: &'a [usize],
+    largest_by_species: &'a [usize],
+    pairs: &'a [PairMix],
+}
+
+#[derive(Serialize)]
 struct SummaryClusterCurves<'a> {
     sizes: &'a [usize],
     size_histogram: &'a [(usize, usize)],
@@ -190,6 +206,8 @@ struct SummaryCurves<'a> {
     materials: Option<&'a MaterialMorphology>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     materials_pairs: &'a [MaterialMorphology],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mixing: Option<&'a MixingFrame>,
 }
 
 #[derive(Serialize)]
@@ -225,6 +243,8 @@ pub(super) struct SummaryReport<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     materials_pairs: Vec<SummaryMaterials<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mixing: Option<SummaryMixing<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     curves: Option<SummaryCurves<'a>>,
 }
 
@@ -254,6 +274,7 @@ pub(super) struct SummaryReportInputs<'a> {
     pub density_profile: Option<&'a DensityProfile>,
     pub clusters: Option<&'a ClusterResult>,
     pub materials: Option<&'a MaterialMorphology>,
+    pub mixing: Option<&'a MixingFrame>,
     pub thermo_stats: Option<&'a ThermoSummary>,
     pub rho: f64,
     pub ensemble: Ensemble,
@@ -316,6 +337,7 @@ fn summarize_curves<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryCurves<'a> {
         }),
         materials: ctx.materials,
         materials_pairs: ctx.materials_pairs,
+        mixing: ctx.mixing,
     }
 }
 
@@ -460,6 +482,19 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
             .iter()
             .map(summarize_materials)
             .collect(),
+        mixing: ctx.mixing.map(|m| SummaryMixing {
+            cutoff: ctx.params.materials.map_or(0.0, |o| o.cutoff),
+            contacts: m.contacts,
+            unlike: m.unlike,
+            unlike_fraction: m.unlike_fraction,
+            random_unlike: m.random_unlike,
+            mixing_ratio: m.mixing_ratio,
+            domains: m.domains,
+            largest_domain: m.largest_domain,
+            species_counts: &m.species_counts,
+            largest_by_species: &m.largest_by_species,
+            pairs: &m.pairs,
+        }),
         curves: ctx.include_curves.then(|| summarize_curves(ctx)),
     }
 }
