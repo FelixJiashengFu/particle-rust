@@ -84,6 +84,8 @@ fn tab_focus_paints_focus_rings_and_exposes_accesskit_labels_on_all_three_plots(
     let obs_key = cache::ObsKey::new(1, &obs, false, 0);
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(600., 900.));
 
+    let mut map_vp = viewport::Viewport2D::default();
+    let mut diff_vp = viewport::Viewport2D::default();
     let mut run = |events: Vec<egui::Event>| {
         let mut out = ctx.run_ui(
             egui::RawInput {
@@ -103,6 +105,7 @@ fn tab_focus_paints_focus_rings_and_exposes_accesskit_labels_on_all_three_plots(
                         cursor: &mut map_cursor,
                         cache: &mut cache,
                         obs_key,
+                        viewport: &mut map_vp,
                     }
                     .draw(ui, 240.);
                     if let Some(plane) = &obs.plane {
@@ -114,6 +117,7 @@ fn tab_focus_paints_focus_rings_and_exposes_accesskit_labels_on_all_three_plots(
                             &mut peak_cursor,
                             &mut cache,
                             obs_key,
+                            &mut diff_vp,
                         );
                     }
                     response(ui, UiLang::En, &study, Metric::Coordination, &mut case);
@@ -240,6 +244,7 @@ fn keyboard_arrows_step_diffraction_peaks_and_response_conditions() {
     let mut case = 0usize;
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(600., 600.));
 
+    let mut diff_vp = viewport::Viewport2D::default();
     let mut run_diff = |events: Vec<egui::Event>, cursor: &mut Option<usize>| {
         let mut out = ctx.run_ui(
             egui::RawInput {
@@ -249,7 +254,16 @@ fn keyboard_arrows_step_diffraction_peaks_and_response_conditions() {
             },
             |ui| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    diffraction(ui, UiLang::En, plane, 240., cursor, &mut cache, obs_key);
+                    diffraction(
+                        ui,
+                        UiLang::En,
+                        plane,
+                        240.,
+                        cursor,
+                        &mut cache,
+                        obs_key,
+                        &mut diff_vp,
+                    );
                 });
             },
         );
@@ -270,7 +284,7 @@ fn keyboard_arrows_step_diffraction_peaks_and_response_conditions() {
         update
             .nodes
             .iter()
-            .any(|(_, n)| n.role() == Role::Status && n.label().is_some_and(|s| s.contains("S ="))),
+            .any(|(_, n)| n.role() == Role::Status && n.label().is_some_and(|s| s.contains("S="))),
         "diffraction live status should announce active Bragg peak"
     );
     run_diff(vec![key_event(Key::End, Modifiers::NONE)], &mut peak_cursor);

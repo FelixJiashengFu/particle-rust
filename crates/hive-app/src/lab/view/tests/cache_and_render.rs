@@ -427,26 +427,28 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let mut view_cache = cache::ViewCache::default();
+        let vp = viewport::Viewport2D::default();
         let mut out = ctx.run_ui(input, |ui| {
-            let _ = view_cache.ensure_map(
-                ui.ctx(),
-                key,
-                &obs.map,
-                [0, 1],
-                &colors,
-                Paint::Species,
-                outer,
-            );
-            let _ = view_cache.ensure_diffraction(ui.ctx(), key, plane, outer);
+            let c = ui.ctx();
+            view_cache.ensure_map(c, key, &obs.map, [0, 1], &colors, Paint::Species, outer, vp);
+            view_cache.ensure_diffraction(c, key, plane, outer, vp);
         });
         out.textures_delta.clear();
         let px = [
             (outer.width() * ppp).round() as usize,
             (outer.height() * ppp).round() as usize,
         ];
-        let (geom, paint, _) =
-            view_cache.ensure_map(&ctx, key, &obs.map, [0, 1], &colors, Paint::Species, outer);
-        let map_img = cache::rasterize_map(geom, paint, outer, px, ppp);
+        let (geom, paint, _) = view_cache.ensure_map(
+            &ctx,
+            key,
+            &obs.map,
+            [0, 1],
+            &colors,
+            Paint::Species,
+            outer,
+            vp,
+        );
+        let map_img = cache::rasterize_map(geom, paint, outer, px, ppp, vp);
         assert_eq!(map_img.resolution(), px);
         // Corner pixel is masked transparent by rounded corners.
         assert_eq!(map_img.pixels()[0], Color32::TRANSPARENT);
@@ -456,7 +458,7 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
         assert!(map_img.pixels().contains(&theme.alert));
 
         let diff_data = view_cache.ensure_diffraction_data(key, plane);
-        let diff_img = cache::rasterize_diffraction(diff_data, plane, outer, px, ppp);
+        let diff_img = cache::rasterize_diffraction(diff_data, plane, outer, px, ppp, vp);
         assert_eq!(diff_img.resolution(), px);
         assert_eq!(diff_img.pixels()[0], Color32::TRANSPARENT);
         assert!(diff_img.pixels().contains(&theme.canvas));

@@ -110,7 +110,7 @@ fn cutoff_angle_plane_range_and_language_toggle_expose_accesskit_names_across_lo
         let cfg_scan = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
         let mut lab_scan = Laboratory::new(cfg_scan, Some("21_graphene".into()), None, None, 42);
         lab_scan.scan = true;
-        assert!(lab_scan.variable.is_some());
+        assert!(lab_scan.sweep_axis.is_some());
         let ctx_scan = egui::Context::default();
         ctx_scan.enable_accesskit();
         let mut scan_lang = lang_init;

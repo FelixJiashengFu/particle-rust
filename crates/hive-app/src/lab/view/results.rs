@@ -69,6 +69,7 @@ fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn structure_diffraction(
     ui: &mut Ui,
     l: UiLang,
@@ -77,21 +78,31 @@ fn structure_diffraction(
     peak_cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
+    viewport: &mut viewport::Viewport2D,
 ) {
     ui.horizontal(|ui| {
         ui.set_min_height(ui.spacing().interact_size.y);
         ui.strong(l.tr(Msg::LabDiffraction));
         ui.label(RichText::new("S(k)").color(accent()).monospace());
+        if !viewport.is_default() && ui.small_button(l.tr(Msg::LabReset)).clicked() {
+            viewport.reset();
+        }
     });
     if let Some(plane) = plane {
-        plots::diffraction(ui, l, plane, height, peak_cursor, cache, obs_key);
+        plots::diffraction(ui, l, plane, height, peak_cursor, cache, obs_key, viewport);
         let peaks = cache.ensure_diffraction_data(obs_key, plane).top_peaks();
         ui.horizontal_wrapped(|ui| {
             ui.small(l.tr(Msg::LabPeaks));
             for peak in peaks {
+                let (k_mag, d_spacing) =
+                    plots::wavevector_metrics(peak.index[0], peak.index[1], plane.spacing);
                 ui.small(format!(
-                    "({},{}) {:.2}",
-                    peak.index[0], peak.index[1], peak.intensity
+                    "({},{}) S={:.2} |k|={} d={}",
+                    peak.index[0],
+                    peak.index[1],
+                    peak.intensity,
+                    num(Some(k_mag)),
+                    num(d_spacing),
                 ));
             }
         });
@@ -103,12 +114,28 @@ fn structure_diffraction(
 impl Laboratory {
     pub(super) fn structure(&mut self, ui: &mut Ui, l: UiLang) {
         self.sync_cursors();
+        if self.show_example {
+            self.ensure_selected_replayed(ui.ctx());
+        }
+        let replay_key = self
+            .last
+            .as_ref()
+            .and_then(|s| s.conditions.get(self.case))
+            .filter(|_| self.show_example)
+            .filter(|c| !self.is_default_example(c))
+            .map(|c| self.active_replay_key(c));
+        let replayed_obs = replay_key.and_then(|k| self.replay_cache.get_arc(k));
         let cond = self
             .last
             .as_ref()
             .and_then(|s| s.conditions.get(self.case))
             .filter(|_| self.show_example);
-        let obs = cond.map(|c| &c.example).or(self.frame.as_deref());
+        let active_seed = cond.map(|c| self.active_condition_seed(c));
+        let obs = match cond {
+            Some(c) if replay_key.is_none() => Some(&c.example),
+            Some(_) => replayed_obs.as_deref(),
+            None => self.frame.as_deref(),
+        };
         let Some(obs) = obs else {
             if self.job.is_some() {
                 ui.spinner();
@@ -125,7 +152,7 @@ impl Laboratory {
             [1, 2] => "YZ",
             _ => "XY",
         };
-        self.structure_header(ui, l, m, axis, cond);
+        self.structure_header(ui, l, m, axis, cond, active_seed);
         ui.add_space(8.);
         structure_stats(ui, l, &m.stats);
         ui.add_space(8.);
@@ -153,6 +180,7 @@ impl Laboratory {
                 &mut self.map_cursor,
                 &mut self.cache,
                 obs_key,
+                &mut self.map_viewport,
             );
             structure_diffraction(
                 &mut cols[1],
@@ -162,6 +190,7 @@ impl Laboratory {
                 &mut self.peak_cursor,
                 &mut self.cache,
                 obs_key,
+                &mut self.diff_viewport,
             );
         });
         ui.add_space(5.);
@@ -175,6 +204,7 @@ impl Laboratory {
         m: &LocalMap,
         axis: &str,
         cond: Option<&Condition>,
+        active_seed: Option<u64>,
     ) {
         ui.horizontal_wrapped(|ui| {
             let label = if cond.is_some() {
@@ -198,11 +228,11 @@ impl Laboratory {
                 .size(12.),
             );
             if let Some(c) = cond {
+                let seed = active_seed.unwrap_or(c.trials[0].seed);
                 ui.label(format!(
-                    "{} · {} {}",
+                    "{} · {} {seed}",
                     num(c.value.map(f64::from)),
                     l.tr(Msg::LabSeed),
-                    c.trials[0].seed
                 ));
             }
             if self.analysis_changed || self.model_changed {
@@ -228,6 +258,7 @@ fn structure_real_space(
     cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
+    viewport: &mut viewport::Viewport2D,
 ) {
     ui.horizontal(|ui| {
         ui.strong(l.tr(Msg::LabReal));
@@ -254,6 +285,9 @@ fn structure_real_space(
             })
             .response;
         glass::a11y_name(&r, l.tr(Msg::LabMode));
+        if !viewport.is_default() && ui.small_button(l.tr(Msg::LabReset)).clicked() {
+            viewport.reset();
+        }
     });
     plots::MapView {
         lang: l,
@@ -265,6 +299,7 @@ fn structure_real_space(
         cursor,
         cache,
         obs_key,
+        viewport,
     }
     .draw(ui, height);
     if matches!(*mode, Paint::Displacement | Paint::Nonaffinity) && !plots::has_paint_data(m, *mode)
@@ -421,6 +456,7 @@ impl Laboratory {
     }
 
     fn results_summary_table(&mut self, ui: &mut Ui, l: UiLang, study: &Study) {
+        let mut clicked_frame: Option<(usize, u64, usize)> = None;
         ScrollArea::horizontal()
             .id_salt("lab-results-scroll")
             .show(ui, |ui| {
@@ -445,24 +481,32 @@ impl Laboratory {
                             ui.monospace(uncertainty(
                                 c.paired(study.baseline_condition(), self.metric),
                             ));
+                            let active_seed = self.active_condition_seed(c);
                             for t in &c.trials {
-                                ui.monospace(num(t.mean(self.metric)));
+                                let selected = self.case == index && active_seed == t.seed;
+                                let text = RichText::new(num(t.mean(self.metric))).monospace();
+                                if ui.selectable_label(selected, text).clicked() {
+                                    let last_sample = t.readings.len().saturating_sub(1);
+                                    clicked_frame = Some((index, t.seed, last_sample));
+                                }
                             }
                             ui.end_row();
                         }
                     });
             });
+        if let Some((case, seed, sample_idx)) = clicked_frame {
+            self.select_study_frame(ui.ctx(), case, seed, sample_idx);
+        }
     }
 
     fn results_actions(&mut self, ui: &mut Ui, l: UiLang, c: &Condition, dirty: bool) -> Action {
         let mut action = Action::Stay;
+        let active_seed = self.active_condition_seed(c);
         ui.horizontal_wrapped(|ui| {
             if ui.button(l.tr(Msg::LabExample)).clicked() {
-                self.show_example = true;
-                self.model_changed = false;
-                self.analysis_changed = false;
-                self.scan = false;
-                self.clear_selection();
+                let trial = self.active_trial(c);
+                let sample_idx = self.active_sample_index(trial);
+                self.select_study_frame(ui.ctx(), self.case, active_seed, sample_idx);
             }
             if ui
                 .add_enabled(
@@ -471,7 +515,7 @@ impl Laboratory {
                 )
                 .clicked()
             {
-                action = Action::Load(c.yaml.clone(), c.trials[0].seed);
+                action = Action::Load(c.yaml.clone(), active_seed);
             }
             let note = l.tr(if dirty {
                 Msg::LabDirty
@@ -486,7 +530,9 @@ impl Laboratory {
         action
     }
 
-    fn results_samples_table(&self, ui: &mut Ui, l: UiLang, c: &Condition) {
+    fn results_samples_table(&mut self, ui: &mut Ui, l: UiLang, c: &Condition) {
+        let mut clicked_frame: Option<(u64, usize)> = None;
+        let (active_seed, active_sample, _) = self.active_selection(c);
         ui.separator();
         ui.label(RichText::new(l.tr(Msg::LabSamples)).strong());
         ScrollArea::horizontal()
@@ -507,138 +553,22 @@ impl Laboratory {
                             ui.monospace(f.step.to_string());
                             ui.monospace(num(Some(f.time)));
                             for t in &c.trials {
-                                ui.monospace(num(self.metric.value(&t.readings[i])));
+                                let selected = active_seed == t.seed && active_sample == i;
+                                let text = RichText::new(num(self.metric.value(&t.readings[i])))
+                                    .monospace();
+                                if ui.selectable_label(selected, text).clicked() {
+                                    clicked_frame = Some((t.seed, i));
+                                }
                             }
                             ui.end_row();
                         }
                     });
             });
+        if let Some((seed, sample_idx)) = clicked_frame {
+            self.select_study_frame(ui.ctx(), self.case, seed, sample_idx);
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn caption_covers_all_metrics_and_uncertainty_formats_estimates() {
-        let labels: Vec<_> = Metric::ALL
-            .iter()
-            .map(|&m| UiLang::En.tr(caption(m)))
-            .collect();
-        assert_eq!(labels.len(), Metric::ALL.len());
-        assert!(labels.iter().all(|s| !s.is_empty()));
-
-        assert_eq!(uncertainty(None), "—");
-        assert_eq!(
-            uncertainty(Some(Estimate {
-                mean: 3.0,
-                sem: None,
-                seeds: 1,
-                valid_seeds: 1,
-                total_seeds: 1,
-                valid_frames: 1,
-                total_frames: 1,
-            })),
-            "3 ± —"
-        );
-        assert_eq!(
-            uncertainty(Some(Estimate {
-                mean: 1.5,
-                sem: Some(0.25),
-                seeds: 2,
-                valid_seeds: 2,
-                total_seeds: 2,
-                valid_frames: 2,
-                total_frames: 2,
-            })),
-            "1.5 ± 0.25"
-        );
-    }
-
-    #[test]
-    fn headless_structure_and_results_render_empty_and_populated_states() {
-        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-
-        let run_results = |lab: &mut Laboratory, dirty: bool| {
-            let mut action = Action::Stay;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1024., 768.),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                egui::CentralPanel::no_frame().show(ui, |ui| {
-                    action = lab.results(ui, UiLang::En, dirty);
-                });
-            });
-            out.textures_delta.clear();
-            (action, out)
-        };
-
-        // Empty study state falls back cleanly without panicking.
-        let (action, out) = run_results(&mut lab, false);
-        assert!(matches!(action, Action::Stay));
-        let empty_label = UiLang::En.tr(Msg::LabEmpty);
-        assert!(out
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.label() == Some(empty_label) || n.value() == Some(empty_label)));
-
-        // Populate frame + study and render both structure (with ruler pick) and results.
-        lab.plan.steps = 4;
-        lab.plan.discard = 2;
-        lab.plan.samples = 2;
-        lab.plan.order = 5;
-        lab.points = 2;
-        lab.seeds = "13,27".into();
-        let Output::Frame(frame) =
-            worker::preview(&lab.cfg, &lab.plan, 42, 0, &|_, _| true).unwrap()
-        else {
-            panic!("expected frame")
-        };
-        let p = lab.scan_plan().unwrap();
-        let Output::Run(study) =
-            worker::experiment(&lab.cfg, p, Default::default(), &|_, _| true).unwrap()
-        else {
-            panic!("expected study")
-        };
-        lab.frame = Some(frame);
-        lab.last = Some(study);
-        lab.ruler.pick(Some(0));
-
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1024., 768.),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                lab.structure(ui, UiLang::En);
-            });
-        });
-        out.textures_delta.clear();
-
-        let (_, out) = run_results(&mut lab, true);
-        let dirty_hint = UiLang::En.tr(Msg::LabDirty);
-        assert!(out
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.label() == Some(dirty_hint) || n.value() == Some(dirty_hint)));
-    }
-}
+mod tests;

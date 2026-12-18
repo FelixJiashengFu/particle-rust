@@ -3,7 +3,8 @@ use super::provenance::{ProvenanceInput, StudyProvenance};
 use super::reading::{
     estimate_with_counts, Estimate, Metric, MetricSummary, PairedTest, Reading, Trial,
 };
-use crate::config_io::{apply_param_mutation, validate_finite_values, validate_unique_seeds};
+pub use super::sweep::SweepAxis;
+use crate::config_io::{validate_finite_values, validate_unique_seeds};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{anyhow, ensure, Context, Result};
 pub use hive_analytics::PowerDiagnostics;
@@ -15,8 +16,9 @@ use hive_analytics::{
     sign_test,
 };
 use hive_core::{
-    ensure_valid_config, find_preset_lab_defaults, serialize_yaml_config, BoundaryMode,
-    CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig, MAX_YAML_BYTES,
+    crystal::CrystalEdit, ensure_valid_config, find_preset_lab_defaults, serialize_yaml_config,
+    BoundaryMode, CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig,
+    MAX_YAML_BYTES,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,10 @@ use std::{borrow::Cow, collections::BTreeMap};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub parameter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_axis: Option<SweepAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_edit: Option<CrystalEdit>,
     pub values: Vec<f32>,
     pub baseline: usize,
     pub seeds: Vec<u64>,
@@ -46,6 +52,8 @@ impl Plan {
     pub fn new(cfg: &SimulationConfig) -> Self {
         Self {
             parameter: None,
+            sweep_axis: None,
+            base_edit: None,
             values: vec![],
             baseline: 0,
             seeds: vec![17, 42, 73],
@@ -59,14 +67,14 @@ impl Plan {
         }
     }
 
-    fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
+    pub fn validate(&self, cfg: &SimulationConfig) -> Result<()> {
         let n = cfg.simulation.count as usize;
         ensure!(
             (1..=MAX_LAB_PARTICLES).contains(&n),
             "The laboratory supports 1–{MAX_LAB_PARTICLES} particles"
         );
         ensure!(
-            self.parameter.is_some() != self.values.is_empty(),
+            self.effective_axis().is_some() != self.values.is_empty(),
             "Specify both parameter and values for a scan"
         );
         let condition_count = self.values.len().max(1);
@@ -112,7 +120,8 @@ impl Plan {
             cfg.reactions.is_empty() && cfg.particles.iter().all(|p| p.def.convert_to.is_none()),
             "Select a fixed-species model for paired comparison"
         );
-        ensure_valid_config(cfg)
+        ensure_valid_config(cfg)?;
+        super::sweep::validate_plan_conditions(cfg, self)
     }
 }
 
@@ -269,24 +278,7 @@ pub fn scan_config(
     plan: &Plan,
     index: usize,
 ) -> Result<SimulationConfig> {
-    let mut cfg = source.clone();
-    if let Some(path) = &plan.parameter {
-        let &val = plan.values.get(index).context("Missing scan value")?;
-        let spec = cfg
-            .live_params
-            .iter()
-            .find(|p| p.path == *path)
-            .context("Choose an exposed !param path")?;
-        ensure!(
-            (spec.min..=spec.max).contains(&val),
-            "Value outside {}..{} for {path}",
-            spec.min,
-            spec.max
-        );
-        apply_param_mutation(&mut cfg, path, val, true, path)?;
-    }
-    ensure_valid_config(&cfg)?;
-    Ok(cfg)
+    super::sweep::scan_config(source, plan, index)
 }
 
 fn record_thermo(sim: &CpuSimulation, cfg: &SimulationConfig) -> Result<ThermoSample> {

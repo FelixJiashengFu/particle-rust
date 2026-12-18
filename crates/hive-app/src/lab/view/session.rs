@@ -168,7 +168,7 @@ impl Laboratory {
                     key: LabDialog::ExportStudy,
                     path,
                 } => {
-                    let Some(study) = self.pending_study_export.take() else {
+                    let Some((study, target)) = self.pending_study_export.take() else {
                         continue;
                     };
                     self.spawn_worker_job(ctx, Work::Save, move |_| {
@@ -176,7 +176,7 @@ impl Laboratory {
                             .duration_since(std::time::UNIX_EPOCH)?
                             .as_millis();
                         let dir = path.join(format!("Particle-Dance-lab-{now}"));
-                        super::super::export::write_study(&study, &dir)?;
+                        super::super::export::write_study_with_target(&study, &dir, target)?;
                         Ok(Output::Saved(Some(dir)))
                     });
                 }

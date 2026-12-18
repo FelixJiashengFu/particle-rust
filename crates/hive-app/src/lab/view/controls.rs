@@ -257,75 +257,6 @@ impl Laboratory {
 }
 
 impl Laboratory {
-    fn scan_controls(&mut self, ui: &mut Ui, l: UiLang) {
-        section_header(ui, l.tr(Msg::LabVariable));
-        let specs = &self.cfg.live_params;
-        let prev = self.variable;
-        let selected = self.variable.map_or(l.tr(Msg::LabSingle), |i| {
-            specs[i].path.trim_start_matches("interactions.")
-        });
-        let combo = ComboBox::from_id_salt("sweep-param")
-            .width(ui.available_width())
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.variable, None, l.tr(Msg::LabSingle));
-                for (i, s) in specs.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut self.variable,
-                        Some(i),
-                        s.path.trim_start_matches("interactions."),
-                    );
-                }
-            })
-            .response;
-        glass::a11y_name(&combo, l.tr(Msg::LabVariable));
-        if let Some(i) = self.variable {
-            let p = &specs[i];
-            if prev != self.variable {
-                self.range = [p.min, p.max];
-            }
-            ui.horizontal(|ui| {
-                ui.label(l.tr(Msg::LabRange));
-                for (x, bound) in self.range.iter_mut().zip([Msg::StatMin, Msg::StatMax]) {
-                    let r = ui.add(
-                        DragValue::new(x)
-                            .range(p.min..=p.max)
-                            .speed((p.max - p.min) / 160.),
-                    );
-                    glass::a11y_name(&r, format!("{} {}", l.tr(Msg::LabRange), l.tr(bound)));
-                }
-            });
-            ui.add(Slider::new(&mut self.points, 2..=9).text(l.tr(Msg::LabConditions)));
-        }
-        let r = ui.label(l.tr(Msg::LabReplicas));
-        ui.add(egui::TextEdit::singleline(&mut self.seeds).desired_width(ui.available_width()))
-            .labelled_by(r.id);
-        let p = &mut self.plan;
-        labeled_row(ui, l.tr(Msg::LabDuration), |ui, id| {
-            ui.add(DragValue::new(&mut p.steps).range(1..=100000).speed(10.))
-                .labelled_by(id)
-        });
-        p.discard = p.discard.min(p.steps - 1);
-        labeled_row(ui, l.tr(Msg::LabDiscard), |ui, id| {
-            ui.add(
-                DragValue::new(&mut p.discard)
-                    .range(0..=p.steps - 1)
-                    .speed(10.),
-            )
-            .labelled_by(id)
-        });
-        let max = (p.steps - p.discard).min(64);
-        p.samples = p.samples.min(max);
-        labeled_row(ui, l.tr(Msg::LabSamples), |ui, id| {
-            ui.add(DragValue::new(&mut p.samples).range(1..=max))
-                .labelled_by(id)
-        });
-        if wide(ui, l.tr(Msg::LabRun), true) {
-            self.launch(ui, Work::Study, l);
-        }
-        ui.small(l.tr(Msg::LabMeasured));
-    }
-
     fn launch(&mut self, ui: &Ui, kind: Work, l: UiLang) {
         if let Err(e) = self.start(ui.ctx(), kind, l) {
             self.error = Some(e.to_string());
@@ -339,7 +270,7 @@ impl Laboratory {
                 .as_ref()
                 .and_then(|study| study.conditions.get(self.case))
                 .context("No selected condition")?;
-            return Ok((c.yaml.clone(), c.trials[0].seed));
+            return Ok((c.yaml.clone(), self.active_condition_seed(c)));
         }
         let cfg = self.prepared()?;
         let yaml = serialize_yaml_config(&cfg)?;
@@ -357,7 +288,8 @@ impl Laboratory {
                 FileDialogSpec::pick_folder(),
                 ui.ctx(),
             ) {
-                self.pending_study_export = Some(study);
+                let target = self.active_export_target(&study);
+                self.pending_study_export = Some((study, target));
                 self.error = None;
                 self.status.clear();
             }
@@ -467,5 +399,6 @@ impl Laboratory {
 }
 
 mod banners;
+mod scan;
 #[cfg(test)]
 mod tests;

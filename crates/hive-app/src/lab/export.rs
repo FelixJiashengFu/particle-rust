@@ -1,4 +1,7 @@
-use super::{reading::Metric, study::Study};
+use super::{
+    reading::Metric,
+    study::{Observation, Study},
+};
 use crate::export_helpers::APP_VERSION;
 use crate::study_bundle::{
     build_native_diagnostics, publish_staged_dir, seal_bundle, validate_output_dir,
@@ -6,10 +9,72 @@ use crate::study_bundle::{
     DiagnosticSeriesInput, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind,
     StudyManifestV2, DIAGNOSTICS_FILENAME, STUDY_SCHEMA_V2,
 };
-use anyhow::Result;
+use anyhow::{ensure, Result};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::{fs, path::Path};
+
+/// Optional seed and sampled step override for `sites.csv` and `modes.csv` exports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportTarget {
+    pub seed: Option<u64>,
+    pub step: Option<u64>,
+}
+
+enum ResolvedObs<'a> {
+    Borrowed(&'a Observation),
+    Owned(Box<Observation>),
+}
+
+impl ResolvedObs<'_> {
+    fn as_ref(&self) -> &Observation {
+        match self {
+            Self::Borrowed(obs) => obs,
+            Self::Owned(obs) => obs,
+        }
+    }
+}
+
+fn resolve_export_frames<'a>(
+    study: &'a Study,
+    target: ExportTarget,
+) -> Result<Vec<(u64, ResolvedObs<'a>)>> {
+    if let Some(seed) = target.seed {
+        ensure!(
+            study.plan.seeds.contains(&seed),
+            "Requested export seed {seed} is not in study seeds {:?}",
+            study.plan.seeds
+        );
+    }
+    if let Some(step) = target.step {
+        let valid_step = study.conditions.first().is_some_and(|c| {
+            c.trials
+                .first()
+                .is_some_and(|t| t.readings.iter().any(|r| r.step == step))
+        });
+        ensure!(
+            valid_step,
+            "Requested export step {step} is not a sampled step in this study"
+        );
+    }
+    let mut frames = Vec::with_capacity(study.conditions.len());
+    for c in &study.conditions {
+        let default_seed = c.trials[0].seed;
+        let default_step = c.example.map.step;
+        let seed = target.seed.unwrap_or(default_seed);
+        let step = target.step.unwrap_or(default_step);
+        let obs = if seed == default_seed && step == default_step {
+            ResolvedObs::Borrowed(&c.example)
+        } else {
+            let replayed =
+                super::worker::replay_observation(&c.yaml, &study.plan, seed, step, &|_, _| true)?;
+            ResolvedObs::Owned(Box::new(replayed))
+        };
+        frames.push((seed, obs));
+    }
+    Ok(frames)
+}
 
 fn field(n: Option<f64>) -> String {
     n.map(|v| v.to_string()).unwrap_or_default()
@@ -100,13 +165,12 @@ fn format_thermo_trace_csv(study: &Study) -> Result<String> {
     Ok(trace)
 }
 
-fn format_sites_csv(study: &Study) -> Result<String> {
+fn format_sites_csv(frames: &[(u64, ResolvedObs<'_>)]) -> Result<String> {
     let mut sites =
         "condition,seed,step,id,type,x,y,z,coordination,mean_distance,shift,d2_min,dilation,lost\n"
             .to_owned();
-    for (index, c) in study.conditions.iter().enumerate() {
-        let map = &c.example.map;
-        let seed = c.trials[0].seed;
+    for (index, (seed, obs)) in frames.iter().enumerate() {
+        let map = &obs.as_ref().map;
         let step = map.step;
         for p in &map.sites {
             let [x, y, z] = p.position;
@@ -127,12 +191,12 @@ fn format_sites_csv(study: &Study) -> Result<String> {
     Ok(sites)
 }
 
-fn format_modes_csv(study: &Study) -> Result<String> {
+fn format_modes_csv(frames: &[(u64, ResolvedObs<'_>)]) -> Result<String> {
     let mut modes = "condition,seed,step,h,k,l,kx,ky,kz,s_k\n".to_owned();
-    for (index, c) in study.conditions.iter().enumerate() {
-        let seed = c.trials[0].seed;
-        let step = c.example.map.step;
-        if let Some(plane) = &c.example.plane {
+    for (index, (seed, obs)) in frames.iter().enumerate() {
+        let obs = obs.as_ref();
+        let step = obs.map.step;
+        if let Some(plane) = &obs.plane {
             for p in &plane.points {
                 let mut idx = [0; 3];
                 let mut k = [0.; 3];
@@ -189,17 +253,12 @@ fn write_lab_diagnostics(dir: &Path, study: &Study) -> Result<()> {
     write_diagnostics_json(dir, &diagnostics_doc)
 }
 
-/// Write to a sibling staging directory so a failed export never leaves half a report.
-pub fn write_study(study: &Study, out: &Path) -> Result<()> {
-    validate_output_dir(out, false)?;
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let tmp = tempfile::tempdir_in(parent)?;
-    let dir = tmp.path();
-
+/// Writes per-condition YAML inputs and the CSV tables into the staging directory.
+fn write_condition_and_csv_files(
+    dir: &Path,
+    study: &Study,
+    export_frames: &[(u64, ResolvedObs<'_>)],
+) -> Result<()> {
     for (index, c) in study.conditions.iter().enumerate() {
         fs::write(
             dir.join(format!("condition-{index:02}.yml")),
@@ -209,8 +268,8 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     let summary = format_summary_csv(study)?;
     let frames = format_samples_csv(study)?;
     let thermo_trace = format_thermo_trace_csv(study)?;
-    let sites = format_sites_csv(study)?;
-    let modes = format_modes_csv(study)?;
+    let sites = format_sites_csv(export_frames)?;
+    let modes = format_modes_csv(export_frames)?;
     for (name, content) in [
         ("summary.csv", summary),
         ("samples.csv", frames),
@@ -220,14 +279,42 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     ] {
         fs::write(dir.join(name), content.as_bytes())?;
     }
+    Ok(())
+}
+
+/// Write to a sibling staging directory so a failed export never leaves half a report.
+#[cfg(test)]
+pub fn write_study(study: &Study, out: &Path) -> Result<()> {
+    write_study_with_target(study, out, ExportTarget::default())
+}
+
+/// Write a study bundle, optionally exporting `sites.csv` and `modes.csv` for a chosen seed/step.
+pub fn write_study_with_target(study: &Study, out: &Path, target: ExportTarget) -> Result<()> {
+    validate_output_dir(out, false)?;
+    let export_frames = resolve_export_frames(study, target)?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp = tempfile::tempdir_in(parent)?;
+    let dir = tmp.path();
+
+    write_condition_and_csv_files(dir, study, &export_frames)?;
     let html = super::report::render(study)?;
     fs::write(dir.join("index.html"), html.as_bytes())?;
     let json_bytes = serde_json::to_vec(study)?;
     fs::write(dir.join("study.json"), &json_bytes)?;
 
-    let parameter_axes = match &study.plan.parameter {
+    let axis_key: Option<Cow<'_, str>> = study
+        .plan
+        .parameter
+        .as_deref()
+        .map(Cow::Borrowed)
+        .or_else(|| study.plan.effective_axis().map(|a| Cow::Owned(a.key())));
+    let parameter_axes = match &axis_key {
         Some(path) => vec![ParameterAxisRef {
-            path: path.clone(),
+            path: path.as_ref().to_owned(),
             values: study.plan.values.iter().map(|&v| v as f64).collect(),
         }],
         None => Vec::new(),
@@ -238,8 +325,8 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
         .enumerate()
         .map(|(index, c)| {
             let mut params = BTreeMap::new();
-            if let (Some(path), Some(val)) = (&study.plan.parameter, c.value) {
-                params.insert(path.clone(), val as f64);
+            if let (Some(path), Some(val)) = (&axis_key, c.value) {
+                params.insert(path.as_ref().to_owned(), val as f64);
             }
             ConditionRef {
                 condition_index: index,

@@ -166,7 +166,8 @@ fn csv_formatters_emit_expected_headers_and_row_counts() {
         .sum();
     assert_eq!(trace_lines.len(), 1 + expected_trace_rows);
 
-    let sites = format_sites_csv(&study).expect("sites csv");
+    let export_frames = resolve_export_frames(&study, ExportTarget::default()).unwrap();
+    let sites = format_sites_csv(&export_frames).expect("sites csv");
     let site_lines: Vec<&str> = sites.lines().collect();
     assert_eq!(
         site_lines[0],
@@ -179,7 +180,7 @@ fn csv_formatters_emit_expected_headers_and_row_counts() {
         .sum();
     assert_eq!(site_lines.len(), 1 + expected_sites);
 
-    let modes = format_modes_csv(&study).expect("modes csv");
+    let modes = format_modes_csv(&export_frames).expect("modes csv");
     let mode_lines: Vec<&str> = modes.lines().collect();
     assert_eq!(mode_lines[0], "condition,seed,step,h,k,l,kx,ky,kz,s_k");
     let expected_modes: usize = study
@@ -233,4 +234,49 @@ fn write_study_creates_all_artifacts_and_enforces_noclobber() {
     // Existing output directory must not be overwritten.
     let err = write_study(&study, &out).expect_err("must reject existing output directory");
     assert!(err.to_string().contains("Output already exists"));
+}
+
+#[test]
+fn write_study_with_target_replays_selected_seed_and_step() {
+    let study = sample_study();
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("custom_target");
+    let target = ExportTarget {
+        seed: Some(42),
+        step: Some(4),
+    };
+    write_study_with_target(&study, &out, target).expect("write targeted study");
+
+    let sites = fs::read_to_string(out.join("sites.csv")).unwrap();
+    let first_data = sites.lines().nth(1).unwrap();
+    assert!(first_data.starts_with("0,42,4,"), "got {first_data}");
+
+    let modes = fs::read_to_string(out.join("modes.csv")).unwrap();
+    let first_mode = modes.lines().nth(1).unwrap();
+    assert!(first_mode.starts_with("0,42,4,"), "got {first_mode}");
+
+    // Invalid seed or step must fail without creating output folder.
+    let bad_seed_out = parent.path().join("bad_seed");
+    assert!(write_study_with_target(
+        &study,
+        &bad_seed_out,
+        ExportTarget {
+            seed: Some(999),
+            step: None,
+        }
+    )
+    .is_err());
+    assert!(!bad_seed_out.exists());
+
+    let bad_step_out = parent.path().join("bad_step");
+    assert!(write_study_with_target(
+        &study,
+        &bad_step_out,
+        ExportTarget {
+            seed: None,
+            step: Some(999),
+        }
+    )
+    .is_err());
+    assert!(!bad_step_out.exists());
 }
