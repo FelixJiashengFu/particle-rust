@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
+use rayon::prelude::*;
 
 use crate::replicates::{mean_finite, plateau_range};
 use crate::trajectory::Trajectory;
@@ -87,48 +88,69 @@ pub fn charge_transport(
     let dim = data.dimensions;
     let volume = data.cell.element_product();
     let frames = &data.frames;
-    let mut rows = Vec::with_capacity(max);
-    for lag in 1..=max {
-        let origins = frames.len() - lag;
-        let time = lag as f64 * dt;
-        let mut collective = 0.0;
-        let mut independent = 0.0;
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            let mut moment = DVec3::ZERO;
-            for &(i, q) in &ions {
-                let displacement = (b.positions[i] - a.positions[i]) * q;
-                moment += displacement;
-                independent += displacement.length_squared();
-            }
-            collective += moment.length_squared();
+    let n_frames = frames.len();
+    let n_ions = ions.len();
+    let origin = &frames[0].positions;
+    let mut dipoles = Vec::with_capacity(n_frames);
+    let mut weighted_positions = Vec::with_capacity(n_frames * n_ions);
+    for frame in frames {
+        let mut dipole = DVec3::ZERO;
+        for &(i, q) in &ions {
+            let weighted = (frame.positions[i] - origin[i]) * q;
+            dipole += weighted;
+            weighted_positions.push(weighted);
         }
-        collective /= origins as f64;
-        independent /= origins as f64;
-        let denom = 2.0 * dim as f64 * volume * kbt * time;
-        ensure!(
-            denom.is_finite() && denom > 0.0 && collective.is_finite() && independent.is_finite(),
-            "invalid transport result"
-        );
-        let sigma_collective_lag =
-            checked_ratio(collective, denom)?.context("invalid denominator")?;
-        let sigma_self_lag = checked_ratio(independent, denom)?.context("invalid denominator")?;
-        rows.push(ChargeTransportRow {
-            lag_frames: lag,
-            lag_time: time,
-            origins,
-            dimensions: dim,
-            cell_measure: volume,
-            kbt,
-            charged_particles: ions.len(),
-            collective_msd: collective,
-            self_msd: independent,
-            distinct_msd: collective - independent,
-            collective_over_self: checked_ratio(collective, independent)?,
-            sigma_collective_lag,
-            sigma_self_lag,
-        });
+        dipoles.push(dipole);
     }
-    Ok(rows)
+
+    (1..=max)
+        .into_par_iter()
+        .map(|lag| {
+            let origins = n_frames - lag;
+            let time = lag as f64 * dt;
+            let collective = dipoles
+                .iter()
+                .zip(&dipoles[lag..])
+                .map(|(&da, &db)| (db - da).length_squared())
+                .sum::<f64>()
+                / origins as f64;
+            let count = origins * n_ions;
+            let offset = lag * n_ions;
+            let independent = weighted_positions[..count]
+                .iter()
+                .zip(&weighted_positions[offset..])
+                .map(|(&pa, &pb)| (pb - pa).length_squared())
+                .sum::<f64>()
+                / origins as f64;
+            let denom = 2.0 * dim as f64 * volume * kbt * time;
+            ensure!(
+                denom.is_finite()
+                    && denom > 0.0
+                    && collective.is_finite()
+                    && independent.is_finite(),
+                "invalid transport result"
+            );
+            let sigma_collective_lag =
+                checked_ratio(collective, denom)?.context("invalid denominator")?;
+            let sigma_self_lag =
+                checked_ratio(independent, denom)?.context("invalid denominator")?;
+            Ok(ChargeTransportRow {
+                lag_frames: lag,
+                lag_time: time,
+                origins,
+                dimensions: dim,
+                cell_measure: volume,
+                kbt,
+                charged_particles: n_ions,
+                collective_msd: collective,
+                self_msd: independent,
+                distinct_msd: collective - independent,
+                collective_over_self: checked_ratio(collective, independent)?,
+                sigma_collective_lag,
+                sigma_self_lag,
+            })
+        })
+        .collect()
 }
 
 /// Summarizes lag-dependent charge transport into plateau scalar observables:
@@ -355,5 +377,118 @@ mod tests {
         let rigid_scalars = transport_scalars(&rigid_rows);
         assert_eq!(rigid_scalars["plateau_sigma_collective"], Some(0.0));
         assert_eq!(rigid_scalars["haven_ratio"], None);
+    }
+
+    fn reference_charge_transport(
+        data: &Trajectory,
+        charges: &[String],
+        kbt: f64,
+        max_lag: Option<usize>,
+    ) -> Vec<ChargeTransportRow> {
+        let ions = charged_particles(data, charges).unwrap();
+        let (max, dt) = data.lag_grid(max_lag).unwrap();
+        let dim = data.dimensions;
+        let volume = data.cell.element_product();
+        let frames = &data.frames;
+        let mut rows = Vec::with_capacity(max);
+        for lag in 1..=max {
+            let origins = frames.len() - lag;
+            let time = lag as f64 * dt;
+            let mut collective = 0.0;
+            let mut independent = 0.0;
+            for (a, b) in frames.iter().zip(&frames[lag..]) {
+                let mut moment = DVec3::ZERO;
+                for &(i, q) in &ions {
+                    let displacement = (b.positions[i] - a.positions[i]) * q;
+                    moment += displacement;
+                    independent += displacement.length_squared();
+                }
+                collective += moment.length_squared();
+            }
+            collective /= origins as f64;
+            independent /= origins as f64;
+            let denom = 2.0 * dim as f64 * volume * kbt * time;
+            rows.push(ChargeTransportRow {
+                lag_frames: lag,
+                lag_time: time,
+                origins,
+                dimensions: dim,
+                cell_measure: volume,
+                kbt,
+                charged_particles: ions.len(),
+                collective_msd: collective,
+                self_msd: independent,
+                distinct_msd: collective - independent,
+                collective_over_self: checked_ratio(collective, independent).unwrap(),
+                sigma_collective_lag: checked_ratio(collective, denom).unwrap().unwrap(),
+                sigma_self_lag: checked_ratio(independent, denom).unwrap().unwrap(),
+            });
+        }
+        rows
+    }
+
+    fn assert_rows_equivalent(actual: &[ChargeTransportRow], expected: &[ChargeTransportRow]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert_eq!(a.lag_frames, e.lag_frames);
+            assert_eq!(a.origins, e.origins);
+            assert_eq!(a.dimensions, e.dimensions);
+            assert_eq!(a.charged_particles, e.charged_particles);
+            for (lhs, rhs) in [
+                (a.lag_time, e.lag_time),
+                (a.cell_measure, e.cell_measure),
+                (a.kbt, e.kbt),
+                (a.collective_msd, e.collective_msd),
+                (a.self_msd, e.self_msd),
+                (a.distinct_msd, e.distinct_msd),
+                (a.sigma_collective_lag, e.sigma_collective_lag),
+                (a.sigma_self_lag, e.sigma_self_lag),
+            ] {
+                let tol = 1e-11 * rhs.abs().max(1.0);
+                assert!((lhs - rhs).abs() <= tol, "mismatch: {lhs} vs {rhs}");
+            }
+            match (a.collective_over_self, e.collective_over_self) {
+                (Some(lhs), Some(rhs)) => {
+                    let tol = 1e-11 * rhs.abs().max(1.0);
+                    assert!((lhs - rhs).abs() <= tol, "ratio mismatch: {lhs} vs {rhs}");
+                }
+                (None, None) => {}
+                pair => panic!("ratio option mismatch: {pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn matches_direct_triple_loop_on_2d_and_3d_with_neutrals_and_large_offsets() {
+        let species = ["Na", "Cl", "Mg", "S", "S"];
+        let charges: Vec<String> = ["Na=1", "Cl=-3", "Mg=2", "S=0"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for (dim, cell, z_scale) in [
+            (2, DVec3::new(15.0, 12.0, 1.0), 0.0),
+            (3, DVec3::new(15.0, 12.0, 10.0), 1.0),
+        ] {
+            let frames = (0..12u64)
+                .map(|t| {
+                    let tf = t as f64;
+                    let positions = (0..species.len())
+                        .map(|i| {
+                            let idx = i as f64 + 1.0;
+                            DVec3::new(
+                                1e8 * idx + 0.35 * tf * (idx * 0.7 + tf * 0.2).sin(),
+                                -1e8 * idx + 0.25 * tf * (idx * 0.5 - tf * 0.3).cos(),
+                                z_scale * (5e7 * idx + 0.4 * tf * (idx * 0.9 + tf * 0.1).sin()),
+                            )
+                        })
+                        .collect();
+                    (t * 5, tf * 0.25, positions)
+                })
+                .collect();
+            let data = make_traj(dim, cell, &species, frames);
+            let actual = charge_transport(&data, &charges, 0.75, Some(10)).unwrap();
+            let expected = reference_charge_transport(&data, &charges, 0.75, Some(10));
+            assert_rows_equivalent(&actual, &expected);
+        }
     }
 }

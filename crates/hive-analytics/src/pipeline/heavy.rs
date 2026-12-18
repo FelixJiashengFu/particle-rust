@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use anyhow::Result;
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
 use crate::bonds::{summarize_bonds, BondAnalysis};
 use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 use crate::materials::{materials_morphology, MaterialMorphology};
+use crate::mixing::{mixing_snapshot, MixingFrame};
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
 use crate::spatial::effective_box_volume;
@@ -15,87 +15,8 @@ use crate::stats::{
 };
 
 use super::config::{AnalyticsExportInput, AnalyticsParams};
-
-struct HeavyObservableGuard {
-    cache_is_fresh: bool,
-    heavy_allowed: bool,
-    particle_count: usize,
-    max_heavy_particles: usize,
-    omitted_observables: Vec<String>,
-    omitted_reason: Option<String>,
-}
-
-impl HeavyObservableGuard {
-    fn new(cache_is_fresh: bool, particle_count: usize, max_heavy_particles: usize) -> Self {
-        Self {
-            cache_is_fresh,
-            heavy_allowed: particle_count <= max_heavy_particles,
-            particle_count,
-            max_heavy_particles,
-            omitted_observables: Vec::new(),
-            omitted_reason: None,
-        }
-    }
-
-    fn guard_reason(&self) -> String {
-        format!(
-            "particle count {} exceeds max_heavy_particles guard ({})",
-            self.particle_count, self.max_heavy_particles
-        )
-    }
-
-    fn record_guard_omission(&mut self, name: &str) {
-        self.omitted_observables.push(name.to_string());
-        let reason = self.guard_reason();
-        self.omitted_reason.get_or_insert(reason);
-    }
-
-    fn record_error_omission(&mut self, name: &str, err: &anyhow::Error) {
-        self.omitted_observables.push(name.to_string());
-        let msg = format!("{name}: {err}");
-        match self.omitted_reason.as_mut() {
-            Some(existing) => {
-                existing.push_str("; ");
-                existing.push_str(&msg);
-            }
-            None => self.omitted_reason = Some(msg),
-        }
-    }
-
-    fn resolve<T: Clone>(
-        &mut self,
-        name: &str,
-        cached: Option<&T>,
-        compute: impl FnOnce() -> T,
-    ) -> Option<T> {
-        self.resolve_fallible(name, cached, || Ok(compute()))
-    }
-
-    fn resolve_fallible<T: Clone>(
-        &mut self,
-        name: &str,
-        cached: Option<&T>,
-        compute: impl FnOnce() -> Result<T>,
-    ) -> Option<T> {
-        if self.cache_is_fresh {
-            if let Some(val) = cached {
-                return Some(val.clone());
-            }
-        }
-        if self.heavy_allowed {
-            match compute() {
-                Ok(val) => Some(val),
-                Err(err) => {
-                    self.record_error_omission(name, &err);
-                    None
-                }
-            }
-        } else {
-            self.record_guard_omission(name);
-            None
-        }
-    }
-}
+use super::guard::HeavyObservableGuard;
+use super::reconcile_order_history;
 
 pub(super) struct HeavyObservables {
     pub pair_rdf_shells: BTreeMap<String, RdfShells>,
@@ -110,36 +31,9 @@ pub(super) struct HeavyObservables {
     pub order_history: Vec<[f64; 2]>,
     pub clusters: Option<ClusterResult>,
     pub materials: Option<MaterialMorphology>,
+    pub mixing: Option<MixingFrame>,
     pub omitted_reason: Option<String>,
     pub omitted_observables: Vec<String>,
-}
-
-fn reconcile_order_history(
-    input_history: Option<&[[f64; 2]]>,
-    order: Option<&OrderMetrics>,
-    sim_time: f64,
-    is_3d: bool,
-) -> Vec<[f64; 2]> {
-    let mut order_history: Vec<[f64; 2]> = input_history.map(|h| h.to_vec()).unwrap_or_default();
-    if let Some(ord) = order {
-        let primary = if is_3d {
-            ord.q6_global as f64
-        } else {
-            ord.psi6_global as f64
-        };
-        if primary.is_finite() {
-            match order_history.last_mut() {
-                Some(last) if (sim_time - last[0]).abs() <= 1e-12 => {
-                    *last = [sim_time, primary];
-                }
-                Some(last) if sim_time <= last[0] + 1e-12 => {}
-                _ => {
-                    order_history.push([sim_time, primary]);
-                }
-            }
-        }
-    }
-    order_history
 }
 
 fn compute_pair_rdf_shells(
@@ -267,6 +161,7 @@ pub(super) fn compute_heavy_observables(
     input: &AnalyticsExportInput<'_>,
     params: &AnalyticsParams,
     cache_is_fresh: bool,
+    is_subset: bool,
 ) -> HeavyObservables {
     let snap = input.snapshot;
     let cfg = input.config;
@@ -302,9 +197,10 @@ pub(super) fn compute_heavy_observables(
     let order = guard.resolve("order_metrics", input.cached.order, || {
         compute_order_metrics(snap, order_cutoff)
     });
+    let order_history_input = if is_subset { None } else { input.order_history };
     let order_history =
-        reconcile_order_history(input.order_history, order.as_ref(), snap.sim_time, is_3d);
-    let order_stats = if order_history.len() >= 4 {
+        reconcile_order_history(order_history_input, order.as_ref(), snap.sim_time, is_3d);
+    let order_stats = if !is_subset && order_history.len() >= 4 {
         let times: Vec<f64> = order_history.iter().map(|p| p[0]).collect();
         let values: Vec<f64> = order_history.iter().map(|p| p[1]).collect();
         series_stats(&times, &values, params.stats_discard)
@@ -337,6 +233,13 @@ pub(super) fn compute_heavy_observables(
         })
     });
     let materials_pairs = compute_materials_pairs(snap, params, materials.as_ref(), &mut guard);
+    let mixing = params
+        .materials
+        .filter(|_| snap.species_names.len() > 1)
+        .and_then(|opts| {
+            let cached = input.cached.mixing.filter(|m| m.step == snap.step);
+            guard.resolve_fallible("mixing", cached, || mixing_snapshot(snap, opts.cutoff))
+        });
 
     HeavyObservables {
         pair_rdf_shells,
@@ -351,6 +254,7 @@ pub(super) fn compute_heavy_observables(
         order_history,
         clusters,
         materials,
+        mixing,
         omitted_reason: guard.omitted_reason,
         omitted_observables: guard.omitted_observables,
     }

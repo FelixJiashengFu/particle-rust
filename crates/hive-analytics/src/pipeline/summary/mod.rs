@@ -1,264 +1,19 @@
-use crate::bonds::{BondAnalysis, BondPairSummary};
-use crate::stats::SeriesStats;
-use hive_core::{ParticleSnapshot, SimulationConfig};
-use serde::Serialize;
 use std::collections::BTreeMap;
 
-use crate::clustering::ClusterResult;
 use crate::materials::MaterialMorphology;
-use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
-use crate::rdf::RdfResult;
-use crate::stats::{
-    DensityProfile, DiffusionFit, Ensemble, RdfShells, StructureFactor, ThermoSummary,
+
+use super::config::ANALYTICS_SCHEMA_VERSION;
+
+mod schema;
+
+use schema::{
+    SummaryBonds, SummaryClusterCurves, SummaryClusters, SummaryCurves, SummaryDensityProfile,
+    SummaryMaterials, SummaryMixing, SummaryMsd, SummaryOrderHistory, SummaryOrderHistoryPoint,
+    SummaryOrderParameters, SummaryPeak, SummaryRdf, SummaryStatistics, SummaryStructureFactor,
+    SummaryThermodynamics, SummaryVelocityHistogram,
 };
-use crate::thermo::{ThermoHistory, ThermoPoint};
-use crate::velocity::VelocityHistogram;
-
-use super::config::{AnalyticsParams, ExportCaveats, RunProvenance, ANALYTICS_SCHEMA_VERSION};
-
-#[derive(Serialize)]
-struct SummaryThermodynamics<'a> {
-    kinetic_energy: f32,
-    potential_energy: f32,
-    total_energy: f32,
-    temperature: f32,
-    msqv: f32,
-    pressure: f32,
-    per_species_msqv: &'a [f32],
-    per_species_counts: &'a [usize],
-    per_species_count_deltas: Vec<i64>,
-    species_counts: BTreeMap<String, usize>,
-    species_count_deltas: BTreeMap<String, i64>,
-    samples_recorded: usize,
-}
-
-#[derive(Serialize)]
-struct SummaryVelocityHistogram {
-    mean_speed: f32,
-    rms_speed: f32,
-    bins: usize,
-}
-
-#[derive(Serialize)]
-struct SummaryRdf<'a> {
-    r_max: f32,
-    bins: usize,
-    pair_count: usize,
-    shells: Option<&'a RdfShells>,
-    pair_shells: &'a BTreeMap<String, RdfShells>,
-}
-
-#[derive(Serialize)]
-struct SummaryPeak {
-    q: f64,
-    s: f64,
-}
-
-#[derive(Serialize)]
-struct SummaryStructureFactor {
-    q_points: usize,
-    peak: Option<SummaryPeak>,
-}
-
-#[derive(Serialize)]
-struct SummaryMsd<'a> {
-    samples_recorded: usize,
-    latest: Option<&'a MsdPoint>,
-    diffusion: Option<&'a DiffusionFit>,
-    per_species_diffusion: &'a BTreeMap<String, DiffusionFit>,
-}
-
-#[derive(Serialize)]
-struct SummaryOrderParameters {
-    psi4_local_mean: f32,
-    psi6_local_mean: f32,
-    q4_local_mean: f32,
-    q6_local_mean: f32,
-    cutoff_used: f32,
-    qualified_fraction: f32,
-    mean_neighbors: f32,
-
-    psi4_global: f32,
-    psi6_global: f32,
-    q4_global: f32,
-    q6_global: f32,
-}
-
-#[derive(Serialize)]
-struct SummaryOrderHistoryPoint {
-    time: f64,
-    value: f64,
-}
-
-#[derive(Serialize)]
-struct SummaryOrderHistory {
-    metric: &'static str,
-    samples_recorded: usize,
-    latest: Option<SummaryOrderHistoryPoint>,
-    stats: Option<SeriesStats>,
-}
-
-#[derive(Serialize)]
-struct SummaryDensityProfile {
-    axis: usize,
-    bins: usize,
-    segregation: f64,
-    species_count: usize,
-}
-
-#[derive(Serialize)]
-struct SummaryStatistics<'a> {
-    equilibration_discard: f64,
-    msd_fit_skip: f64,
-    number_density: f64,
-    ensemble: Ensemble,
-    canonical_fluctuations: bool,
-    thermo: Option<&'a ThermoSummary>,
-    diffusion: Option<&'a DiffusionFit>,
-    per_species_diffusion: &'a BTreeMap<String, DiffusionFit>,
-    rdf_shells: Option<&'a RdfShells>,
-    pair_rdf_shells: &'a BTreeMap<String, RdfShells>,
-    structure_factor_peak: Option<SummaryPeak>,
-}
-
-#[derive(Serialize)]
-struct SummaryBonds<'a> {
-    total_bonds: usize,
-    periodic_wrapping_bonds: usize,
-    mean_length: Option<f64>,
-    min_length: Option<f64>,
-    max_length: Option<f64>,
-    std_length: Option<f64>,
-    per_pair: &'a [BondPairSummary],
-}
-
-#[derive(Serialize)]
-struct SummaryClusters<'a> {
-    num_clusters: usize,
-    noise_count: usize,
-    mean_size: f32,
-    largest_cluster: usize,
-    size_histogram: &'a [(usize, usize)],
-}
-
-#[derive(Serialize)]
-struct SummaryMaterials<'a> {
-    species_a_id: usize,
-    species_b_id: usize,
-    axis_name: &'static str,
-    species_a: usize,
-    species_b: usize,
-    species_a_name: &'a str,
-    species_b_name: &'a str,
-    cutoff: f32,
-    axis: usize,
-    bins: usize,
-    count_a: usize,
-    count_b: usize,
-    pair_count: u64,
-    coordination_a: Option<f64>,
-    coordination_b: Option<f64>,
-    aggregate_count: Option<usize>,
-    largest_aggregate: Option<usize>,
-    overlap: Option<f64>,
-    axis_min: f64,
-    axis_length: f64,
-}
-
-#[derive(Serialize)]
-struct SummaryClusterCurves<'a> {
-    sizes: &'a [usize],
-    size_histogram: &'a [(usize, usize)],
-}
-
-fn slice_is_empty<T>(s: &&[T]) -> bool {
-    s.is_empty()
-}
-
-#[derive(Serialize)]
-struct SummaryCurves<'a> {
-    thermodynamics: &'a [ThermoPoint],
-    velocity_histogram: &'a VelocityHistogram,
-    rdf: Option<&'a RdfResult>,
-    structure_factor: Option<&'a StructureFactor>,
-    msd: &'a [MsdPoint],
-    order_history: &'a [[f64; 2]],
-    density_profile: Option<&'a DensityProfile>,
-    clusters: Option<SummaryClusterCurves<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    materials: Option<&'a MaterialMorphology>,
-    #[serde(skip_serializing_if = "slice_is_empty")]
-    materials_pairs: &'a [MaterialMorphology],
-}
-
-#[derive(Serialize)]
-pub(super) struct SummaryReport<'a> {
-    schema_version: &'static str,
-    name: &'a str,
-    backend: &'a str,
-    step: u64,
-    sim_time: f64,
-    particle_count: usize,
-    is_3d: bool,
-    box_size: [f32; 3],
-    boundary: String,
-    integrator: String,
-    thermostat: String,
-    wall_seconds: Option<f64>,
-    provenance: &'a RunProvenance,
-    caveats: &'a ExportCaveats,
-    thermodynamics: SummaryThermodynamics<'a>,
-    velocity_histogram: SummaryVelocityHistogram,
-    rdf: Option<SummaryRdf<'a>>,
-    structure_factor: Option<SummaryStructureFactor>,
-    msd: SummaryMsd<'a>,
-    order_parameters: Option<SummaryOrderParameters>,
-    order_history: SummaryOrderHistory,
-    density_profile: Option<SummaryDensityProfile>,
-    statistics: SummaryStatistics<'a>,
-    clusters: Option<SummaryClusters<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bonds: Option<SummaryBonds<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    materials: Option<SummaryMaterials<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    materials_pairs: Vec<SummaryMaterials<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    curves: Option<SummaryCurves<'a>>,
-}
-
-pub(super) struct SummaryReportInputs<'a> {
-    pub order_stats: Option<SeriesStats>,
-    pub pair_rdf_shells: &'a BTreeMap<String, RdfShells>,
-    pub per_species_diffusion: &'a BTreeMap<String, DiffusionFit>,
-    pub materials_pairs: &'a [MaterialMorphology],
-    pub bonds: Option<&'a BondAnalysis>,
-    pub config: &'a SimulationConfig,
-    pub snapshot: &'a ParticleSnapshot,
-    pub wall_secs: Option<f64>,
-    pub params: &'a AnalyticsParams,
-    pub include_curves: bool,
-    pub provenance: &'a RunProvenance,
-    pub caveats: &'a ExportCaveats,
-    pub thermo_history: &'a ThermoHistory,
-    pub latest_thermo: &'a ThermoPoint,
-    pub velocity_hist: &'a VelocityHistogram,
-    pub rdf: Option<&'a RdfResult>,
-    pub shells: Option<&'a RdfShells>,
-    pub structure_factor: Option<&'a StructureFactor>,
-    pub msd_history: &'a [MsdPoint],
-    pub diffusion: Option<&'a DiffusionFit>,
-    pub order: Option<&'a OrderMetrics>,
-    pub order_history: &'a [[f64; 2]],
-    pub density_profile: Option<&'a DensityProfile>,
-    pub clusters: Option<&'a ClusterResult>,
-    pub materials: Option<&'a MaterialMorphology>,
-    pub thermo_stats: Option<&'a ThermoSummary>,
-    pub rho: f64,
-    pub ensemble: Ensemble,
-    pub canonical: bool,
-}
+pub(super) use schema::{SummaryReport, SummaryReportInputs};
 
 fn summarize_order_parameters(o: &OrderMetrics) -> SummaryOrderParameters {
     SummaryOrderParameters {
@@ -316,6 +71,7 @@ fn summarize_curves<'a>(ctx: &SummaryReportInputs<'a>) -> SummaryCurves<'a> {
         }),
         materials: ctx.materials,
         materials_pairs: ctx.materials_pairs,
+        mixing: ctx.mixing,
     }
 }
 
@@ -467,6 +223,19 @@ pub(super) fn build_summary_report<'a>(ctx: &SummaryReportInputs<'a>) -> Summary
             .iter()
             .map(summarize_materials)
             .collect(),
+        mixing: ctx.mixing.map(|m| SummaryMixing {
+            cutoff: ctx.params.materials.map_or(0.0, |o| o.cutoff),
+            contacts: m.contacts,
+            unlike: m.unlike,
+            unlike_fraction: m.unlike_fraction,
+            random_unlike: m.random_unlike,
+            mixing_ratio: m.mixing_ratio,
+            domains: m.domains,
+            largest_domain: m.largest_domain,
+            species_counts: &m.species_counts,
+            largest_by_species: &m.largest_by_species,
+            pairs: &m.pairs,
+        }),
         curves: ctx.include_curves.then(|| summarize_curves(ctx)),
     }
 }

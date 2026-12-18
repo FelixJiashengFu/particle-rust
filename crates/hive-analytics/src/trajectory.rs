@@ -161,70 +161,155 @@ fn parse_trajectory_header(header: &str, fields: Fields) -> Result<ParsedTraject
     })
 }
 
-struct ParsedFrameRows {
-    identities: Vec<(u64, String)>,
-    positions: Vec<DVec3>,
-    velocities: Vec<DVec3>,
+const ID_ERR: &str = "particle IDs or species changed";
+type Row<'a> = (u64, &'a str, DVec3, Option<DVec3>);
+type FrameVecs = (Vec<DVec3>, Vec<DVec3>);
+
+fn parse_row<'a>(line: &'a str, c: &Columns, dim: usize, step: u64) -> Result<Row<'a>> {
+    let (mut id_tok, mut sp_tok, mut pos_t, mut vel_t, mut n) = (None, None, [""; 3], [""; 3], 0);
+    for tok in line.split_whitespace() {
+        ensure!(n < c.width, "wrong row width at step {step}");
+        if n == c.id {
+            id_tok = Some(tok);
+        } else if n == c.species {
+            sp_tok = Some(tok);
+        } else if (c.position..c.position + 3).contains(&n) {
+            pos_t[n - c.position] = tok;
+        } else if let Some(v) = c.velocity {
+            if (v..v + 3).contains(&n) {
+                vel_t[n - v] = tok;
+            }
+        }
+        n += 1;
+    }
+    ensure!(n == c.width, "wrong row width at step {step}");
+    let parse_vec = |t: [&str; 3]| -> Result<DVec3> {
+        let v = DVec3::new(t[0].parse()?, t[1].parse()?, t[2].parse()?);
+        ensure!(
+            v.is_finite() && (dim == 3 || v.z == 0.0),
+            "invalid vector at step {step}"
+        );
+        Ok(v)
+    };
+    Ok((
+        id_tok.context("missing id column")?.parse()?,
+        sp_tok.context("missing species column")?,
+        parse_vec(pos_t)?,
+        c.velocity.map(|_| parse_vec(vel_t)).transpose()?,
+    ))
 }
 
-fn read_frame_rows<I>(
-    lines: &mut I,
-    count: usize,
-    step: u64,
-    dim: usize,
-    columns: &Columns,
-) -> Result<ParsedFrameRows>
-where
-    I: Iterator<Item = std::io::Result<String>>,
-{
-    let mut rows = Vec::with_capacity(count);
-    for _ in 0..count {
-        let line = lines.next().context("truncated frame")??;
-        let tokens: Vec<_> = line.split_whitespace().take(columns.width + 1).collect();
-        ensure!(
-            tokens.len() == columns.width,
-            "wrong row width at step {step}"
-        );
-        let vector = |i: usize| -> Result<DVec3> {
-            let v = DVec3::new(
-                tokens[i].parse()?,
-                tokens[i + 1].parse()?,
-                tokens[i + 2].parse()?,
-            );
-            ensure!(
-                v.is_finite() && (dim == 3 || v.z == 0.0),
-                "invalid vector at step {step}"
-            );
-            Ok(v)
-        };
-        let id: u64 = tokens[columns.id].parse()?;
-        rows.push((
-            id,
-            tokens[columns.species].to_owned(),
-            vector(columns.position)?,
-            columns.velocity.map(vector).transpose()?,
-        ));
+struct FrameReader {
+    reader: Box<dyn BufRead>,
+    line_buf: String,
+    id_to_index: Option<HashMap<u64, usize>>,
+    seen: Vec<bool>,
+}
+
+impl FrameReader {
+    fn next_line(&mut self) -> Result<bool> {
+        self.line_buf.clear();
+        Ok(self.reader.read_line(&mut self.line_buf)? > 0)
     }
-    rows.sort_unstable_by_key(|row| row.0);
-    ensure!(
-        rows.windows(2).all(|w| w[0].0 != w[1].0),
-        "duplicate particle ID"
-    );
-    let mut identities = Vec::with_capacity(count);
-    let mut positions = Vec::with_capacity(count);
-    let mut velocities = Vec::new();
-    for (id, name, position, velocity) in rows {
-        identities.push((id, name));
-        positions.push(position);
-        if let Some(v) = velocity {
-            velocities.push(v);
+
+    fn read_first(
+        &mut self,
+        n: usize,
+        c: &Columns,
+        dim: usize,
+        step: u64,
+        keep: bool,
+    ) -> Result<(Vec<(u64, String)>, FrameVecs)> {
+        let mut ids = Vec::with_capacity(n);
+        let cap = if keep { n } else { 0 };
+        let mut pos = Vec::with_capacity(cap);
+        let mut vel = Vec::with_capacity(if c.velocity.is_some() { cap } else { 0 });
+        let (mut sorted, mut last_id) = (true, None::<u64>);
+        for _ in 0..n {
+            ensure!(self.next_line()?, "truncated frame");
+            let (id, sp, p, v) = parse_row(&self.line_buf, c, dim, step)?;
+            sorted &= last_id.is_none_or(|prev| id > prev);
+            last_id = Some(id);
+            ids.push((id, sp.to_owned()));
+            if keep {
+                pos.push(p);
+                vel.extend(v);
+            }
         }
+        if !sorted {
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_unstable_by_key(|&i| ids[i].0);
+            ensure!(
+                order.windows(2).all(|w| ids[w[0]].0 != ids[w[1]].0),
+                "duplicate particle ID"
+            );
+            ids = order
+                .iter()
+                .map(|&i| (ids[i].0, std::mem::take(&mut ids[i].1)))
+                .collect();
+            if keep {
+                pos = order.iter().map(|&i| pos[i]).collect();
+                if !vel.is_empty() {
+                    vel = order.iter().map(|&i| vel[i]).collect();
+                }
+            }
+        }
+        Ok((ids, (pos, vel)))
     }
-    Ok(ParsedFrameRows {
-        identities,
-        positions,
-        velocities,
-    })
+
+    fn read_next(
+        &mut self,
+        ids: &[(u64, String)],
+        c: &Columns,
+        dim: usize,
+        step: u64,
+        keep: bool,
+    ) -> Result<FrameVecs> {
+        let (n, has_vel) = (ids.len(), c.velocity.is_some());
+        let cap = if keep { n } else { 0 };
+        let mut pos = Vec::with_capacity(cap);
+        let mut vel = Vec::with_capacity(if has_vel { cap } else { 0 });
+        let mut in_order = true;
+        for idx in 0..n {
+            ensure!(self.next_line()?, "truncated frame");
+            let (id, sp, p, v) = parse_row(&self.line_buf, c, dim, step)?;
+            if in_order {
+                if id == ids[idx].0 {
+                    ensure!(sp == ids[idx].1, ID_ERR);
+                    if keep {
+                        pos.push(p);
+                        vel.extend(v);
+                    }
+                    continue;
+                }
+                in_order = false;
+                self.id_to_index.get_or_insert_with(|| {
+                    ids.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect()
+                });
+                self.seen.resize(n, false);
+                self.seen.fill(false);
+                self.seen[..idx].fill(true);
+                if keep {
+                    pos.resize(n, DVec3::ZERO);
+                    if has_vel {
+                        vel.resize(n, DVec3::ZERO);
+                    }
+                }
+            }
+            let map = self.id_to_index.as_ref().context(ID_ERR)?;
+            let &target = map.get(&id).context(ID_ERR)?;
+            ensure!(!self.seen[target], "duplicate particle ID");
+            ensure!(sp == ids[target].1, ID_ERR);
+            self.seen[target] = true;
+            if keep {
+                pos[target] = p;
+                if let Some(v) = v {
+                    vel[target] = v;
+                }
+            }
+        }
+        Ok((pos, vel))
+    }
 }
 
 impl Trajectory {
@@ -261,7 +346,12 @@ impl Trajectory {
     pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
         ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
         let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
-        let mut lines = reader.lines();
+        let mut fr = FrameReader {
+            reader,
+            line_buf: String::new(),
+            id_to_index: None,
+            seen: Vec::new(),
+        };
         let mut trajectory = Self {
             dimensions: 0,
             cell: DVec3::ZERO,
@@ -269,14 +359,15 @@ impl Trajectory {
             frames: Vec::new(),
         };
         let mut previous = None;
-        while let Some(line) = lines.next() {
-            let count = line?.trim().parse::<usize>()?;
+        while fr.next_line()? {
+            let count = fr.line_buf.trim().parse::<usize>()?;
             ensure!(
                 (1..=MAX_PARTICLE_COUNT as usize).contains(&count),
                 "invalid particle count"
             );
-            let header_line = lines.next().context("missing frame header")??;
-            let header = parse_trajectory_header(&header_line, fields)?;
+            ensure!(fr.next_line()?, "missing frame header");
+            let header =
+                parse_trajectory_header(fr.line_buf.trim_end_matches(['\r', '\n']), fields)?;
             if let Some((s, t)) = previous {
                 ensure!(
                     header.step > s && header.time > t,
@@ -287,25 +378,31 @@ impl Trajectory {
                     "cell changed"
                 );
             }
-            let rows =
-                read_frame_rows(&mut lines, count, header.step, header.dim, &header.columns)?;
-            if previous.is_none() {
-                trajectory.identities = rows.identities;
+            let keep = header.step >= start && stop.is_none_or(|end| header.step <= end);
+            let (positions, velocities) = if previous.is_none() {
+                let (identities, vecs) =
+                    fr.read_first(count, &header.columns, header.dim, header.step, keep)?;
+                trajectory.identities = identities;
                 trajectory.cell = header.cell;
                 trajectory.dimensions = header.dim;
+                vecs
             } else {
-                ensure!(
-                    rows.identities == trajectory.identities,
-                    "particle IDs or species changed"
-                );
-            }
+                ensure!(count == trajectory.identities.len(), ID_ERR);
+                fr.read_next(
+                    &trajectory.identities,
+                    &header.columns,
+                    header.dim,
+                    header.step,
+                    keep,
+                )?
+            };
             previous = Some((header.step, header.time));
-            if header.step >= start && stop.is_none_or(|end| header.step <= end) {
+            if keep {
                 trajectory.frames.push(Frame {
                     step: header.step,
                     time: header.time,
-                    positions: rows.positions,
-                    velocities: rows.velocities,
+                    positions,
+                    velocities,
                 });
             }
         }
@@ -350,3 +447,6 @@ impl Trajectory {
         Ok((max, dt))
     }
 }
+
+#[cfg(test)]
+mod tests;

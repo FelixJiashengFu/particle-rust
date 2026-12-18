@@ -22,6 +22,8 @@ use crate::ui::i18n::Msg;
 const AXES: [&str; 3] = ["x", "y", "z"];
 const MATERIALS_BRUSH_PLOT_ID: u8 = 3;
 
+mod mixing;
+
 pub(super) fn materials_section(
     ui: &mut Ui,
     analytics_sim: &mut AnalyticsSimState,
@@ -53,13 +55,20 @@ pub(super) fn materials_section(
     }
     let Some(result) = cache.materials.as_ref() else {
         ui.weak(lang.tr(Msg::ChooseTwoSpeciesForContactsAndInterfaces));
+        if !cache.mixing_history.is_empty() {
+            mixing::mixing_history_only_card(ui, lang, cache, action);
+        }
         return;
     };
     materials_summary_card(ui, lang, result, result.options != analytics_sim.materials);
     if matching.is_some() {
-        if let Some(mixing) = &cache.mixing {
-            mixing_card(ui, chrome, result, mixing);
+        if let Some(mixing_result) = &cache.mixing {
+            mixing::mixing_card(ui, chrome, cache, result, mixing_result, action);
+        } else if !cache.mixing_history.is_empty() {
+            mixing::mixing_history_only_card(ui, lang, cache, action);
         }
+    } else if !cache.mixing_history.is_empty() {
+        mixing::mixing_history_only_card(ui, lang, cache, action);
     }
     composition_profile(ui, lang, analytics_sim, result, selection);
 }
@@ -236,100 +245,6 @@ fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology
                 }
             });
             ui.weak(lang.tr(Msg::N0MeansNoSharedSlabs1MeansIdentical));
-        }
-    });
-}
-
-fn mixing_card(
-    ui: &mut Ui,
-    chrome: &mut UiChromeState,
-    material: &MaterialMorphology,
-    measurement: &crate::analytics_worker::MixingResult,
-) {
-    let lang = chrome.lang;
-    let readout = match measurement {
-        Ok(r) if r.frame.step == material.step => r,
-        Ok(_) => return,
-        Err(reason) => {
-            ui.weak(format!("{} · {reason}", lang.tr(Msg::MixingUnavailable)));
-            return;
-        }
-    };
-    let frame = &readout.frame;
-    let pct = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |n| format!("{:.2}%", 100. * n));
-    let ratio = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |n| format!("{n:.3}×"));
-    let a = material.options.species_a;
-    let b = material.options.species_b;
-    let pair = frame
-        .pairs
-        .iter()
-        .find(|p| (p.a, p.b) == (a.min(b), a.max(b)));
-    ui.add_space(4.);
-    card_frame(false).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.tr(Msg::MixingAllSpecies));
-            ui.small(format!(
-                "r < {} · {} {}",
-                material.options.cutoff,
-                frame.contacts,
-                lang.tr(Msg::ContactPairs)
-            ));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr(Msg::MixingUnlike));
-            ui.label(
-                RichText::new(pct(frame.unlike_fraction))
-                    .strong()
-                    .color(accent()),
-            );
-            ui.label(format!(
-                "{}  {}",
-                lang.tr(Msg::MixingRandom),
-                pct(frame.random_unlike)
-            ));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{}  {}",
-                lang.tr(Msg::MixingRelative),
-                ratio(frame.mixing_ratio)
-            ));
-            ui.label(format!(
-                "{}  {}",
-                lang.tr(Msg::MixingLargest),
-                frame.largest_domain
-            ));
-        });
-        if let Some(pair) = pair {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "{} · {}–{}  {}",
-                    lang.tr(Msg::MixingEnrichment),
-                    material.species_a_name,
-                    material.species_b_name,
-                    ratio(pair.enrichment)
-                ));
-            });
-        }
-        ui.small(lang.tr(Msg::MixingHint));
-        if ui.button(lang.tr(Msg::MixingCopyPairs)).clicked() {
-            let mut csv = Vec::new();
-            if crate::trajectory::mixing::pair_csv(
-                &mut csv,
-                &readout.names,
-                f64::from(material.options.cutoff),
-                frame,
-                true,
-            )
-            .is_ok()
-            {
-                ui.ctx()
-                    .copy_text(String::from_utf8_lossy(&csv).into_owned());
-                chrome.notify(
-                    lang.tr(Msg::MixingCopied),
-                    crate::ui::toasts::ToastKind::Success,
-                );
-            }
         }
     });
 }

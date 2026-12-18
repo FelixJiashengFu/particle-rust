@@ -1,4 +1,5 @@
 use std::fmt;
+use std::mem::size_of;
 
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
@@ -60,55 +61,33 @@ impl fmt::Display for GpuLimitError {
             Self::Overflow { context } => {
                 write!(f, "GPU size calculation overflowed for `{context}`")
             }
-            Self::BufferSizeExceeded {
-                label,
-                requested_bytes,
-                limit_bytes,
-            } => write!(
+            Self::BufferSizeExceeded { label: l, requested_bytes: r, limit_bytes: m } => write!(
                 f,
-                "GPU buffer `{label}` requires {requested_bytes} bytes, exceeding device max_buffer_size ({limit_bytes} bytes)"
+                "GPU buffer `{l}` requires {r} bytes, exceeding device max_buffer_size ({m} bytes)"
             ),
-            Self::StorageBindingSizeExceeded {
-                label,
-                requested_bytes,
-                limit_bytes,
-            } => write!(
+            Self::StorageBindingSizeExceeded { label: l, requested_bytes: r, limit_bytes: m } => write!(
                 f,
-                "GPU storage buffer `{label}` requires {requested_bytes} bytes, exceeding device max_storage_buffer_binding_size ({limit_bytes} bytes)"
+                "GPU storage buffer `{l}` requires {r} bytes, exceeding device max_storage_buffer_binding_size ({m} bytes)"
             ),
-            Self::WorkgroupsExceeded {
-                label,
-                requested_workgroups,
-                limit_workgroups,
-            } => write!(
+            Self::WorkgroupsExceeded { label: l, requested_workgroups: r, limit_workgroups: m } => write!(
                 f,
-                "Compute dispatch `{label}` requires {requested_workgroups} workgroups, exceeding device max_compute_workgroups_per_dimension ({limit_workgroups})"
+                "Compute dispatch `{l}` requires {r} workgroups, exceeding device max_compute_workgroups_per_dimension ({m})"
             ),
-            Self::PrefixSumElementsExceeded {
-                requested,
-                max_supported,
-            } => write!(
+            Self::PrefixSumElementsExceeded { requested: r, max_supported: m } => write!(
                 f,
-                "Prefix sum requested {requested} elements, exceeding maximum supported ({max_supported})"
+                "Prefix sum requested {r} elements, exceeding maximum supported ({m})"
             ),
-            Self::GridCellsExceeded {
-                requested,
-                max_supported,
-            } => write!(
+            Self::GridCellsExceeded { requested: r, max_supported: m } => write!(
                 f,
-                "Spatial grid requested {requested} cells, exceeding maximum supported ({max_supported})"
+                "Spatial grid requested {r} cells, exceeding maximum supported ({m})"
             ),
-            Self::InvalidTextureDimension { width, height } => write!(
+            Self::InvalidTextureDimension { width: w, height: h } => write!(
                 f,
-                "Invalid render dimensions {width}x{height}: width and height must be at least 1"
+                "Invalid render dimensions {w}x{h}: width and height must be at least 1"
             ),
-            Self::TextureDimensionExceeded {
-                width,
-                height,
-                max_dimension,
-            } => write!(
+            Self::TextureDimensionExceeded { width: w, height: h, max_dimension: m } => write!(
                 f,
-                "Requested render dimensions {width}x{height} exceed device max_texture_dimension_2d ({max_dimension})"
+                "Requested render dimensions {w}x{h} exceed device max_texture_dimension_2d ({m})"
             ),
         }
     }
@@ -180,6 +159,29 @@ impl GpuLimitsValidator {
             });
         }
         Ok(())
+    }
+
+    /// Computes `count * elem_size` using checked `u64` arithmetic and validates the resulting
+    /// storage buffer size (at least 64 bytes) against `max_buffer_size` and
+    /// `max_storage_buffer_binding_size`.
+    pub fn validate_storage_buffer_bytes(
+        &self,
+        label: &'static str,
+        count: usize,
+        elem_size: usize,
+    ) -> Result<u64, GpuLimitError> {
+        self.validate_storage_bytes_u64(label, count as u64, elem_size as u64)
+    }
+
+    fn validate_storage_bytes_u64(
+        &self,
+        label: &'static str,
+        count: u64,
+        elem_size: u64,
+    ) -> Result<u64, GpuLimitError> {
+        let bytes = Self::checked_buffer_bytes(count, elem_size, label)?;
+        self.validate_storage_buffer(label, bytes.max(64))?;
+        Ok(bytes)
     }
 
     /// Validates a staging/readback buffer size against `max_buffer_size`.
@@ -269,7 +271,7 @@ impl GpuLimitsValidator {
             .min(self.limits.max_storage_buffer_binding_size);
         let max_by_wg =
             (self.limits.max_compute_workgroups_per_dimension as u64).saturating_mul(64);
-        let max_by_particles = max_storage / (std::mem::size_of::<ParticleGpu>() as u64);
+        let max_by_particles = max_storage / (size_of::<ParticleGpu>() as u64);
         let max_by_reaction_claims = max_storage.saturating_sub(12) / 4;
         let mut cap = (MAX_PARTICLE_COUNT as u64)
             .min(max_by_wg)
@@ -277,7 +279,7 @@ impl GpuLimitsValidator {
             .min(max_by_reaction_claims);
         if sw_enabled {
             let sw_bytes_per_particle =
-                (SW_MAX_BONDS_PER_PARTICLE as u64) * (std::mem::size_of::<SwBondGpu>() as u64);
+                (SW_MAX_BONDS_PER_PARTICLE as u64) * (size_of::<SwBondGpu>() as u64);
             cap = cap.min(max_storage / sw_bytes_per_particle);
         }
         usize::try_from(cap).unwrap_or(usize::MAX)
@@ -291,47 +293,27 @@ impl GpuLimitsValidator {
         particle_count: usize,
         species_count: usize,
     ) -> Result<(), GpuLimitError> {
-        let particle_cap = particle_count.max(64);
-        let particle_cap_u64 =
-            u64::try_from(particle_cap).map_err(|_| GpuLimitError::Overflow {
-                context: "sw_particle_count",
-            })?;
-        let bond_slots = Self::checked_buffer_bytes(
-            particle_cap_u64,
-            SW_MAX_BONDS_PER_PARTICLE as u64,
-            "sw_bonds_slots",
-        )?;
-        let sw_bonds_bytes = Self::checked_buffer_bytes(
-            bond_slots,
-            std::mem::size_of::<SwBondGpu>() as u64,
-            "sw_bonds",
-        )?;
-        let sw_counts_bytes = Self::checked_buffer_bytes(particle_cap_u64, 4, "sw_counts")?;
-        self.validate_storage_buffer("sw_bonds", sw_bonds_bytes.max(64))?;
-        self.validate_storage_buffer("sw_counts", sw_counts_bytes.max(64))?;
+        let cap = particle_count.max(64) as u64;
+        let slots =
+            Self::checked_buffer_bytes(cap, SW_MAX_BONDS_PER_PARTICLE as u64, "sw_bonds_slots")?;
+        self.validate_storage_bytes_u64("sw_bonds", slots, size_of::<SwBondGpu>() as u64)?;
+        self.validate_storage_bytes_u64("sw_counts", cap, 4)?;
 
-        let species_cap = species_count.max(1) as u64;
-        let arm_pairs = species_cap
-            .checked_mul(species_cap.checked_add(1).ok_or(GpuLimitError::Overflow {
-                context: "sw_triplets_entries",
-            })?)
-            .ok_or(GpuLimitError::Overflow {
-                context: "sw_triplets_entries",
-            })?
+        let s = species_count.max(1) as u64;
+        let ovf = || GpuLimitError::Overflow {
+            context: "sw_triplets_entries",
+        };
+        let arm_pairs = s
+            .checked_mul(s.checked_add(1).ok_or_else(ovf)?)
+            .ok_or_else(ovf)?
             / 2;
-        let triplet_entries =
-            species_cap
-                .checked_mul(arm_pairs)
-                .ok_or(GpuLimitError::Overflow {
-                    context: "sw_triplets_entries",
-                })?;
-        let sw_triplets_bytes = Self::checked_buffer_bytes(
-            triplet_entries,
-            std::mem::size_of::<SwTripletGpu>() as u64,
+        let entries = s.checked_mul(arm_pairs).ok_or_else(ovf)?;
+        self.validate_storage_bytes_u64(
             "sw_triplets_buf",
-        )?;
-        self.validate_storage_buffer("sw_triplets_buf", sw_triplets_bytes.max(64))?;
-        Ok(())
+            entries,
+            size_of::<SwTripletGpu>() as u64,
+        )
+        .map(|_| ())
     }
 
     /// Validates all storage buffers, staging buffers, uniform ring buffers, prefix-sum
@@ -355,10 +337,6 @@ impl GpuLimitsValidator {
     /// Validates all storage buffers, staging buffers, uniform ring buffers, prefix-sum
     /// levels, compute workgroup counts, and optional Stillinger-Weber neighbor buffers
     /// required for a simulation workload.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "legacy function predating workspace too_many_lines gate"
-    )]
     pub fn validate_simulation_workload_with_sw(
         &self,
         particle_count: usize,
@@ -367,89 +345,79 @@ impl GpuLimitsValidator {
         total_cells: u32,
         sw_enabled: bool,
     ) -> Result<(), GpuLimitError> {
-        let particle_cap = particle_count.max(64);
-        let particle_cap_u32 =
-            u32::try_from(particle_cap).map_err(|_| GpuLimitError::Overflow {
+        self.validate_particle_buffers(particle_count)?;
+        self.validate_species_and_reaction_tables(species_count, reaction_count)?;
+        self.validate_spatial_grid_buffers(total_cells)?;
+        self.validate_bond_and_uniform_buffers()?;
+        if sw_enabled {
+            self.validate_sw_buffers(particle_count, species_count)?;
+        }
+        Ok(())
+    }
+
+    fn validate_particle_buffers(&self, particle_count: usize) -> Result<(), GpuLimitError> {
+        let cap_u32 =
+            u32::try_from(particle_count.max(64)).map_err(|_| GpuLimitError::Overflow {
                 context: "particle_count",
             })?;
-        let particle_cap_u64 = particle_cap_u32 as u64;
+        let cap = cap_u32 as u64;
+        self.validate_dispatch_1d("particle_compute_64", cap_u32, 64)?;
+        let num_wg_256 = self.validate_dispatch_1d("particle_reduce_256", cap_u32, 256)? as u64;
 
-        // Particle workgroups (64-thread main passes and 256-thread reductions)
-        self.validate_dispatch_1d("particle_compute_64", particle_cap_u32, 64)?;
-        let num_wg_256 =
-            self.validate_dispatch_1d("particle_reduce_256", particle_cap_u32, 256)? as u64;
+        let p = Self::checked_buffer_bytes(cap, size_of::<ParticleGpu>() as u64, "particles")?;
+        let a = Self::checked_buffer_bytes(cap, size_of::<AuxParticleGpu>() as u64, "aux")?;
+        let c = Self::checked_buffer_bytes(cap, size_of::<[f32; 4]>() as u64, "particle_colors")?;
+        let f = Self::checked_buffer_bytes(cap, 4, "particle_scalars")?;
+        for (label, bytes) in [
+            ("particles_a", p),
+            ("particles_b", p),
+            ("aux_a", a),
+            ("aux_b", a),
+            ("particle_colors", c),
+            ("order_params", f),
+            ("cluster_upload", f),
+            ("virial", f),
+            ("reaction_claims", 12 + f),
+        ] {
+            self.validate_storage_buffer(label, bytes.max(64))?;
+        }
+        self.validate_stats_buffers(num_wg_256)
+    }
 
-        // Particle storage & readback buffers
-        let p_bytes = Self::checked_buffer_bytes(
-            particle_cap_u64,
-            std::mem::size_of::<ParticleGpu>() as u64,
-            "particles",
-        )?;
-        let a_bytes = Self::checked_buffer_bytes(
-            particle_cap_u64,
-            std::mem::size_of::<AuxParticleGpu>() as u64,
-            "aux",
-        )?;
-        let c_bytes = Self::checked_buffer_bytes(
-            particle_cap_u64,
-            std::mem::size_of::<[f32; 4]>() as u64,
-            "particle_colors",
-        )?;
-        let f_bytes = Self::checked_buffer_bytes(particle_cap_u64, 4, "particle_scalars")?;
+    fn validate_stats_buffers(&self, num_wg_256: u64) -> Result<(), GpuLimitError> {
+        self.validate_storage_bytes_u64("partial_stats", num_wg_256, 16)?;
+        self.validate_storage_bytes_u64("partial_minmax", num_wg_256, 8)?;
+        let stats_b = size_of::<GpuStatsOut>() as u64;
+        self.validate_storage_buffer("stats_out", stats_b.max(64))?;
+        self.validate_staging_buffer("stats_readback", stats_b)
+    }
 
-        self.validate_storage_buffer("particles_a", p_bytes.max(64))?;
-        self.validate_storage_buffer("particles_b", p_bytes.max(64))?;
-        self.validate_storage_buffer("aux_a", a_bytes.max(64))?;
-        self.validate_storage_buffer("aux_b", a_bytes.max(64))?;
-        self.validate_storage_buffer("particle_colors", c_bytes.max(64))?;
-        self.validate_storage_buffer("order_params", f_bytes.max(64))?;
-        self.validate_storage_buffer("cluster_upload", f_bytes.max(64))?;
-        self.validate_storage_buffer("virial", f_bytes.max(64))?;
-        self.validate_storage_buffer("reaction_claims", (12 + f_bytes).max(64))?;
-
-        let partial_stats_bytes =
-            Self::checked_buffer_bytes(num_wg_256, 16, "partial_stats")?.max(64);
-        let partial_minmax_bytes =
-            Self::checked_buffer_bytes(num_wg_256, 8, "partial_minmax")?.max(64);
-        self.validate_storage_buffer("partial_stats", partial_stats_bytes)?;
-        self.validate_storage_buffer("partial_minmax", partial_minmax_bytes)?;
-        self.validate_storage_buffer(
-            "stats_out",
-            (std::mem::size_of::<GpuStatsOut>() as u64).max(64),
-        )?;
-        self.validate_staging_buffer("stats_readback", std::mem::size_of::<GpuStatsOut>() as u64)?;
-
-        // Species and N^2 pair interaction table
-        let species_cap = species_count.max(1) as u64;
-        let species_bytes = Self::checked_buffer_bytes(
-            species_cap,
-            std::mem::size_of::<SpeciesGpu>() as u64,
-            "species_buf",
-        )?;
-        self.validate_storage_buffer("species_buf", species_bytes.max(64))?;
-
-        let pair_entries = species_cap
-            .checked_mul(species_cap)
+    fn validate_species_and_reaction_tables(
+        &self,
+        species_count: usize,
+        reaction_count: usize,
+    ) -> Result<(), GpuLimitError> {
+        let s = species_count.max(1);
+        self.validate_storage_buffer_bytes("species_buf", s, size_of::<SpeciesGpu>())?;
+        let pair_n = (s as u64)
+            .checked_mul(s as u64)
             .ok_or(GpuLimitError::Overflow {
                 context: "pair_table_entries",
             })?;
-        let pair_bytes = Self::checked_buffer_bytes(
-            pair_entries,
-            std::mem::size_of::<PairInteractionGpu>() as u64,
+        self.validate_storage_bytes_u64(
             "pair_table_buf",
+            pair_n,
+            size_of::<PairInteractionGpu>() as u64,
         )?;
-        self.validate_storage_buffer("pair_table_buf", pair_bytes.max(64))?;
-
-        // Reactions table
-        let reaction_cap = reaction_count.max(1) as u64;
-        let reaction_bytes = Self::checked_buffer_bytes(
-            reaction_cap,
-            std::mem::size_of::<ReactionRuleGpu>() as u64,
+        self.validate_storage_buffer_bytes(
             "reactions_buf",
-        )?;
-        self.validate_storage_buffer("reactions_buf", reaction_bytes.max(64))?;
+            reaction_count.max(1),
+            size_of::<ReactionRuleGpu>(),
+        )
+        .map(|_| ())
+    }
 
-        // Spatial grid cells + prefix sum
+    fn validate_spatial_grid_buffers(&self, total_cells: u32) -> Result<(), GpuLimitError> {
         if total_cells > MAX_GRID_CELLS {
             return Err(GpuLimitError::GridCellsExceeded {
                 requested: total_cells,
@@ -458,40 +426,31 @@ impl GpuLimitsValidator {
         }
         let cell_cap = total_cells.max(1);
         self.validate_dispatch_1d("spatial_hash_cells", cell_cap, 64)?;
-        let grid_bytes =
-            Self::checked_buffer_bytes(MAX_GRID_CELLS as u64, 4, "spatial_grid_cells")?;
-        self.validate_storage_buffer("cell_counts", grid_bytes.max(64))?;
-        self.validate_storage_buffer("cell_offsets", grid_bytes.max(64))?;
-        self.validate_storage_buffer("cell_cursor", grid_bytes.max(64))?;
-        self.validate_prefix_sum(cell_cap, MAX_GRID_CELLS)?;
-
-        // Bond instances & uniform ring
-        let bond_bytes = Self::checked_buffer_bytes(
-            MAX_GPU_BONDS as u64,
-            std::mem::size_of::<BondInstanceGpu>() as u64,
-            "bond_instances",
-        )?;
-        self.validate_storage_buffer("bond_instances", bond_bytes.max(64))?;
-
-        let align = (self.limits.min_uniform_buffer_offset_alignment as u64).max(256);
-        let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
-        let uniform_stride = align.max(sim_u_sz.div_ceil(align).checked_mul(align).ok_or(
-            GpuLimitError::Overflow {
-                context: "uniform_stride",
-            },
-        )?);
-        let uniform_ring_bytes = Self::checked_buffer_bytes(
-            uniform_stride,
-            BATCH_UNIFORM_SLOTS as u64,
-            "sim_uniform_ring",
-        )?;
-        self.validate_buffer_size("sim_uniform_ring", uniform_ring_bytes)?;
-
-        if sw_enabled {
-            self.validate_sw_buffers(particle_count, species_count)?;
+        let grid_b =
+            Self::checked_buffer_bytes(MAX_GRID_CELLS as u64, 4, "spatial_grid_cells")?.max(64);
+        for label in ["cell_counts", "cell_offsets", "cell_cursor"] {
+            self.validate_storage_buffer(label, grid_b)?;
         }
+        self.validate_prefix_sum(cell_cap, MAX_GRID_CELLS)
+            .map(|_| ())
+    }
 
-        Ok(())
+    fn validate_bond_and_uniform_buffers(&self) -> Result<(), GpuLimitError> {
+        self.validate_storage_buffer_bytes(
+            "bond_instances",
+            MAX_GPU_BONDS as usize,
+            size_of::<BondInstanceGpu>(),
+        )?;
+        let align = (self.limits.min_uniform_buffer_offset_alignment as u64).max(256);
+        let sim_u_sz = size_of::<SimUniformsGpu>() as u64;
+        let stride = align.max(Self::checked_buffer_bytes(
+            sim_u_sz.div_ceil(align),
+            align,
+            "uniform_stride",
+        )?);
+        let ring_b =
+            Self::checked_buffer_bytes(stride, BATCH_UNIFORM_SLOTS as u64, "sim_uniform_ring")?;
+        self.validate_buffer_size("sim_uniform_ring", ring_b)
     }
 
     /// Clamps interactive offscreen render target dimensions to `1..=max_texture_dimension_2d`.
@@ -522,12 +481,7 @@ impl GpuLimitsValidator {
         let unpadded_bpr = Self::checked_buffer_bytes(width as u64, 4, "png_unpadded_bpr")?;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
         let padded_bpr_u64 =
-            unpadded_bpr
-                .div_ceil(align)
-                .checked_mul(align)
-                .ok_or(GpuLimitError::Overflow {
-                    context: "png_padded_bpr",
-                })?;
+            Self::checked_buffer_bytes(unpadded_bpr.div_ceil(align), align, "png_padded_bpr")?;
         let padded_bpr = u32::try_from(padded_bpr_u64).map_err(|_| GpuLimitError::Overflow {
             context: "png_padded_bpr_u32",
         })?;
@@ -814,5 +768,48 @@ mod tests {
         // 64 species -> sw_triplets_buf = 64 * 64 * 65 / 2 * 16 = 2.13 MB <= 16 MiB.
         v.validate_simulation_workload_with_sw(64, 64, 1, 1024, true)
             .expect("64-species SW triplet table should fit within 16 MiB");
+    }
+
+    #[test]
+    fn overlay_resize_and_partial_stats_enforce_device_limits() {
+        let v = GpuLimitsValidator::new(wgpu::Limits {
+            max_buffer_size: 4096,
+            max_storage_buffer_binding_size: 2048,
+            ..Default::default()
+        });
+        let eb = |label, requested_bytes, limit_bytes| GpuLimitError::StorageBindingSizeExceeded {
+            label,
+            requested_bytes,
+            limit_bytes,
+        };
+        let em = |label, requested_bytes, limit_bytes| GpuLimitError::BufferSizeExceeded {
+            label,
+            requested_bytes,
+            limit_bytes,
+        };
+        let c = |l, n| v.validate_storage_buffer_bytes(l, n, 4);
+        assert_eq!(c("cluster_upload", 512), Ok(2048));
+        assert_eq!(c("order_params", 513), Err(eb("order_params", 2052, 2048)));
+        assert_eq!(
+            c("cluster_upload", 1025),
+            Err(em("cluster_upload", 4100, 4096))
+        );
+        let ovf = GpuLimitError::Overflow {
+            context: "order_params",
+        };
+        assert_eq!(c("order_params", usize::MAX), Err(ovf));
+        v.validate_stats_buffers(128).expect("128 * 16 fits");
+        assert_eq!(
+            v.validate_stats_buffers(129),
+            Err(eb("partial_stats", 2064, 2048))
+        );
+        let v2 = GpuLimitsValidator::new(wgpu::Limits {
+            max_buffer_size: 512,
+            ..Default::default()
+        });
+        assert_eq!(
+            v2.validate_stats_buffers(33),
+            Err(em("partial_stats", 528, 512))
+        );
     }
 }
