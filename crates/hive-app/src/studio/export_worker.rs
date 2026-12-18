@@ -1,5 +1,6 @@
 mod tasks;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
@@ -16,7 +17,7 @@ use crate::app_state::{AnalyticsUiState, SimConfigState, StudioState};
 use crate::export_helpers::selection::ExportSelectionContext;
 use crate::export_helpers::{
     save_clusters_csv, save_density_profile_csv, save_msd_csv, save_order_history_csv,
-    save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    save_rdf_csv, save_structure_factor_csv_with_pairs, save_thermo_csv, save_velocity_csv,
 };
 use crate::png_worker::{encode_and_write_png, PngEncodeJob};
 use crate::studio::io_worker::DialogKind;
@@ -185,6 +186,7 @@ pub enum ExportTask {
     ExportStructureFactorCsv {
         path: PathBuf,
         structure: StructureFactor,
+        pair_structure: BTreeMap<String, StructureFactor>,
     },
     ExportDensityProfileCsv {
         path: PathBuf,
@@ -419,11 +421,15 @@ fn run_export_job(job: ExportJob) -> ExportOutcome {
             path.clone(),
             save_order_history_csv(&path, &history, is_3d),
         ),
-        ExportTask::ExportStructureFactorCsv { path, structure } => simple_file_outcome(
+        ExportTask::ExportStructureFactorCsv {
+            path,
+            structure,
+            pair_structure,
+        } => simple_file_outcome(
             kind,
             sim_epoch,
             path.clone(),
-            save_structure_factor_csv(&path, &structure),
+            save_structure_factor_csv_with_pairs(&path, &structure, &pair_structure),
         ),
         ExportTask::ExportDensityProfileCsv { path, profile } => simple_file_outcome(
             kind,

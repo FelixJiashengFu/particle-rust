@@ -560,16 +560,31 @@ interactions:
         2.5
     );
 
-    assert_ok(
-        run_cli(&[
-            "compare",
-            "--strict",
-            a1.to_str().unwrap(),
-            "--against",
-            a2.to_str().unwrap(),
-        ]),
-        "compare --strict on analyze outputs",
-    );
+    // Trajectory hydration has no interaction virial, so `analyze` outputs always carry the
+    // kinetic-only-pressure caveat. Strict compare may flag that caveat, but the provenance flags
+    // (seed, overrides, analytics params) must not introduce any compatibility mismatch.
+    let strict_out = run_cli(&[
+        "compare",
+        "--strict",
+        a1.to_str().unwrap(),
+        "--against",
+        a2.to_str().unwrap(),
+    ]);
+    if !strict_out.status.success() {
+        let strict_err = String::from_utf8_lossy(&strict_out.stderr);
+        let issues: Vec<&str> = strict_err
+            .lines()
+            .filter(|l| l.trim_start().starts_with("- ["))
+            .collect();
+        assert!(
+            !issues.is_empty()
+                && issues
+                    .iter()
+                    .all(|l| l.contains("[caveat]") && l.contains("kinetic-only pressure")),
+            "compare --strict on analyze outputs failed for reasons other than the \
+             kinetic-only pressure caveat:\n{strict_err}"
+        );
+    }
 
     let bdir = tmp.path().join("bundle");
     assert_ok(

@@ -17,6 +17,8 @@ use crate::stats::{DensityProfile, Ensemble, SeriesStats, StructureFactor, Therm
 use crate::thermo::ThermoHistory;
 use crate::velocity::VelocityHistogram;
 
+pub use super::manifest::{BundleManifest, ManifestFileEntry};
+
 /// Current schema version for `summary.json` and `manifest.json`.
 pub const ANALYTICS_SCHEMA_VERSION: &str = "2.0.0";
 
@@ -63,6 +65,10 @@ pub struct AnalyticsParams {
     pub dbscan_radius: f32,
     pub dbscan_min_points: usize,
     pub dbscan_species_filter: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_species_filter: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_min_neighbors: Option<usize>,
     pub max_heavy_particles: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<MaterialsOptions>,
@@ -119,6 +125,8 @@ impl AnalyticsParams {
             dbscan_radius: default_cluster_radius(cfg),
             dbscan_min_points: 3,
             dbscan_species_filter: None,
+            order_species_filter: None,
+            order_min_neighbors: None,
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
             materials: Some(MaterialsOptions {
                 species_b: usize::from(cfg.particles.len() > 1),
@@ -166,6 +174,8 @@ impl AnalyticsParams {
             },
             dbscan_min_points: self.dbscan_min_points.max(1),
             dbscan_species_filter: self.dbscan_species_filter.clone(),
+            order_species_filter: self.order_species_filter.clone(),
+            order_min_neighbors: self.order_min_neighbors.map(|n| n.max(1)),
             max_heavy_particles: self.max_heavy_particles,
             materials: self.materials.map(sanitize_materials),
             materials_pairs: self
@@ -474,22 +484,4 @@ impl AnalyticsExportInput<'_> {
     pub fn is_subset_export(&self) -> bool {
         self.provenance.selection.is_some()
     }
-}
-
-/// Entry describing a single file written by [`super::AnalyticsExportBundle::write_bundle_dir`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestFileEntry {
-    pub dataset: String,
-    pub path: String,
-    pub format: String,
-    pub rows: Option<usize>,
-}
-
-/// Versioned manifest written as `manifest.json` in bundle export mode.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BundleManifest {
-    pub schema_version: String,
-    pub provenance: RunProvenance,
-    pub caveats: ExportCaveats,
-    pub files: Vec<ManifestFileEntry>,
 }

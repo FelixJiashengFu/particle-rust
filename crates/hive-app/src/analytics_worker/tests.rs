@@ -37,6 +37,9 @@ pub(super) fn default_options() -> AnalyticsJobOptions {
         dbscan_radius: 3.6,
         dbscan_min_points: 3,
         order_cutoff: None,
+        order_cutoff_override: None,
+        order_species: None,
+        order_min_neighbors: hive_analytics::DEFAULT_MIN_NEIGHBORS,
     }
 }
 

@@ -4,9 +4,11 @@ use crate::bonds::{summarize_bonds, BondAnalysis};
 use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 use crate::materials::{materials_morphology, MaterialMorphology};
 use crate::mixing::{mixing_snapshot, MixingFrame};
-use crate::order::{compute_order_metrics, OrderMetrics};
+use crate::order::{
+    compute_order_metrics_with_options, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
+};
+use crate::pair_structure::{pair_rdf_shells, pair_structure_factors};
 use crate::rdf::{compute_rdf, RdfResult};
-use crate::spatial::effective_box_volume;
 use crate::stats::{
     number_density, rdf_shells, series_stats, structure_factor, RdfShells, SeriesStats,
     StructureFactor,
@@ -18,6 +20,7 @@ use super::reconcile_order_history;
 
 pub(super) struct HeavyObservables {
     pub(super) pair_rdf_shells: BTreeMap<String, RdfShells>,
+    pub(super) pair_structure_factors: BTreeMap<String, StructureFactor>,
     pub(super) order_stats: Option<SeriesStats>,
     pub(super) materials_pairs: Vec<MaterialMorphology>,
     pub(super) bonds: Option<BondAnalysis>,
@@ -60,58 +63,10 @@ pub(super) fn compute_heavy_observables(
         .as_ref()
         .and_then(|r| rdf_shells(&r.r_bins, &r.total_gr, rho, is_3d));
 
-    let mut pair_rdf_shells = BTreeMap::new();
-    if let Some(ref r) = rdf {
-        let vol = effective_box_volume(snap, cfg.simulation.size.volume(is_3d)) as f64;
-        if vol > 0.0 {
-            let n_sp = snap.species_names.len().max(cfg.species_count());
-            let mut names_by_id: Vec<String> = (0..n_sp)
-                .map(|i| {
-                    snap.species_names
-                        .get(i)
-                        .or_else(|| cfg.particles.get(i).map(|s| &s.name))
-                        .cloned()
-                        .unwrap_or_else(|| format!("S{i}"))
-                })
-                .collect();
-            let mut species_counts: BTreeMap<String, usize> = BTreeMap::new();
-            for &t in &snap.types {
-                let idx = t as usize;
-                if idx >= names_by_id.len() {
-                    names_by_id.resize(idx + 1, String::new());
-                }
-                if names_by_id[idx].is_empty() {
-                    names_by_id[idx] = format!("S{idx}");
-                }
-                *species_counts.entry(names_by_id[idx].clone()).or_insert(0) += 1;
-            }
-            for (pair_name, gr) in &r.pair_gr {
-                let partner_count = names_by_id
-                    .iter()
-                    .enumerate()
-                    .find_map(|(a, name_a)| {
-                        let rest = pair_name.strip_prefix(name_a)?.strip_prefix('-')?;
-                        names_by_id
-                            .iter()
-                            .skip(a)
-                            .find(|name_b| name_b.as_str() == rest)
-                            .and_then(|name_b| species_counts.get(name_b).copied())
-                    })
-                    .or_else(|| {
-                        pair_name
-                            .rsplit_once('-')
-                            .and_then(|(_, b)| species_counts.get(b).copied())
-                    })
-                    .unwrap_or(0);
-                if partner_count > 0 {
-                    let rho_b = partner_count as f64 / vol;
-                    if let Some(sh) = rdf_shells(&r.r_bins, gr, rho_b, is_3d) {
-                        pair_rdf_shells.insert(pair_name.clone(), sh);
-                    }
-                }
-            }
-        }
-    }
+    let pair_rdf_shells = rdf
+        .as_ref()
+        .map(|r| pair_rdf_shells(r, snap, Some(cfg)))
+        .unwrap_or_default();
 
     let structure_factor = if let Some(ref r) = rdf {
         if cache_is_fresh {
@@ -133,13 +88,27 @@ pub(super) fn compute_heavy_observables(
         None
     };
 
-    let order_cutoff = shells
+    let pair_structure_factors = rdf
         .as_ref()
-        .and_then(|sh| sh.first_min_r)
-        .map(|r| r as f32)
-        .filter(|r| r.is_finite() && *r > 0.0);
+        .map(|r| pair_structure_factors(r, snap, Some(cfg), params.sq_q_points))
+        .unwrap_or_default();
+
+    let order_cutoff = if params.order_species_filter.is_some() {
+        None
+    } else {
+        shells
+            .as_ref()
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0)
+    };
+    let order_opts = OrderOptions {
+        cutoff: order_cutoff,
+        species_filter: params.order_species_filter.clone(),
+        min_neighbors: params.order_min_neighbors.unwrap_or(DEFAULT_MIN_NEIGHBORS),
+    };
     let order = guard.resolve("order_metrics", input.cached.order, || {
-        compute_order_metrics(snap, order_cutoff)
+        compute_order_metrics_with_options(snap, &order_opts)
     });
     let order_history_input = if is_subset { None } else { input.order_history };
     let order_history =
@@ -211,6 +180,7 @@ pub(super) fn compute_heavy_observables(
 
     HeavyObservables {
         pair_rdf_shells,
+        pair_structure_factors,
         order_stats,
         materials_pairs,
         bonds,

@@ -25,6 +25,8 @@ fn default_params() -> AnalyticsParams {
         dbscan_radius: 3.5,
         dbscan_min_points: 3,
         dbscan_species_filter: Some(vec![0, 1]),
+        order_species_filter: None,
+        order_min_neighbors: None,
         max_heavy_particles: 20_000,
         materials: Some(MaterialsOptions {
             species_a: 0,

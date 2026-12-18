@@ -37,6 +37,7 @@ pub struct AnalyticsExportBundle {
     pub rdf_shells: Option<RdfShells>,
     pub pair_rdf_shells: BTreeMap<String, RdfShells>,
     pub structure_factor: Option<StructureFactor>,
+    pub pair_structure_factors: BTreeMap<String, StructureFactor>,
     pub msd_history: Vec<MsdPoint>,
     pub diffusion: Option<DiffusionFit>,
     pub per_species_diffusion: BTreeMap<String, DiffusionFit>,
@@ -132,7 +133,14 @@ impl AnalyticsExportBundle {
                 "structure_factor",
                 "structure_factor.csv",
                 sq.q.len(),
-                |p| write_structure_factor_csv_with_header(p, sq, comment_ref),
+                |p| {
+                    write_structure_factor_csv_with_header(
+                        p,
+                        sq,
+                        &self.pair_structure_factors,
+                        comment_ref,
+                    )
+                },
             )?;
         }
         Ok(())

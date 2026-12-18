@@ -48,7 +48,16 @@ pub fn clusters(state: &StudioState, snapshot: &ParticleSnapshot) -> ClusterResu
 }
 
 pub fn filtered_snapshot(state: &StudioState, snapshot: &ParticleSnapshot) -> ParticleSnapshot {
-    let order = needs_order(state).then(|| hive_analytics::compute_order_metrics(snapshot, None));
+    let order = needs_order(state).then(|| {
+        hive_analytics::compute_order_metrics_with_options(
+            snapshot,
+            &hive_analytics::OrderOptions {
+                cutoff: state.analytics_sim.order_cutoff_override,
+                species_filter: state.analytics_sim.order_species.map(|s| vec![s as u32]),
+                min_neighbors: state.analytics_sim.order_min_neighbors.max(1),
+            },
+        )
+    });
     let clusters = needs_clusters(state).then(|| clusters(state, snapshot));
     // IDs outside the bounded GPU table still have an exact sparse label.
     // Supply it via the predicate's per-particle fallback, retaining the original IDs.

@@ -358,12 +358,17 @@ pub(super) fn apply_analytics_export<B: SimulationBackend>(
                 .simulation
                 .three_dimensions,
         }),
-        DialogKind::ExportStructureFactorCsv => session
-            .analytics
-            .cache
-            .structure
-            .clone()
-            .map(|structure| ExportTask::ExportStructureFactorCsv { path, structure }),
+        DialogKind::ExportStructureFactorCsv => {
+            let cache = &session.analytics.cache;
+            cache
+                .structure
+                .clone()
+                .map(|structure| ExportTask::ExportStructureFactorCsv {
+                    path,
+                    structure,
+                    pair_structure: cache.pair_structure.clone(),
+                })
+        }
         DialogKind::ExportMaterialsCsv => session
             .io
             .materials_to_export

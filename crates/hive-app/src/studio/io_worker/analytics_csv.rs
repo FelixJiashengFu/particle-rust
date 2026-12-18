@@ -6,14 +6,14 @@ use hive_analytics::{
         write_msd_csv_with_header, write_order_history_csv_with_header,
         write_thermo_csv_with_header,
     },
-    materials_morphology, number_density, structure_factor, DensityProfile, StructureFactor,
-    ThermoHistory, DEFAULT_MAX_HEAVY_PARTICLES,
+    materials_morphology, number_density, pair_structure_factors, structure_factor, DensityProfile,
+    StructureFactor, ThermoHistory, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 
 use crate::export_helpers::{
     export_config_from_ui, provenance_from_studio, save_clusters_csv, save_density_profile_csv,
     save_materials_csv, save_msd_csv, save_order_history_csv, save_rdf_csv,
-    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, selection,
+    save_structure_factor_csv_with_pairs, save_thermo_csv, save_velocity_csv, selection,
     selection_provenance_from_studio,
 };
 use crate::studio::session::StudioSession;
@@ -160,7 +160,8 @@ fn write_active_selection_snapshot_csv(
                 s: Vec::new(),
                 peak: None,
             });
-            save_structure_factor_csv(path, &sq)
+            let pair_sq = pair_structure_factors(&rdf, filtered, Some(cfg), params.sq_q_points);
+            save_structure_factor_csv_with_pairs(path, &sq, &pair_sq)
         }
         DialogKind::ExportMaterialsCsv => {
             materials_morphology(filtered, state.analytics_sim.materials)
@@ -255,7 +256,7 @@ pub(super) fn apply_full_system_csv_export<B: SimulationBackend>(
         DialogKind::ExportStructureFactorCsv => cache
             .structure
             .as_ref()
-            .map(|sq| save_structure_factor_csv(&path, sq)),
+            .map(|sq| save_structure_factor_csv_with_pairs(&path, sq, &cache.pair_structure)),
         DialogKind::ExportMaterialsCsv => session
             .io
             .materials_to_export

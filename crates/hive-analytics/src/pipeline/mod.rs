@@ -5,8 +5,10 @@ mod compute;
 mod config;
 mod guard;
 mod heavy;
+mod manifest;
 mod markdown;
 mod summary;
+mod summary_types;
 
 pub use bundle::AnalyticsExportBundle;
 pub use compute::AnalyticsExportPipeline;

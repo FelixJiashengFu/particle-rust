@@ -6,7 +6,7 @@ use anyhow::Result;
 use crate::bonds::BondAnalysis;
 use crate::clustering::ClusterResult;
 use crate::export::ensure_finite_f32;
-use crate::stats::{DensityProfile, StructureFactor};
+use crate::stats::DensityProfile;
 
 use super::{format_csv_field, sanitize_csv_header, write_csv_file};
 
@@ -70,27 +70,6 @@ pub fn write_order_history_csv_with_header(
 /// Writes global order parameter time-series (`psi6` in 2D, `q6` in 3D) to CSV.
 pub fn write_order_history_csv(path: &Path, history: &[[f64; 2]], is_3d: bool) -> Result<()> {
     write_order_history_csv_with_header(path, history, is_3d, None)
-}
-
-/// Writes the structure-factor CSV with an optional `#` comment header.
-pub fn write_structure_factor_csv_with_header(
-    path: &Path,
-    sq: &StructureFactor,
-    comment_header: Option<&str>,
-) -> Result<()> {
-    write_csv_file(path, comment_header, |w| {
-        writeln!(w, "q,s_q")?;
-        let rows = sq.q.len().min(sq.s.len());
-        for i in 0..rows {
-            writeln!(w, "{:.6},{:.6}", sq.q[i], sq.s[i])?;
-        }
-        Ok(())
-    })
-}
-
-/// Writes static structure factor `S(q)` to CSV.
-pub fn write_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()> {
-    write_structure_factor_csv_with_header(path, sq, None)
 }
 
 /// Writes one or more pair-resolved materials morphology slab tables to CSV with an optional `#`

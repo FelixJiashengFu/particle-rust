@@ -11,7 +11,6 @@ use anyhow::{bail, Context, Result};
 use crate::msd::MsdPoint;
 use crate::rdf::RdfResult;
 use crate::thermo::ThermoHistory;
-use crate::velocity::VelocityHistogram;
 
 use super::{ensure_finite_f32, ensure_finite_f64, ensure_parent_dir};
 
@@ -20,8 +19,7 @@ pub use structure::{
     write_clusters_csv_with_header, write_density_profile_csv,
     write_density_profile_csv_with_header, write_materials_csv, write_materials_csv_with_header,
     write_materials_pairs_csv_with_header, write_order_history_csv,
-    write_order_history_csv_with_header, write_structure_factor_csv,
-    write_structure_factor_csv_with_header,
+    write_order_history_csv_with_header,
 };
 
 fn is_formula_trigger(c: char) -> bool {
@@ -218,35 +216,6 @@ pub fn write_thermo_csv(
     species_names: &[String],
 ) -> Result<()> {
     write_thermo_csv_with_header(path, history, species_names, None)
-}
-
-/// Writes the speed histogram CSV with an optional `#` comment header.
-pub fn write_velocity_histogram_csv_with_header(
-    path: &Path,
-    hist: &VelocityHistogram,
-    comment_header: Option<&str>,
-) -> Result<()> {
-    write_csv_file(path, comment_header, |w| {
-        writeln!(w, "speed_bin,density,maxwell_boltzmann")?;
-        let rows = hist
-            .bin_centers
-            .len()
-            .min(hist.densities.len())
-            .min(hist.maxwell_boltzmann.len());
-        for i in 0..rows {
-            writeln!(
-                w,
-                "{:.6},{:.6},{:.6}",
-                hist.bin_centers[i], hist.densities[i], hist.maxwell_boltzmann[i]
-            )?;
-        }
-        Ok(())
-    })
-}
-
-/// Writes speed distribution histogram and Maxwell-Boltzmann reference curve to CSV.
-pub fn write_velocity_csv(path: &Path, hist: &VelocityHistogram) -> Result<()> {
-    write_velocity_histogram_csv_with_header(path, hist, None)
 }
 
 /// Writes the RDF CSV with an optional `#` comment header.

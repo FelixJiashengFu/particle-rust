@@ -229,6 +229,7 @@ impl AnalyticsExportPipeline {
         let report = build_summary_report(&SummaryReportInputs {
             config: input.config,
             pair_rdf_shells: &heavy.pair_rdf_shells,
+            pair_structure_factors: &heavy.pair_structure_factors,
             per_species_diffusion: &stats.per_species_diffusion,
             materials_pairs: &heavy.materials_pairs,
             bonds: heavy.bonds.as_ref(),
@@ -267,6 +268,7 @@ impl AnalyticsExportPipeline {
         AnalyticsExportBundle {
             thermo_history: light.thermo_history,
             pair_rdf_shells: heavy.pair_rdf_shells,
+            pair_structure_factors: heavy.pair_structure_factors,
             per_species_diffusion: stats.per_species_diffusion,
             materials_pairs: heavy.materials_pairs,
             bonds: heavy.bonds,

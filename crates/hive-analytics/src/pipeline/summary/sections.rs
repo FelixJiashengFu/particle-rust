@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::velocity::VelocityHistogram;
+
+use super::super::summary_types::{SummarySpeciesVelocity, SummaryVelocityHistogram};
 use super::{SummaryPeak, SummaryReportInputs, SummaryStatistics, SummaryThermodynamics};
 
 pub(super) fn summarize_thermodynamics<'a>(
@@ -68,5 +71,33 @@ pub(super) fn summarize_statistics<'a>(
         rdf_shells: ctx.shells,
         pair_rdf_shells: ctx.pair_rdf_shells,
         structure_factor_peak: sq_peak.map(|(q, s)| SummaryPeak { q, s }),
+        pair_structure_factor_peaks: super::collect_pair_sq_peaks(ctx.pair_structure_factors),
+    }
+}
+
+pub(super) fn summarize_velocity(hist: &VelocityHistogram) -> SummaryVelocityHistogram {
+    let per_species = if hist.per_species.len() > 1 {
+        hist.per_species
+            .iter()
+            .map(|sp| {
+                (
+                    sp.species_name.clone(),
+                    SummarySpeciesVelocity {
+                        count: sp.count,
+                        mass: sp.mass,
+                        mean_speed: sp.mean_speed,
+                        rms_speed: sp.rms_speed,
+                    },
+                )
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    SummaryVelocityHistogram {
+        mean_speed: hist.mean_speed,
+        rms_speed: hist.rms_speed,
+        bins: hist.bin_centers.len(),
+        per_species,
     }
 }
