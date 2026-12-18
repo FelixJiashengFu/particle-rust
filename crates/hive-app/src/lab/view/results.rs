@@ -267,6 +267,10 @@ fn structure_real_space(
         obs_key,
     }
     .draw(ui, height);
+    if matches!(*mode, Paint::Displacement | Paint::Nonaffinity) && !plots::has_paint_data(m, *mode)
+    {
+        live_amber_notice(ui, l.tr(Msg::LabNoReference));
+    }
     ui.horizontal_wrapped(|ui| {
         for (name, c) in m.species.iter().zip(colors) {
             ui.colored_label(*c, "●");
@@ -555,7 +559,7 @@ mod tests {
     #[test]
     fn headless_structure_and_results_render_empty_and_populated_states() {
         let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
 

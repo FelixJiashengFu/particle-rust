@@ -52,7 +52,7 @@ fn cutoff_angle_plane_range_and_language_toggle_expose_accesskit_names_across_lo
     for lang_init in [UiLang::En, UiLang::Zh, UiLang::Uk] {
         // 3D periodic preset exposes cutoff, angle, and XY/XZ/YZ plane controls.
         let cfg_3d = parse_yaml_config(hive_core::find_preset("28").unwrap().yaml).unwrap();
-        let mut lab_3d = Laboratory::new(cfg_3d, Some("28_diamond".into()), None, 42);
+        let mut lab_3d = Laboratory::new(cfg_3d, Some("28_diamond".into()), None, None, 42);
         lab_3d.plan.axes = [0, 2]; // XZ selected
         let ctx_3d = egui::Context::default();
         ctx_3d.enable_accesskit();
@@ -108,7 +108,7 @@ fn cutoff_angle_plane_range_and_language_toggle_expose_accesskit_names_across_lo
 
         // Scan view on preset with live_params exposes distinct min/max sweep range DragValues.
         let cfg_scan = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-        let mut lab_scan = Laboratory::new(cfg_scan, Some("21_graphene".into()), None, 42);
+        let mut lab_scan = Laboratory::new(cfg_scan, Some("21_graphene".into()), None, None, 42);
         lab_scan.scan = true;
         assert!(lab_scan.variable.is_some());
         let ctx_scan = egui::Context::default();
@@ -180,7 +180,7 @@ fn dynamic_banners_emit_live_regions_without_moving_focus() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.plan.steps = 4;
     lab.plan.discard = 2;
     lab.plan.samples = 2;
@@ -364,7 +364,7 @@ fn focus_handoff_saves_studio_widget_focuses_lab_header_and_restores_on_exit() {
 
         // Frame 2 (Enter Lab): save Studio focus and pass focus_initial to Lab.
         focus.on_open(&ctx);
-        let mut lab = Laboratory::new(cfg.clone(), Some("21_graphene".into()), None, 42);
+        let mut lab = Laboratory::new(cfg.clone(), Some("21_graphene".into()), None, None, 42);
         let mut lang = UiLang::En;
         let (_, lab_out) = run_lab_frame(
             &ctx,
@@ -434,7 +434,7 @@ fn focus_handoff_saves_studio_widget_focuses_lab_header_and_restores_on_exit() {
     let mut focus = ModalFocusState::default();
     assert_eq!(ctx.memory(|m| m.focused()), None);
     focus.on_open(&ctx);
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     let mut lang = UiLang::En;
     let _ = run_lab_frame(
         &ctx,

@@ -1,10 +1,10 @@
 use hive_analytics::{is_drift_significant, series_stats, split_rhat, MIN_RHAT_SAMPLES};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MIN_EFFECTIVE_SAMPLES: f64 = 20.0;
 const MAX_EQUILIBRATED_RHAT: f64 = 1.01;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ThermoSample {
     pub step: u64,
     pub time: f64,
@@ -12,7 +12,7 @@ pub struct ThermoSample {
     pub potential_per_site: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EquilibrationStatus {
     Equilibrated,
@@ -30,7 +30,7 @@ impl EquilibrationStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeedEquilibration {
     pub seed: u64,
     pub n: usize,
@@ -41,7 +41,7 @@ pub struct SeedEquilibration {
     pub n_eff: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObservableEquilibration {
     pub seeds: Vec<SeedEquilibration>,
     pub max_abs_drift_z: Option<f64>,
@@ -54,7 +54,7 @@ pub struct ObservableEquilibration {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConditionEquilibration {
     pub samples_per_seed: usize,
     pub temperature: ObservableEquilibration,

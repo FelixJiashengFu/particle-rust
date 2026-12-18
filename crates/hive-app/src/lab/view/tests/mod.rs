@@ -1,8 +1,12 @@
 mod a11y;
 mod cache_and_render;
+mod session;
 mod workflow;
 
 impl super::Laboratory {
+    pub(crate) fn test_has_pending_studio_sync(&self) -> bool {
+        self.pending_studio_sync.is_some()
+    }
     pub(crate) fn test_seed(&self) -> u64 {
         self.seed
     }

@@ -21,7 +21,7 @@ fn run_controls(ctx: &egui::Context, lab: &mut Laboratory, dirty: bool) -> Actio
 #[test]
 fn scan_controls_clamp_discard_and_samples_and_cell_controls_init_species() {
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     let ctx = egui::Context::default();
 
     // Scan mode clamps discard < steps and samples <= (steps - discard).min(64).
@@ -50,7 +50,7 @@ fn scan_controls_clamp_discard_and_samples_and_cell_controls_init_species() {
 #[test]
 fn model_for_output_handles_prepared_and_missing_example_states() {
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 77);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 77);
 
     let (yaml, seed) = lab.model_for_output().unwrap();
     assert_eq!(seed, 77);

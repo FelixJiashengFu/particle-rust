@@ -157,7 +157,7 @@ fn keyboard_map_navigation_picking_backspace_and_escape_without_returning() {
     let (obs, _, cfg) = sample_obs_and_study();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.frame = Some(obs);
     let mut lang = UiLang::En;
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280., 900.));

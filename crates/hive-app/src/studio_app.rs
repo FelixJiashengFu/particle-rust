@@ -57,6 +57,7 @@ pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
     lab_focus: ModalFocusState,
+    lab_was_open: bool,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
@@ -228,6 +229,7 @@ impl StudioApp {
             },
             laboratory: None,
             lab_focus: ModalFocusState::default(),
+            lab_was_open: false,
             zao: crate::zao::view::Panel::from_gui_args(&gui_args),
             lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
@@ -241,8 +243,15 @@ impl StudioApp {
     fn show_laboratory(&mut self, ui: &mut egui::Ui) {
         use crate::lab::view::Action;
         let ctx = ui.ctx().clone();
-        if self.laboratory.is_none() {
+        if !self.lab_was_open {
             self.lab_focus.on_open(&ctx);
+            crate::lab::view::open_or_sync_from_studio(
+                &mut self.laboratory,
+                &mut self.session,
+                &ctx,
+                std::mem::take(&mut self.lab_demo),
+            );
+            self.lab_was_open = true;
         }
         let lab = ensure_laboratory(
             &mut self.laboratory,
@@ -287,11 +296,15 @@ impl StudioApp {
                 return;
             }
             self.session.io.invalidate_trajectory_loads();
+            lab.mark_studio_synced(
+                self.session.state.sim.effective_config(),
+                self.session.state.sim.active_preset_id.as_deref(),
+            );
         }
         if !matches!(action, Action::Stay) {
             self.session.state.runtime.lab_open = false;
+            self.lab_was_open = false;
             self.session.state.timing.reset_frame_timer();
-            self.laboratory = None;
             self.lab_focus.on_close(&ctx);
             ctx.request_repaint();
         }
@@ -426,12 +439,16 @@ impl StudioApp {
     }
 }
 
+/// Closing Materials Lab keeps the session (study, reference frame, view state) so it can be
+/// resumed, but cancels any running lab job so no background work outlives the open workspace.
 fn sync_laboratory_lifecycle(
     laboratory: &mut Option<crate::lab::view::Laboratory>,
     lab_open: bool,
 ) {
     if !lab_open {
-        *laboratory = None;
+        if let Some(lab) = laboratory.as_mut() {
+            lab.cancel_job();
+        }
     }
 }
 
@@ -441,35 +458,17 @@ fn ensure_laboratory<'a, B: SimulationBackend>(
     ctx: &egui::Context,
     lab_demo: &mut bool,
 ) -> &'a mut crate::lab::view::Laboratory {
-    use crate::lab::view::Laboratory;
     if laboratory.is_none() {
-        if session.state.runtime.is_recording() {
-            session.io.stop_recording(&mut session.state);
-        }
-        let live = if session.state.sim.is_replaying() {
-            session.analytics.history.current()
-        } else if session.state.sim.effective_config().simulation.count as usize
-            <= hive_analytics::local::MAX_LAB_PARTICLES
-        {
-            crate::studio::sim_backend::readback_or_report(
-                &mut session.state,
-                &session.sim,
-                session.sim.readback_snapshot(),
-            )
-            .map(Arc::new)
-        } else {
-            None
-        };
-        let mut lab = Laboratory::new(
-            session.state.sim.effective_config().clone(),
-            session.state.sim.active_preset_id.clone(),
-            live,
-            session.state.sim.seed,
+        crate::lab::view::open_or_sync_from_studio(
+            laboratory,
+            session,
+            ctx,
+            std::mem::take(lab_demo),
         );
-        lab.prepare(ctx, session.state.chrome.lang, std::mem::take(lab_demo));
-        *laboratory = Some(lab);
     }
-    laboratory.as_mut().unwrap()
+    laboratory
+        .as_mut()
+        .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
 fn poll_background_io_if_studio_active<B: SimulationBackend>(
@@ -583,6 +582,7 @@ impl eframe::App for StudioApp {
             self.show_laboratory(ui);
             return;
         }
+        self.lab_was_open = false;
 
         self.poll_background_io(&ctx);
         let action = process_global_inputs(&ctx, &mut self.session);

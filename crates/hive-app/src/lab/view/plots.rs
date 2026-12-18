@@ -114,6 +114,14 @@ fn grid(
 
 const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
+pub(super) fn has_paint_data(map: &LocalMap, mode: Paint) -> bool {
+    mode == Paint::Species
+        || map
+            .sites
+            .iter()
+            .any(|s| spot(mode, s, map.probe.target).is_some())
+}
+
 pub(super) struct MapView<'a> {
     pub lang: UiLang,
     pub map: &'a LocalMap,
@@ -178,8 +186,25 @@ fn handle_map_input(
     }
 }
 
-fn paint_heat_legend(p: &egui::Painter, rect: Rect, theme: &PlotTheme, max: f64) {
+/// Paints the heat-scale legend, or `no_data_hint` in its place when the mode has nothing to show.
+fn paint_heat_legend(
+    p: &egui::Painter,
+    rect: Rect,
+    theme: &PlotTheme,
+    max: f64,
+    no_data_hint: Option<&str>,
+) {
     let o = rect.left_bottom() + vec2(12., -13.);
+    if let Some(hint) = no_data_hint {
+        p.text(
+            o,
+            Align2::LEFT_CENTER,
+            hint,
+            FontId::proportional(11.),
+            theme.peak_high,
+        );
+        return;
+    }
     for i in 0..64 {
         p.line_segment(
             [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
@@ -217,6 +242,7 @@ impl MapView<'_> {
 
             let rect = aspect(resp.rect.shrink(23.), geom.ratio);
             let max = paint.max;
+            let has_data = paint.has_data;
             let radius =
                 ((rect.area() / self.map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
             let closest = geom.closest(rect, resp.hover_pos());
@@ -288,7 +314,8 @@ impl MapView<'_> {
                 }
             }
             if self.mode != Paint::Species {
-                paint_heat_legend(p, resp.rect, &theme, max);
+                let hint = (!has_data).then(|| self.lang.tr(Msg::LabNoReference));
+                paint_heat_legend(p, resp.rect, &theme, max, hint);
             }
             status
         });

@@ -322,7 +322,7 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
                 ProvenanceInput::default(),
                 &serialize_yaml_config(source).unwrap(),
             ),
-            version: env!("CARGO_PKG_VERSION"),
+            version: env!("CARGO_PKG_VERSION").into(),
             name: source.name.clone(),
             plan: plan.clone(),
             conditions,

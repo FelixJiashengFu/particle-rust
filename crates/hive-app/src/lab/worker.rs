@@ -1,5 +1,6 @@
 //! One owned job per laboratory. A single terminal message bounds the queue.
 //! Replacing the lab cancels the old generation and drops its receiver.
+use super::load::{LoadedStudy, LoadedTrajectory, LoadedYaml};
 use super::study::{self, Observation, Plan, Study};
 use crate::orchestration::{step_cpu_cancellable, CANCELLABLE_STEP_CHUNK};
 use anyhow::{ensure, Result};
@@ -14,6 +15,9 @@ pub enum Output {
     Frame(Box<Observation>),
     Run(Arc<Study>),
     Saved(Option<PathBuf>),
+    LoadedYaml(LoadedYaml),
+    LoadedTrajectory(LoadedTrajectory),
+    LoadedStudy(LoadedStudy),
 }
 
 pub struct Job {
@@ -99,9 +103,26 @@ pub fn preview(
     )?)))
 }
 
-pub fn captured(frame: &ParticleSnapshot, plan: &Plan) -> Result<Output> {
-    Ok(Output::Frame(Box::new(Observation::from_snapshot(
-        frame, None, plan,
+pub fn captured_observation(
+    frame: &ParticleSnapshot,
+    reference: Option<&ParticleSnapshot>,
+    plan: &Plan,
+) -> Result<Observation> {
+    if let Some(ref_snap) = reference {
+        if let Ok(obs) = Observation::from_snapshot(frame, Some(ref_snap), plan) {
+            return Ok(obs);
+        }
+    }
+    Observation::from_snapshot(frame, None, plan)
+}
+
+pub fn captured(
+    frame: &ParticleSnapshot,
+    reference: Option<&ParticleSnapshot>,
+    plan: &Plan,
+) -> Result<Output> {
+    Ok(Output::Frame(Box::new(captured_observation(
+        frame, reference, plan,
     )?)))
 }
 
@@ -130,10 +151,44 @@ mod tests {
         assert_eq!(x.map.step, 20);
         assert_eq!(x.map.reference_step, Some(0));
         let s = CpuSimulation::new(&cfg, 7).snapshot();
-        let Output::Frame(y) = captured(&s, &p).unwrap() else {
+        let Output::Frame(y) = captured(&s, None, &p).unwrap() else {
             panic!()
         };
         assert!(y.map.reference_step.is_none());
         assert_eq!(y.map.stats.mismatches, Some(0));
+    }
+
+    #[test]
+    fn captured_with_reference_populates_deformation_and_falls_back_on_mismatch() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let plan = Plan::new(&cfg);
+        let mut sim = CpuSimulation::new(&cfg, 7);
+        let ref_snap = sim.snapshot();
+        sim.step(20);
+        let live_snap = sim.snapshot();
+
+        let Output::Frame(with_ref) = captured(&live_snap, Some(&ref_snap), &plan).unwrap() else {
+            panic!()
+        };
+        assert_eq!(with_ref.map.step, 20);
+        assert_eq!(with_ref.map.reference_step, Some(0));
+        assert!(with_ref.map.sites.iter().any(|s| s.shift.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.d2_min.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.dilation.is_some()));
+        assert!(with_ref.map.sites.iter().any(|s| s.lost.is_some()));
+
+        // Incompatible reference (mismatched particle count) gracefully falls back to None.
+        let mut bad_ref = ref_snap.clone();
+        bad_ref.positions.pop();
+        bad_ref.types.pop();
+        bad_ref.orig_ids.pop();
+        bad_ref.unwrapped_positions.pop();
+        let Output::Frame(fallback) = captured(&live_snap, Some(&bad_ref), &plan).unwrap() else {
+            panic!()
+        };
+        assert_eq!(fallback.map.step, 20);
+        assert!(fallback.map.reference_step.is_none());
+        assert!(fallback.map.sites.iter().all(|s| s.shift.is_none()));
+        assert!(fallback.map.sites.iter().all(|s| s.d2_min.is_none()));
     }
 }

@@ -19,14 +19,14 @@ use hive_core::{
     CpuSimulation, LabMetricDefault, ParticleSnapshot, SimulationConfig, MAX_YAML_BYTES,
 };
 use rayon::prelude::*;
-use serde::Serialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Condvar, Mutex,
 };
+use std::{borrow::Cow, collections::BTreeMap};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub parameter: Option<String>,
     pub values: Vec<f32>,
@@ -116,7 +116,7 @@ impl Plan {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExampleOutlier {
     pub checked_metrics: usize,
     pub max_abs_z: Option<f64>,
@@ -126,7 +126,7 @@ pub struct ExampleOutlier {
     pub per_metric_z: BTreeMap<String, Option<f64>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub map: LocalMap,
     pub plane: Option<ReciprocalPlane>,
@@ -155,7 +155,7 @@ impl Observation {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Condition {
     pub value: Option<f32>,
     pub yaml: String,
@@ -213,9 +213,9 @@ impl Condition {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Study {
-    pub version: &'static str,
+    pub version: Cow<'static, str>,
     pub name: String,
     pub provenance: StudyProvenance,
     pub power: PowerDiagnostics,
@@ -873,7 +873,7 @@ pub fn run_with_provenance(
     }
     let power = populate_metrics_and_power(&mut conditions, &plan);
     Ok(Study {
-        version: env!("CARGO_PKG_VERSION"),
+        version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
         name: source.name.clone(),
         provenance,
         power,

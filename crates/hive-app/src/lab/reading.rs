@@ -1,10 +1,10 @@
 //! A measurement is absent when its denominator or local fit is missing.
 use super::equilibration::ThermoSample;
 use hive_analytics::local::ShellStats;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     Coordination,
@@ -63,7 +63,7 @@ impl Metric {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reading {
     pub step: u64,
     pub time: f64,
@@ -72,7 +72,7 @@ pub struct Reading {
     pub shell: ShellStats,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Trial {
     pub seed: u64,
     pub readings: Vec<Reading>,
@@ -128,7 +128,7 @@ impl Trial {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Estimate {
     pub mean: f64,
     pub sem: Option<f64>,
@@ -140,7 +140,7 @@ pub struct Estimate {
 }
 
 /// Paired comparison statistics against a chosen baseline condition.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedTest {
     pub baseline: usize,
     pub estimate: Option<Estimate>,
@@ -154,7 +154,7 @@ pub struct PairedTest {
 
 /// Per-condition, per-metric summary that preserves exact valid frame/seed counts even
 /// when strict no-imputation causes `stats` to collapse to `None`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetricSummary {
     pub metric: Metric,
     pub stats: Option<Estimate>,

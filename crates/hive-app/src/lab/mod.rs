@@ -2,6 +2,7 @@
 pub mod cli;
 mod equilibration;
 mod export;
+mod load;
 mod provenance;
 mod reading;
 mod report;
