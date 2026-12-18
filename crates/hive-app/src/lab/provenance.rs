@@ -1,5 +1,6 @@
 //! Pure-Rust SHA-256 checksums, UTC timestamps, and study execution provenance.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Internal payload schema version for `study.json` (Materials Lab study data).
@@ -23,11 +24,11 @@ pub struct ProvenanceInput {
 ///
 /// Bundle-level schema metadata lives in `manifest.json` (`hive-study/2`);
 /// `schema_version` here identifies only the internal `study.json` payload version.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudyProvenance {
     /// Internal `study.json` payload version (`LAB_SCHEMA_VERSION`).
-    pub schema_version: &'static str,
-    pub binary_version: &'static str,
+    pub schema_version: Cow<'static, str>,
+    pub binary_version: Cow<'static, str>,
     pub timestamp_utc: String,
     pub target_platform: String,
     pub origin: String,
@@ -46,8 +47,8 @@ impl StudyProvenance {
         };
         let hash_source = input.input_yaml.as_deref().unwrap_or(fallback_yaml);
         Self {
-            schema_version: LAB_SCHEMA_VERSION,
-            binary_version: env!("CARGO_PKG_VERSION"),
+            schema_version: Cow::Borrowed(LAB_SCHEMA_VERSION),
+            binary_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
             timestamp_utc: utc_now_iso8601(),
             target_platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             origin,

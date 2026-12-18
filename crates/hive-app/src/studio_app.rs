@@ -1,37 +1,42 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use egui::{Rect, ViewportCommand};
+use egui::ViewportCommand;
 use hive_core::MAX_PASSES_PER_FRAME;
-use hive_gpu::{GlassCompositor, SceneRenderer};
+use hive_gpu::{FrameReadbackRing, GlassCompositor, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
 use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
-use crate::studio::analytics_controller::AnalyticsController;
-use crate::studio::automation::{apply_startup_overrides, AutomationController};
-use crate::studio::camera_controller::{CameraController, FollowSources};
-use crate::studio::input::{
-    apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
-    sync_overrides_to_gpu,
-};
 use crate::studio::io_worker::IoWorker;
 use crate::studio::panel_controller::{PanelController, PanelFrame};
+use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::startup;
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
+use crate::studio::{
+    analytics_controller::AnalyticsController,
+    automation::{apply_startup_overrides, AutomationController},
+    camera_controller::{CameraController, FollowSources},
+    input::{
+        apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
+        sync_overrides_to_gpu,
+    },
+};
 use crate::ui::glass;
 use crate::ui::i18n::studio_window_title;
 #[cfg(test)]
 use crate::ui::i18n::UiLang;
-use crate::ui::palette::{ModalFocusState, PaletteState};
-use crate::ui::theme::{apply_palette, install_fonts};
-use crate::ui::themes::Palette;
+use crate::ui::{
+    palette::{ModalFocusState, PaletteState},
+    theme::{apply_palette, install_fonts},
+    themes::Palette,
+};
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
@@ -51,6 +56,8 @@ fn load_app_icon() -> Result<egui::IconData> {
 pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
+    lab_focus: ModalFocusState,
+    lab_was_open: bool,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
     viewport: ViewportController,
@@ -180,6 +187,7 @@ impl StudioApp {
         rs.renderer.write().callback_resources.insert(StudioGpu {
             scene: SceneRenderer::new(&rs.device, rs.target_format),
             glass: GlassCompositor::new(&rs.device, rs.target_format),
+            frame_ring: FrameReadbackRing::new(),
         });
 
         let is_3d = state.sim.effective_config().simulation.three_dimensions;
@@ -204,7 +212,10 @@ impl StudioApp {
         }
 
         state.runtime.lab_open |= gui_args.lab;
-        let _ = gui_args.zao.then(|| state.runtime.open_zao(&cc.egui_ctx));
+        let _ = (gui_args.zao || gui_args.zao_bundle.is_some())
+            .then(|| state.runtime.open_zao(&cc.egui_ctx));
+        let mut io = IoWorker::new();
+        io.attach_render_state(rs.clone());
         Ok(Self {
             session: StudioSession {
                 sim,
@@ -212,14 +223,14 @@ impl StudioApp {
                 camera,
                 panels: PanelController::default(),
                 analytics,
-                io: IoWorker::new(),
+                io,
                 palette,
                 help_focus,
             },
             laboratory: None,
-            zao: gui_args.zao.then(|| {
-                crate::zao::view::Panel::new(gui_args.zao_smiles.as_deref(), gui_args.zao_port)
-            }),
+            lab_focus: ModalFocusState::default(),
+            lab_was_open: false,
+            zao: crate::zao::view::Panel::from_gui_args(&gui_args),
             lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
             viewport: ViewportController::new(Some(rs), cc.egui_ctx.pixels_per_point()),
             automation: AutomationController::new(gui_args),
@@ -232,6 +243,16 @@ impl StudioApp {
     fn show_laboratory(&mut self, ui: &mut egui::Ui) {
         use crate::lab::view::Action;
         let ctx = ui.ctx().clone();
+        if !self.lab_was_open {
+            self.lab_focus.on_open(&ctx);
+            crate::lab::view::open_or_sync_from_studio(
+                &mut self.laboratory,
+                &mut self.session,
+                &ctx,
+                std::mem::take(&mut self.lab_demo),
+            );
+            self.lab_was_open = true;
+        }
         let lab = ensure_laboratory(
             &mut self.laboratory,
             &mut self.session,
@@ -243,6 +264,7 @@ impl StudioApp {
             ui,
             &mut self.session.state.chrome.lang,
             self.session.state.yaml.is_dirty(),
+            self.lab_focus.take_pending(),
         );
         if self.session.state.chrome.lang != old_lang {
             ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -274,11 +296,16 @@ impl StudioApp {
                 return;
             }
             self.session.io.invalidate_trajectory_loads();
+            lab.mark_studio_synced(
+                self.session.state.sim.effective_config(),
+                self.session.state.sim.active_preset_id.as_deref(),
+            );
         }
         if !matches!(action, Action::Stay) {
             self.session.state.runtime.lab_open = false;
+            self.lab_was_open = false;
             self.session.state.timing.reset_frame_timer();
-            self.laboratory = None;
+            self.lab_focus.on_close(&ctx);
             ctx.request_repaint();
         }
     }
@@ -338,13 +365,9 @@ impl StudioApp {
             .camera
             .export_camera(self.session.panels.layout.as_ref());
         let viewport = &self.viewport;
-        poll_background_io_if_studio_active(
-            &mut self.session,
-            ctx,
-            |st, sim, clusters, path, size| {
-                viewport.render_scene_png(st, sim, export_cam, clusters, path, size)
-            },
-        );
+        poll_background_io_if_studio_active(&mut self.session, ctx, |st, sim, clusters, size| {
+            viewport.render_scene_rgba(st, sim, export_cam, clusters, size)
+        });
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
@@ -396,25 +419,11 @@ impl StudioApp {
         apply_action(ctx, action, &mut self.session);
     }
 
-    fn finish_frame(&mut self, ctx: &egui::Context, screen: Rect) {
+    fn finish_frame(&mut self, ctx: &egui::Context) {
         let export_cam = self
             .session
             .camera
             .export_camera(self.session.panels.layout.as_ref());
-        if self.session.state.runtime.is_recording() {
-            let ppp = ctx.pixels_per_point();
-            let size = [
-                (screen.width().max(0.0) * ppp).round() as u32,
-                (screen.height().max(0.0) * ppp).round() as u32,
-            ];
-            let state = &mut self.session.state;
-            let sim = &self.session.sim;
-            let clusters = self.session.analytics.cache.clusters.as_ref();
-            let viewport = &self.viewport;
-            self.session.io.record_frame(state, size, |st, sz| {
-                viewport.render_scene_rgba(st, sim, export_cam, clusters, sz)
-            });
-        }
         self.session
             .io
             .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
@@ -430,12 +439,16 @@ impl StudioApp {
     }
 }
 
+/// Closing Materials Lab keeps the session (study, reference frame, view state) so it can be
+/// resumed, but cancels any running lab job so no background work outlives the open workspace.
 fn sync_laboratory_lifecycle(
     laboratory: &mut Option<crate::lab::view::Laboratory>,
     lab_open: bool,
 ) {
     if !lab_open {
-        *laboratory = None;
+        if let Some(lab) = laboratory.as_mut() {
+            lab.cancel_job();
+        }
     }
 }
 
@@ -445,70 +458,47 @@ fn ensure_laboratory<'a, B: SimulationBackend>(
     ctx: &egui::Context,
     lab_demo: &mut bool,
 ) -> &'a mut crate::lab::view::Laboratory {
-    use crate::lab::view::Laboratory;
     if laboratory.is_none() {
-        if session.state.runtime.is_recording() {
-            session.io.stop_recording(&mut session.state);
-        }
-        let live = if session.state.sim.is_replaying() {
-            session.analytics.history.current()
-        } else if session.state.sim.effective_config().simulation.count as usize
-            <= hive_analytics::local::MAX_LAB_PARTICLES
-        {
-            crate::studio::sim_backend::readback_or_report(
-                &mut session.state,
-                &session.sim,
-                session.sim.readback_snapshot(),
-            )
-            .map(Arc::new)
-        } else {
-            None
-        };
-        let mut lab = Laboratory::new(
-            session.state.sim.effective_config().clone(),
-            session.state.sim.active_preset_id.clone(),
-            live,
-            session.state.sim.seed,
+        crate::lab::view::open_or_sync_from_studio(
+            laboratory,
+            session,
+            ctx,
+            std::mem::take(lab_demo),
         );
-        lab.prepare(ctx, session.state.chrome.lang, std::mem::take(lab_demo));
-        *laboratory = Some(lab);
     }
-    laboratory.as_mut().unwrap()
+    laboratory
+        .as_mut()
+        .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
 fn poll_background_io_if_studio_active<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    render_png: impl FnMut(
+    render_rgba: impl FnMut(
         &StudioState,
         &B,
         Option<&hive_analytics::ClusterResult>,
-        &Path,
         [u32; 2],
-    ) -> Result<()>,
+    ) -> Result<Vec<u8>>,
 ) -> bool {
     if session.state.runtime.zao_open || session.state.runtime.lab_open {
         return false;
     }
-    poll_background_io_with_backend(session, ctx, render_png);
+    poll_background_io_with_backend(session, ctx, render_rgba);
     true
 }
 
 fn poll_background_io_with_backend<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     ctx: &egui::Context,
-    mut render_png: impl FnMut(
+    render_rgba: impl FnMut(
         &StudioState,
         &B,
         Option<&hive_analytics::ClusterResult>,
-        &Path,
         [u32; 2],
-    ) -> Result<()>,
+    ) -> Result<Vec<u8>>,
 ) {
-    session.io.poll_studio_shot(&mut session.state.chrome);
-    for outcome in session.io.poll_dialog_outcomes() {
-        IoWorker::apply_dialog_outcome(outcome, ctx, session, &mut render_png);
-    }
+    IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
     for outcome in session.io.poll_trajectory_loads() {
         match outcome.result {
             Ok(prepared) => {
@@ -541,9 +531,7 @@ impl eframe::App for StudioApp {
 
     fn on_exit(&mut self) {
         self.session.state.runtime.stop_recording();
-        self.session
-            .io
-            .finalize_recording(&self.session.state.runtime, &mut self.session.state.chrome);
+        self.session.io.flush_for_exit();
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -594,6 +582,7 @@ impl eframe::App for StudioApp {
             self.show_laboratory(ui);
             return;
         }
+        self.lab_was_open = false;
 
         self.poll_background_io(&ctx);
         let action = process_global_inputs(&ctx, &mut self.session);
@@ -602,6 +591,7 @@ impl eframe::App for StudioApp {
         self.session
             .analytics
             .poll_async_readbacks_and_worker(&mut self.session.state, &self.session.sim);
+        poll_and_enqueue_recording(&ctx, self.viewport.render_state(), &mut self.session);
         let counters = self.step_simulation(&ctx);
 
         let screen = ui.max_rect();
@@ -627,6 +617,12 @@ impl eframe::App for StudioApp {
         let modal_owns_input =
             modal_was_open || self.session.palette.open || self.session.state.runtime.help_open;
 
+        let capture = next_capture_request(
+            &ctx,
+            screen,
+            self.viewport.render_state(),
+            &mut self.session,
+        );
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.viewport.viewport(
                 ui,
@@ -635,6 +631,7 @@ impl eframe::App for StudioApp {
                 &self.session.sim,
                 &mut self.session.camera,
                 &mut self.session.analytics,
+                capture,
             );
         });
         self.session.analytics.poll_if_needed(
@@ -643,7 +640,7 @@ impl eframe::App for StudioApp {
             &self.session.sim,
             counters.2,
         );
-        self.finish_frame(&ctx, screen);
+        self.finish_frame(&ctx);
     }
 }
 

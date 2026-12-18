@@ -11,9 +11,15 @@ use hive_analytics::{
     scattering::ReciprocalPlane,
 };
 
+mod canvas;
 mod projection;
+use canvas::{accessible_plot_canvas, accessible_plot_canvas_with_ui};
+mod readout;
 pub(super) use projection::{aspect, num, spot, MapProjection};
 use projection::{paint_response_series, step_cursor};
+pub(in crate::lab::view) use readout::{
+    format_diffraction_readout, top_three_peaks, wavevector_metrics,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlotTheme {
@@ -60,44 +66,6 @@ impl PlotTheme {
     }
 }
 
-fn accessible_plot_canvas(
-    ui: &mut Ui,
-    id_salt: &str,
-    height: f32,
-    label: &str,
-    paint: impl FnOnce(&egui::Response, &egui::Painter) -> Option<String>,
-) -> egui::Response {
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
-    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
-    if resp.has_focus() {
-        if resp.gained_focus() {
-            ui.ctx().request_repaint();
-        }
-        ui.memory_mut(|m| {
-            m.set_focus_lock_filter(
-                resp.id,
-                EventFilter {
-                    tab: false,
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    escape: true,
-                },
-            );
-        });
-    }
-    glass::a11y_label(&resp, Role::Canvas, label);
-    let painter = ui.painter_at(rect);
-    let live_message = paint(&resp, &painter);
-    let ring_painter = ui.painter_at(rect.expand(4.0));
-    glass::paint_focus_ring_rect(&ring_painter, &resp, rect, 10.0);
-    glass::a11y_live_status(
-        ui,
-        resp.id.with("live_status"),
-        live_message.as_deref().unwrap_or(""),
-    );
-    resp
-}
-
 fn grid(
     ui: &mut Ui,
     id_salt: &str,
@@ -114,6 +82,14 @@ fn grid(
 
 const UV_FULL: Rect = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
 
+pub(super) fn has_paint_data(map: &LocalMap, mode: Paint) -> bool {
+    mode == Paint::Species
+        || map
+            .sites
+            .iter()
+            .any(|s| spot(mode, s, map.probe.target).is_some())
+}
+
 pub(super) struct MapView<'a> {
     pub lang: UiLang,
     pub map: &'a LocalMap,
@@ -124,6 +100,7 @@ pub(super) struct MapView<'a> {
     pub cursor: &'a mut Option<usize>,
     pub cache: &'a mut cache::ViewCache,
     pub obs_key: cache::ObsKey,
+    pub viewport: &'a mut viewport::Viewport2D,
 }
 
 fn handle_map_input(
@@ -178,8 +155,25 @@ fn handle_map_input(
     }
 }
 
-fn paint_heat_legend(p: &egui::Painter, rect: Rect, theme: &PlotTheme, max: f64) {
+/// Paints the heat-scale legend, or `no_data_hint` in its place when the mode has nothing to show.
+fn paint_heat_legend(
+    p: &egui::Painter,
+    rect: Rect,
+    theme: &PlotTheme,
+    max: f64,
+    no_data_hint: Option<&str>,
+) {
     let o = rect.left_bottom() + vec2(12., -13.);
+    if let Some(hint) = no_data_hint {
+        p.text(
+            o,
+            Align2::LEFT_CENTER,
+            hint,
+            FontId::proportional(11.),
+            theme.peak_high,
+        );
+        return;
+    }
     for i in 0..64 {
         p.line_segment(
             [o + vec2(i as f32, -2.), o + vec2(i as f32, 2.)],
@@ -195,106 +189,140 @@ fn paint_heat_legend(p: &egui::Painter, rect: Rect, theme: &PlotTheme, max: f64)
     );
 }
 
+/// Rings the highlighted site and its neighbours and returns its readout (plus any ruler text).
+#[allow(clippy::too_many_arguments)]
+fn paint_site_highlight(
+    p: &egui::Painter,
+    map: &LocalMap,
+    ruler: &ruler::Ruler,
+    theme: &PlotTheme,
+    canvas: Rect,
+    idx: usize,
+    radius: f32,
+    project_idx: &dyn Fn(usize) -> egui::Pos2,
+) -> Option<String> {
+    let s = map.sites.get(idx)?;
+    for &j in s.neighbors.iter().flatten() {
+        p.circle_stroke(project_idx(j), radius + 2., Stroke::new(1.4, theme.primary));
+    }
+    p.circle_stroke(
+        project_idx(idx),
+        radius + 4.,
+        Stroke::new(2., theme.highlight),
+    );
+    let site_text = format!(
+        "#{}  {}  z={}",
+        s.id,
+        map.species[s.kind as usize],
+        s.neighbors
+            .as_ref()
+            .map_or("—".into(), |q| q.len().to_string())
+    );
+    p.text(
+        canvas.min + vec2(10., 8.),
+        Align2::LEFT_TOP,
+        &site_text,
+        FontId::monospace(12.),
+        theme.highlight,
+    );
+    Some(match ruler.summary(map) {
+        Some(ruler_text) => format!("{site_text} · {ruler_text}"),
+        None => site_text,
+    })
+}
+
 impl MapView<'_> {
     pub fn draw(&mut self, ui: &mut Ui, height: f32) {
         let theme = PlotTheme::from_palette(&pal());
         let label = self.lang.tr(Msg::LabReal);
         let ctx = ui.ctx().clone();
-        accessible_plot_canvas(ui, "lab-map-canvas", height, label, |resp, p| {
-            if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
-                return None;
-            }
-            let (geom, paint, tex) = self.cache.ensure_map(
-                &ctx,
-                self.obs_key,
-                self.map,
-                self.axes,
-                self.colors,
-                self.mode,
-                resp.rect,
-            );
-            p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
-
-            let rect = aspect(resp.rect.shrink(23.), geom.ratio);
-            let max = paint.max;
-            let radius =
-                ((rect.area() / self.map.sites.len().max(1) as f32).sqrt() * 0.23).clamp(1.4, 7.0);
-            let closest = geom.closest(rect, resp.hover_pos());
-            handle_map_input(
-                &ctx,
-                resp,
-                self.map.sites.len(),
-                closest,
-                self.ruler,
-                self.cursor,
-            );
-
-            let project_idx = |idx: usize| {
-                let [nx, ny] = geom.norm_pos[idx];
-                pos2(
-                    rect.left() + nx * rect.width(),
-                    rect.bottom() - ny * rect.height(),
-                )
-            };
-            let highlight = closest.or(*self.cursor).or(self.ruler.0.last().copied());
-            for (j, &index) in self.ruler.0.iter().enumerate() {
-                if index >= geom.norm_pos.len() {
-                    continue;
+        let canvas_sense = Sense::click_and_drag();
+        accessible_plot_canvas_with_ui(
+            ui,
+            "lab-map-canvas",
+            height,
+            label,
+            canvas_sense,
+            |ui, resp, p| {
+                if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
+                    return None;
                 }
-                let pos = project_idx(index);
-                p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
-                p.text(
-                    pos + vec2(radius + 5., -radius - 2.),
-                    Align2::LEFT_BOTTOM,
-                    ["A", "B", "C"][j],
-                    FontId::monospace(13.),
-                    theme.highlight,
+                let projection_ratio = MapProjection::new(self.map, self.axes).ratio;
+                let base_rect = aspect(resp.rect.shrink(23.), projection_ratio);
+                // Clicks are handled by `handle_map_input`; the viewport only zooms and pans.
+                let _ = self.viewport.handle_input(ui, resp, base_rect);
+                let rect = self.viewport.transform_rect(base_rect);
+                let (geom, paint, tex) = self.cache.ensure_map(
+                    &ctx,
+                    self.obs_key,
+                    self.map,
+                    self.axes,
+                    self.colors,
+                    self.mode,
+                    resp.rect,
+                    *self.viewport,
                 );
-            }
-            let mut status = None;
-            if let Some(idx) = highlight {
-                if let Some(s) = self.map.sites.get(idx) {
-                    for &j in s.neighbors.iter().flatten() {
-                        p.circle_stroke(
-                            project_idx(j),
-                            radius + 2.,
-                            Stroke::new(1.4, theme.primary),
-                        );
+                p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
+
+                let max = paint.max;
+                let has_data = paint.has_data;
+                let radius = ((rect.area() / self.map.sites.len().max(1) as f32).sqrt() * 0.23)
+                    .clamp(1.4, 7.0);
+                let closest = geom.closest(rect, resp.hover_pos());
+                handle_map_input(
+                    &ctx,
+                    resp,
+                    self.map.sites.len(),
+                    closest,
+                    self.ruler,
+                    self.cursor,
+                );
+
+                let project_idx = |idx: usize| {
+                    let [nx, ny] = geom.norm_pos[idx];
+                    pos2(
+                        rect.left() + nx * rect.width(),
+                        rect.bottom() - ny * rect.height(),
+                    )
+                };
+                let highlight = closest.or(*self.cursor).or(self.ruler.0.last().copied());
+                for (j, &index) in self.ruler.0.iter().enumerate() {
+                    if index >= geom.norm_pos.len() {
+                        continue;
                     }
-                    p.circle_stroke(
-                        project_idx(idx),
-                        radius + 4.,
-                        Stroke::new(2., theme.highlight),
-                    );
-                    let site_text = format!(
-                        "#{}  {}  z={}",
-                        s.id,
-                        self.map.species[s.kind as usize],
-                        s.neighbors
-                            .as_ref()
-                            .map_or("—".into(), |q| q.len().to_string())
-                    );
+                    let pos = project_idx(index);
+                    p.circle_stroke(pos, radius + 3.0, Stroke::new(1.5, theme.highlight));
                     p.text(
-                        resp.rect.min + vec2(10., 8.),
-                        Align2::LEFT_TOP,
-                        &site_text,
-                        FontId::monospace(12.),
+                        pos + vec2(radius + 5., -radius - 2.),
+                        Align2::LEFT_BOTTOM,
+                        ["A", "B", "C"][j],
+                        FontId::monospace(13.),
                         theme.highlight,
                     );
-                    status = Some(match self.ruler.summary(self.map) {
-                        Some(ruler_text) => format!("{site_text} · {ruler_text}"),
-                        None => site_text,
-                    });
                 }
-            }
-            if self.mode != Paint::Species {
-                paint_heat_legend(p, resp.rect, &theme, max);
-            }
-            status
-        });
+                let status = highlight.and_then(|idx| {
+                    paint_site_highlight(
+                        p,
+                        self.map,
+                        self.ruler,
+                        &theme,
+                        resp.rect,
+                        idx,
+                        radius,
+                        &project_idx,
+                    )
+                });
+                if self.mode != Paint::Species {
+                    let hint = (!has_data).then(|| self.lang.tr(Msg::LabNoReference));
+                    paint_heat_legend(p, resp.rect, &theme, max, hint);
+                }
+                status
+            },
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn diffraction(
     ui: &mut Ui,
     lang: UiLang,
@@ -303,19 +331,26 @@ pub(super) fn diffraction(
     cursor: &mut Option<usize>,
     cache: &mut cache::ViewCache,
     obs_key: cache::ObsKey,
+    viewport: &mut viewport::Viewport2D,
 ) {
     let theme = PlotTheme::from_palette(&pal());
     let ctx = ui.ctx().clone();
-    accessible_plot_canvas(
+    accessible_plot_canvas_with_ui(
         ui,
         "lab-diffraction-canvas",
         height,
         lang.tr(Msg::LabDiffraction),
-        |resp, p| {
+        Sense::click_and_drag(),
+        |ui, resp, p| {
             if resp.rect.width() <= 46.0 || resp.rect.height() <= 46.0 {
                 return None;
             }
-            let (data, tex) = cache.ensure_diffraction(&ctx, obs_key, section, resp.rect);
+            let [sx, sy] = section.spacing.map(|s| s as f32);
+            let base_rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
+            let _ = viewport.handle_input(ui, resp, base_rect);
+            let rect = viewport.transform_rect(base_rect);
+            let (data, tex) =
+                cache.ensure_diffraction(&ctx, obs_key, section, resp.rect, *viewport);
             p.image(tex.id(), resp.rect, UV_FULL, Color32::WHITE);
 
             if let Some(i) = *cursor {
@@ -339,8 +374,6 @@ pub(super) fn diffraction(
                 }
             }
 
-            let [sx, sy] = section.spacing.map(|s| s as f32);
-            let rect = aspect(resp.rect.shrink(23.), (sx / sy).clamp(1e-4, 1e4));
             let hover_info = resp
                 .hover_pos()
                 .and_then(|mouse| data.hit_test(section, rect, mouse));
@@ -356,7 +389,7 @@ pub(super) fn diffraction(
             let info = hover_info.or(cursor_info);
             let (text, status) = if let Some((pos, h, k, v)) = info {
                 p.circle_stroke(pos, 7., Stroke::new(1.3, theme.highlight));
-                let readout = format!("({h}, {k})   S = {}", num(Some(v)));
+                let readout = format_diffraction_readout(h, k, v, section.spacing);
                 (readout.clone(), Some(readout))
             } else {
                 ("log(1 + S)    ±k".to_owned(), None)

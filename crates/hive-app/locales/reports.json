@@ -12,6 +12,13 @@
       "fr": "Échantillons insuffisants",
       "de": "Zu wenige Stichproben"
     },
+    "single_seed": {
+      "en": "Single seed (R̂ requires at least 2 seeds)",
+      "zh": "单种子运行（计算 R̂ 至少需要 2 个种子）",
+      "uk": "Одне початкове значення (для R̂ потрібно щонайменше 2)",
+      "fr": "Graine unique (R̂ requiert au moins 2 graines)",
+      "de": "Einzelner Startwert (R̂ erfordert mindestens 2 Startwerte)"
+    },
     "significant_drift": {
       "en": "Significant drift",
       "zh": "存在显著漂移",
@@ -176,6 +183,20 @@
       "uk": "У рівновазі",
       "fr": "À l’équilibre",
       "de": "Im Gleichgewicht"
+    },
+    "inconclusive": {
+      "en": "Inconclusive",
+      "zh": "尚无定论",
+      "uk": "Невизначено",
+      "fr": "Non concluant",
+      "de": "Nicht eindeutig"
+    },
+    "notEquilibrated": {
+      "en": "Not equilibrated",
+      "zh": "未平衡",
+      "uk": "Не в рівновазі",
+      "fr": "Non équilibré",
+      "de": "Nicht im Gleichgewicht"
     },
     "drift": {
       "en": "drift > 3σ",

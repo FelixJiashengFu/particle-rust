@@ -1,5 +1,5 @@
 //! Non-blocking double-buffered GPU staging rings for snapshot and single-particle readbacks.
-
+pub use crate::frame_readback::{CompletedFrame, FrameReadbackRing};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -499,12 +499,13 @@ impl SnapshotReadbackRing {
     }
 }
 
-/// Parameters for a synchronous batched snapshot + stats readback.
+/// Parameters for a synchronous batched snapshot (+ optional stats) readback.
 #[derive(Clone, Copy)]
 pub(crate) struct SyncSnapshotReadbackRequest<'a> {
     pub particles_src: &'a wgpu::Buffer,
     pub aux_src: &'a wgpu::Buffer,
     pub stats_src: &'a wgpu::Buffer,
+    pub with_stats: bool,
     pub particle_cap: usize,
     pub particle_count: u32,
     pub generation: u64,
@@ -636,24 +637,17 @@ impl SyncSnapshotStaging {
             let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
             let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
-            let particles_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_particles"),
-                size: p_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            let aux_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_aux"),
-                size: a_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
-            let stats_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sync_snapshot_stats"),
-                size: s_bytes,
-                usage,
-                mapped_at_creation: false,
-            });
+            let mk = |label, size| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let particles_buf = mk("sync_snapshot_particles", p_bytes);
+            let aux_buf = mk("sync_snapshot_aux", a_bytes);
+            let stats_buf = mk("sync_snapshot_stats", s_bytes);
 
             *particle_cap_slot = cap;
             *generation_slot = generation;
@@ -673,12 +667,16 @@ impl SyncSnapshotStaging {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         req: SyncSnapshotReadbackRequest<'_>,
-    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, GpuStatsOut)> {
+    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, Option<GpuStatsOut>)> {
         use anyhow::Context;
 
         let count = req.particle_count as usize;
         if count == 0 {
-            return Ok((Vec::new(), Vec::new(), GpuStatsOut::default()));
+            return Ok((
+                Vec::new(),
+                Vec::new(),
+                req.with_stats.then(GpuStatsOut::default),
+            ));
         }
 
         let staging = self.ensure_allocated(device, req.particle_cap, req.generation);
@@ -713,7 +711,8 @@ impl SyncSnapshotStaging {
                 Ok((
                     particles,
                     aux,
-                    *bytemuck::from_bytes::<GpuStatsOut>(s_slice),
+                    req.with_stats
+                        .then(|| *bytemuck::from_bytes::<GpuStatsOut>(s_slice)),
                 ))
             },
         )

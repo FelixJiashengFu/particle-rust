@@ -105,24 +105,6 @@ impl GpuSimulation {
         .inspect_err(|err| log::error!("GPU readback `{label}` failed: {err:#}"))
     }
 
-    pub(super) fn readback_raw_particles(&self) -> anyhow::Result<Vec<ParticleGpu>> {
-        let n = self.particle_count as usize;
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
-        self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
-    }
-
-    pub(super) fn readback_raw_aux(&self) -> anyhow::Result<Vec<AuxParticleGpu>> {
-        let n = self.particle_count as usize;
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
-    }
-
     pub(super) fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if !self.grid_dirty || self.particle_count == 0 {
             return;
@@ -184,11 +166,29 @@ impl GpuSimulation {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    fn lock_sync_staging(&self) -> std::sync::MutexGuard<'_, crate::readback::SyncSnapshotStaging> {
+        self.sync_staging
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
-    /// ordered canonically by `orig_id` when contiguous.
+    /// ordered canonically by `orig_id` when contiguous. Reuses `MAP_READ | COPY_DST`
+    /// staging buffers across calls in a single submission and single blocking poll.
     pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
-        let raw_p = self.readback_raw_particles()?;
-        let raw_a = self.readback_raw_aux()?;
+        let (raw_p, raw_a, _) = self.lock_sync_staging().readback_sync(
+            &self.device,
+            &self.queue,
+            SyncSnapshotReadbackRequest {
+                particles_src: &self.buffers.particles_a,
+                aux_src: &self.buffers.aux_a,
+                stats_src: &self.buffers.stats_out,
+                with_stats: false,
+                particle_cap: self.buffers.particle_cap,
+                particle_count: self.particle_count,
+                generation: self.buffer_generation,
+            },
+        )?;
         Ok(build_particle_snapshot(
             raw_p,
             raw_a,
@@ -204,13 +204,14 @@ impl GpuSimulation {
     pub fn readback_snapshot_with_stats(
         &mut self,
     ) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
-        let (raw_p, raw_a, stats) = self.sync_staging.readback_sync(
+        let (raw_p, raw_a, stats) = self.lock_sync_staging().readback_sync(
             &self.device,
             &self.queue,
             SyncSnapshotReadbackRequest {
                 particles_src: &self.buffers.particles_a,
                 aux_src: &self.buffers.aux_a,
                 stats_src: &self.buffers.stats_out,
+                with_stats: true,
                 particle_cap: self.buffers.particle_cap,
                 particle_count: self.particle_count,
                 generation: self.buffer_generation,
@@ -223,19 +224,19 @@ impl GpuSimulation {
             self.step_count,
             self.sim_time,
         );
-        Ok((snap, stats))
+        Ok((snap, stats.unwrap_or_default()))
     }
 
     /// Returns `(allocated_particle_cap, allocation_count)` for the synchronous batched readback
     /// staging buffers (for diagnostics/tests).
     pub fn sync_readback_staging_metrics(&self) -> (usize, u64) {
-        self.sync_staging.metrics()
+        self.lock_sync_staging().metrics()
     }
 
     pub(super) fn invalidate_readback_rings(&mut self) {
         self.buffer_generation = self.buffer_generation.wrapping_add(1);
         self.snapshot_ring.clear();
-        self.sync_staging.clear();
+        self.lock_sync_staging().clear();
         self.inspect_ring.clear();
     }
 

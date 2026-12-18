@@ -1,7 +1,7 @@
 use hive_analytics::sweep::{
-    sweep_run_filename, sweep_run_materials_filename, SweepAxis as ManifestSweepAxis,
-    SweepCondition as ManifestCondition, SweepManifest, SweepParams, SweepRun,
-    SWEEP_SUMMARY_FILENAME,
+    sweep_run_filename, sweep_run_materials_filename, sweep_run_xyz_filename,
+    SweepAxis as ManifestSweepAxis, SweepCondition as ManifestCondition, SweepManifest,
+    SweepParams, SweepRun, SWEEP_SUMMARY_FILENAME,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +14,8 @@ use anyhow::{bail, Context, Result};
 use hive_analytics::{
     ensemble_stats, format_csv_field, summarize_caveats, to_finite_json_value,
     write_finite_json_pretty, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, CaveatsSummary, EnsembleStats, ExportCaveats, MaterialsOptions,
-    RunProvenance, ANALYTICS_SCHEMA_VERSION,
+    CachedObservables, CaveatsSummary, ClusterOptions, EnsembleStats, ExportCaveats,
+    MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use hive_core::{ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;
@@ -27,13 +27,14 @@ use crate::cli::{
 };
 use crate::export_helpers::{
     resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
-    save_thermo_csv, APP_VERSION,
+    save_thermo_csv, save_xyz, APP_VERSION,
 };
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 use crate::study_bundle::{
-    publish_staged_dir, seal_bundle, sha256_file, validate_output_dir, write_manifest_json,
-    ConditionRef, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2,
-    STUDY_SCHEMA_V2,
+    build_native_diagnostics, publish_staged_dir, seal_bundle, sha256_file, validate_output_dir,
+    write_diagnostics_json, write_manifest_json, ConditionDiagnosticInput, ConditionRef,
+    DiagnosticSeriesInput, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind,
+    StudyManifestV2, DIAGNOSTICS_FILENAME, STUDY_SCHEMA_V2,
 };
 
 use crate::config_io::{
@@ -51,15 +52,21 @@ use hive_analytics::{
 };
 mod caveats;
 mod compare;
+mod compare_report;
 mod grid;
 mod manifest;
 mod report;
 mod sweep;
+mod sweep_io;
+pub(crate) mod trajectory_compat;
 use caveats::*;
 pub use compare::cmd_compare;
+use compare_report::*;
 use grid::*;
 use manifest::*;
 pub use sweep::cmd_sweep;
+use sweep_io::write_sweep_table_csv;
+pub(crate) use sweep_io::write_sweep_table_csv_from_manifest;
 /// Maximum byte size allowed for a single JSON summary or sweep manifest file in `compare`.
 pub const MAX_SUMMARY_JSON_BYTES: usize = 16 * 1024 * 1024;
 

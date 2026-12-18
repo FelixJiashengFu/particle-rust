@@ -41,9 +41,13 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check Rust file-length ratchet
+      - name: Check workspace file-length ratchet
         if: runner.os == 'Linux'
         run: python3 .github/scripts/check-file-lengths.py
+
+      - name: Check lint suppression ratchet
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/check-suppressions.py
 
       - name: Check workspace targets
         run: cargo check --locked --workspace --all-targets
@@ -107,7 +111,7 @@ jobs:
           source .venv/bin/activate
           ruff check tools tests/python
           ruff format --check tools tests/python
-          mypy tools
+          mypy tools tests/python
           python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
           python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
           python -m unittest discover -s tests/python -v

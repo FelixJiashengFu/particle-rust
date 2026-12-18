@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::too_many_lines))]
 
+pub mod audit;
 pub mod bonds;
 pub mod caveats;
 pub mod clustering;
@@ -14,6 +15,7 @@ pub mod materials;
 pub mod mixing;
 pub mod msd;
 pub mod order;
+pub mod pair_structure;
 pub mod paired_report;
 pub mod pipeline;
 pub mod rdf;
@@ -30,6 +32,12 @@ pub mod trajectory;
 pub mod transport;
 pub mod velocity;
 
+pub use audit::{
+    analytics_params_differ, audit_comparison, check_compatibility,
+    check_within_ensemble_heterogeneity, extract_materials_metadata, extract_species_label,
+    floats_differ, format_caveat_warnings, format_ensemble_caveat_warnings, format_float_list,
+    unique_floats, ComparisonDiagnostics, CompatibilityWarning, MaterialsMetadata, RunMetadata,
+};
 pub use bonds::{
     detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
     BondSegment,
@@ -53,11 +61,11 @@ pub use export::{
     write_mixing_pairs_csv, write_mixing_pairs_csv_with_header, write_mixing_pairs_rows,
     write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
     write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
-    write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
-    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
-    write_velocity_histogram_csv_with_header, ExtendedXyzFrame, FiniteJsonSerializer,
-    MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES, MAX_TRAJECTORY_FRAMES,
-    MAX_TRAJECTORY_TOTAL_PARTICLES,
+    write_structure_factor_csv, write_structure_factor_csv_with_header,
+    write_structure_factor_csv_with_pairs, write_summary_json, write_thermo_csv,
+    write_thermo_csv_with_header, write_velocity_csv, write_velocity_histogram_csv_with_header,
+    ExtendedXyzFrame, FiniteJsonSerializer, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
+    MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
 pub use hydrate::{
     adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
@@ -71,6 +79,7 @@ pub use order::{
     OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
     ORDER_CUTOFF_REFRESH_EVERY,
 };
+pub use pair_structure::{pair_rdf_shells, pair_structure_factors};
 pub use paired_report::{
     aggregate_paired_caveats, format_paired_sweep_csv, format_paired_sweep_markdown, FlaggedRun,
     PairedCaveatsReport, PairedComparisonEntry, PairedComparisonSummary, PairedSweepV2Report,
@@ -96,7 +105,7 @@ pub use stats::{
     split_rhat, strict_ensemble_stats, structure_factor, student_t_two_sided_p_value,
     t_critical_95, thermo_summary, welch_satterthwaite_df, DensityProfile, DiffusionFit, Ensemble,
     EnsembleStats, RdfShells, SeriesStats, SplitRhat, StrictEnsembleStats, StructureFactor,
-    ThermoSummary,
+    ThermoSummary, MIN_RHAT_SAMPLES,
 };
 pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
-pub use velocity::{compute_velocity_histogram, VelocityHistogram};
+pub use velocity::{compute_velocity_histogram, SpeciesVelocityHistogram, VelocityHistogram};

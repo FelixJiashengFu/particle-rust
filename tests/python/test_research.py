@@ -335,11 +335,42 @@ class StudyTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        self.assertGreaterEqual(verify(sweep_dir), 12)
+        self.assertGreaterEqual(verify(sweep_dir), 13)
         manifest = json.loads((sweep_dir / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema"], "hive-study/2")
         self.assertEqual(manifest["study_kind"], "sweep")
-        self.assertEqual(manifest["diagnostics"]["status"], "unavailable")
+        self.assertEqual(manifest["diagnostics"]["status"], "available")
+        self.assertEqual(manifest["artifacts"]["diagnostics"], "diagnostics.json")
+        native_sweep_diag = json.loads((sweep_dir / "diagnostics.json").read_text(encoding="utf-8"))
+        self.assertEqual(native_sweep_diag["schema"], "hive-diagnostics/2")
+        self.assertEqual(native_sweep_diag["engine"], "native")
+        self.assertIsNone(native_sweep_diag["pymbar_version"])
+
+        sweep_bundles_dir = self.root / "native-sweep-bundles"
+        subprocess.run(
+            [
+                BIN,
+                "sweep",
+                "--preset",
+                "01_morse_liquids",
+                "--backend",
+                "cpu",
+                "--set",
+                "simulation.count=32",
+                "--seeds",
+                "42",
+                "--steps",
+                "50",
+                "--out-bundles",
+                "--out-dir",
+                str(sweep_bundles_dir),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.assertGreaterEqual(verify(sweep_bundles_dir), 10)
+        bundles_sums = (sweep_bundles_dir / "SHA256SUMS.txt").read_text(encoding="ascii")
+        self.assertIn("  run_c000_s42/", bundles_sums)
 
         lab_dir = self.root / "native-lab"
         subprocess.run(
@@ -356,8 +387,6 @@ class StudyTests(unittest.TestCase):
                 "24",
                 "--discard",
                 "8",
-                "--samples",
-                "8",
                 "--order",
                 "4",
                 "--out",
@@ -366,10 +395,31 @@ class StudyTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        self.assertGreaterEqual(verify(lab_dir), 10)
+        self.assertGreaterEqual(verify(lab_dir), 11)
         lab_manifest = json.loads((lab_dir / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(lab_manifest["schema"], "hive-study/2")
         self.assertEqual(lab_manifest["study_kind"], "lab")
+        self.assertEqual(lab_manifest["diagnostics"]["status"], "available")
+        self.assertEqual(lab_manifest["artifacts"]["diagnostics"], "diagnostics.json")
+        native_lab_diag = json.loads((lab_dir / "diagnostics.json").read_text(encoding="utf-8"))
+        self.assertEqual(native_lab_diag["schema"], "hive-diagnostics/2")
+        self.assertEqual(native_lab_diag["engine"], "native")
+        self.assertIsNone(native_lab_diag["pymbar_version"])
+        self.assertEqual(native_lab_diag["conditions"][0]["runs"][0]["n"], 8)
+
+        if os.name == "posix":
+            from research_mcp import _directory, sampling_diagnostics_data
+
+            with _directory(self.root) as root_fd:
+                for name, col in (
+                    ("native-sweep", "potential_energy"),
+                    ("native-sweep-bundles", "potential_energy"),
+                    ("native-lab", "potential_per_site"),
+                ):
+                    mcp_diag = sampling_diagnostics_data(root_fd, name)
+                    self.assertEqual(mcp_diag["status"], "available")
+                    self.assertEqual(mcp_diag["engine"], "native")
+                    self.assertEqual(mcp_diag["column"], col)
 
         # Diagnose both bundles (using real pymbar when available, or deterministic stub otherwise).
         def stub_diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, detect=True):
@@ -424,6 +474,8 @@ class StudyTests(unittest.TestCase):
 
         self.assertEqual(len(sweep_diag["conditions"]), 2)
         self.assertEqual(len(lab_diag["conditions"]), 2)
+        self.assertEqual(sweep_diag["engine"], "pymbar")
+        self.assertEqual(lab_diag["engine"], "pymbar")
         self.assertGreaterEqual(verify(sweep_dir), 13)
         self.assertGreaterEqual(verify(lab_dir), 11)
         updated_manifest = json.loads((sweep_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -876,7 +928,7 @@ class StudyTests(unittest.TestCase):
             lab_diag = diagnose_bundle(default_lab)
             self.assertEqual(len(sweep_diag["conditions"]), 2)
             self.assertEqual(len(lab_diag["conditions"]), 2)
-            self.assertEqual(verify(sweep_dir), count_before + 1)
+            self.assertEqual(verify(sweep_dir), count_before)
             self.assertGreaterEqual(verify(default_lab), 11)
             with self.assertRaisesRegex(ValueError, "insufficient samples.*--samples 8"):
                 diagnose_bundle(short_lab)
@@ -951,4 +1003,4 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(len(diag["conditions"][0]["runs"]), 2)
             for run in diag["conditions"][0]["runs"]:
                 self.assertEqual(run["step_stride"], 37)
-            self.assertEqual(verify(default_args_lab), count_before + 1)
+            self.assertEqual(verify(default_args_lab), count_before)

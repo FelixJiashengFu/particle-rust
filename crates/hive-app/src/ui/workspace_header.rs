@@ -54,7 +54,11 @@ pub fn show_workspace_header_with_focus(
                 back = true;
             }
             let lang_resp = ui.button(lang.toggle_label());
-            glass::a11y_label(&lang_resp, Role::Button, UiLang::SWITCH_HINT);
+            glass::a11y_label(
+                &lang_resp,
+                Role::Button,
+                format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label()),
+            );
             glass::accessible_popover_text(ui, &lang_resp, UiLang::SWITCH_HINT);
             if lang_resp.clicked() {
                 *lang = lang.toggle();
@@ -105,7 +109,8 @@ mod tests {
             assert!(has_text("Particle/Dance"));
             assert!(has_text(lang.tr(Msg::ZaoOpen)));
             assert!(has_text(lang.tr(Msg::LabBack)));
-            assert!(has_text(UiLang::SWITCH_HINT));
+            let expected_lang = format!("{} ({})", UiLang::SWITCH_HINT, lang.toggle_label());
+            assert!(has_text(&expected_lang));
             assert!(has_text(lang.tr(Msg::LabUnits)));
         }
     }

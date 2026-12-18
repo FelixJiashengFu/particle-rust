@@ -23,7 +23,7 @@ fn pick_recording_dir_is_ignored_while_lab_or_zao_is_open() {
             },
             &ctx,
             &mut session,
-            |_, _, _, _, _| Ok(()),
+            |_, _, _, _| Ok(Vec::new()),
         );
 
         assert!(

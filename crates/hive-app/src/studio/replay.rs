@@ -501,8 +501,8 @@ pub fn is_trajectory_path(path: &Path) -> bool {
 
 /// The frames to export as a trajectory: the buffered history, extended by the live tip when
 /// the run has advanced past the last captured frame (and the tip is compatible).
-/// When `ExportScope::ActiveSelection` is enabled with active filters/brush, each frame is
-/// filtered using the unified CPU selection predicate.
+/// With an active-selection export scope, each frame is filtered by the CPU selection predicate.
+#[cfg(test)]
 pub fn trajectory_frames_for_export(
     state: &mut StudioState,
     sim: &dyn SimulationBackend,

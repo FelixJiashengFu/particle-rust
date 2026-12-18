@@ -1,3 +1,4 @@
+use super::super::equilibration::EquilibrationStatus;
 use super::*;
 use hive_core::{find_preset, parse_yaml_config};
 
@@ -293,7 +294,6 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
             let cfg = scan_config(source, plan, index).unwrap();
             let yaml = serialize_yaml_config(&cfg).unwrap();
             let mut trials = Vec::with_capacity(plan.seeds.len());
-            let mut traces = Vec::with_capacity(plan.seeds.len());
             let mut example = None;
             for (replica, &seed) in plan.seeds.iter().enumerate() {
                 let out = execute_trial(&cfg, &ctx, index, replica, seed)
@@ -303,10 +303,11 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
                     example = out.example;
                 }
                 trials.push(out.trial);
-                traces.push(out.trace);
             }
+            let trace_refs: Vec<&[ThermoSample]> =
+                trials.iter().map(|t| t.thermo_trace.as_slice()).collect();
             conditions.push(Condition {
-                equilibration: compute_equilibration(&plan.seeds, &traces),
+                equilibration: compute_equilibration(&plan.seeds, &trace_refs),
                 example_outlier: compute_example_outlier(&trials),
                 metrics: BTreeMap::new(),
                 value: plan.values.get(index).copied(),
@@ -321,7 +322,7 @@ fn run_sequential_single_thread_reference(source: &SimulationConfig, plan: &Plan
                 ProvenanceInput::default(),
                 &serialize_yaml_config(source).unwrap(),
             ),
-            version: env!("CARGO_PKG_VERSION"),
+            version: env!("CARGO_PKG_VERSION").into(),
             name: source.name.clone(),
             plan: plan.clone(),
             conditions,
@@ -425,9 +426,22 @@ fn nested_study_keeps_progress_on_the_caller_and_skips_discarded_samples() {
         .unwrap();
         assert_eq!(last, 55 * 2 * 2);
         for condition in study.conditions {
-            // Two intervals of 19 steps each with a 16-step maximum batch size.
-            assert_eq!(condition.equilibration.samples_per_seed, 4);
+            // Uniform 16-step trace stride across (17, 55] records at steps 33 and 49.
+            assert_eq!(condition.equilibration.samples_per_seed, 2);
+            assert_eq!(
+                condition.equilibration.status,
+                EquilibrationStatus::Inconclusive
+            );
+            assert!(!condition.equilibration.equilibrated);
             for trial in condition.trials {
+                assert_eq!(
+                    trial
+                        .thermo_trace
+                        .iter()
+                        .map(|s| s.step)
+                        .collect::<Vec<_>>(),
+                    [33, 49]
+                );
                 assert_eq!(
                     trial.readings.iter().map(|r| r.step).collect::<Vec<_>>(),
                     [36, 55]

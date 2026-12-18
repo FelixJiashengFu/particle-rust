@@ -7,7 +7,7 @@ fn benchmark_structure_view_100_frames() {
     let cfg = parse_yaml_config(hive_core::find_preset("28").unwrap().yaml).unwrap();
     for n in [2048usize, 8192usize] {
         let ctx = egui::Context::default();
-        let mut lab = Laboratory::new(cfg.clone(), Some("28_diamond".into()), None, 42);
+        let mut lab = Laboratory::new(cfg.clone(), Some("28_diamond".into()), None, None, 42);
         lab.frame = Some(synthetic_observation(n, 12, 48));
         let mut lang = UiLang::En;
         // Warmup frame
@@ -19,7 +19,7 @@ fn benchmark_structure_view_100_frames() {
             ..Default::default()
         };
         let mut warm = ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         });
         warm.textures_delta.clear();
 
@@ -36,7 +36,7 @@ fn benchmark_structure_view_100_frames() {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                lab.show(ui, &mut lang, false);
+                lab.show(ui, &mut lang, false, false);
             });
             last_shapes = count_shapes(&out.shapes);
             out.textures_delta.clear();
@@ -69,7 +69,7 @@ fn benchmark_structure_view_100_frames() {
 fn cache_stays_warm_across_hover_clicks_and_repaints() {
     let ctx = egui::Context::default();
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.edit.edits = 2;
     lab.edit.from = Some(lab.cfg.species_names()[0].clone());
     let prepared = lab.prepared().unwrap();
@@ -90,7 +90,7 @@ fn cache_stays_warm_across_hover_clicks_and_repaints() {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         })
     };
 
@@ -167,7 +167,7 @@ fn cache_stays_warm_across_hover_clicks_and_repaints() {
 fn cache_invalidates_on_mode_axes_viewport_dpi_and_observation_changes() {
     let ctx = egui::Context::default();
     let cfg = parse_yaml_config(hive_core::find_preset("28").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("28_diamond".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("28_diamond".into()), None, None, 42);
     let mut obs = synthetic_observation(64, 4, 8);
     obs.plane = None; // Without plane, axes follows self.plan.axes in 3D.
     lab.frame = Some(obs);
@@ -187,7 +187,7 @@ fn cache_invalidates_on_mode_axes_viewport_dpi_and_observation_changes() {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let mut out = ctx.run_ui(input, |ui| {
-            lab.show(ui, &mut lang, false);
+            lab.show(ui, &mut lang, false, false);
         });
         out.textures_delta.clear();
     };
@@ -236,7 +236,7 @@ fn cache_invalidates_on_mode_axes_viewport_dpi_and_observation_changes() {
 
     // Switching to a scan study example and changing case invalidates caches.
     let cfg2 = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut study_lab = Laboratory::new(cfg2, Some("21_graphene".into()), None, 42);
+    let mut study_lab = Laboratory::new(cfg2, Some("21_graphene".into()), None, None, 42);
     study_lab.plan.steps = 4;
     study_lab.plan.discard = 2;
     study_lab.plan.samples = 2;
@@ -397,7 +397,7 @@ fn diffraction_inverse_grid_hit_test_matches_bruteforce() {
 #[test]
 fn rasterization_matches_palette_at_1x_and_2x_dpi() {
     let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
-    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+    let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, None, 42);
     lab.edit.edits = 3;
     lab.edit.from = Some(lab.cfg.species_names()[0].clone());
     let prepared = lab.prepared().unwrap();
@@ -427,26 +427,28 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let mut view_cache = cache::ViewCache::default();
+        let vp = viewport::Viewport2D::default();
         let mut out = ctx.run_ui(input, |ui| {
-            let _ = view_cache.ensure_map(
-                ui.ctx(),
-                key,
-                &obs.map,
-                [0, 1],
-                &colors,
-                Paint::Species,
-                outer,
-            );
-            let _ = view_cache.ensure_diffraction(ui.ctx(), key, plane, outer);
+            let c = ui.ctx();
+            view_cache.ensure_map(c, key, &obs.map, [0, 1], &colors, Paint::Species, outer, vp);
+            view_cache.ensure_diffraction(c, key, plane, outer, vp);
         });
         out.textures_delta.clear();
         let px = [
             (outer.width() * ppp).round() as usize,
             (outer.height() * ppp).round() as usize,
         ];
-        let (geom, paint, _) =
-            view_cache.ensure_map(&ctx, key, &obs.map, [0, 1], &colors, Paint::Species, outer);
-        let map_img = cache::rasterize_map(geom, paint, outer, px, ppp);
+        let (geom, paint, _) = view_cache.ensure_map(
+            &ctx,
+            key,
+            &obs.map,
+            [0, 1],
+            &colors,
+            Paint::Species,
+            outer,
+            vp,
+        );
+        let map_img = cache::rasterize_map(geom, paint, outer, px, ppp, vp);
         assert_eq!(map_img.resolution(), px);
         // Corner pixel is masked transparent by rounded corners.
         assert_eq!(map_img.pixels()[0], Color32::TRANSPARENT);
@@ -456,7 +458,7 @@ fn rasterization_matches_palette_at_1x_and_2x_dpi() {
         assert!(map_img.pixels().contains(&theme.alert));
 
         let diff_data = view_cache.ensure_diffraction_data(key, plane);
-        let diff_img = cache::rasterize_diffraction(diff_data, plane, outer, px, ppp);
+        let diff_img = cache::rasterize_diffraction(diff_data, plane, outer, px, ppp, vp);
         assert_eq!(diff_img.resolution(), px);
         assert_eq!(diff_img.pixels()[0], Color32::TRANSPARENT);
         assert!(diff_img.pixels().contains(&theme.canvas));

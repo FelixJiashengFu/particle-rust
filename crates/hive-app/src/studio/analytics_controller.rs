@@ -226,20 +226,18 @@ impl AnalyticsController {
         }
         self.worker_fault_notified = Some(notice);
         let msg = if unavailable {
-            let prefix = state
+            let p = state
                 .chrome
                 .lang
                 .tr(Msg::AnalyticsWorkerUnavailableResetToRetry);
-            match detail.filter(|s| !s.is_empty()) {
-                Some(d) => format!("{prefix} ({d})"),
-                None => prefix.to_string(),
-            }
+            detail
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| p.to_string(), |d| format!("{p} ({d})"))
         } else {
-            let prefix = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
-            match detail.filter(|s| !s.is_empty()) {
-                Some(d) => format!("{prefix}: {d}"),
-                None => prefix.to_string(),
-            }
+            let p = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
+            detail
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| p.to_string(), |d| format!("{p}: {d}"))
         };
         log::error!("Background analytics worker fault: {msg}");
         state.set_status(msg, true);
@@ -531,17 +529,16 @@ impl AnalyticsController {
             dbscan_radius: state.analytics_sim.dbscan_radius,
             dbscan_min_points: state.analytics_sim.dbscan_min_points,
             order_cutoff: None,
+            order_cutoff_override: state.analytics_sim.order_cutoff_override,
+            order_species: state.analytics_sim.order_species,
+            order_min_neighbors: state.analytics_sim.order_min_neighbors,
         }
     }
 
     fn current_epoch(state: &mut StudioState, sim: &dyn SimulationBackend) -> Option<u64> {
-        match sim.sim_epoch() {
-            Ok(epoch) => Some(epoch),
-            Err(err) => {
-                sim.report_lock_error(state, &err);
-                None
-            }
-        }
+        sim.sim_epoch()
+            .map_err(|err| sim.report_lock_error(state, &err))
+            .ok()
     }
 
     /// Targeted recomputation on the cached snapshot (slider, buttons, colour mode switch).
@@ -634,7 +631,7 @@ impl AnalyticsController {
         }
     }
 
-    fn ingest_async_readbacks(
+    pub(crate) fn ingest_async_readbacks(
         &mut self,
         state: &StudioState,
         polled: crate::studio::sim_backend::AsyncReadbacks,
@@ -737,8 +734,13 @@ impl AnalyticsController {
             self.cache.set_velocity_hist(Some(vh));
         }
         if let Some(bundle) = res.rdf {
-            self.cache
-                .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+            self.cache.set_rdf_precomputed(
+                bundle.rdf,
+                bundle.shells,
+                bundle.pair_shells,
+                bundle.structure,
+                bundle.pair_structure,
+            );
         }
         if let Some(materials) = res.materials {
             self.cache.materials_pending = None;
@@ -752,14 +754,13 @@ impl AnalyticsController {
                             );
                         }
                     }
-                    self.cache.materials = Some(result.morphology);
-                    self.cache.mixing = result.mixing;
+                    (self.cache.materials, self.cache.mixing) =
+                        (Some(result.morphology), result.mixing);
                     self.cache.materials_error = None;
                 }
-                Err(error) => {
-                    self.cache.materials = None;
-                    self.cache.mixing = None;
-                    self.cache.materials_error = Some(error);
+                Err(err) => {
+                    (self.cache.materials, self.cache.mixing) = (None, None);
+                    self.cache.materials_error = Some(err);
                 }
             }
         }

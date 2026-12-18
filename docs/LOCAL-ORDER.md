@@ -24,9 +24,9 @@ python tools/local_order.py docs/phase-gallery/frames/silicon-cycle.xyz.gz --spe
 | 2D | `mean_abs_psi6` averages each site's magnitude of the mean of exp(6iθ) over its bonds. | `global_psi6` takes the magnitude after averaging complex site values. |
 | 3D | `mean_q4`, `mean_q6` average the per-site [Steinhardt invariants](https://freud.readthedocs.io/en/stable/modules/order.html#freud.order.Steinhardt). | `global_q4`, `global_q6` first average the site harmonics over qualifying centers, then multiply the vector norm by √[4π/(2ℓ+1)]. |
 
-二维先计算每个位点的复数六重序，三维先计算四阶和六阶球谐分量。局部值先取模或求范数再平均，全局值先平均分量再求模或范数。此处按[图库](phase-gallery/README.md)对合格中心归一化。[Rust 界面](../crates/hive-analytics/src/order.rs)将未达标位点计为零并按所有选中位点归一化，且包含截断边界。只有邻居集和门槛相同时，本工具的局部和全局值乘以合格率才可与之对照。单个序参量不足以确定物相。
+二维先计算每个位点的复数六重序，三维先计算四阶和六阶球谐分量。局部值先取模或求范数再平均，全局值先平均分量再求模或范数。此处按[图库](phase-gallery/README.md)对合格中心归一化。[Rust 界面](../crates/hive-analytics/src/order/mod.rs)将未达标位点计为零并按所有选中位点归一化，且包含截断边界。只有邻居集和门槛相同时，本工具的局部和全局值乘以合格率才可与之对照。单个序参量不足以确定物相。
 
-The [Rust inspector](../crates/hive-analytics/src/order.rs) includes the cutoff boundary and uses all active sites as the denominator. Multiply each order statistic here by the qualifying fraction only when comparing identical neighbor sets and thresholds. These measurements alone cannot establish a phase.
+The [Rust inspector](../crates/hive-analytics/src/order/mod.rs) includes the cutoff boundary and uses all active sites as the denominator. Multiply each order statistic here by the qualifying fraction only when comparing identical neighbor sets and thresholds. These measurements alone cannot establish a phase.
 
 ## GSD · 逐粒子结果
 

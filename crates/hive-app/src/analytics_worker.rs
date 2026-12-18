@@ -2,6 +2,7 @@
 //! and a debouncer for interactive analytics slider drags.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -12,10 +13,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, rdf_shells, structure_factor, ClusterOptions,
-    ClusterResult, DensityProfile, MsdPoint, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    StructureFactor, ThermoPoint, VelocityHistogram,
+    compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
+    dbscan_clusters, density_profile, number_density, pair_rdf_shells, pair_structure_factors,
+    rdf_shells, structure_factor, ClusterOptions, ClusterResult, DensityProfile, MsdPoint,
+    MsdTracker, OrderMetrics, OrderOptions, RdfResult, RdfShells, StructureFactor, ThermoPoint,
+    VelocityHistogram,
 };
 use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot, SimulationConfig};
 use hive_gpu::build_particle_snapshot;
@@ -45,6 +47,12 @@ pub struct AnalyticsJobOptions {
     pub dbscan_min_points: usize,
     /// RDF first-shell minimum used as the order-parameter neighbour cutoff (#39).
     pub order_cutoff: Option<f32>,
+    /// Explicit user-configured order cutoff radius overriding automatic/RDF estimation.
+    pub order_cutoff_override: Option<f32>,
+    /// Optional single-species filter for order-parameter computation.
+    pub order_species: Option<usize>,
+    /// Minimum neighbor count required for a particle to qualify for order metrics.
+    pub order_min_neighbors: usize,
 }
 
 /// Bitmask of targeted computations requested on an already-cached `ParticleSnapshot`.
@@ -174,7 +182,9 @@ pub struct OrderUploadResult {
 pub struct RdfBundle {
     pub rdf: RdfResult,
     pub shells: Option<RdfShells>,
+    pub pair_shells: BTreeMap<String, RdfShells>,
     pub structure: Option<StructureFactor>,
+    pub pair_structure: BTreeMap<String, StructureFactor>,
 }
 
 /// A single snapshot and cutoff underpin both readouts. A failed all-species
@@ -864,11 +874,14 @@ fn execute_targeted_job(
         .density
         .then(|| density_profile(snapshot, options.density_axis, options.density_bins));
     let order = targets.order.then(|| {
-        let cutoff = rdf
-            .as_ref()
-            .and_then(RdfBundle::order_cutoff)
-            .or(options.order_cutoff);
-        compute_order_bundle(snapshot, cutoff)
+        let cutoff = options.order_cutoff_override.or_else(|| {
+            options.order_species.is_none().then(|| {
+                rdf.as_ref()
+                    .and_then(RdfBundle::order_cutoff)
+                    .or(options.order_cutoff)
+            })?
+        });
+        compute_order_bundle(snapshot, options, cutoff)
     });
     let clusters = targets
         .clusters
@@ -910,16 +923,31 @@ fn compute_rdf_bundle(
     let rdf = compute_rdf(snap, cfg, r_max, bins);
     let rho = number_density(snap);
     let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d);
+    let pair_shells = pair_rdf_shells(&rdf, snap, Some(cfg));
     let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d, 140);
+    let pair_structure = pair_structure_factors(&rdf, snap, Some(cfg), 140);
     RdfBundle {
         rdf,
         shells,
+        pair_shells,
         structure,
+        pair_structure,
     }
 }
 
-fn compute_order_bundle(snap: &ParticleSnapshot, cutoff: Option<f32>) -> OrderUploadResult {
-    let order = compute_order_metrics(snap, cutoff);
+fn compute_order_bundle(
+    snap: &ParticleSnapshot,
+    options: &AnalyticsJobOptions,
+    cutoff: Option<f32>,
+) -> OrderUploadResult {
+    let order = compute_order_metrics_with_options(
+        snap,
+        &OrderOptions {
+            cutoff,
+            species_filter: options.order_species.map(|idx| vec![idx as u32]),
+            min_neighbors: options.order_min_neighbors.max(1),
+        },
+    );
     let primary_by_orig_id = order.primary_by_orig_id(snap);
     OrderUploadResult {
         order,

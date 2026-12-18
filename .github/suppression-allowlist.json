@@ -1,0 +1,74 @@
+{
+  "expect_clippy_too_many_lines": {
+    "crates/hive-analytics/src/pipeline/heavy.rs": 1,
+    "crates/hive-app/build.rs": 2,
+    "crates/hive-app/src/experiment/compare.rs": 1,
+    "crates/hive-app/src/experiment/manifest.rs": 1,
+    "crates/hive-app/src/experiment/sweep.rs": 2,
+    "crates/hive-app/src/export_helpers.rs": 1,
+    "crates/hive-app/src/lab/study.rs": 2
+  },
+  "allow_clippy_too_many_lines": {
+    "crates/hive-app/src/studio/export_worker.rs": 1
+  },
+  "inner_allow_clippy_too_many_lines": {
+    "crates/hive-analytics/tests/analytics_tests/main.rs": 1,
+    "crates/hive-analytics/tests/lab.rs": 1,
+    "crates/hive-app/tests/mixing_cli.rs": 1,
+    "crates/hive-app/tests/native_analytics_cli.rs": 1,
+    "crates/hive-app/tests/report_languages.rs": 1,
+    "crates/hive-app/tests/sweep_trajectory_enrichment.rs": 1,
+    "crates/hive-app/tests/trajectory_atomic_output_cli.rs": 1,
+    "crates/hive-core/tests/cpu_sim_workspace.rs": 1,
+    "crates/hive-core/tests/cpu_sim_zero_alloc.rs": 1,
+    "crates/hive-core/tests/init_overlap.rs": 1,
+    "crates/hive-core/tests/material_cells.rs": 1,
+    "crates/hive-core/tests/physics_and_yaml/main.rs": 1,
+    "crates/hive-core/tests/validated_config_boundary.rs": 1,
+    "crates/hive-gpu/tests/atomic_transitions.rs": 1,
+    "crates/hive-gpu/tests/glass_compositor.rs": 1,
+    "crates/hive-gpu/tests/gpu_parity_and_render/main.rs": 1,
+    "crates/hive-gpu/tests/prefix_sum.rs": 1,
+    "crates/hive-gpu/tests/wgsl_validation/main.rs": 1
+  },
+  "allow_clippy_too_many_arguments": {
+    "crates/hive-analytics/src/bonds.rs": 1,
+    "crates/hive-analytics/src/rdf.rs": 1,
+    "crates/hive-analytics/src/velocity.rs": 1,
+    "crates/hive-app/src/analytics_worker.rs": 1,
+    "crates/hive-app/src/experiment/compare_report.rs": 1,
+    "crates/hive-app/src/headless/export.rs": 1,
+    "crates/hive-app/src/lab/view/cache.rs": 1,
+    "crates/hive-app/src/lab/view/plots.rs": 2,
+    "crates/hive-app/src/lab/view/plots/projection.rs": 1,
+    "crates/hive-app/src/lab/view/results.rs": 2,
+    "crates/hive-app/src/studio/camera_controller.rs": 1,
+    "crates/hive-app/src/studio/viewport_controller.rs": 3,
+    "crates/hive-app/src/ui/analytics_tab/structure_density.rs": 1,
+    "crates/hive-app/src/ui/appearance_tab/swatches.rs": 1,
+    "crates/hive-app/src/ui/dock/top_bar.rs": 1,
+    "crates/hive-app/src/ui/glass/widgets.rs": 2,
+    "crates/hive-app/src/ui/inspect_overlay.rs": 2,
+    "crates/hive-app/src/ui/palette/modal.rs": 2,
+    "crates/hive-app/src/ui/themes/mod.rs": 1,
+    "crates/hive-app/src/ui/toasts.rs": 1,
+    "crates/hive-app/src/ui/visuals_tab.rs": 1,
+    "crates/hive-app/src/zao/view/scene.rs": 2,
+    "crates/hive-core/src/init.rs": 1,
+    "crates/hive-core/src/potentials.rs": 1
+  },
+  "noqa_c901_tools": {
+    "tools/hive_xyz.py": 2,
+    "tools/molecular_qm.py": 1,
+    "tools/openmm_check.py": 1,
+    "tools/qm_embedding.py": 1,
+    "tools/qm_neb.py": 1,
+    "tools/qm_ts.py": 1,
+    "tools/research.py": 3,
+    "tools/research_mcp.py": 2,
+    "tools/sampling.py": 1
+  },
+  "noqa_c901_tests": {
+    "tests/python/reference/paired_sweep.py": 1
+  }
+}
