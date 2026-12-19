@@ -23,6 +23,7 @@ pub(super) type ThermoField = fn(&ThermoPoint) -> f32;
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
     pub kinetic_only_pressure_through_step: Option<u64>,
+    pub bundle: Option<Box<crate::studio::bundle::BundleRunContext>>,
     pub velocity_hist: Option<VelocityHistogram>,
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
@@ -86,6 +87,7 @@ impl AnalyticsCache {
         Self {
             thermo_history: ThermoHistory::new(2048),
             kinetic_only_pressure_through_step: None,
+            bundle: None,
             velocity_hist: None,
             rdf: None,
             msd_tracker: MsdTracker::new(),
@@ -440,6 +442,7 @@ impl AnalyticsCache {
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
+        self.bundle = None;
         self.msd_tracker.clear();
         self.mixing_history.clear();
         self.last_sample_step = 0;

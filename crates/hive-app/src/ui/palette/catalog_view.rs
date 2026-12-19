@@ -383,6 +383,7 @@ pub(super) fn push_color_and_file_entries(cx: &CatalogCtx, out: &mut Vec<Palette
             Msg::OpenExtendedXyzTrajectory,
             "",
         ),
+        (StudioAction::OpenBundle, Msg::OpenStudyBundleFolder, ""),
         (StudioAction::SaveYaml, Msg::SaveYamlConfiguration, key_save),
         (StudioAction::SavePng, Msg::SaveScenePng, ""),
         (
