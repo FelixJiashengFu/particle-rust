@@ -70,6 +70,12 @@ pub struct ConditionDiagnosticsV2 {
     pub params: BTreeMap<String, f64>,
     pub runs: Vec<RunDiagnosticsV2>,
     pub replicas: Option<ReplicaDiagnosticsV2>,
+    #[serde(default)]
+    pub ensemble_mean: Option<f64>,
+    #[serde(default)]
+    pub ensemble_sem: Option<f64>,
+    #[serde(default)]
+    pub within_chain_sem: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +91,46 @@ pub struct DiagnosticsDocumentV2 {
 
 fn finite_opt(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
+}
+
+/// Computes `(ensemble_mean, ensemble_sem, within_chain_sem)` matching
+/// `tools/sampling.py::_ensemble_summary`.
+fn ensemble_summary(runs: &[RunDiagnosticsV2]) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let valid_means: Vec<f64> = runs
+        .iter()
+        .filter_map(|r| r.mean.filter(|v| v.is_finite()))
+        .collect();
+    let ensemble_mean = (!valid_means.is_empty())
+        .then(|| valid_means.iter().sum::<f64>() / valid_means.len() as f64)
+        .and_then(finite_opt);
+    let ensemble_sem = if valid_means.len() >= 2 {
+        ensemble_mean.and_then(|mean| {
+            let k = valid_means.len() as f64;
+            let var = valid_means.iter().map(|&m| (m - mean).powi(2)).sum::<f64>() / (k - 1.0);
+            finite_opt(var.sqrt() / k.sqrt())
+        })
+    } else {
+        None
+    };
+    let within_chain_sem =
+        if !runs.is_empty() && runs.iter().all(|r| r.sem.is_some_and(f64::is_finite)) {
+            let sems: Vec<f64> = runs.iter().filter_map(|r| r.sem).collect();
+            let max_abs = sems.iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
+            let norm = if max_abs == 0.0 {
+                0.0
+            } else {
+                max_abs
+                    * sems
+                        .iter()
+                        .map(|&s| (s / max_abs).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+            };
+            finite_opt(norm / runs.len() as f64)
+        } else {
+            None
+        };
+    (ensemble_mean, ensemble_sem, within_chain_sem)
 }
 
 fn diagnose_series(input: &DiagnosticSeriesInput) -> (RunDiagnosticsV2, Vec<f64>) {
@@ -213,11 +259,15 @@ pub fn build_native_diagnostics(
             rhat: sr.rhat.and_then(finite_opt),
             warnings: sr.warnings,
         });
+        let (ensemble_mean, ensemble_sem, within_chain_sem) = ensemble_summary(&runs);
         cond_reports.push(ConditionDiagnosticsV2 {
             condition_index: cond.condition_index,
             params: cond.params.clone(),
             runs,
             replicas,
+            ensemble_mean,
+            ensemble_sem,
+            within_chain_sem,
         });
     }
     DiagnosticsDocumentV2 {
