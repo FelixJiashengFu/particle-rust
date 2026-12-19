@@ -35,8 +35,7 @@ pub struct LoadedYaml {
 pub struct LoadedTrajectory {
     pub cfg: Box<SimulationConfig>,
     pub plan: Plan,
-    pub frame: Arc<ParticleSnapshot>,
-    pub reference: Option<Arc<ParticleSnapshot>>,
+    pub frames: Vec<Arc<ParticleSnapshot>>,
     pub obs: Box<Observation>,
 }
 
@@ -101,32 +100,31 @@ pub fn load_trajectory_file(path: &Path) -> Result<LoadedTrajectory> {
             ..Default::default()
         },
     )?;
-    let first = hydrated
-        .frames
-        .first()
-        .context("Trajectory contains no frames")?;
-    let last = hydrated
-        .frames
-        .last()
-        .context("Trajectory contains no frames")?;
-    let n = last.len();
-    ensure!(
-        (1..=MAX_LAB_PARTICLES).contains(&n),
-        "The laboratory supports 1–{MAX_LAB_PARTICLES} particles (got {n})"
+    ensure!(!hydrated.frames.is_empty(), "Trajectory contains no frames");
+    for (idx, snap) in hydrated.frames.iter().enumerate() {
+        let n = snap.len();
+        ensure!(
+            (1..=MAX_LAB_PARTICLES).contains(&n),
+            "Frame {idx}: the laboratory supports 1–{MAX_LAB_PARTICLES} particles (got {n})"
+        );
+        ensure!(
+            snap.positions.iter().flatten().all(|x| x.is_finite()),
+            "Frame {idx}: trajectory contains non-finite coordinates"
+        );
+    }
+    let reference = (hydrated.frames.len() >= 2).then(|| Arc::clone(&hydrated.frames[0]));
+    let frame = Arc::clone(
+        hydrated
+            .frames
+            .last()
+            .context("Trajectory contains no frames")?,
     );
-    ensure!(
-        last.positions.iter().flatten().all(|x| x.is_finite()),
-        "Trajectory contains non-finite coordinates"
-    );
-    let reference = (hydrated.frames.len() >= 2).then(|| Arc::clone(first));
-    let frame = Arc::clone(last);
     let plan = Plan::new(&hydrated.config);
     let obs = worker::captured_observation(&frame, reference.as_deref(), &plan)?;
     Ok(LoadedTrajectory {
         cfg: Box::new(hydrated.config),
         plan,
-        frame,
-        reference,
+        frames: hydrated.frames,
         obs: Box::new(obs),
     })
 }
@@ -322,23 +320,60 @@ mod tests {
     }
 
     #[test]
-    fn trajectory_loader_uses_frame_zero_as_reference() {
+    fn trajectory_loader_retains_all_frames_and_uses_frame_zero_as_reference() {
         let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
         let mut sim = CpuSimulation::new(&cfg, 7);
         let f0 = sim.snapshot();
-        sim.step(10);
+        sim.step(5);
         let f1 = sim.snapshot();
+        sim.step(5);
+        let f2 = sim.snapshot();
 
         let dir = tempfile::tempdir().unwrap();
         for name in ["run.xyz", "run.xyz.gz"] {
             let xyz_path = dir.path().join(name);
-            write_extended_xyz_trajectory(&xyz_path, &[&f0, &f1], &cfg).unwrap();
+            write_extended_xyz_trajectory(&xyz_path, &[&f0, &f1, &f2], &cfg).unwrap();
 
             let loaded = load_trajectory_file(&xyz_path).unwrap();
-            assert_eq!(loaded.frame.step, 10);
-            assert_eq!(loaded.reference.as_ref().unwrap().step, 0);
+            assert_eq!(loaded.frames.len(), 3);
+            assert_eq!(loaded.frames[0].step, 0);
+            assert_eq!(loaded.frames[1].step, 5);
+            assert_eq!(loaded.frames[2].step, 10);
+            assert_eq!(loaded.obs.map.step, 10);
             assert_eq!(loaded.obs.map.reference_step, Some(0));
             assert!(loaded.obs.map.sites.iter().any(|s| s.d2_min.is_some()));
         }
+
+        // Single-frame trajectory retains 1 frame with no deformation reference.
+        let single_path = dir.path().join("single.xyz");
+        write_extended_xyz_trajectory(&single_path, &[&f0], &cfg).unwrap();
+        let single = load_trajectory_file(&single_path).unwrap();
+        assert_eq!(single.frames.len(), 1);
+        assert_eq!(single.frames[0].step, 0);
+        assert!(single.obs.map.reference_step.is_none());
+    }
+
+    #[test]
+    fn trajectory_loader_rejects_invalid_intermediate_frames() {
+        let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 7);
+        let f0 = sim.snapshot();
+        sim.step(5);
+        let f1 = sim.snapshot();
+        sim.step(5);
+        let f2 = sim.snapshot();
+
+        let dir = tempfile::tempdir().unwrap();
+        let bad_nan_path = dir.path().join("bad_nan.xyz");
+        write_extended_xyz_trajectory(&bad_nan_path, &[&f0, &f1, &f2], &cfg).unwrap();
+        let text = fs::read_to_string(&bad_nan_path).unwrap();
+        let lines_per_frame = f0.len() + 2;
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let mid_first_atom = lines_per_frame + 2;
+        let mut cols: Vec<&str> = lines[mid_first_atom].split_whitespace().collect();
+        cols[1] = "NaN";
+        lines[mid_first_atom] = cols.join(" ");
+        fs::write(&bad_nan_path, lines.join("\n") + "\n").unwrap();
+        assert!(load_trajectory_file(&bad_nan_path).is_err());
     }
 }
