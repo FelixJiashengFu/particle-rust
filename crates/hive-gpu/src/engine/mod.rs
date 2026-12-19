@@ -1,5 +1,6 @@
 mod config;
 mod lifecycle;
+mod passes;
 mod readback_ops;
 mod step;
 #[cfg(test)]
@@ -80,10 +81,13 @@ pub struct GpuSimulation {
     pub(super) sim_time: f64,
     pub(super) rng_seed: u32,
     pub(super) grid_dirty: bool,
+    pub(super) forces_dirty: bool,
     pub(super) local_count_fresh: bool,
     visual_cache: VisualCacheState,
     #[cfg(test)]
     visual_pass_stats: VisualPassStats,
+    #[cfg(test)]
+    pub(super) pre_step_force_refreshes: u64,
 }
 
 struct InitialPackedState {
@@ -225,10 +229,13 @@ impl GpuSimulation {
             sim_time: state.sim_time,
             rng_seed: state.rng_seed,
             grid_dirty: true,
+            forces_dirty: true,
             local_count_fresh: false,
             visual_cache: VisualCacheState::default(),
             #[cfg(test)]
             visual_pass_stats: VisualPassStats::default(),
+            #[cfg(test)]
+            pre_step_force_refreshes: 0,
         };
 
         sim.upload_initial_buffers(
