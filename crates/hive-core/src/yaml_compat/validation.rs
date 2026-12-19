@@ -505,16 +505,14 @@ fn validate_three_body_rules(
             None => "global".to_string(),
         };
         for (k, &v) in &rule.params {
-            check_finite(
-                msgs,
-                &format!(
-                    "interactions.{}.{scope_label}.{k}",
-                    rule.kind.canonical_name()
-                ),
-                v,
+            let path = format!(
+                "interactions.{}.{scope_label}.{k}",
+                rule.kind.canonical_name()
             );
+            check_finite(msgs, &path, v);
         }
     }
+    super::sw_validation::validate_stillinger_weber_rules(cfg, names, msgs);
 }
 
 fn validate_individual_rules(

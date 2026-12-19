@@ -494,24 +494,24 @@ interactions:
       cosTheta0: -0.3333333
     B-A-B:
       epsilon: 1.5
-      sigma: 1.95
-      a: 1.75
+      sigma: 1.85
+      a: 1.8
       lambda: 15.0
-      gamma: 1.25
+      gamma: 1.15
       cosTheta0: -0.5
     A-B-C:
       epsilon: 2.3
-      sigma: 2.1
-      a: 1.85
+      sigma: 1.85
+      a: 1.8
       lambda: 24.0
-      gamma: 1.05
+      gamma: 1.15
       cosTheta0: 0.0
     C-A-B:
-      epsilon: 1.7
-      sigma: 1.9
-      a: 1.7
+      epsilon: 2.3
+      sigma: 1.85
+      a: 1.8
       lambda: 16.0
-      gamma: 1.2
+      gamma: 1.15
       cosTheta0: -0.2
 "#;
     let cfg = parse_yaml_config(yaml).unwrap();
@@ -668,14 +668,14 @@ interactions:
   stillinger_weber:
     A-B-C:
       epsilon: 2.1
-      sigma: 2.05
+      sigma: 2.0
       a: 1.8
       lambda: 22.0
-      gamma: 1.15
+      gamma: 1.2
       cosTheta0: -0.25
     A-B-B:
       epsilon: 1.8
-      sigma: 1.95
+      sigma: 2.0
       a: 1.8
       lambda: 17.0
       gamma: 1.2
@@ -685,14 +685,14 @@ interactions:
       sigma: 2.0
       a: 1.8
       lambda: 14.0
-      gamma: 1.25
+      gamma: 1.2
       cosTheta0: -0.5
     C-A-B:
-      epsilon: 1.9
+      epsilon: 2.1
       sigma: 2.0
       a: 1.8
       lambda: 19.0
-      gamma: 1.1
+      gamma: 1.2
       cosTheta0: 0.1
 "#;
     let dense_cfg = parse_yaml_config(dense_yaml).unwrap();
