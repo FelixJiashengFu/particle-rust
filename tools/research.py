@@ -24,6 +24,7 @@ from bundle_contract import (
     required_v2_files,
     validate_manifest_v2,
 )
+from bundle_staging import staged_bundle_mutation
 
 
 def sha256(path):
@@ -354,23 +355,18 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             "pymbar_version": pymbar_version,
             "conditions": condition_reports,
         }
-    _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
-
     manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"
-    manifest["diagnostics"] = {
-        "status": "available",
-        "file": "diagnostics.json",
-        "column": column,
-    }
-    _json(directory / "manifest.json", manifest, overwrite=True)
-
-    _seal(
-        directory,
-        name=manifest.get("name") or "Particle/Dance study",
-        description=f"Particle/Dance {kind} study with per-condition PyMBAR and R-hat diagnostics.",
-        overwrite=True,
-    )
-    verify(directory)
+    manifest["diagnostics"] = {"status": "available", "file": "diagnostics.json", "column": column}
+    with staged_bundle_mutation(directory) as stage:
+        _json(stage / "diagnostics.json", diagnostics_doc, overwrite=True)
+        _json(stage / "manifest.json", manifest, overwrite=True)
+        _seal(
+            stage,
+            name=manifest.get("name") or "Particle/Dance study",
+            description=f"Particle/Dance {kind} study with per-condition PyMBAR and R-hat diagnostics.",
+            overwrite=True,
+        )
+        verify(stage)
     return diagnostics_doc
 
 
@@ -382,6 +378,20 @@ def _detect_report_lang(directory: Path) -> str:
         if match and match.group(1) in ("en", "zh", "uk", "fr", "de"):
             return match.group(1)
     return "en"
+
+
+def _validate_qm_manifest_slots(manifest: dict, filename: str) -> None:
+    existing_qm = manifest.get("qm_results") or []
+    if any(isinstance(entry, dict) and entry.get("file") == filename for entry in existing_qm):
+        raise ValueError(f"QM artifact already registered in manifest: {filename}")
+    artifacts = manifest.get("artifacts", {})
+    if not isinstance(artifacts, dict):
+        raise ValueError("invalid artifact mapping")
+    if filename in artifacts.values():
+        raise ValueError(f"QM artifact already registered in artifacts: {filename}")
+    artifact_key = filename.removesuffix(".json")
+    if artifact_key in artifacts:
+        raise ValueError(f"artifact key already exists in manifest: {artifact_key}")
 
 
 def _validate_qm_target(
@@ -410,12 +420,7 @@ def _validate_qm_target(
     target = directory / filename
     if target.exists() or target.is_symlink():
         raise ValueError(f"QM artifact already exists in bundle: {filename}")
-    existing_qm = manifest.get("qm_results") or []
-    if any(isinstance(entry, dict) and entry.get("file") == filename for entry in existing_qm):
-        raise ValueError(f"QM artifact already registered in manifest: {filename}")
-    artifacts = manifest.get("artifacts")
-    if isinstance(artifacts, dict) and filename in artifacts.values():
-        raise ValueError(f"QM artifact already registered in artifacts: {filename}")
+    _validate_qm_manifest_slots(manifest, filename)
     return manifest, filename
 
 
@@ -444,53 +449,43 @@ def attach_qm_result(directory, envelope, *, seed=None, label=None):
         input_block["seed"] = seed
     record["input"] = input_block
 
-    target = directory / filename
-    _json(target, record, overwrite=False)
-    digest = sha256(target)
-
     raw_solver = record.get("solver")
     solver: dict = raw_solver if isinstance(raw_solver, dict) else {}
     raw_summary = record.get("summary")
     summary: dict = raw_summary if isinstance(raw_summary, dict) else {}
-    descriptor = {
-        "file": filename,
-        "schema": QM_SCHEMA,
-        "tool": tool,
-        "method": str(solver.get("method") or "unknown"),
-        "basis": solver.get("basis"),
-        "seed": seed,
-        "label": label,
-        "sha256": digest,
-        "summary": dict(summary),
-    }
 
-    qm_list = list(manifest.get("qm_results") or [])
-    qm_list.append(descriptor)
-    manifest["qm_results"] = qm_list
+    with staged_bundle_mutation(directory) as stage:
+        staged_target = stage / filename
+        _json(staged_target, record, overwrite=False)
+        descriptor = {
+            "file": filename,
+            "schema": QM_SCHEMA,
+            "tool": tool,
+            "method": str(solver.get("method") or "unknown"),
+            "basis": solver.get("basis"),
+            "seed": seed,
+            "label": label,
+            "sha256": sha256(staged_target),
+            "summary": dict(summary),
+        }
+        manifest["qm_results"] = [*list(manifest.get("qm_results") or []), descriptor]
+        manifest.setdefault("artifacts", {})[filename.removesuffix(".json")] = filename
+        _json(stage / "manifest.json", manifest, overwrite=True)
 
-    artifacts = manifest.setdefault("artifacts", {})
-    if not isinstance(artifacts, dict):
-        raise ValueError("invalid artifact mapping")
-    artifact_key = filename.removesuffix(".json")
-    if artifact_key in artifacts:
-        raise ValueError(f"artifact key already exists in manifest: {artifact_key}")
-    artifacts[artifact_key] = filename
-    _json(directory / "manifest.json", manifest, overwrite=True)
+        is_research = manifest["schema"] == SCHEMA_V1 or manifest.get("study_kind") == "research"
+        if is_research and (stage / "index.html").is_file() and (stage / "diagnostics.json").is_file():
+            from research_report import write_report
 
-    is_research = manifest["schema"] == SCHEMA_V1 or manifest.get("study_kind") == "research"
-    if is_research and (directory / "index.html").is_file() and (directory / "diagnostics.json").is_file():
-        from research_report import write_report
+            write_report(stage, lang=_detect_report_lang(stage), overwrite=True)
 
-        write_report(directory, lang=_detect_report_lang(directory), overwrite=True)
-
-    _seal(
-        directory,
-        name=manifest.get("name") or "Particle/Dance ensemble",
-        description="Reduced-unit trajectory, sampling diagnostics, structure analysis and QM checks.",
-        overwrite=True,
-    )
-    verify(directory)
-    return target
+        _seal(
+            stage,
+            name=manifest.get("name") or "Particle/Dance ensemble",
+            description="Reduced-unit trajectory, sampling diagnostics, structure analysis and QM checks.",
+            overwrite=True,
+        )
+        verify(stage)
+    return directory / filename
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
@@ -589,7 +584,9 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
             name: version(name) for name in ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")
         },
     )
-    modules = ["bundle_contract", "research", "sampling", "local_order", "hive_xyz", "research_report"]
+    modules = (
+        "bundle_contract bundle_staging research sampling local_order hive_xyz research_report"
+    ).split()
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
         modules.append("openmm_check")
