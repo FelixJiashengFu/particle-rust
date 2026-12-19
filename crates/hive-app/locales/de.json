@@ -936,6 +936,8 @@
   "trajectory_export_failed": "Trajektorienexport fehlgeschlagen",
   "trajectory_fallback_no_forces": "Fallback-Konfiguration ohne Wechselwirkungskräfte verwendet",
   "trajectory_load_failed": "Trajektorie konnte nicht geladen werden",
+  "trajectory_reconstructed_unwrapped": "Periodische entfaltete Koordinaten rekonstruiert (setzt Verschiebungen < L/2 voraus)",
+  "trajectory_synthetic_timestamps": "Zeitstempel aus Frame-/Schrittindex synthetisiert",
   "turns_off_springs_and_camera_glides": "Deaktiviert Federeffekte und sanfte Kamerafahrten",
   "two_finger_trackpad_gestures": "Zweifingergesten auf dem Trackpad",
   "unapplied": "NICHT ANGEWENDET",

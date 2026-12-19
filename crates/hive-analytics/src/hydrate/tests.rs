@@ -55,6 +55,8 @@ fn make_frame(
         snapshot,
         order,
         order_complete: with_order,
+        has_explicit_time: true,
+        has_unwrapped_positions: true,
     }
 }
 
