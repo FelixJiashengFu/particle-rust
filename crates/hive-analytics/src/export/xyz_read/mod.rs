@@ -1,5 +1,6 @@
 mod budget;
 mod header;
+mod lattice;
 mod reconcile;
 mod rows;
 
@@ -17,6 +18,7 @@ use crate::order::OrderMetrics;
 pub use budget::estimate_extended_xyz_frame_bytes;
 pub(crate) use budget::trajectory_reader;
 pub(crate) use header::parse_extxyz_header_kv;
+pub(crate) use lattice::parse_orthorhombic_lattice;
 
 use budget::ParsedBudget;
 use header::{parse_frame_header, read_next_particle_count, SpeciesMetadataAcc};
@@ -70,6 +72,63 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
     )
 }
 
+fn build_extended_xyz_frame(
+    header: header::ParsedHeader,
+    cols: rows::FrameColumns,
+    frame_idx: usize,
+    header_line_no: usize,
+    line_no: usize,
+) -> Result<ExtendedXyzFrame> {
+    let boundary = match header.pbc_flags {
+        Some([true, _, _]) | Some([_, true, _]) => BoundaryMode::Periodic,
+        _ => BoundaryMode::SoftWall,
+    };
+    let is_3d = match header.pbc_flags {
+        Some([true, true, true]) => true,
+        Some([true, true, false]) => false,
+        _ => cols.has_nonzero_z || header.lattice.is_some_and(|l| l[2] > 1.0 + 1e-4),
+    };
+    let box_size = resolve_box_size(
+        header.lattice,
+        &cols.positions,
+        is_3d,
+        frame_idx + 1,
+        header_line_no,
+    )?;
+    let order = cols.order_flags.any().then(|| OrderMetrics {
+        per_particle_psi4: cols.psi4_vals,
+        per_particle_psi6: cols.psi6_vals,
+        per_particle_q4: cols.q4_vals,
+        per_particle_q6: cols.q6_vals,
+        ..OrderMetrics::default()
+    });
+    let mut frame = ExtendedXyzFrame {
+        snapshot: ParticleSnapshot {
+            positions: cols.positions,
+            velocities: cols.velocities,
+            forces: cols.forces,
+            potential_energies: cols.potential_energies,
+            unwrapped_positions: cols.unwrapped_positions,
+            types: cols.types,
+            orig_ids: cols.orig_ids,
+            local_counts: cols.local_counts,
+            cluster_ids: cols.cluster_ids,
+            step: header.step_val.unwrap_or(frame_idx as u64),
+            sim_time: header.time_val.unwrap_or(0.0),
+            box_size,
+            is_3d,
+            boundary,
+            species_names: Vec::new().into(),
+            species_masses: Vec::new().into(),
+            species_radii: Vec::new().into(),
+        },
+        order,
+        order_complete: false,
+    };
+    reconcile_order_metrics(&mut frame, &header.kvs, cols.order_flags, line_no)?;
+    Ok(frame)
+}
+
 fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
     mut reader: R,
     max_frames: usize,
@@ -107,16 +166,17 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
         }
         total_particles = next_total_particles;
 
+        let frame_no = frames.len() + 1;
         line_buf.clear();
         if reader.read_line(&mut line_buf)? == 0 {
             bail!(
-                "frame {}: unexpected EOF while reading header line after particle count {n_particles}",
-                frames.len() + 1
+                "frame {frame_no}: unexpected EOF while reading header line after particle count {n_particles}"
             );
         }
         line_no += 1;
+        let header_line_no = line_no;
         let header_line = line_buf.trim().to_string();
-        let header = parse_frame_header(&header_line, line_no, &mut species_meta)?;
+        let header = parse_frame_header(&header_line, frame_no, header_line_no, &mut species_meta)?;
 
         let cols = read_frame_particle_rows(
             &mut reader,
@@ -128,48 +188,7 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
             &mut species_meta,
         )?;
 
-        let boundary = match header.pbc_flags {
-            Some([true, _, _]) | Some([_, true, _]) => BoundaryMode::Periodic,
-            _ => BoundaryMode::SoftWall,
-        };
-        let is_3d = match header.pbc_flags {
-            Some([true, true, true]) => true,
-            Some([true, true, false]) => false,
-            _ => cols.has_nonzero_z || header.lattice.is_some_and(|l| l[2] > 1.0 + 1e-4),
-        };
-        let box_size = resolve_box_size(header.lattice, &cols.positions, is_3d);
-        let order = cols.order_flags.any().then(|| OrderMetrics {
-            per_particle_psi4: cols.psi4_vals,
-            per_particle_psi6: cols.psi6_vals,
-            per_particle_q4: cols.q4_vals,
-            per_particle_q6: cols.q6_vals,
-            ..OrderMetrics::default()
-        });
-
-        let mut frame = ExtendedXyzFrame {
-            snapshot: ParticleSnapshot {
-                positions: cols.positions,
-                velocities: cols.velocities,
-                forces: cols.forces,
-                potential_energies: cols.potential_energies,
-                unwrapped_positions: cols.unwrapped_positions,
-                types: cols.types,
-                orig_ids: cols.orig_ids,
-                local_counts: cols.local_counts,
-                cluster_ids: cols.cluster_ids,
-                step: header.step_val.unwrap_or(frames.len() as u64),
-                sim_time: header.time_val.unwrap_or(0.0),
-                box_size,
-                is_3d,
-                boundary,
-                species_names: Vec::new().into(),
-                species_masses: Vec::new().into(),
-                species_radii: Vec::new().into(),
-            },
-            order,
-            order_complete: false,
-        };
-        reconcile_order_metrics(&mut frame, &header.kvs, cols.order_flags, line_no)?;
+        let frame = build_extended_xyz_frame(header, cols, frames.len(), header_line_no, line_no)?;
         frames.push(frame);
     }
 
