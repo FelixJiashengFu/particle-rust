@@ -1002,5 +1002,5 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(len(diag["conditions"]), 1)
             self.assertEqual(len(diag["conditions"][0]["runs"]), 2)
             for run in diag["conditions"][0]["runs"]:
-                self.assertEqual(run["step_stride"], 37)
+                self.assertEqual((run["file"], run["step_stride"]), ("thermo_trace.csv", 16))
             self.assertEqual(verify(default_args_lab), count_before)
