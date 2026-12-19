@@ -633,13 +633,13 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             zao_no_emb = zao_conformer_summary_data(root_fd, "f-zao-no-emb")
             self.assertEqual(zao_no_emb["embedding"], {"available": False, "dimensions": None})
 
-            # thermo_curve and paired_comparison reject ZAO bundles with clear ValueErrors
-            with self.assertRaisesRegex(ValueError, "zao"):
-                _thermo_curve(root_fd, "e-zao", 42, 0, 10)
-            with self.assertRaisesRegex(ValueError, "sweep or lab"):
-                paired_comparison_data(root_fd, "e-zao", 0, 1, "energy_kcal_mol")
-            with self.assertRaisesRegex(ValueError, "zao"):
-                zao_conformer_summary_data(root_fd, "b-sweep")
+            for res, kind in (
+                (_thermo_curve(root_fd, "e-zao", 42, 0, 10), "zao"),
+                (paired_comparison_data(root_fd, "e-zao", 0, 1, "energy_kcal_mol"), "zao"),
+                (zao_conformer_summary_data(root_fd, "b-sweep"), "sweep"),
+            ):
+                self.assertEqual((res["status"], res["study_kind"]), ("unavailable", kind))
+                self.assertEqual((res["reason"], bool(res["message"])), ("not_applicable", True))
 
             # Paginated study_conditions on sweep
             page1 = study_conditions_data(root_fd, "b-sweep", offset=0, limit=2)
@@ -670,9 +670,9 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             self.assertEqual(lab_cmp["summary"]["mean_delta"], -4.0)
             self.assertEqual(lab_cmp["summary"]["sign_test_p"], 0.25)
 
-            # paired_comparison rejected on single-condition research bundle
-            with self.assertRaises(ValueError):
-                paired_comparison_data(root_fd, "a-research", 0, 1, "temperature")
+            pc_res = paired_comparison_data(root_fd, "a-research", 0, 1, "temperature")
+            self.assertEqual((pc_res["status"], pc_res["study_kind"]), ("unavailable", "research"))
+            self.assertEqual((pc_res["reason"], bool(pc_res["message"])), ("not_applicable", True))
 
             # sampling_diagnostics unavailable vs available
             unavail = sampling_diagnostics_data(root_fd, "b-sweep")
