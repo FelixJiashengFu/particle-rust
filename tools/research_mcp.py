@@ -76,8 +76,12 @@ SIGNED_INT_RE = re.compile(r"-?[0-9]{1,20}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
 
-class _PublicError(ValueError):
-    """Static, path-free error message safe to surface outside _bundle."""
+def _unavailable(study, kind, reason, message, **extra):
+    return dict(study=study, study_kind=kind, status="unavailable", reason=reason, message=message, **extra)
+
+
+def _unavailable_curve(study, kind, reason, message, **extra):
+    return _unavailable(study, kind, reason, message, rows=[], next_offset=None, **extra)
 
 
 def _require(condition):
@@ -150,8 +154,6 @@ def _bundle_context(root, study):
                 yield directory, meta, conditions
             else:
                 raise ValueError("unsupported manifest schema")
-    except _PublicError:
-        raise
     except (
         OSError,
         ValueError,
@@ -701,7 +703,12 @@ def _thermo_curve(root, study, seed, offset, limit, condition=None):
     with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if kind == "zao":
-            raise _PublicError("thermo_curve is not supported for zao conformer bundles")
+            return _unavailable_curve(
+                study,
+                "zao",
+                "not_applicable",
+                "ZAO conformer bundles do not contain thermodynamic time series.",
+            )
         _require(seed in meta["seeds"])
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             _require(condition is None or condition == 0)
@@ -712,16 +719,13 @@ def _thermo_curve(root, study, seed, offset, limit, condition=None):
         if kind == "sweep":
             thermo_files = cond.get("thermo_files")
             if not thermo_files:
-                return dict(
-                    study=study,
-                    study_kind="sweep",
+                return _unavailable_curve(
+                    study,
+                    "sweep",
+                    "thermo_files_missing",
+                    "This sweep bundle does not list per-seed thermo CSV files in manifest.json.",
                     condition=cond_idx,
                     seed=seed,
-                    status="unavailable",
-                    reason="thermo_files_missing",
-                    message="This sweep bundle does not list per-seed thermo CSV files in manifest.json.",
-                    rows=[],
-                    next_offset=None,
                 )
             tfile = thermo_files[meta["seeds"].index(seed)]
             rows, next_offset = _read_thermo_csv(directory, tfile, offset, limit)
@@ -1049,14 +1053,8 @@ def structure_factor_data(root, study, seed=None, offset=0, limit=20, condition=
             try:
                 os.stat("modes.csv", dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
-                return dict(
-                    study=study,
-                    study_kind="lab",
-                    status="unavailable",
-                    reason="modes_csv_missing",
-                    message="This lab bundle does not contain modes.csv.",
-                    rows=[],
-                    next_offset=None,
+                return _unavailable_curve(
+                    study, "lab", "modes_csv_missing", "This lab bundle does not contain modes.csv."
                 )
             rows, next_offset = _read_lab_modes_csv(directory, condition, seed, offset, limit)
             return dict(
@@ -1068,18 +1066,13 @@ def structure_factor_data(root, study, seed=None, offset=0, limit=20, condition=
                 rows=rows,
                 next_offset=next_offset,
             )
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="structure_factor_not_exported",
-            message=(
-                f"{kind!r} bundles do not export per-seed structure-factor CSV curves. "
-                "Use `study_conditions` or `seed_summary` for sweep observables, "
-                "or run a `research` or `lab` study."
-            ),
-            rows=[],
-            next_offset=None,
+        return _unavailable_curve(
+            study,
+            kind,
+            "structure_factor_not_exported",
+            f"{kind!r} bundles do not export per-seed structure-factor CSV curves. "
+            "Use `study_conditions` or `seed_summary` for sweep observables, "
+            "or run a `research` or `lab` study.",
         )
 
 
@@ -1089,17 +1082,12 @@ def order_curve_data(root, study, seed, offset=0, limit=20):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             return _curve(root, study, seed, "order", offset, limit)
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order curves (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order time series."
-            ),
-            rows=[],
-            next_offset=None,
+        return _unavailable_curve(
+            study,
+            kind,
+            "order_artifacts_unavailable",
+            f"{kind!r} bundles do not include legacy bond-order curves (`seed-{{seed}}-order.csv`). "
+            "Run a `research` study with `tools/research.py` to generate bond-order time series.",
         )
 
 
@@ -1185,12 +1173,11 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
 
         # hive-study/2
         if not meta["diagnostics_available"]:
-            return dict(
-                study=study,
-                study_kind=meta["study_kind"],
-                status="unavailable",
-                reason="diagnostics_not_run",
-                message="Run `python tools/research.py diagnose <study_dir>` to attach PyMBAR and R-hat diagnostics.",
+            return _unavailable(
+                study,
+                meta["study_kind"],
+                "diagnostics_not_run",
+                "Run `python tools/research.py diagnose <study_dir>` to attach PyMBAR and R-hat diagnostics.",
                 conditions=[],
             )
 
@@ -1760,7 +1747,15 @@ def paired_comparison_data(
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
         kind = meta["study_kind"]
         if kind not in ("sweep", "lab"):
-            raise _PublicError("paired_comparison requires a multi-condition sweep or lab study")
+            return _unavailable(
+                study,
+                kind,
+                "not_applicable",
+                "paired_comparison requires a multi-condition sweep or lab study.",
+                summary=None,
+                pairs=[],
+                comparisons=[],
+            )
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
         resolved, base_data, cand_data, pair_cav, overall_cav = _load_paired_bundle_data(
@@ -1909,8 +1904,17 @@ def _parse_zao_embedding_meta(directory):
 
 def zao_conformer_summary_data(root, study):
     with _bundle(root, study) as (directory, meta):
-        if meta["study_kind"] != "zao":
-            raise _PublicError("zao_conformer_summary requires a zao study")
+        kind = meta["study_kind"]
+        if kind != "zao":
+            return _unavailable(
+                study,
+                kind,
+                "not_applicable",
+                "zao_conformer_summary is only available for zao conformer bundles.",
+                molecule=None,
+                conformers=[],
+                embedding=None,
+            )
         molecule = _project_zao_molecule(_json(directory, "molecule.json", MAX_JSON))
         conformers = _parse_zao_energies(directory, molecule.get("conformers"))
         embedding = _parse_zao_embedding_meta(directory)
@@ -2027,12 +2031,8 @@ def seed_summary_data(root, study, seed, condition=None):
     with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if kind == "zao":
-            return dict(
-                study=study,
-                study_kind="zao",
-                status="unavailable",
-                reason="not_applicable",
-                message="ZAO molecular bundles do not contain per-seed MD summaries.",
+            return _unavailable(
+                study, "zao", "not_applicable", "ZAO molecular bundles do not contain per-seed MD summaries."
             )
         _require(seed in meta["seeds"])
         if meta["schema"] == SCHEMA_V1 or kind == "research":
@@ -2137,28 +2137,22 @@ def order_summary_data(root, study):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
-                return dict(
-                    study=study,
-                    study_kind="research",
-                    status="unavailable",
-                    reason="diagnostics_not_run",
-                    message=(
-                        "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics."
-                    ),
+                return _unavailable(
+                    study,
+                    "research",
+                    "diagnostics_not_run",
+                    "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics.",
                     dimensions=None,
                     observables=None,
                 )
             data = _json(directory, "diagnostics.json")
             return _parse_order_summary_v1(study, data, meta["seeds"])
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order diagnostics (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order summaries."
-            ),
+        return _unavailable(
+            study,
+            kind,
+            "order_artifacts_unavailable",
+            f"{kind!r} bundles do not include legacy bond-order diagnostics (`seed-{{seed}}-order.csv`). "
+            "Run a `research` study with `tools/research.py` to generate bond-order summaries.",
             dimensions=None,
             observables=None,
         )
@@ -2198,7 +2192,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
         metrics: list[str] | None = None,
         p_adjust: str = "holm",
     ) -> dict[str, object]:
-        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and aggregated caveats."""
+        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and caveats, or unavailable status."""
         return paired_comparison_data(
             root,
             study,
@@ -2219,7 +2213,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
         limit: int = 20,
         condition: int | None = None,
     ) -> dict[str, object]:
-        """Read thermodynamic time-series rows for research, sweep, or lab bundles. Limit 1..50."""
+        """Read thermodynamic time-series rows for research, sweep, or lab bundles, or unavailable status. Limit 1..50."""
         return _thermo_curve(root, study, seed, offset, limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
@@ -2261,7 +2255,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def zao_conformer_summary(study: str) -> dict[str, object]:
-        """Read allowlisted ZAO molecule metadata, ranked conformer energies, and embedding dimensions."""
+        """Read allowlisted ZAO molecule metadata, conformer energies, and embedding dims, or unavailable status."""
         return zao_conformer_summary_data(root, study)
 
     return mcp
