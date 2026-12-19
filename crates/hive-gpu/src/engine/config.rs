@@ -240,6 +240,7 @@ impl GpuSimulation {
         self.sim_time = 0.0;
         self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
         self.grid_dirty = true;
+        self.forces_dirty = true;
         self.local_count_fresh = false;
 
         self.upload_initial_buffers(
@@ -304,6 +305,7 @@ impl GpuSimulation {
         self.sim_time = snapshot.sim_time;
         self.rng_seed = (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9;
         self.grid_dirty = true;
+        self.forces_dirty = true;
         self.local_count_fresh = false;
 
         self.upload_initial_buffers(
