@@ -220,21 +220,30 @@ def _parse_observable_diag(obs, seeds, expected_suffix):
         checks = _diagnostic(
             checks, ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
         )
-    ens_mean = obs.get("ensemble_mean")
-    ens_sem = obs.get("ensemble_sem")
-    within_sem = obs.get("within_chain_sem")
-    _require(ens_mean is None or _numeric(ens_mean))
-    _require(ens_sem is None or _numeric(ens_sem))
-    _require(within_sem is None or _numeric(within_sem))
-    return dict(
-        column=obs["column"],
-        detect=obs["detect"],
-        runs=runs,
-        replicas=checks,
-        ensemble_mean=ens_mean,
-        ensemble_sem=ens_sem,
-        within_chain_sem=within_sem,
-    )
+    ens = {k: obs.get(k) for k in ("ensemble_mean", "ensemble_sem", "within_chain_sem")}
+    _require(all(v is None or _numeric(v) for v in ens.values()))
+    return dict(column=obs["column"], detect=obs["detect"], runs=runs, replicas=checks, **ens)
+
+
+def _condition_ensemble(source, runs):
+    means = [float(r["mean"]) for r in runs if r["mean"] is not None]
+    out: dict[str, float | int | None] = {}
+    for key in ("ensemble_mean", "ensemble_sem", "within_chain_sem"):
+        if key in source:
+            val = source[key]
+            _require(val is None or _numeric(val))
+            out[key] = val
+    if "ensemble_mean" not in out:
+        val = statistics.fmean(means) if means else None
+        out["ensemble_mean"] = val if val is not None and math.isfinite(val) else None
+    if "ensemble_sem" not in out:
+        val = statistics.stdev(means) / math.sqrt(len(means)) if len(means) >= 2 else None
+        out["ensemble_sem"] = val if val is not None and math.isfinite(val) else None
+    if "within_chain_sem" not in out:
+        sems = [float(r["sem"]) for r in runs if r["sem"] is not None]
+        val = math.hypot(*sems) / len(runs) if runs and len(sems) == len(runs) else None
+        out["within_chain_sem"] = val if val is not None and math.isfinite(val) else None
+    return out
 
 
 def _short_str(value, max_len=64):
@@ -1155,15 +1164,9 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             if column is not None:
                 if raw_obs is not None and column in raw_obs:
                     _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
-                    return dict(
-                        study=study,
-                        **parsed,
-                        sk_start_step=sk_start,
-                        sk_window_mode=sk_mode,
-                        warnings=bundle_warnings,
-                    )
-                _require(column == data.get("column"))
-                parsed = _parse_observable_diag(data, meta["seeds"], ".csv")
+                else:
+                    _require(column == data.get("column"))
+                    parsed = _parse_observable_diag(data, meta["seeds"], ".csv")
                 return dict(
                     study=study,
                     **parsed,
@@ -1229,7 +1232,8 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             _require((checks is None) == (len(runs) == 1))
             if checks is not None:
                 checks = _diagnostic(checks, rep_fields)
-            conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
+            ens = _condition_ensemble(cond, runs)
+            conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks, **ens))
         engine = data.get("engine")
         if engine is not None:
             _require(engine in ("native", "pymbar"))
@@ -1259,21 +1263,12 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                             params=conditions[0]["params"],
                             runs=parsed["runs"],
                             replicas=parsed["replicas"],
+                            **_condition_ensemble(raw_obs[column], parsed["runs"]),
                         )
                     ],
                     **extra_meta,
                 )
             _require(column == data.get("column"))
-            return dict(
-                study=study,
-                study_kind=meta["study_kind"],
-                status="available",
-                column=data["column"],
-                detect=data["detect"],
-                engine=engine,
-                conditions=conditions,
-                **extra_meta,
-            )
 
         result: dict[str, Any] = dict(
             study=study,
@@ -1285,7 +1280,7 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
             conditions=conditions,
             **extra_meta,
         )
-        if raw_obs is not None:
+        if column is None and raw_obs is not None:
             result["observables"] = _parse_observables_map(raw_obs, meta["seeds"])
         return result
 
