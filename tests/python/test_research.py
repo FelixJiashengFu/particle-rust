@@ -420,45 +420,12 @@ class StudyTests(unittest.TestCase):
                     self.assertEqual(mcp_diag["status"], "available")
                     self.assertEqual(mcp_diag["engine"], "native")
                     self.assertEqual(mcp_diag["column"], col)
+                    self.assertIn("temperature", mcp_diag["conditions"][0]["observables"])
+                    temp_diag = sampling_diagnostics_data(root_fd, name, column="temperature")
+                    self.assertEqual(temp_diag["column"], "temperature")
+                    self.assertEqual(len(temp_diag["conditions"]), len(mcp_diag["conditions"]))
 
-        # Diagnose both bundles (using real pymbar when available, or deterministic stub otherwise).
-        def stub_diagnose(paths, column="potential_energy", *, start_step=0, stop_step=None, detect=True):
-            return dict(
-                column=column,
-                detect=detect,
-                pymbar_version="4.0.3",
-                runs=[
-                    dict(
-                        file=Path(p).name,
-                        n=10,
-                        first_step=0,
-                        last_step=40,
-                        step_stride=4,
-                        time_stride=0.01,
-                        nskip=1,
-                        t0_index=1,
-                        t0_step=4,
-                        retained=9,
-                        mean=-1.0,
-                        fast_g=False,
-                        g=1.2,
-                        n_eff=7.5,
-                        sem=0.02,
-                        naive_sem=0.018,
-                        warnings=["low_effective_count"],
-                    )
-                    for p in paths
-                ],
-                replicas=dict(
-                    count=len(paths),
-                    common_start_step=4,
-                    common_n=9,
-                    rhat_bulk=1.005,
-                    rhat_folded=1.004,
-                    rhat=1.005,
-                    warnings=[],
-                ),
-            )
+        from _multi_obs_fixtures import stub_diagnose
 
         if DEPS:
             sweep_diag = diagnose_bundle(sweep_dir)
@@ -1004,3 +971,16 @@ class StudyTests(unittest.TestCase):
             for run in diag["conditions"][0]["runs"]:
                 self.assertEqual(run["step_stride"], 37)
             self.assertEqual(verify(default_args_lab), count_before)
+
+    def test_diagnose_sweep_and_lab_multi_observable(self):
+        from _multi_obs_fixtures import assert_diagnose_sweep_and_lab_multi_observable, stub_diagnose
+
+        if DEPS:
+            assert_diagnose_sweep_and_lab_multi_observable(self, self.root)
+        else:
+            import sys as _sys
+            from types import SimpleNamespace
+
+            fake_sampling = SimpleNamespace(diagnose=stub_diagnose)
+            with patch.dict(_sys.modules, {"sampling": fake_sampling}):
+                assert_diagnose_sweep_and_lab_multi_observable(self, self.root)

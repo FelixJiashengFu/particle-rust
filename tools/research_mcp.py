@@ -1194,100 +1194,22 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
                 conditions=[],
             )
 
+        from study_diagnostics import parse_v2_sampling_diagnostics
+
         data = _json(directory, "diagnostics.json")
-        _require(data.get("schema") == "hive-diagnostics/2")
-        _require(isinstance(data.get("column"), str) and COLUMN_RE.fullmatch(data["column"]))
-        _require(type(data.get("detect")) is bool)
-        has_sk_start = "sk_start_step" in data
-        sk_start = data.get("sk_start_step")
-        _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
-        has_sk_mode = "sk_window_mode" in data
-        sk_mode = data.get("sk_window_mode")
-        _require(sk_mode is None or sk_mode in ("auto", "manual"))
-        has_warnings = "warnings" in data
-        bundle_warnings = _warnings_list(data["warnings"]) if has_warnings else None
-        raw_obs = data.get("observables")
-        _require(raw_obs is None or isinstance(raw_obs, dict))
-
-        raw_conds = data.get("conditions")
-        _require(isinstance(raw_conds, list) and len(raw_conds) == meta["condition_count"])
-        conditions = []
-        run_fields = ("n", "t0_step", "retained", "mean", "g", "n_eff", "sem", "naive_sem")
-        rep_fields = ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
-        for cond in raw_conds:
-            _require(isinstance(cond, dict))
-            idx = cond.get("condition_index")
-            _require(type(idx) is int and idx >= 0)
-            params = _validate_params(cond.get("params", {}))
-            raw_runs = cond.get("runs")
-            _require(isinstance(raw_runs, list) and len(raw_runs) == len(meta["seeds"]))
-            runs = []
-            for seed, row in zip(meta["seeds"], raw_runs, strict=True):
-                _require(row.get("seed") == seed)
-                runs.append(dict(seed=seed, **_diagnostic(row, run_fields)))
-            checks = cond.get("replicas")
-            _require((checks is None) == (len(runs) == 1))
-            if checks is not None:
-                checks = _diagnostic(checks, rep_fields)
-            conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
-        engine = data.get("engine")
-        if engine is not None:
-            _require(engine in ("native", "pymbar"))
-
-        extra_meta: dict[str, Any] = {}
-        if has_sk_start:
-            extra_meta["sk_start_step"] = sk_start
-        if has_sk_mode:
-            extra_meta["sk_window_mode"] = sk_mode
-        if has_warnings:
-            extra_meta["warnings"] = bundle_warnings
-
-        if column is not None:
-            if raw_obs is not None and column in raw_obs:
-                _require(len(conditions) == 1)
-                _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
-                _require(parsed["column"] == column)
-                return dict(
-                    study=study,
-                    study_kind=meta["study_kind"],
-                    status="available",
-                    engine=engine,
-                    **parsed,
-                    conditions=[
-                        dict(
-                            condition_index=conditions[0]["condition_index"],
-                            params=conditions[0]["params"],
-                            runs=parsed["runs"],
-                            replicas=parsed["replicas"],
-                        )
-                    ],
-                    **extra_meta,
-                )
-            _require(column == data.get("column"))
-            return dict(
-                study=study,
-                study_kind=meta["study_kind"],
-                status="available",
-                column=data["column"],
-                detect=data["detect"],
-                engine=engine,
-                conditions=conditions,
-                **extra_meta,
-            )
-
-        result: dict[str, Any] = dict(
-            study=study,
-            study_kind=meta["study_kind"],
-            status="available",
-            column=data["column"],
-            detect=data["detect"],
-            engine=engine,
-            conditions=conditions,
-            **extra_meta,
+        return parse_v2_sampling_diagnostics(
+            study,
+            meta,
+            data,
+            column,
+            column_re=COLUMN_RE,
+            require=_require,
+            validate_params=_validate_params,
+            warnings_list=_warnings_list,
+            diagnostic=_diagnostic,
+            parse_observable_entry=_parse_observable_entry,
+            parse_observables_map=_parse_observables_map,
         )
-        if raw_obs is not None:
-            result["observables"] = _parse_observables_map(raw_obs, meta["seeds"])
-        return result
 
 
 def _parse_optional_float(raw):

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::export_helpers::APP_VERSION;
 use crate::study_bundle::{
-    build_native_diagnostics, publish_staged_dir, seal_bundle, validate_output_dir,
+    build_native_diagnostics_with_warnings, publish_staged_dir, seal_bundle, validate_output_dir,
     write_diagnostics_json, write_manifest_json, ConditionDiagnosticInput, ConditionRef,
     DiagnosticSeriesInput, DiagnosticsStatus, ParameterAxisRef, StudyArtifacts, StudyKind,
     StudyManifestV2, DIAGNOSTICS_FILENAME, STUDY_SCHEMA_V2,
@@ -215,7 +215,34 @@ fn format_modes_csv(frames: &[(u64, ResolvedObs<'_>)]) -> Result<String> {
     Ok(modes)
 }
 
+fn lab_metric_series(
+    trials: &[super::reading::Trial],
+    metric: Metric,
+    require_all_finite: bool,
+) -> Option<Vec<DiagnosticSeriesInput>> {
+    let mut series = Vec::with_capacity(trials.len());
+    for trial in trials {
+        let mut values = Vec::with_capacity(trial.readings.len());
+        for r in &trial.readings {
+            match metric.value(r) {
+                Some(v) if !require_all_finite || v.is_finite() => values.push(v),
+                _ => return None,
+            }
+        }
+        series.push(DiagnosticSeriesInput {
+            seed: trial.seed,
+            file: "samples.csv".to_string(),
+            steps: trial.readings.iter().map(|r| r.step).collect(),
+            times: trial.readings.iter().map(|r| r.time).collect(),
+            values,
+            discard: 0.0,
+        });
+    }
+    Some(series)
+}
+
 fn write_lab_diagnostics(dir: &Path, study: &Study) -> Result<()> {
+    let mut skipped_incomplete = false;
     let diag_conditions: Vec<ConditionDiagnosticInput> = study
         .conditions
         .iter()
@@ -225,31 +252,37 @@ fn write_lab_diagnostics(dir: &Path, study: &Study) -> Result<()> {
             if let (Some(path), Some(val)) = (&study.plan.parameter, c.value) {
                 params.insert(path.clone(), val as f64);
             }
-            let series = c
-                .trials
-                .iter()
-                .map(|trial| DiagnosticSeriesInput {
-                    seed: trial.seed,
-                    file: "samples.csv".to_string(),
-                    steps: trial.readings.iter().map(|r| r.step).collect(),
-                    times: trial.readings.iter().map(|r| r.time).collect(),
-                    values: trial
-                        .readings
-                        .iter()
-                        .map(|r| r.potential_per_site)
-                        .collect(),
-                    discard: 0.0,
-                })
-                .collect();
+            let primary =
+                lab_metric_series(&c.trials, Metric::EnergyPerSite, false).unwrap_or_default();
+            let mut observables = BTreeMap::new();
+            for metric in Metric::ALL {
+                let require_all_finite =
+                    !matches!(metric, Metric::EnergyPerSite | Metric::Temperature);
+                if let Some(series) = lab_metric_series(&c.trials, metric, require_all_finite) {
+                    observables.insert(metric.key().to_string(), series);
+                } else {
+                    skipped_incomplete = true;
+                }
+            }
             ConditionDiagnosticInput {
                 condition_index: index,
                 params,
-                series,
+                series: primary,
+                observables,
             }
         })
         .collect();
-    let diagnostics_doc =
-        build_native_diagnostics(StudyKind::Lab, "potential_per_site", &diag_conditions);
+    let warnings = if skipped_incomplete {
+        vec!["skipped_incomplete_metric".to_string()]
+    } else {
+        Vec::new()
+    };
+    let diagnostics_doc = build_native_diagnostics_with_warnings(
+        StudyKind::Lab,
+        "potential_per_site",
+        &diag_conditions,
+        warnings,
+    );
     write_diagnostics_json(dir, &diagnostics_doc)
 }
 
