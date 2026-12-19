@@ -185,7 +185,7 @@ impl Panel {
         });
     }
 
-    fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
+    pub(crate) fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.spawn_job("zao-load", Some(ctx.clone()), move || {
             Study::load_path(&path).map(Output::Geometry)
         });
