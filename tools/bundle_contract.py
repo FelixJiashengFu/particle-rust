@@ -234,17 +234,16 @@ def _check_v2_kind_files(
     if kind == "sweep":
         _check_sweep_condition_files(conditions, check_file)
     elif kind == "lab":
-        modes_csv = artifacts.get("modes_csv")
-        if modes_csv is not None:
-            check_file(modes_csv, MAX_CSV)
+        for key in ("thermo_trace_csv", "sites_csv", "modes_csv"):
+            if (fname := artifacts.get(key)) is not None:
+                check_file(fname, MAX_CSV)
     elif kind == "research":
         check_file("config.yml", MAX_JSON)
         for seed in seeds:
             for suffix in (".csv", "-order.csv", "-sk.csv"):
                 check_file(f"seed-{seed}{suffix}", MAX_CSV)
     elif kind == "zao":
-        embedding = artifacts.get("embedding_csv")
-        if embedding is not None:
+        if (embedding := artifacts.get("embedding_csv")) is not None:
             check_file(embedding, MAX_CSV)
 
 
@@ -281,11 +280,9 @@ def _validate_v2_artifacts(
 
     if check_file is not None:
         _check_v2_kind_files(artifacts, kind, seeds, conditions, check_file)
-        report_html = artifacts.get("report_html")
-        if report_html is not None:
+        if (report_html := artifacts.get("report_html")) is not None:
             check_file(report_html, MAX_STUDY_JSON)
-        ro_crate = artifacts.get("ro_crate")
-        if ro_crate is not None:
+        if (ro_crate := artifacts.get("ro_crate")) is not None:
             check_file(ro_crate, MAX_JSON)
 
 
@@ -471,6 +468,8 @@ def validate_manifest_v2(
         "qm_count": len(qm_entries),
         "qm_tools": sorted({entry["tool"] for entry in qm_entries}),
     }
+    if kind == "lab" and (trace_csv := artifacts.get("thermo_trace_csv")) is not None:
+        meta["thermo_trace_csv"] = trace_csv
     _validate_v2_optional_meta(raw, kind, meta)
     return meta, conditions
 

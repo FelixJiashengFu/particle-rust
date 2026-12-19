@@ -650,7 +650,7 @@ def _read_thermo_csv(directory, filename, offset, limit):
         return rows[:limit], (offset + limit if len(rows) > limit else None)
 
 
-def _parse_lab_sample_row(keys, record):
+def _parse_lab_sample_row(keys, record, float_cols=("time",)):
     row: dict[str, int | float | None] = {}
     int_cols = ("condition", "seed", "step", "centers", "fitted")
     for key, value in zip(keys, record, strict=True):
@@ -658,7 +658,7 @@ def _parse_lab_sample_row(keys, record):
         if key in int_cols:
             _require(value.isascii() and value.isdigit())
             row[key] = int(value)
-        elif key == "time":
+        elif key in float_cols:
             val = float(value)
             _require(_numeric(val))
             row[key] = val
@@ -667,18 +667,18 @@ def _parse_lab_sample_row(keys, record):
     return row
 
 
-def _read_lab_samples_curve(directory, cond_idx, seed, offset, limit):
-    with _read(directory, "samples.csv", MAX_CSV) as src:
+def _read_lab_samples_curve(
+    directory, cond_idx, seed, offset, limit, filename="samples.csv", require_thermo=False
+):
+    fcols = ("time", "temperature", "potential_per_site") if require_thermo else ("time",)
+    req = {"condition", "seed", "step", *fcols}
+    with _read(directory, filename, MAX_CSV) as src:
         records = csv.reader(src, strict=True)
         keys = tuple(next(records, ()))
         _require(
-            len(keys) >= 4
-            and len(set(keys)) == len(keys)
-            and {"condition", "seed", "step", "time"}.issubset(keys)
-            and all(COLUMN_RE.fullmatch(k) for k in keys)
+            len(set(keys)) == len(keys) and req.issubset(keys) and all(COLUMN_RE.fullmatch(k) for k in keys)
         )
-        cond_col = keys.index("condition")
-        seed_col = keys.index("seed")
+        cond_col, seed_col = keys.index("condition"), keys.index("seed")
         matching = (
             rec
             for rec in records
@@ -690,7 +690,9 @@ def _read_lab_samples_curve(directory, cond_idx, seed, offset, limit):
             and rec[seed_col].isdigit()
             and int(rec[seed_col]) == seed
         )
-        rows = [_parse_lab_sample_row(keys, rec) for rec in islice(matching, offset, offset + limit + 1)]
+        rows = [
+            _parse_lab_sample_row(keys, rec, fcols) for rec in islice(matching, offset, offset + limit + 1)
+        ]
         return rows[:limit], (offset + limit if len(rows) > limit else None)
 
 
@@ -725,27 +727,24 @@ def _thermo_curve(root, study, seed, offset, limit, condition=None):
                 )
             tfile = thermo_files[meta["seeds"].index(seed)]
             rows, next_offset = _read_thermo_csv(directory, tfile, offset, limit)
-            return dict(
-                study=study,
-                study_kind="sweep",
-                condition=cond_idx,
-                seed=seed,
-                offset=offset,
-                rows=rows,
-                next_offset=next_offset,
+        elif kind == "lab":
+            trace_csv = meta.get("thermo_trace_csv")
+            rows, next_offset = (
+                _read_lab_samples_curve(directory, cond_idx, seed, offset, limit, trace_csv, True)
+                if trace_csv is not None
+                else _read_lab_samples_curve(directory, cond_idx, seed, offset, limit)
             )
-        if kind == "lab":
-            rows, next_offset = _read_lab_samples_curve(directory, cond_idx, seed, offset, limit)
-            return dict(
-                study=study,
-                study_kind="lab",
-                condition=cond_idx,
-                seed=seed,
-                offset=offset,
-                rows=rows,
-                next_offset=next_offset,
-            )
-        raise ValueError("unsupported study_kind")
+        else:
+            raise ValueError("unsupported study_kind")
+        return dict(
+            study=study,
+            study_kind=kind,
+            condition=cond_idx,
+            seed=seed,
+            offset=offset,
+            rows=rows,
+            next_offset=next_offset,
+        )
 
 
 def _sign_test(positive, negative):

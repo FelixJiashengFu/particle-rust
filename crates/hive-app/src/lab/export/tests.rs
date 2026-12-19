@@ -280,3 +280,72 @@ fn write_study_with_target_replays_selected_seed_and_step() {
     .is_err());
     assert!(!bad_step_out.exists());
 }
+
+#[test]
+fn write_lab_diagnostics_matches_study_equilibration_rhat_on_thermo_trace() {
+    let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+    let mut plan = Plan::new(&cfg);
+    plan.parameter = Some(cfg.live_params[0].path.clone());
+    plan.values = vec![4.0, 65.0];
+    plan.seeds = vec![17, 42, 73];
+    plan.steps = 600;
+    plan.discard = 300;
+    plan.samples = 8;
+    plan.order = 4;
+
+    let study = run(&cfg, plan, |_, _| true).expect("run default-like lab study");
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("native_lab_default");
+    write_study(&study, &out).expect("write study");
+
+    let study_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("study.json")).unwrap()).unwrap();
+    let diag_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+
+    let study_conds = study_doc["conditions"].as_array().unwrap();
+    let diag_conds = diag_doc["conditions"].as_array().unwrap();
+    assert_eq!(study_conds.len(), diag_conds.len());
+
+    for (sc, dc) in study_conds.iter().zip(diag_conds.iter()) {
+        for run in dc["runs"].as_array().unwrap() {
+            assert_eq!(run["file"].as_str(), Some("thermo_trace.csv"));
+            assert_eq!(run["n"].as_u64(), Some(18));
+        }
+        let s_rhat_bulk = sc["equilibration"]["potential_per_site"]["rhat_bulk"]
+            .as_f64()
+            .unwrap();
+        let d_rhat_bulk = dc["replicas"]["rhat_bulk"].as_f64().unwrap();
+        assert!(
+            (s_rhat_bulk - d_rhat_bulk).abs() < 1e-12,
+            "rhat_bulk mismatch: study={s_rhat_bulk} diag={d_rhat_bulk}"
+        );
+        let s_rhat_folded = sc["equilibration"]["potential_per_site"]["rhat_folded"]
+            .as_f64()
+            .unwrap();
+        let d_rhat_folded = dc["replicas"]["rhat_folded"].as_f64().unwrap();
+        assert!(
+            (s_rhat_folded - d_rhat_folded).abs() < 1e-12,
+            "rhat_folded mismatch: study={s_rhat_folded} diag={d_rhat_folded}"
+        );
+    }
+}
+
+#[test]
+fn write_lab_diagnostics_falls_back_to_samples_csv_when_thermo_trace_empty() {
+    let mut study = sample_study();
+    for cond in &mut study.conditions {
+        for trial in &mut cond.trials {
+            trial.thermo_trace.clear();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_lab_diagnostics(tmp.path(), &study).expect("write fallback diagnostics");
+    let diag_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    for dc in diag_doc["conditions"].as_array().unwrap() {
+        for run in dc["runs"].as_array().unwrap() {
+            assert_eq!(run["file"].as_str(), Some("samples.csv"));
+        }
+    }
+}
