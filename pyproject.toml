@@ -44,7 +44,8 @@ dev = [
 ]
 
 [tool.setuptools]
-package-dir = { "" = "tools" }
+packages = ["_hive_report_locales"]
+package-dir = { "" = "tools", "_hive_report_locales" = "crates/hive-app/locales" }
 py-modules = [
     "bundle_contract",
     "hive_xyz",
@@ -72,6 +73,9 @@ py-modules = [
     "sampling",
     "timestep_check",
 ]
+
+[tool.setuptools.package-data]
+_hive_report_locales = ["*.json", "*.css"]
 
 [tool.ruff]
 target-version = "py312"
