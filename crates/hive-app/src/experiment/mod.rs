@@ -64,6 +64,7 @@ pub use compare::cmd_compare;
 use compare_report::*;
 use grid::*;
 use manifest::*;
+pub(crate) use report::{write_sweep_report_html, SWEEP_REPORT_FILENAME};
 pub use sweep::cmd_sweep;
 use sweep_io::write_sweep_table_csv;
 pub(crate) use sweep_io::write_sweep_table_csv_from_manifest;
