@@ -1,11 +1,11 @@
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 use crate::bonds::BondAnalysis;
 use crate::clustering::ClusterResult;
-use crate::export::ensure_finite_f32;
+use crate::export::{ensure_finite_f32, ensure_finite_f64};
 use crate::stats::DensityProfile;
 
 use super::{format_csv_field, sanitize_csv_header, write_csv_file};
@@ -57,8 +57,13 @@ pub fn write_order_history_csv_with_header(
     is_3d: bool,
     comment_header: Option<&str>,
 ) -> Result<()> {
+    let col = if is_3d { "q6" } else { "psi6" };
+    for (idx, &[t, val]) in history.iter().enumerate() {
+        ensure_finite_f64(t, &format!("order_history[{idx}].time"))?;
+        ensure_finite_f64(val, &format!("order_history[{idx}].{col}"))?;
+    }
+
     write_csv_file(path, comment_header, |w| {
-        let col = if is_3d { "q6" } else { "psi6" };
         writeln!(w, "time,{col}")?;
         for &[t, val] in history {
             writeln!(w, "{t:.8},{val:.6}")?;
@@ -72,6 +77,47 @@ pub fn write_order_history_csv(path: &Path, history: &[[f64; 2]], is_3d: bool) -
     write_order_history_csv_with_header(path, history, is_3d, None)
 }
 
+const MATERIALS_AXES: [&str; 3] = ["x", "y", "z"];
+
+fn validate_material_morphology(idx: usize, m: &crate::MaterialMorphology) -> Result<()> {
+    if m.options.axis >= MATERIALS_AXES.len() {
+        bail!(
+            "invalid axis ({}) in materials[{idx}].options.axis (expected 0..{})",
+            m.options.axis,
+            MATERIALS_AXES.len()
+        );
+    }
+    if m.options.bins == 0 {
+        bail!("invalid slab count (0) in materials[{idx}].options.bins (expected > 0)");
+    }
+    ensure_finite_f64(m.sim_time, &format!("materials[{idx}].sim_time"))?;
+    ensure_finite_f32(
+        m.options.cutoff,
+        &format!("materials[{idx}].options.cutoff"),
+    )?;
+    ensure_finite_f64(m.axis_min, &format!("materials[{idx}].axis_min"))?;
+    ensure_finite_f64(m.axis_length, &format!("materials[{idx}].axis_length"))?;
+    if let Some(v) = m.coordination_a {
+        ensure_finite_f64(v, &format!("materials[{idx}].coordination_a"))?;
+    }
+    if let Some(v) = m.coordination_b {
+        ensure_finite_f64(v, &format!("materials[{idx}].coordination_b"))?;
+    }
+    if let Some(v) = m.overlap {
+        ensure_finite_f64(v, &format!("materials[{idx}].overlap"))?;
+    }
+    let width = m.axis_length / m.options.bins as f64;
+    ensure_finite_f64(width, &format!("materials[{idx}].slab_width"))?;
+    let slabs = m.bins_a.len().min(m.bins_b.len());
+    for i in 0..slabs {
+        let low = m.axis_min + i as f64 * width;
+        let high = m.axis_min + (i + 1) as f64 * width;
+        ensure_finite_f64(low, &format!("materials[{idx}].slab[{i}].lower"))?;
+        ensure_finite_f64(high, &format!("materials[{idx}].slab[{i}].upper"))?;
+    }
+    Ok(())
+}
+
 /// Writes one or more pair-resolved materials morphology slab tables to CSV with an optional `#`
 /// comment header. Snapshot metadata and contact observables are repeated per slab so that a
 /// filtered row still identifies the measurement. Undefined values are empty.
@@ -80,6 +126,10 @@ pub fn write_materials_pairs_csv_with_header(
     morphologies: &[crate::MaterialMorphology],
     comment_header: Option<&str>,
 ) -> Result<()> {
+    for (idx, m) in morphologies.iter().enumerate() {
+        validate_material_morphology(idx, m)?;
+    }
+
     write_csv_file(path, comment_header, |out| {
         writeln!(out, "step,time_reduced,dimensions,boundary,species_a_id,species_a,species_b_id,species_b,strict_cutoff_reduced_length,count_a,count_b,unique_pairs,coordination_a_to_b,coordination_b_to_a,aggregate_count,largest_aggregate,slab_overlap,axis,slabs,slab_index,lower_reduced_length,upper_reduced_length,slab_count_a,slab_count_b")?;
         for m in morphologies {
@@ -93,7 +143,7 @@ pub fn write_materials_pairs_csv_with_header(
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             let overlap = m.overlap.map(|v| v.to_string()).unwrap_or_default();
-            let axis = ["x", "y", "z"][m.options.axis];
+            let axis = MATERIALS_AXES[m.options.axis];
             let width = m.axis_length / m.options.bins as f64;
             for (i, (na, nb)) in m.bins_a.iter().zip(&m.bins_b).enumerate() {
                 let low = m.axis_min + i as f64 * width;
@@ -130,6 +180,23 @@ pub fn write_density_profile_csv_with_header(
     profile: &DensityProfile,
     comment_header: Option<&str>,
 ) -> Result<()> {
+    let rows = profile.centers.len().min(profile.total.len());
+    for i in 0..rows {
+        ensure_finite_f64(
+            profile.centers[i],
+            &format!("density_profile[{i}].position"),
+        )?;
+        ensure_finite_f64(
+            profile.total[i],
+            &format!("density_profile[{i}].total_density"),
+        )?;
+        for (sp_name, vals) in &profile.per_species {
+            if let Some(&v) = vals.get(i) {
+                ensure_finite_f64(v, &format!("density_profile[{i}].{sp_name}"))?;
+            }
+        }
+    }
+
     write_csv_file(path, comment_header, |w| {
         write!(w, "position,total_density")?;
         for (idx, (sp_name, _)) in profile.per_species.iter().enumerate() {
@@ -139,7 +206,6 @@ pub fn write_density_profile_csv_with_header(
         }
         writeln!(w)?;
 
-        let rows = profile.centers.len().min(profile.total.len());
         for i in 0..rows {
             write!(w, "{:.6},{:.6}", profile.centers[i], profile.total[i])?;
             for (_, vals) in &profile.per_species {
