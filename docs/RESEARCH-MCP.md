@@ -32,11 +32,11 @@ args = ["-I", "-B", "/path/to/particle-rust/tools/research_mcp.py", "--root", "/
 | Tool | Result · 结果 |
 | --- | --- |
 | `list_studies()` | Study kind (`research`, `sweep`, `lab`), seeds, settings, config hash and OpenMM check · 研究类型、种子、参数、配置哈希与 OpenMM 核对结果 |
-| `study_conditions(study)` | Paginated condition parameters and observable summaries across `sweep`, `lab`, and `research` bundles · 分页返回多条件参数与可观测量统计 |
-| `paired_comparison(study, baseline, candidate, metric)` | Matched-seed deltas, SEM, and exact two-sided sign test for `sweep` and `lab` studies · 同种子配对差值、标准误与精确双侧符号检验 |
+| `study_conditions(study)` | Paginated condition parameters, three-state `equilibration_status` (`equilibrated`, `inconclusive`, `not_equilibrated`, or `null` on legacy bundles), and observable summaries across `sweep`, `lab`, and `research` bundles · 分页返回多条件参数、三态平衡状态（`equilibrated`/`inconclusive`/`not_equilibrated`，旧包为 `null`）与可观测量统计 |
+| `paired_comparison(study, baseline, candidate, metric)` | Matched-seed deltas, SEM, exact two-sided sign test, and caveats (`inconclusive_conditions`, `not_equilibrated_conditions`, `flagged_conditions[].equilibration_status` for `lab`) · 同种子配对差值、标准误、精确双侧符号检验及平衡状态警示（区分 `inconclusive` 与 `not_equilibrated`） |
 | `sampling_diagnostics(study, column=None)` | [Sampling](SAMPLING.md) windows, g, effective counts, SEM, R̂ and warnings for a chosen observable or across all diagnosed observables · 单观测量或全部观测量的采样窗口、误差与诊断 |
 | `thermo_curve(study, seed)` | Thermodynamic time-series rows (`step`, `time`, energies, `temperature`, `msqv`, `pressure`, per-species `*_msqv`) · 逐行热力学时间序列 |
-| `seed_summary(study, seed)` | Allowlisted provenance, native summary stats, `ExportCaveats` and OpenMM error magnitudes (`passed`, `max_abs_force_error`, `max_abs_energy_error`, `signal_frames`, `reason`) · 白名单溯源、统计摘要、原生警示与 OpenMM 误差幅度 |
+| `seed_summary(study, seed)` | Allowlisted provenance, native summary stats, `ExportCaveats`, OpenMM error magnitudes (`passed`, `max_abs_force_error`, `max_abs_energy_error`, `signal_frames`, `reason`), and for `lab` studies condition-level `equilibration.status` plus `equilibration.observable_summaries` (`temperature`, `potential_per_site`: `rhat`, `rhat_bulk`, `rhat_folded`, `max_abs_drift_z`, `min_n_eff`, `mean_g`, `any_drift_significant`, `warnings`) alongside per-seed fields · 白名单溯源、统计摘要、原生警示、OpenMM 误差幅度，以及 `lab` 研究包的三态平衡状态与条件级观测量汇总（`rhat`、`max_abs_drift_z`、`min_n_eff`、`mean_g` 等） |
 | `order_summary(study)` | Post-`t0` bond-order ensemble mean, SEM, R̂, warnings and `qualified_fraction` range from `diagnostics.json` · 平衡后键序系综均值、SEM、R̂、警告与合格比例范围 |
 | `order_curve(study, seed)` | [Bond order](LOCAL-ORDER.md) by step, with qualifying fraction · 逐帧序参量与合格比例 |
 | `structure_factor(study, seed)` | [S(k)](SCATTERING.md) shells, mode and frame counts over the bundle's post-equilibration window · 平衡后窗口的波数分组、模式数、帧数与强度 |
