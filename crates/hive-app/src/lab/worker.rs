@@ -67,6 +67,24 @@ impl Job {
             }
         }
     }
+    #[cfg(test)]
+    pub fn from_ready(result: Result<Output>) -> Self {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let _ = tx.send(result);
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            permille: Arc::new(AtomicU32::new(1000)),
+        }
+    }
+    #[cfg(test)]
+    pub fn from_receiver(rx: mpsc::Receiver<Result<Output>>) -> Self {
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            permille: Arc::new(AtomicU32::new(0)),
+        }
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {

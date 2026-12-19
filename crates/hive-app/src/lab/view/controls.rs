@@ -282,6 +282,9 @@ impl Laboratory {
     }
 
     pub(super) fn save(&mut self, ui: &Ui, study: Option<Arc<Study>>) -> Result<()> {
+        if self.busy() {
+            return Ok(());
+        }
         if let Some(study) = study {
             if self.dialogs.open(
                 LabDialog::ExportStudy,
@@ -310,9 +313,9 @@ impl Laboratory {
         let mut action = Action::Stay;
         ui.spacing_mut().item_spacing.y = 5.;
         ui.spacing_mut().slider_width = 105.;
-        let was_idle = self.job.is_none();
+        let was_idle = !self.busy();
         self.choose(ui, l);
-        if was_idle && self.job.is_some() {
+        if was_idle && self.busy() {
             return Action::Stay;
         }
 

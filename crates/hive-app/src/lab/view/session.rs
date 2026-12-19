@@ -126,6 +126,9 @@ impl Laboratory {
     }
 
     pub(super) fn open_yaml_dialog(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
         let spec = FileDialogSpec::pick_file().with_filter("YAML", &["yml", "yaml"]);
         if self.dialogs.open(LabDialog::OpenYaml, spec, ctx) {
             self.error = None;
@@ -134,6 +137,9 @@ impl Laboratory {
     }
 
     pub(super) fn open_trajectory_dialog(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
         let spec =
             FileDialogSpec::pick_file().with_filter("Extended XYZ", &["xyz", "extxyz", "gz"]);
         if self.dialogs.open(LabDialog::OpenTrajectory, spec, ctx) {
@@ -143,6 +149,9 @@ impl Laboratory {
     }
 
     pub(super) fn open_study_dialog(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
         if self
             .dialogs
             .open(LabDialog::OpenStudy, FileDialogSpec::pick_folder(), ctx)
@@ -168,36 +177,50 @@ impl Laboratory {
                     key: LabDialog::ExportStudy,
                     path,
                 } => {
-                    let Some((study, target)) = self.pending_study_export.take() else {
+                    if self.job.is_some() {
+                        self.error = Some("A job is already active".to_owned());
+                        continue;
+                    }
+                    let Some((study, target)) = self.pending_study_export.as_ref() else {
                         continue;
                     };
-                    self.spawn_worker_job(ctx, Work::Save, move |_| {
+                    let study = Arc::clone(study);
+                    let target = *target;
+                    if self.spawn_worker_job(ctx, Work::Save, move |_| {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)?
                             .as_millis();
                         let dir = path.join(format!("Particle-Dance-lab-{now}"));
                         super::super::export::write_study_with_target(&study, &dir, target)?;
                         Ok(Output::Saved(Some(dir)))
-                    });
+                    }) {
+                        self.pending_study_export = None;
+                    }
                 }
                 DialogResult::Selected {
                     key: LabDialog::SaveYaml,
                     path,
                 } => {
-                    let Some(yaml) = self.pending_yaml_save.take() else {
+                    if self.job.is_some() {
+                        self.error = Some("A job is already active".to_owned());
+                        continue;
+                    }
+                    let Some(yaml) = self.pending_yaml_save.clone() else {
                         continue;
                     };
-                    self.spawn_worker_job(ctx, Work::Save, move |_| {
+                    if self.spawn_worker_job(ctx, Work::Save, move |_| {
                         std::fs::write(&path, yaml)?;
                         Ok(Output::Saved(Some(path)))
-                    });
+                    }) {
+                        self.pending_yaml_save = None;
+                    }
                 }
                 DialogResult::Selected {
                     key: LabDialog::OpenYaml,
                     path,
                 } => {
                     let seed = self.seed;
-                    self.spawn_worker_job(ctx, Work::Load, move |progress| {
+                    let _ = self.spawn_worker_job(ctx, Work::Load, move |progress| {
                         Ok(Output::LoadedYaml(load::load_yaml_file(
                             &path, seed, progress,
                         )?))
@@ -207,7 +230,7 @@ impl Laboratory {
                     key: LabDialog::OpenTrajectory,
                     path,
                 } => {
-                    self.spawn_worker_job(ctx, Work::Load, move |_| {
+                    let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
                         Ok(Output::LoadedTrajectory(load::load_trajectory_file(&path)?))
                     });
                 }
@@ -215,7 +238,7 @@ impl Laboratory {
                     key: LabDialog::OpenStudy,
                     path,
                 } => {
-                    self.spawn_worker_job(ctx, Work::Load, move |_| {
+                    let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
                         Ok(Output::LoadedStudy(load::load_study_path(&path)?))
                     });
                 }
@@ -228,18 +251,22 @@ impl Laboratory {
         ctx: &egui::Context,
         kind: Work,
         work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
-    ) {
+    ) -> bool {
         if self.job.is_some() {
             self.error = Some("A job is already active".to_owned());
-            return;
+            return false;
         }
         match Job::spawn(ctx, work) {
             Ok(job) => {
                 self.error = None;
                 self.status.clear();
                 self.job = Some((kind, job));
+                true
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
         }
     }
 
