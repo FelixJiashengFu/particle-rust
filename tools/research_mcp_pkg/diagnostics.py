@@ -1,0 +1,315 @@
+"""Sampling diagnostics and bond-order summary queries for v1 and v2 bundles."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from research_mcp_pkg.io import (
+    COLUMN_RE,
+    ORDER_OBSERVABLES,
+    SCHEMA_V1,
+    SCHEMA_V2,
+    _bundle,
+    _bundle_context,
+    _diagnostic,
+    _json,
+    _numeric,
+    _require,
+    _validate_params,
+    _warnings_list,
+)
+
+_RUN_DIAG_FIELDS = ("n", "t0_step", "retained", "mean", "g", "n_eff", "sem", "naive_sem")
+_REPLICA_DIAG_FIELDS = ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
+
+
+def _parse_observable_diag(obs: Any, seeds: list[int], expected_suffix: str) -> dict[str, Any]:
+    _require(isinstance(obs, dict))
+    _require(
+        isinstance(obs.get("column"), str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,63}", obs["column"])
+    )
+    _require(
+        type(obs.get("detect")) is bool
+        and isinstance(obs.get("runs"), list)
+        and len(obs["runs"]) == len(seeds)
+    )
+    runs = []
+    for seed, row in zip(seeds, obs["runs"], strict=True):
+        _require(isinstance(row, dict) and row.get("file") == f"seed-{seed}{expected_suffix}")
+        runs.append(dict(seed=seed, **_diagnostic(row, _RUN_DIAG_FIELDS)))
+    checks = obs["replicas"]
+    _require((checks is None) == (len(runs) == 1))
+    if checks is not None:
+        _require(isinstance(checks, dict))
+        checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
+    ens_mean = obs.get("ensemble_mean")
+    ens_sem = obs.get("ensemble_sem")
+    within_sem = obs.get("within_chain_sem")
+    _require(ens_mean is None or _numeric(ens_mean))
+    _require(ens_sem is None or _numeric(ens_sem))
+    _require(within_sem is None or _numeric(within_sem))
+    return dict(
+        column=obs["column"],
+        detect=obs["detect"],
+        runs=runs,
+        replicas=checks,
+        ensemble_mean=ens_mean,
+        ensemble_sem=ens_sem,
+        within_chain_sem=within_sem,
+    )
+
+
+def _parse_observable_entry(obs: Any, seeds: list[int]) -> tuple[str, dict[str, Any]]:
+    _require(isinstance(obs, dict))
+    source = obs.get("source", "thermo")
+    _require(source in ("thermo", "order"))
+    suffix = "-order.csv" if source == "order" else ".csv"
+    return source, _parse_observable_diag(obs, seeds, suffix)
+
+
+def _parse_observables_map(raw_obs: dict[str, Any], seeds: list[int]) -> dict[str, dict[str, Any]]:
+    observables: dict[str, dict[str, Any]] = {}
+    for name, obs in raw_obs.items():
+        _require(isinstance(name, str) and COLUMN_RE.fullmatch(name))
+        source, parsed = _parse_observable_entry(obs, seeds)
+        observables[name] = dict(source=source, **parsed)
+    return observables
+
+
+def _sampling_diagnostics_v1(
+    directory: int, study: str, meta: dict[str, Any], column: str | None
+) -> dict[str, Any]:
+    data = _json(directory, "diagnostics.json")
+    sk_start = data.get("sk_start_step")
+    _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
+    sk_mode = data.get("sk_window_mode")
+    _require(sk_mode is None or sk_mode in ("auto", "manual"))
+    bundle_warnings = _warnings_list(data["warnings"]) if "warnings" in data else []
+    raw_obs = data.get("observables")
+    _require(raw_obs is None or isinstance(raw_obs, dict))
+
+    if column is not None:
+        if raw_obs is not None and column in raw_obs:
+            _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
+        else:
+            _require(column == data.get("column"))
+            parsed = _parse_observable_diag(data, meta["seeds"], ".csv")
+        return dict(
+            study=study,
+            **parsed,
+            sk_start_step=sk_start,
+            sk_window_mode=sk_mode,
+            warnings=bundle_warnings,
+        )
+
+    primary = _parse_observable_diag(data, meta["seeds"], ".csv")
+    observables = _parse_observables_map(raw_obs, meta["seeds"]) if raw_obs is not None else None
+    return dict(
+        study=study,
+        **primary,
+        sk_start_step=sk_start,
+        sk_window_mode=sk_mode,
+        warnings=bundle_warnings,
+        observables=observables,
+    )
+
+
+def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: int) -> list[dict[str, Any]]:
+    _require(isinstance(raw_conds, list) and len(raw_conds) == expected_count)
+    conditions = []
+    for cond in raw_conds:
+        _require(isinstance(cond, dict))
+        idx = cond.get("condition_index")
+        _require(type(idx) is int and idx >= 0)
+        params = _validate_params(cond.get("params", {}))
+        raw_runs = cond.get("runs")
+        _require(isinstance(raw_runs, list) and len(raw_runs) == len(seeds))
+        runs = []
+        for seed, row in zip(seeds, raw_runs, strict=True):
+            _require(row.get("seed") == seed)
+            runs.append(dict(seed=seed, **_diagnostic(row, _RUN_DIAG_FIELDS)))
+        checks = cond.get("replicas")
+        _require((checks is None) == (len(runs) == 1))
+        if checks is not None:
+            checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
+        conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
+    return conditions
+
+
+def _parse_v2_diag_meta(data: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    extra_meta: dict[str, Any] = {}
+    if "sk_start_step" in data:
+        sk_start = data["sk_start_step"]
+        _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
+        extra_meta["sk_start_step"] = sk_start
+    if "sk_window_mode" in data:
+        sk_mode = data["sk_window_mode"]
+        _require(sk_mode is None or sk_mode in ("auto", "manual"))
+        extra_meta["sk_window_mode"] = sk_mode
+    if "warnings" in data:
+        extra_meta["warnings"] = _warnings_list(data["warnings"])
+    engine = data.get("engine")
+    if engine is not None:
+        _require(engine in ("native", "pymbar"))
+    return engine, extra_meta
+
+
+def _sampling_diagnostics_v2(
+    directory: int, study: str, meta: dict[str, Any], column: str | None
+) -> dict[str, Any]:
+    if not meta["diagnostics_available"]:
+        return dict(
+            study=study,
+            study_kind=meta["study_kind"],
+            status="unavailable",
+            reason="diagnostics_not_run",
+            message="Run `python tools/research.py diagnose <study_dir>` to attach PyMBAR and R-hat diagnostics.",
+            conditions=[],
+        )
+
+    data = _json(directory, "diagnostics.json")
+    _require(data.get("schema") == "hive-diagnostics/2")
+    _require(isinstance(data.get("column"), str) and COLUMN_RE.fullmatch(data["column"]))
+    _require(type(data.get("detect")) is bool)
+    raw_obs = data.get("observables")
+    _require(raw_obs is None or isinstance(raw_obs, dict))
+
+    conditions = _parse_v2_diag_conditions(data.get("conditions"), meta["seeds"], meta["condition_count"])
+    engine, extra_meta = _parse_v2_diag_meta(data)
+
+    if column is not None:
+        if raw_obs is not None and column in raw_obs:
+            _require(len(conditions) == 1)
+            _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
+            _require(parsed["column"] == column)
+            return dict(
+                study=study,
+                study_kind=meta["study_kind"],
+                status="available",
+                engine=engine,
+                **parsed,
+                conditions=[
+                    dict(
+                        condition_index=conditions[0]["condition_index"],
+                        params=conditions[0]["params"],
+                        runs=parsed["runs"],
+                        replicas=parsed["replicas"],
+                    )
+                ],
+                **extra_meta,
+            )
+        _require(column == data.get("column"))
+        return dict(
+            study=study,
+            study_kind=meta["study_kind"],
+            status="available",
+            column=data["column"],
+            detect=data["detect"],
+            engine=engine,
+            conditions=conditions,
+            **extra_meta,
+        )
+
+    result: dict[str, Any] = dict(
+        study=study,
+        study_kind=meta["study_kind"],
+        status="available",
+        column=data["column"],
+        detect=data["detect"],
+        engine=engine,
+        conditions=conditions,
+        **extra_meta,
+    )
+    if raw_obs is not None:
+        result["observables"] = _parse_observables_map(raw_obs, meta["seeds"])
+    return result
+
+
+def sampling_diagnostics_data(root: int, study: str, column: str | None = None) -> dict[str, Any]:
+    if column is not None and not COLUMN_RE.fullmatch(column):
+        raise ValueError("invalid observable column name")
+    with _bundle(root, study) as (directory, meta):
+        if meta["schema"] == SCHEMA_V1:
+            return _sampling_diagnostics_v1(directory, study, meta, column)
+        return _sampling_diagnostics_v2(directory, study, meta, column)
+
+
+def _parse_order_summary_v1(study: str, data: dict[str, Any], seeds: list[int]) -> dict[str, Any]:
+    raw_obs = data.get("observables")
+    if raw_obs is None:
+        return dict(study=study, dimensions=None, observables=None)
+    _require(isinstance(raw_obs, dict))
+    order_obs = {}
+    dimensions = None
+    for col in ORDER_OBSERVABLES:
+        if col not in raw_obs:
+            continue
+        obs = raw_obs[col]
+        _require(isinstance(obs, dict))
+        parsed = _parse_observable_diag(obs, seeds, "-order.csv")
+        dim = obs.get("dimensions")
+        _require(dim in (2, 3))
+        if dimensions is None:
+            dimensions = dim
+        else:
+            _require(dim == dimensions)
+        qf_min = obs.get("qualified_fraction_min")
+        qf_max = obs.get("qualified_fraction_max")
+        _require(qf_min is None or (_numeric(qf_min) and 0 <= qf_min <= 1))
+        _require(qf_max is None or (_numeric(qf_max) and 0 <= qf_max <= 1))
+        if qf_min is not None and qf_max is not None:
+            _require(qf_min <= qf_max)
+        warnings = []
+        for src in [*parsed["runs"], *([parsed["replicas"]] if parsed["replicas"] else [])]:
+            for w in src["warnings"]:
+                if w not in warnings:
+                    warnings.append(w)
+        rep = parsed["replicas"]
+        order_obs[col] = dict(
+            column=col,
+            ensemble_mean=parsed["ensemble_mean"],
+            ensemble_sem=parsed["ensemble_sem"],
+            within_chain_sem=parsed["within_chain_sem"],
+            rhat=rep["rhat"] if rep is not None else None,
+            common_start_step=(rep["common_start_step"] if rep is not None else parsed["runs"][0]["t0_step"]),
+            qualified_fraction=dict(min=qf_min, max=qf_max),
+            warnings=warnings,
+            runs=parsed["runs"],
+            replicas=rep,
+        )
+    if not order_obs:
+        return dict(study=study, dimensions=None, observables=None)
+    return dict(study=study, dimensions=dimensions, observables=order_obs)
+
+
+def order_summary_data(root: int, study: str) -> dict[str, Any]:
+    with _bundle_context(root, study) as (directory, meta, _):
+        kind = meta["study_kind"]
+        if meta["schema"] == SCHEMA_V1 or kind == "research":
+            if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
+                return dict(
+                    study=study,
+                    study_kind="research",
+                    status="unavailable",
+                    reason="diagnostics_not_run",
+                    message=(
+                        "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics."
+                    ),
+                    dimensions=None,
+                    observables=None,
+                )
+            data = _json(directory, "diagnostics.json")
+            return _parse_order_summary_v1(study, data, meta["seeds"])
+        return dict(
+            study=study,
+            study_kind=kind,
+            status="unavailable",
+            reason="order_artifacts_unavailable",
+            message=(
+                f"{kind!r} bundles do not include legacy bond-order diagnostics (`seed-{{seed}}-order.csv`). "
+                "Run a `research` study with `tools/research.py` to generate bond-order summaries."
+            ),
+            dimensions=None,
+            observables=None,
+        )

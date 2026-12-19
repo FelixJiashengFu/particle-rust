@@ -45,6 +45,7 @@ dev = [
 
 [tool.setuptools]
 package-dir = { "" = "tools" }
+packages = ["research_mcp_pkg"]
 py-modules = [
     "bundle_contract",
     "hive_xyz",
@@ -76,7 +77,7 @@ py-modules = [
 [tool.ruff]
 target-version = "py312"
 line-length = 110
-src = ["tools", "tests/python", "tests/python/reference"]
+src = ["tools", "tests/python", "tests/python/reference", "tests/python/research_mcp"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "C901"]
@@ -107,6 +108,7 @@ known-first-party = [
     "quantum_morse",
     "research",
     "research_mcp",
+    "research_mcp_pkg",
     "research_report",
     "sampling",
     "timestep_check",
@@ -130,7 +132,6 @@ module = [
     "test_paired_sweep",
     "test_qm_aimd",
     "test_research",
-    "test_research_mcp",
     "test_research_report",
 ]
 ignore_errors = true
