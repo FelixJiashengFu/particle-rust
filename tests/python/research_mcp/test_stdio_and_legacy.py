@@ -54,6 +54,7 @@ class ResearchMCPTests(unittest.TestCase):
     def test_stdio_session(self) -> None:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+        from mcp.types import TextContent
 
         make_v1_bundle(self.root, "film-02")
         make_sweep_bundle(self.root, "sweep-01")
@@ -73,12 +74,17 @@ class ResearchMCPTests(unittest.TestCase):
                     await session.initialize()
                     tools = (await session.list_tools()).tools
                     self.assertEqual({t.name for t in tools}, EXPECTED_TOOLS)
-                    self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
+                    self.assertTrue(
+                        all(t.annotations is not None and t.annotations.readOnlyHint for t in tools)
+                    )
 
                     async def call(name: str, **args: Any) -> Any:
                         result = await session.call_tool(name, args)
                         self.assertFalse(result.isError, result.content)
-                        self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
+                        block = result.content[0]
+                        if not isinstance(block, TextContent):
+                            self.fail(f"expected TextContent, got {type(block).__name__}")
+                        self.assertEqual(result.structuredContent, json.loads(block.text))
                         return result.structuredContent
 
                     page = await call("list_studies", limit=1)
@@ -166,6 +172,7 @@ class ResearchMCPLegacyTests(unittest.TestCase):
     def test_stdio_session(self) -> None:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+        from mcp.types import TextContent
 
         make_v1_bundle(self.root, "film-02")
         (self.root / "unrelated").mkdir()
@@ -183,12 +190,17 @@ class ResearchMCPLegacyTests(unittest.TestCase):
                     await session.initialize()
                     tools = (await session.list_tools()).tools
                     self.assertEqual({t.name for t in tools}, EXPECTED_TOOLS)
-                    self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
+                    self.assertTrue(
+                        all(t.annotations is not None and t.annotations.readOnlyHint for t in tools)
+                    )
 
                     async def call(name: str, **args: Any) -> Any:
                         result = await session.call_tool(name, args)
                         self.assertFalse(result.isError, result.content)
-                        self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
+                        block = result.content[0]
+                        if not isinstance(block, TextContent):
+                            self.fail(f"expected TextContent, got {type(block).__name__}")
+                        self.assertEqual(result.structuredContent, json.loads(block.text))
                         return result.structuredContent
 
                     page = await call("list_studies", limit=1)
