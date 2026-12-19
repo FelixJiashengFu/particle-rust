@@ -47,6 +47,7 @@ dev = [
 package-dir = { "" = "tools" }
 py-modules = [
     "bundle_contract",
+    "bundle_staging",
     "hive_xyz",
     "local_order",
     "molecular_qm",
@@ -86,6 +87,7 @@ ignore = ["E501", "B905"]
 known-first-party = [
     "_paths",
     "bundle_contract",
+    "bundle_staging",
     "hive_xyz",
     "local_order",
     "molecular_qm",
