@@ -174,22 +174,17 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
         _require(type(idx) is int and 0 <= idx < 1_000_000 and idx not in seen_indices)
         seen_indices.add(idx)
         params = validate_params(cond.get("params", {}))
-        run_files = cond.get("run_files")
-        if run_files is not None:
-            _require(
-                isinstance(run_files, list)
-                and len(run_files) == len(seeds)
-                and all(is_safe_flat_filename(f) for f in run_files),
-                "invalid run_files in condition",
-            )
-        thermo_files = cond.get("thermo_files")
-        if thermo_files is not None:
-            _require(
-                isinstance(thermo_files, list)
-                and len(thermo_files) == len(seeds)
-                and all(is_safe_flat_filename(f) for f in thermo_files),
-                "invalid thermo_files in condition",
-            )
+        file_lists: dict[str, list[str] | None] = {}
+        for key in ("run_files", "thermo_files", "xyz_files"):
+            files = cond.get(key)
+            if files is not None:
+                _require(
+                    isinstance(files, list)
+                    and len(files) == len(seeds)
+                    and all(is_safe_flat_filename(f) for f in files),
+                    f"invalid {key} in condition",
+                )
+            file_lists[key] = files
         config_file = cond.get("config_file")
         if config_file is not None:
             _require(is_safe_flat_filename(config_file), "invalid config_file in condition")
@@ -197,8 +192,9 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
             {
                 "condition_index": idx,
                 "params": params,
-                "run_files": run_files,
-                "thermo_files": thermo_files,
+                "run_files": file_lists["run_files"],
+                "thermo_files": file_lists["thermo_files"],
+                "xyz_files": file_lists["xyz_files"],
                 "config_file": config_file,
             }
         )
@@ -219,8 +215,10 @@ def _require_artifacts(
 def _check_sweep_condition_files(conditions: list[dict[str, Any]], check_file: FileChecker) -> None:
     for cond in conditions:
         for fname in cond["run_files"] or ():
-            check_file(fname, MAX_JSON)
+            check_file(fname, MAX_STUDY_JSON)
         for fname in cond["thermo_files"] or ():
+            check_file(fname, MAX_CSV)
+        for fname in cond.get("xyz_files") or ():
             check_file(fname, MAX_CSV)
 
 

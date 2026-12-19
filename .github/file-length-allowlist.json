@@ -72,9 +72,9 @@
     "tests/python/test_qm_envelope.py": 547,
     "tests/python/test_research.py": 1006,
     "tests/python/test_research_mcp.py": 2378,
-    "tools/bundle_contract.py": 538,
+    "tools/bundle_contract.py": 536,
     "tools/research.py": 836,
-    "tools/research_mcp.py": 2278,
+    "tools/research_mcp.py": 2260,
     "tools/research_report.py": 558
   }
 }

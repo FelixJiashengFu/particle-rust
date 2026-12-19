@@ -99,6 +99,40 @@ class SweepBundleContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(broken_dir)
 
+    def test_sweep_with_xyz_files_validates_and_preserves_metadata(self) -> None:
+        xyz_dir = self.root / "xyz-sweep"
+        manifest = self._build_sweep(xyz_dir, with_report_html=True, write_html_file=True)
+        (xyz_dir / "run_c000_s1.xyz.gz").write_bytes(b"fake-xyz-payload")
+        manifest["conditions"][0]["xyz_files"] = ["run_c000_s1.xyz.gz"]
+        (xyz_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        lines = [f"{sha256(path)}  {relpath}\n" for relpath, path in collect_bundle_files(xyz_dir)]
+        (xyz_dir / "SHA256SUMS.txt").write_text("".join(lines), encoding="ascii")
+
+        _, conditions = validate_manifest_v2(manifest, check_file=self._check_file(xyz_dir))
+        self.assertEqual(conditions[0]["xyz_files"], ["run_c000_s1.xyz.gz"])
+        self.assertEqual(verify(xyz_dir), 8)
+
+    def test_sweep_xyz_files_rejects_unsafe_length_mismatch_and_missing(self) -> None:
+        xyz_dir = self.root / "bad-xyz-sweep"
+        manifest = self._build_sweep(xyz_dir, with_report_html=False, write_html_file=False)
+
+        for bad_xyz in (
+            ["../escape.xyz.gz"],
+            ["sub/run_c000_s1.xyz.gz"],
+            [],
+            ["run_c000_s1.xyz.gz", "run_c000_s2.xyz.gz"],
+            "run_c000_s1.xyz.gz",
+        ):
+            bad_manifest = json.loads(json.dumps(manifest))
+            bad_manifest["conditions"][0]["xyz_files"] = bad_xyz
+            with self.assertRaises(ValueError, msg=f"expected rejection for {bad_xyz!r}"):
+                validate_manifest_v2(bad_manifest, check_file=self._check_file(xyz_dir))
+
+        missing_manifest = json.loads(json.dumps(manifest))
+        missing_manifest["conditions"][0]["xyz_files"] = ["run_c000_s1.xyz.gz"]
+        with self.assertRaises(ValueError):
+            validate_manifest_v2(missing_manifest, check_file=self._check_file(xyz_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

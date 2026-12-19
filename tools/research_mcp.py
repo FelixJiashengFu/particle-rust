@@ -16,9 +16,11 @@ from typing import Any
 
 try:
     import bundle_contract as _contract
+    import research_mcp_sweep as _sweep
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import bundle_contract as _contract
+    import research_mcp_sweep as _sweep
 
 MAX_JSON = _contract.MAX_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
@@ -248,19 +250,7 @@ def _opt_str(value, max_len=256):
     return _short_str(value, max_len)
 
 
-def _project_series_stats(raw):
-    _require(isinstance(raw, dict))
-    result = {}
-    for key in SERIES_STATS_FIELDS:
-        val = raw.get(key)
-        if key == "drift_err":
-            _require(val is None or _numeric(val))
-        elif key == "n":
-            _require(type(val) is int and val >= 0)
-        else:
-            _require(_numeric(val))
-        result[key] = val
-    return result
+_project_series_stats = _sweep.project_series_stats
 
 
 def _nonneg_int(value):
@@ -288,48 +278,8 @@ def _project_run_caveats(cav_raw):
     )
 
 
-def _project_materials_options(raw):
-    if raw is None:
-        return None
-    _require(isinstance(raw, dict))
-    _require(_numeric(raw["cutoff"]))
-    return dict(
-        species_a=_nonneg_int(raw["species_a"]),
-        species_b=_nonneg_int(raw["species_b"]),
-        cutoff=raw["cutoff"],
-        axis=_nonneg_int(raw["axis"]),
-        bins=_nonneg_int(raw["bins"]),
-    )
-
-
-def _project_analytics_params(raw):
-    if raw is None:
-        return None
-    _require(isinstance(raw, dict))
-    for fk in ("stats_discard", "msd_fit_skip", "rdf_r_max", "dbscan_radius"):
-        _require(_numeric(raw[fk]))
-    sp_filter = raw.get("dbscan_species_filter")
-    if sp_filter is not None:
-        _require(isinstance(sp_filter, list) and len(sp_filter) <= 64)
-        sp_filter = [_nonneg_int(x) for x in sp_filter]
-    pairs_raw = raw.get("materials_pairs", [])
-    _require(isinstance(pairs_raw, list) and len(pairs_raw) <= 64)
-    return dict(
-        stats_discard=raw["stats_discard"],
-        msd_fit_skip=raw["msd_fit_skip"],
-        rdf_r_max=raw["rdf_r_max"],
-        rdf_bins=_nonneg_int(raw["rdf_bins"]),
-        sq_q_points=_nonneg_int(raw["sq_q_points"]),
-        density_axis=_nonneg_int(raw["density_axis"]),
-        density_bins=_nonneg_int(raw["density_bins"]),
-        velocity_bins=_nonneg_int(raw["velocity_bins"]),
-        dbscan_radius=raw["dbscan_radius"],
-        dbscan_min_points=_nonneg_int(raw["dbscan_min_points"]),
-        dbscan_species_filter=sp_filter,
-        max_heavy_particles=_nonneg_int(raw["max_heavy_particles"]),
-        materials=_project_materials_options(raw.get("materials")),
-        materials_pairs=[_project_materials_options(m) for m in pairs_raw],
-    )
+_project_materials_options = _sweep.project_materials_options
+_project_analytics_params = _sweep.project_analytics_params
 
 
 def _project_provenance_summary(raw):
@@ -406,6 +356,10 @@ def _project_seed_summary(raw, seed):
         kstep = prov_raw["kinetic_only_pressure_through_step"]
         _require(kstep is None or (type(kstep) is int and 0 <= kstep < 2**64))
         provenance["kinetic_only_pressure_through_step"] = kstep
+    if "trajectory_analyses" in prov_raw:
+        provenance["trajectory_analyses"] = _sweep.project_trajectory_analyses(
+            prov_raw["trajectory_analyses"]
+        )
 
     caveats = _project_run_caveats(raw["caveats"])
 
@@ -431,6 +385,7 @@ def _project_seed_summary(raw, seed):
             canonical_fluctuations=stats_raw["canonical_fluctuations"],
             thermo=thermo_stats,
         )
+        _sweep.project_non_thermo_stats(stats_raw, statistics)
 
     thermo_raw = raw.get("thermodynamics")
     thermodynamics = None
@@ -456,7 +411,7 @@ def _project_seed_summary(raw, seed):
     _require(_numeric(raw["sim_time"]))
     _require(type(raw["particle_count"]) is int and raw["particle_count"] >= 0)
     _require(type(raw["is_3d"]) is bool)
-    return dict(
+    projected = dict(
         schema_version=_short_str(raw["schema_version"]),
         backend=raw["backend"],
         step=raw["step"],
@@ -472,6 +427,8 @@ def _project_seed_summary(raw, seed):
         thermodynamics=thermodynamics,
         statistics=statistics,
     )
+    _sweep.project_seed_observables(raw, projected)
+    return projected
 
 
 def _project_openmm(raw):
@@ -1068,36 +1025,43 @@ def structure_factor_data(root, study, seed=None, offset=0, limit=20, condition=
                 rows=rows,
                 next_offset=next_offset,
             )
+        if kind == "sweep":
+            cond = _resolve_condition(conditions, condition)
+            return _sweep.sweep_structure_factor(
+                lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="structure_factor_not_exported",
-            message=(
-                f"{kind!r} bundles do not export per-seed structure-factor CSV curves. "
-                "Use `study_conditions` or `seed_summary` for sweep observables, "
-                "or run a `research` or `lab` study."
-            ),
+            message=f"{kind!r} bundles do not export structure-factor data.",
             rows=[],
             next_offset=None,
         )
 
 
-def order_curve_data(root, study, seed, offset=0, limit=20):
+def order_curve_data(root, study, seed, offset=0, limit=20, condition=None):
     _page(offset, limit)
-    with _bundle_context(root, study) as (_, meta, _):
+    if condition is not None and (type(condition) is not int or condition < 0):
+        raise ValueError("condition must be a nonnegative integer")
+    with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
+            _require(condition is None or condition == 0)
             return _curve(root, study, seed, "order", offset, limit)
+        if kind == "sweep":
+            _require(seed in meta["seeds"])
+            cond = _resolve_condition(conditions, condition)
+            return _sweep.sweep_order_curve(
+                lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order curves (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order time series."
-            ),
+            message=f"{kind!r} bundles do not include bond-order curves.",
             rows=[],
             next_offset=None,
         )
@@ -1490,7 +1454,7 @@ def _sweep_condition_data(directory, summary, index, metrics):
         filename = f"run_c{index:03}_s{seed}.json"
         _require(type(seed) is int and seed >= 0 and seed not in seen_seeds)
         _require(run.get("file") == filename)
-        result = _json(directory, filename, MAX_JSON)
+        result = _json(directory, filename, MAX_STUDY_JSON)
         source = result["provenance"]
         _require(
             source["seed"] == seed
@@ -1504,7 +1468,12 @@ def _sweep_condition_data(directory, summary, index, metrics):
         cav = _project_run_caveats(raw_cav) if raw_cav is not None else None
         raw_ap = source.get("analytics_params")
         ap = _project_analytics_params(raw_ap) if raw_ap is not None else None
-        runs.append(dict(condition_index=index, seed=seed, file=filename, caveats=cav, analytics_params=ap))
+        raw_ta = source.get("trajectory_analyses")
+        ta = _sweep.project_trajectory_analyses(raw_ta) if raw_ta is not None else None
+        combined = _sweep.combined_analysis_params(ap, ta)
+        runs.append(
+            dict(condition_index=index, seed=seed, file=filename, caveats=cav, analytics_params=combined)
+        )
     _require(seen_seeds == set(summary["seeds"]))
     runs.sort(key=lambda r: r["seed"])
     return dict(params=params, values=values, runs=runs)
@@ -2057,7 +2026,7 @@ def seed_summary_data(root, study, seed, condition=None):
             run_files = cond.get("run_files")
             _require(run_files is not None)
             rfile = run_files[meta["seeds"].index(seed)]
-            summary = _project_seed_summary(_json(directory, rfile, MAX_JSON), seed)
+            summary = _project_seed_summary(_json(directory, rfile, MAX_STUDY_JSON), seed)
             return dict(
                 study=study,
                 study_kind="sweep",
@@ -2132,33 +2101,40 @@ def _parse_order_summary_v1(study, data, seeds):
     return dict(study=study, dimensions=dimensions, observables=order_obs)
 
 
-def order_summary_data(root, study):
-    with _bundle_context(root, study) as (directory, meta, _):
+def order_summary_data(root, study, condition=None):
+    if condition is not None and (type(condition) is not int or condition < 0):
+        raise ValueError("condition must be a nonnegative integer")
+    with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
+            _require(condition is None or condition == 0)
             if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
                 return dict(
                     study=study,
                     study_kind="research",
                     status="unavailable",
                     reason="diagnostics_not_run",
-                    message=(
-                        "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics."
-                    ),
+                    message="Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics.",
                     dimensions=None,
                     observables=None,
                 )
             data = _json(directory, "diagnostics.json")
             return _parse_order_summary_v1(study, data, meta["seeds"])
+        if kind == "sweep":
+            cond = _resolve_condition(conditions, condition)
+            return _sweep.sweep_order_summary(
+                lambda name, lim: _json(directory, name, lim),
+                _sanitize_observables,
+                study,
+                cond,
+                meta["seeds"],
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order diagnostics (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order summaries."
-            ),
+            message=f"{kind!r} bundles do not include bond-order diagnostics.",
             dimensions=None,
             observables=None,
         )
@@ -2239,14 +2215,20 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
         return qm_results_data(root, study, tool=tool, seed=seed, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
-    def order_summary(study: str) -> dict[str, object]:
-        """Read post-t0 bond-order ensemble summary from diagnostics.json, or unavailable status."""
-        return order_summary_data(root, study)
+    def order_summary(study: str, condition: int | None = None) -> dict[str, object]:
+        """Read bond-order summary for research or sweep bundles, or unavailable status."""
+        return order_summary_data(root, study, condition=condition)
 
     @mcp.tool(annotations=read_only)
-    def order_curve(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Read local and global bond order versus step, or unavailable status on native bundles. Limit 1..50."""
-        return order_curve_data(root, study, seed, offset=offset, limit=limit)
+    def order_curve(
+        study: str,
+        seed: int,
+        offset: int = 0,
+        limit: int = 20,
+        condition: int | None = None,
+    ) -> dict[str, object]:
+        """Read bond-order time series for research or sweep bundles, or unavailable status. Limit 1..50."""
+        return order_curve_data(root, study, seed, offset=offset, limit=limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
     def structure_factor(
