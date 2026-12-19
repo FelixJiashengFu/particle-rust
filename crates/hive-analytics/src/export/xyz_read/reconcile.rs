@@ -8,19 +8,21 @@ use anyhow::Result;
 use crate::order::OrderMetrics;
 
 use super::header::{parse_f32_finite, OrderColumnFlags, SpeciesMetadataAcc};
+use super::lattice::ensure_positive_z_lattice_length;
 use super::ExtendedXyzFrame;
 
 pub(super) fn resolve_box_size(
     lattice: Option<[f32; 3]>,
     positions: &[[f32; 3]],
     is_3d: bool,
-) -> [f32; 3] {
+    frame_no: usize,
+    header_line_no: usize,
+) -> Result<[f32; 3]> {
     if let Some(l) = lattice {
-        [
-            l[0].max(1e-3),
-            l[1].max(1e-3),
-            if is_3d { l[2].max(1e-3) } else { 0.0 },
-        ]
+        if is_3d {
+            ensure_positive_z_lattice_length(l[2], frame_no, header_line_no)?;
+        }
+        Ok([l[0], l[1], if is_3d { l[2] } else { 0.0 }])
     } else if !positions.is_empty() {
         let mut max_p = [10.0f32; 3];
         for p in positions {
@@ -28,9 +30,9 @@ pub(super) fn resolve_box_size(
             max_p[1] = max_p[1].max(p[1].abs() + 2.0);
             max_p[2] = max_p[2].max(p[2].abs() + 2.0);
         }
-        [max_p[0], max_p[1], if is_3d { max_p[2] } else { 0.0 }]
+        Ok([max_p[0], max_p[1], if is_3d { max_p[2] } else { 0.0 }])
     } else {
-        [100.0, 100.0, if is_3d { 100.0 } else { 0.0 }]
+        Ok([100.0, 100.0, if is_3d { 100.0 } else { 0.0 }])
     }
 }
 
