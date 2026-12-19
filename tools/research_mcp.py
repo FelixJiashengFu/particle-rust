@@ -16,9 +16,11 @@ from typing import Any
 
 try:
     import bundle_contract as _contract
+    import research_mcp_lab as _lab
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import bundle_contract as _contract
+    import research_mcp_lab as _lab
 
 MAX_JSON = _contract.MAX_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
@@ -71,7 +73,8 @@ LAB_SUMMARY_REQUIRED = frozenset(
 STUDY_NAME_RE = re.compile(r"[\w-][\w .-]{0,127}")
 METRIC_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-LAB_WARNING_RE = re.compile(r"[a-z0-9_:-]{1,64}")
+LAB_EQUILIBRATION_STATUSES = _lab.LAB_EQUILIBRATION_STATUSES
+LAB_WARNING_RE = _lab.LAB_WARNING_RE
 SIGNED_INT_RE = re.compile(r"-?[0-9]{1,20}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
@@ -1290,45 +1293,17 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
         return result
 
 
-def _parse_optional_float(raw):
-    if raw is None or raw == "":
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 64)
-    val = float(raw)
-    _require(math.isfinite(val))
-    return val
-
-
-def _parse_optional_prob(raw):
-    val = _parse_optional_float(raw)
-    if val is not None:
-        _require(0.0 <= val <= 1.0)
-    return val
-
-
-def _parse_optional_int(raw):
-    if raw is None or raw == "":
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 32 and raw.isascii() and raw.isdigit())
-    return int(raw)
-
-
-def _parse_optional_bool(raw):
-    if raw is None or raw == "":
-        return None
-    _require(raw in ("true", "false"))
-    return raw == "true"
-
-
-def _parse_optional_lab_warnings(raw):
-    if raw is None:
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 1024)
-    if raw == "":
-        return []
-    parts = raw.split(";")
-    _require(len(parts) <= 32 and all(LAB_WARNING_RE.fullmatch(p) for p in parts))
-    return parts
+_parse_optional_float = _lab.parse_optional_float
+_parse_optional_prob = _lab.parse_optional_prob
+_parse_optional_int = _lab.parse_optional_int
+_parse_optional_bool = _lab.parse_optional_bool
+_parse_optional_lab_warnings = _lab.parse_optional_lab_warnings
+_parse_optional_lab_status = _lab.parse_optional_lab_status
+_parse_lab_summary_row = _lab.parse_lab_summary_row
+_lab_drift_seeds_from_study = _lab.lab_drift_seeds_from_study
+_aggregate_lab_caveats = _lab.aggregate_lab_caveats
+_project_lab_seed_equilibration = _lab.project_lab_seed_equilibration
+_extract_lab_study_seed_info = _lab.extract_lab_study_seed_info
 
 
 def _sanitize_observables(obs):
@@ -1373,31 +1348,16 @@ def _parse_sweep_conditions(directory):
     return all_conds, provenance_summary, analytics_params
 
 
-def _parse_lab_summary_row(row):
-    return dict(
-        mean=_parse_optional_float(row["mean"]),
-        sem=_parse_optional_float(row["sem"]),
-        paired_delta_vs_0=_parse_optional_float(row["paired_delta_vs_0"]),
-        paired_sem=_parse_optional_float(row["paired_sem"]),
-        baseline_condition=_parse_optional_int(row.get("baseline_condition")),
-        valid_seeds=_parse_optional_int(row.get("valid_seeds")),
-        total_seeds=_parse_optional_int(row.get("total_seeds")),
-        valid_frames=_parse_optional_int(row.get("valid_frames")),
-        total_frames=_parse_optional_int(row.get("total_frames")),
-        paired_ci95_low=_parse_optional_float(row.get("paired_ci95_low")),
-        paired_ci95_high=_parse_optional_float(row.get("paired_ci95_high")),
-        sign_test_p=_parse_optional_prob(row.get("sign_test_p")),
-        holm_p=_parse_optional_prob(row.get("holm_p")),
-        equilibrated=_parse_optional_bool(row.get("equilibrated")),
-        equilibration_warnings=_parse_optional_lab_warnings(row.get("equilibration_warnings")),
-    )
-
-
 def _parse_lab_summary_csv(directory, manifest_conds, default_seeds):
     obs_by_cond: dict[int, dict[str, Any]] = {c["condition_index"]: {} for c in manifest_conds}
     seeds_by_cond = {c["condition_index"]: default_seeds for c in manifest_conds}
     meta_by_cond: dict[int, dict[str, Any]] = {
-        c["condition_index"]: dict(baseline_condition=None, equilibrated=None, equilibration_warnings=None)
+        c["condition_index"]: dict(
+            baseline_condition=None,
+            equilibrated=None,
+            equilibration_status=None,
+            equilibration_warnings=None,
+        )
         for c in manifest_conds
     }
     with _read(directory, "summary.csv", MAX_CSV) as src:
@@ -1406,6 +1366,7 @@ def _parse_lab_summary_csv(directory, manifest_conds, default_seeds):
         for row in reader:
             idx = _parse_optional_int(row["condition"])
             _require(idx is not None and idx in obs_by_cond)
+            assert idx is not None
             metric_name = row["metric"]
             _require(isinstance(metric_name, str) and METRIC_RE.fullmatch(metric_name))
             n_seeds = _parse_optional_int(row["seeds"])
@@ -1416,6 +1377,7 @@ def _parse_lab_summary_csv(directory, manifest_conds, default_seeds):
             meta_by_cond[idx] = dict(
                 baseline_condition=parsed["baseline_condition"],
                 equilibrated=parsed["equilibrated"],
+                equilibration_status=parsed["equilibration_status"],
                 equilibration_warnings=parsed["equilibration_warnings"],
             )
     return obs_by_cond, seeds_by_cond, meta_by_cond
@@ -1510,58 +1472,6 @@ def _sweep_condition_data(directory, summary, index, metrics):
     return dict(params=params, values=values, runs=runs)
 
 
-def _lab_drift_seeds_from_study(study_json, cond_indices):
-    raw_conds = study_json.get("conditions")
-    if not isinstance(raw_conds, list):
-        return []
-    drift_seeds: set[int] = set()
-    for idx in cond_indices:
-        if idx >= len(raw_conds) or not isinstance(raw_conds[idx], dict):
-            continue
-        eq = raw_conds[idx].get("equilibration")
-        if not isinstance(eq, dict):
-            continue
-        for obs_key in ("temperature", "potential_per_site"):
-            obs = eq.get(obs_key)
-            if not isinstance(obs, dict) or not isinstance(obs.get("seeds"), list):
-                continue
-            for entry in obs["seeds"]:
-                if isinstance(entry, dict) and entry.get("drift_significant") is True:
-                    seed = entry.get("seed")
-                    if type(seed) is int and seed >= 0:
-                        drift_seeds.add(seed)
-    return sorted(drift_seeds)
-
-
-def _aggregate_lab_caveats(cond_indices, meta_by_cond, study_json):
-    unequilibrated: list[int] = []
-    warnings_set: set[str] = set()
-    flagged: list[dict[str, Any]] = []
-    eq_flags: list[bool] = []
-    for idx in sorted(set(cond_indices)):
-        cmeta = meta_by_cond.get(idx, {})
-        eq = cmeta.get("equilibrated")
-        warns = cmeta.get("equilibration_warnings")
-        if eq is not None:
-            eq_flags.append(eq)
-            if not eq:
-                unequilibrated.append(idx)
-        if warns:
-            warnings_set.update(warns)
-        if eq is False or warns:
-            flagged.append(dict(condition_index=idx, equilibrated=eq, warnings=list(warns or [])))
-    drift_seeds = _lab_drift_seeds_from_study(study_json, cond_indices)
-    all_eq = all(eq_flags) if eq_flags else None
-    return dict(
-        has_caveats=bool(flagged or drift_seeds),
-        all_equilibrated=all_eq,
-        unequilibrated_conditions=unequilibrated,
-        equilibration_warnings=sorted(warnings_set),
-        drift_significant_seeds=drift_seeds,
-        flagged_conditions=flagged,
-    )
-
-
 def _lab_conditions_data(directory, manifest_conds, seeds, indices, metrics):
     by_idx = {c["condition_index"]: c for c in manifest_conds}
     for idx in indices:
@@ -1582,6 +1492,7 @@ def _lab_conditions_data(directory, manifest_conds, seeds, indices, metrics):
                 continue
             seed = _parse_optional_int(row["seed"])
             _require(seed is not None and seed in seeds)
+            assert cidx is not None and seed is not None
             for m in metrics:
                 raw_val = row[m]
                 _require(raw_val != "" and len(raw_val) <= 64)
@@ -1926,76 +1837,6 @@ def zao_conformer_summary_data(root, study):
             conformers=conformers,
             embedding=embedding,
         )
-
-
-def _project_lab_seed_equilibration(raw):
-    if raw is None:
-        return None
-    _require(isinstance(raw, dict))
-    drift_err = raw.get("drift_err")
-    _require(drift_err is None or _numeric(drift_err))
-    _require(_numeric(raw["drift"]) and type(raw["drift_significant"]) is bool)
-    _require(_numeric(raw["g"]) and _numeric(raw["n_eff"]))
-    return dict(
-        seed=_nonneg_int(raw["seed"]),
-        n=_nonneg_int(raw["n"]),
-        drift=raw["drift"],
-        drift_err=drift_err,
-        drift_significant=raw["drift_significant"],
-        g=raw["g"],
-        n_eff=raw["n_eff"],
-    )
-
-
-def _extract_lab_study_seed_info(study_json, cond_idx, seed):
-    raw_conds = study_json.get("conditions")
-    if not isinstance(raw_conds, list) or cond_idx >= len(raw_conds):
-        return None, None
-    cond = raw_conds[cond_idx]
-    _require(isinstance(cond, dict))
-
-    eq_out = None
-    eq_raw = cond.get("equilibration")
-    if isinstance(eq_raw, dict):
-        _require(type(eq_raw["equilibrated"]) is bool)
-        warns_raw = eq_raw.get("warnings", [])
-        _require(
-            isinstance(warns_raw, list)
-            and len(warns_raw) <= 32
-            and all(isinstance(w, str) and LAB_WARNING_RE.fullmatch(w) for w in warns_raw)
-        )
-        per_obs: dict[str, Any] = {}
-        for obs_key in ("temperature", "potential_per_site"):
-            obs = eq_raw.get(obs_key)
-            if isinstance(obs, dict) and isinstance(obs.get("seeds"), list):
-                match = next((e for e in obs["seeds"] if isinstance(e, dict) and e.get("seed") == seed), None)
-                per_obs[obs_key] = _project_lab_seed_equilibration(match)
-            else:
-                per_obs[obs_key] = None
-        eq_out = dict(
-            samples_per_seed=_nonneg_int(eq_raw["samples_per_seed"]),
-            equilibrated=eq_raw["equilibrated"],
-            warnings=list(warns_raw),
-            **per_obs,
-        )
-
-    frames_out = None
-    trials = cond.get("trials")
-    if isinstance(trials, list):
-        trial = next((t for t in trials if isinstance(t, dict) and t.get("seed") == seed), None)
-        if trial is not None:
-            vf_raw = trial.get("valid_frames", {})
-            _require(isinstance(vf_raw, dict))
-            valid_frames = {
-                _short_str(k, 128): _nonneg_int(v)
-                for k, v in vf_raw.items()
-                if isinstance(k, str) and METRIC_RE.fullmatch(k)
-            }
-            frames_out = dict(
-                total_frames=_nonneg_int(trial["total_frames"]),
-                valid_frames=valid_frames,
-            )
-    return eq_out, frames_out
 
 
 def _read_lab_seed_means(directory, cond_idx, seed):
