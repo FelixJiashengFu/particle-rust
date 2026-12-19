@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 mod diagnostics;
 
 pub use diagnostics::{
-    build_native_diagnostics, write_diagnostics_json, ConditionDiagnosticInput,
-    DiagnosticSeriesInput, DIAGNOSTICS_FILENAME,
+    build_native_diagnostics, build_native_diagnostics_with_warnings, write_diagnostics_json,
+    ConditionDiagnosticInput, DiagnosticSeriesInput, DIAGNOSTICS_FILENAME,
 };
 #[cfg(test)]
 use diagnostics::{DiagnosticsDocumentV2, DIAGNOSTICS_ENGINE_NATIVE, DIAGNOSTICS_SCHEMA_V2};

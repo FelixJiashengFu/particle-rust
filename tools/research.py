@@ -24,6 +24,7 @@ from bundle_contract import (
     required_v2_files,
     validate_manifest_v2,
 )
+from study_diagnostics import diagnose_lab_conditions, diagnose_sweep_conditions
 
 
 def sha256(path):
@@ -212,75 +213,34 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
     if column is None:
         column = "potential_per_site" if kind == "lab" else "potential_energy"
 
-    condition_reports = []
+    condition_reports: list[dict[str, object]] = []
     pymbar_version = None
+    doc_warnings: list[str] = []
 
     if kind == "sweep":
-        for cond in conditions:
-            idx = cond["condition_index"]
-            thermo_files = cond.get("thermo_files") or [f"run_c{idx:03}_s{s}_thermo.csv" for s in seeds]
-            if len(thermo_files) != len(seeds):
-                raise ValueError(f"condition {idx}: thermo_files count does not match seeds")
-            paths = [_safe_local_file(directory, name) for name in thermo_files]
-            diag = sampling.diagnose(
-                paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
-            )
-            pymbar_version = diag.get("pymbar_version")
-            runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
-            condition_reports.append(
-                {
-                    "condition_index": idx,
-                    "params": cond.get("params", {}),
-                    "runs": runs,
-                    "replicas": diag["replicas"],
-                }
-            )
+        condition_reports, pymbar_version = diagnose_sweep_conditions(
+            directory,
+            conditions,
+            seeds,
+            column=column,
+            start_step=start_step,
+            stop_step=stop_step,
+            detect=detect,
+            sampling=sampling,
+            safe_file=_safe_local_file,
+        )
     elif kind == "lab":
-        min_samples = getattr(sampling, "MIN_SAMPLES", 8)
-        samples_path = _safe_local_file(directory, "samples.csv")
-        grouped = _lab_condition_series(samples_path, column)
-        with TemporaryDirectory(prefix=".hive-diag-") as tmp:
-            tmp_dir = Path(tmp)
-            for cond in conditions:
-                idx = cond["condition_index"]
-                paths = []
-                for seed in seeds:
-                    rows = grouped.get((idx, seed))
-                    if not rows:
-                        raise ValueError(f"samples.csv missing rows for condition {idx}, seed {seed}")
-                    in_window = [
-                        row
-                        for row in rows
-                        if int(row[0]) >= start_step and (stop_step is None or int(row[0]) <= stop_step)
-                    ]
-                    if len(in_window) < min_samples:
-                        raise ValueError(
-                            f"insufficient samples for condition {idx}, seed {seed}: "
-                            f"found {len(in_window)} sample(s) in samples.csv, at least {min_samples} "
-                            f"required (re-run lab with --samples {min_samples} or higher)"
-                        )
-                    csv_path = tmp_dir / f"cond-{idx:03}-seed-{seed}.csv"
-                    with csv_path.open("w", encoding="utf-8", newline="") as out_f:
-                        writer = csv.writer(out_f)
-                        writer.writerow(["step", "time", column])
-                        writer.writerows(rows)
-                    paths.append(csv_path)
-                diag = sampling.diagnose(
-                    paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
-                )
-                pymbar_version = diag.get("pymbar_version")
-                runs = [
-                    dict(seed=seed, **(row | {"file": "samples.csv"}))
-                    for seed, row in zip(seeds, diag["runs"], strict=True)
-                ]
-                condition_reports.append(
-                    {
-                        "condition_index": idx,
-                        "params": cond.get("params", {}),
-                        "runs": runs,
-                        "replicas": diag["replicas"],
-                    }
-                )
+        condition_reports, pymbar_version, doc_warnings = diagnose_lab_conditions(
+            directory,
+            conditions,
+            seeds,
+            column=column,
+            start_step=start_step,
+            stop_step=stop_step,
+            detect=detect,
+            sampling=sampling,
+            safe_file=_safe_local_file,
+        )
     elif kind == "research":
         existing_diag = {}
         diag_path = directory / "diagnostics.json"
@@ -354,6 +314,8 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             "pymbar_version": pymbar_version,
             "conditions": condition_reports,
         }
+        if doc_warnings:
+            diagnostics_doc["warnings"] = doc_warnings
     _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
 
     manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"

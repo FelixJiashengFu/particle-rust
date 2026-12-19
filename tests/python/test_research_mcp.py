@@ -10,57 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths
-
-
-def make_v1_bundle(root, name):
-    folder = root / name
-    folder.mkdir()
-    metadata = dict(
-        schema="hive-research/1",
-        steps=100,
-        backend="cpu",
-        cutoff=1.25,
-        seeds=[7],
-        thermo_every=2,
-        xyz_every=10,
-        note="do not return this",
-        openmm_passed=False,
-        units="reduced",
-        config_sha256="a" * 64,
-    )
-    (folder / "manifest.json").write_text(json.dumps(metadata), encoding="utf-8")
-    diagnostics = dict(
-        column="temperature",
-        detect=True,
-        replicas=None,
-        runs=[
-            dict(
-                file="seed-7.csv",
-                n=51,
-                retained=32,
-                t0_step=38,
-                mean=1,
-                g=2,
-                n_eff=16,
-                sem=0.02,
-                naive_sem=0.014,
-                warnings=["low_effective_count"],
-            )
-        ],
-    )
-    (folder / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
-    (folder / "seed-7.csv").write_text("step,time,temperature\n0,0,1\n", encoding="utf-8")
-    (folder / "seed-7-order.csv").write_text(
-        "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
-        "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6\n"
-        "0,0,2,10,1.25,3,0,0,0.8,,\n10,0.1,2,10,1.25,3,10,1,4,0.82,0.41\n",
-        encoding="utf-8",
-    )
-    (folder / "seed-7-sk.csv").write_text(
-        "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,11,10,2,1.42\n",
-        encoding="utf-8",
-    )
-    return folder
+from _multi_obs_fixtures import make_v1_bundle
 
 
 def make_sweep_bundle(root, name, *, with_diagnostics=False, seeds=None, observables_by_cond=None):
@@ -754,6 +704,18 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sampling_diagnostics_data(root_fd, "c-sweep-diag")
             diag_path.write_text(json.dumps(original_diag), encoding="utf-8")
+
+    def test_v2_sweep_and_lab_per_condition_observables(self):
+        from _multi_obs_fixtures import assert_mcp_sweep_and_lab_multi_observable, stub_diagnose
+
+        if find_spec("pymbar"):
+            assert_mcp_sweep_and_lab_multi_observable(self, self.root)
+        else:
+            from types import SimpleNamespace
+            from unittest.mock import patch
+
+            with patch.dict(sys.modules, {"sampling": SimpleNamespace(diagnose=stub_diagnose)}):
+                assert_mcp_sweep_and_lab_multi_observable(self, self.root)
 
     def test_security_rejects_symlinks_hardlinks_and_malformed_v2(self):
         from research_mcp import _bundle, _directory, paired_comparison_data
@@ -2341,24 +2303,21 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
         metrics = ["statistics.thermo.temperature.mean", "statistics.thermo.potential.mean"]
         with _directory(self.root) as root_fd:
             for p_adjust in ("holm", "bh"):
-                cli_raw = subprocess.check_output(
-                    [
-                        hive_bin,
-                        "paired-sweep",
-                        str(sweep_dir),
-                        "--baseline",
-                        "0",
-                        "--all-conditions",
-                        "--metric",
-                        metrics[0],
-                        "--metric",
-                        metrics[1],
-                        "--p-adjust",
-                        p_adjust,
-                    ],
-                    text=True,
-                )
-                cli = json.loads(cli_raw)
+                cmd = [
+                    hive_bin,
+                    "paired-sweep",
+                    str(sweep_dir),
+                    "--baseline",
+                    "0",
+                    "--all-conditions",
+                    "--metric",
+                    metrics[0],
+                    "--metric",
+                    metrics[1],
+                    "--p-adjust",
+                    p_adjust,
+                ]
+                cli = json.loads(subprocess.check_output(cmd, text=True))
                 mcp = paired_comparison_data(
                     root_fd, "cli-morse", 0, all_conditions=True, metrics=metrics, p_adjust=p_adjust
                 )
