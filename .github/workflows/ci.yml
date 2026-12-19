@@ -61,6 +61,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Run hive-i18n-build tests
+        run: cargo test --locked -p hive-i18n-build
+
       - name: Run hive-core tests
         run: cargo test --locked -p hive-core
 

@@ -1699,6 +1699,7 @@ dependencies = [
  "hive-analytics",
  "hive-core",
  "hive-gpu",
+ "hive-i18n-build",
  "image",
  "libc",
  "log",
@@ -1744,6 +1745,15 @@ dependencies = [
  "pollster 1.0.3",
  "tempfile",
  "wgpu",
+]
+
+[[package]]
+name = "hive-i18n-build"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

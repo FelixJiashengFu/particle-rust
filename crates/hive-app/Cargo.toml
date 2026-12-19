@@ -34,8 +34,10 @@ tempfile.workspace = true
 ureq = { version = "3", default-features = false }
 
 [build-dependencies]
-serde.workspace = true
-serde_json.workspace = true
+hive-i18n-build.workspace = true
+
+[dev-dependencies]
+hive-i18n-build.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
