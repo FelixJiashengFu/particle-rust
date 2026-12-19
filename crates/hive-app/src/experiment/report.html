@@ -10,7 +10,7 @@ __HIVE_CSS_TOKENS__
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--hive-bg);color:var(--hive-fg);font:var(--hive-font-size)/var(--hive-line-height) var(--hive-font-sans)}
-main{max-width:1280px;margin:auto;padding:32px clamp(16px,4vw,50px) 52px}
+.page{max-width:1280px;margin:auto;padding:32px clamp(16px,4vw,50px) 52px}
 header,.toolbar,.controls,.links{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .controls,.links{justify-content:flex-start}
 header{border-bottom:1px solid var(--hive-border);padding-bottom:18px}
@@ -22,9 +22,9 @@ p,.small,footer{color:var(--hive-muted);margin:5px 0 0}
 code,.value,td,th{font-variant-numeric:tabular-nums}
 button,select,a.chip{font:inherit;background:#17253e;border:1px solid var(--hive-border-strong);border-radius:var(--hive-radius-sm);padding:6px 12px;color:var(--hive-fg);cursor:pointer;max-width:100%;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 button:hover,a.chip:hover,button[aria-pressed=true]{background:var(--hive-accent);color:#08262d;border-color:var(--hive-accent)}
-a.link{color:var(--hive-accent);text-decoration:none}
-a.link:hover{text-decoration:underline}
+a.link{color:var(--hive-accent);text-decoration:underline;text-underline-offset:3px}
 :focus-visible{outline:3px solid var(--hive-focus);outline-offset:3px}
+.scroll:focus-visible{outline:3px solid var(--hive-focus);outline-offset:2px}
 section{padding:18px;background:var(--hive-surface);border:1px solid var(--hive-border);border-radius:var(--hive-radius-md);min-width:0;margin-top:16px}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;align-items:stretch}
 .pair section{margin-top:0;display:flex;flex-direction:column}
@@ -46,11 +46,14 @@ canvas.heatmap{height:348px}
 #plotReadout{min-height:22px;color:var(--hive-accent);font-size:13px;overflow-wrap:anywhere}
 .scroll{overflow:auto;margin-top:10px}
 table{border-collapse:collapse;width:100%;font-size:14px}
+caption{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 td,th{padding:10px 12px;border-bottom:1px solid var(--hive-border);white-space:nowrap;text-align:right}
 th{color:#cfdef4;font-weight:550;position:sticky;top:0;background:var(--hive-surface)}
 td:first-child,th:first-child{text-align:left}
-th button.sort{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:5px;color:inherit;font-weight:600}
-th button.sort:hover{color:var(--hive-accent)}
+td button{padding:3px 12px}
+th button.sort{background:none;border:none;border-radius:4px;padding:2px 4px;margin:-2px -4px;color:inherit;font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+th button.sort:hover{background:none;border-color:transparent;color:var(--hive-accent)}
+th button.sort:focus-visible{outline:3px solid var(--hive-focus);outline-offset:2px}
 tr.clickable{cursor:pointer}
 tr.clickable:hover{background:rgba(104,223,211,.08)}
 tr.active{background:#233753;color:var(--hive-accent)}
@@ -64,7 +67,7 @@ footer{margin-top:18px;font-size:13px}
 </style>
 </head>
 <body data-theme="dark">
-<main>
+<div class="page">
 <header>
   <div class="brand" id="brand"></div>
   <select id="language" aria-label="Switch language" title="Switch language (English / 中文 / Українська / Français / Deutsch)" autocomplete="off">
@@ -75,6 +78,7 @@ footer{margin-top:18px;font-size:13px}
     <option lang="de" value="de">Deutsch</option>
   </select>
 </header>
+<main>
 <h1 id="title"></h1>
 <div class="small" id="protocol"></div>
 <div class="diag-bar" id="caveatBar" aria-live="polite"></div>
@@ -90,8 +94,8 @@ footer{margin-top:18px;font-size:13px}
   </div>
   <div class="sub" id="axisSubtitle"></div>
   <div class="controls" id="axisControls"></div>
-  <canvas id="plot" aria-describedby="plotReadout"></canvas>
-  <div id="plotReadout" aria-live="polite"></div>
+  <canvas id="plot" role="img" tabindex="0" aria-labelledby="chartTitle" aria-describedby="plotReadout"></canvas>
+  <div id="plotReadout" role="status" aria-live="polite"></div>
   <p class="sub" id="plotNote"></p>
 </section>
 
@@ -100,7 +104,7 @@ footer{margin-top:18px;font-size:13px}
     <h2 id="tableTitle"></h2>
     <span class="sub" id="sortHint"></span>
   </div>
-  <div class="scroll"><table id="condTable"></table></div>
+  <div class="scroll" tabindex="0" role="region" aria-labelledby="tableTitle"><table id="condTable"></table></div>
 </section>
 
 <div class="pair">
@@ -111,7 +115,7 @@ footer{margin-top:18px;font-size:13px}
     </div>
     <div class="controls" id="detailCaveats"></div>
     <h3 id="runFilesTitle"></h3>
-    <div class="scroll"><table class="run-table" id="runTable"></table></div>
+    <div class="scroll" tabindex="0" role="region" aria-labelledby="runFilesTitle"><table class="run-table" id="runTable"></table></div>
   </section>
   <section>
     <h2 id="bundleFilesTitle"></h2>
@@ -120,9 +124,9 @@ footer{margin-top:18px;font-size:13px}
     <div class="prov-grid" id="provGrid"></div>
   </section>
 </div>
-
-<footer><div id="about"></div></footer>
 </main>
+<footer><div id="about"></div></footer>
+</div>
 <script id="data" type="application/json">__HIVE_DATA__</script>
 <!-- Each row follows the language selector order: en, zh, uk, fr, de. -->
 <script id="translations" type="application/json">__HIVE_TRANSLATIONS__</script>
@@ -336,7 +340,8 @@ function draw1d(){
   hitTargets=[];
   if(!activeObs){
     ctx.fillStyle='#adbed4';ctx.fillText(t('noObservables'),16,34);
-    text('plotReadout','');text('plotNote','');return;
+    text('plotReadout','');text('plotNote','');
+    canvasEl.textContent=t('noObservables');return;
   }
   const slice=axes.length>1?conditions.filter(c=>matchesSlice(c,[xAxisIdx])):conditions.slice();
   const xPath=axes[xAxisIdx]?.path;
@@ -346,7 +351,8 @@ function draw1d(){
   const pts=slice.map(c=>({c,st:condObs(c,activeObs),xVal:xPath?Number(c.params?.[xPath]):c.index})).filter(p=>p.st&&Number.isFinite(p.st.mean));
   if(!pts.length){
     ctx.fillStyle='#adbed4';ctx.fillText(t('noSliceMatch'),16,34);
-    text('plotReadout','');text('plotNote',t('errorsNote'));return;
+    text('plotReadout','');text('plotNote',t('errorsNote'));
+    canvasEl.textContent=t('noSliceMatch');return;
   }
   let lo=Math.min(...pts.map(p=>p.st.mean-(p.st.sem||0)));
   let hi=Math.max(...pts.map(p=>p.st.mean+(p.st.sem||0)));
@@ -395,15 +401,39 @@ function draw1d(){
     }
     hitTargets.push({type:'point',x:px,y:py,c:p.c});
   }
-  text('plotReadout',formatReadout(condByIndex(selectedCond)));
+  const readout=formatReadout(condByIndex(selectedCond));
+  text('plotReadout',readout);
   text('plotNote',t('errorsNote'));
+  canvasEl.textContent=(activeObs?activeObs+' · ':'')+readout;
 }
 
+function hslToRgb(h,s,l){
+  const c=(1-Math.abs(2*l-1))*s;
+  const x=c*(1-Math.abs((h/60)%2-1));
+  const m=l-c/2;
+  let r=0,g=0,b=0;
+  if(h<60){r=c;g=x}
+  else if(h<120){r=x;g=c}
+  else if(h<180){g=c;b=x}
+  else if(h<240){g=x;b=c}
+  else if(h<300){r=x;b=c}
+  else{r=c;b=x}
+  return [r+m,g+m,b+m];
+}
+function relativeLuminance(r,g,b){
+  const lin=v=>v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4);
+  return 0.2126*lin(r)+0.7152*lin(g)+0.0722*lin(b);
+}
 function heatColor(tVal){
   const u=Math.max(0,Math.min(1,tVal));
   const hue=214-174*u;
   const light=22+44*u;
   return 'hsl('+hue.toFixed(1)+' 72% '+light.toFixed(1)+'%)';
+}
+function heatTextColor(tVal){
+  const u=Math.max(0,Math.min(1,tVal));
+  const [r,g,b]=hslToRgb(214-174*u,0.72,(22+44*u)/100);
+  return relativeLuminance(r,g,b)>0.1791?'#000000':'#ffffff';
 }
 
 function draw2d(){
@@ -413,7 +443,8 @@ function draw2d(){
   hitTargets=[];
   if(!activeObs){
     ctx.fillStyle='#adbed4';ctx.fillText(t('noObservables'),16,34);
-    text('plotReadout','');text('plotNote','');return;
+    text('plotReadout','');text('plotNote','');
+    canvasEl.textContent=t('noObservables');return;
   }
   const xAx=axes[xAxisIdx],yAx=axes[yAxisIdx];
   const xVals=[...(xAx.values||[])],yVals=[...(yAx.values||[])];
@@ -431,7 +462,8 @@ function draw2d(){
   }
   if(!finiteMeans.length){
     ctx.fillStyle='#adbed4';ctx.fillText(t('noSliceMatch'),16,34);
-    text('plotReadout','');text('plotNote',t('heatmapNote'));return;
+    text('plotReadout','');text('plotNote',t('heatmapNote'));
+    canvasEl.textContent=t('noSliceMatch');return;
   }
   const lo=Math.min(...finiteMeans),hi=Math.max(...finiteMeans),span=hi-lo||1;
   const left=86,right=82,top=22,bottom=48;
@@ -455,12 +487,14 @@ function draw2d(){
           ctx.strokeRect(cellX+2,rowY+2,cw-4,ch-4);
         }
         if(hasCaveat(entry.c)){
-          ctx.beginPath();ctx.arc(cellX+cw-9,rowY+9,4,0,2*Math.PI);ctx.fillStyle='#ffbe82';ctx.fill();
+          ctx.beginPath();ctx.arc(cellX+cw-9,rowY+9,4,0,2*Math.PI);
+          ctx.fillStyle='#ffbe82';ctx.fill();
+          ctx.strokeStyle='#081522';ctx.lineWidth=2;ctx.stroke();
         }
         if(cw>=54&&ch>=26&&Number.isFinite(mean)){
           const norm=(mean-lo)/span;
           ctx.textAlign='center';
-          ctx.fillStyle=norm>0.58?'#081522':'#f6f8ff';
+          ctx.fillStyle=heatTextColor(norm);
           ctx.fillText(fmtShort(mean),cellX+cw/2,rowY+ch/2+4);
         }
         hitTargets.push({type:'rect',x:cellX,y:rowY,w:cw,h:ch,c:entry.c});
@@ -485,13 +519,34 @@ function draw2d(){
   ctx.fillText(fmtShort(hi),cbX+cbW+6,top+10);
   ctx.fillText(fmtShort(lo),cbX+cbW+6,top+gh);
 
-  text('plotReadout',formatReadout(condByIndex(selectedCond)));
+  const readout=formatReadout(condByIndex(selectedCond));
+  text('plotReadout',readout);
   text('plotNote',t('heatmapNote'));
+  canvasEl.textContent=(activeObs?activeObs+' · ':'')+readout;
 }
 
 function renderPlot(){
   if(viewMode==='2d'&&axes.length>=2)draw2d();
   else draw1d();
+}
+
+function stepSpatial(coords,curIdx,key){
+  const dirs={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowDown:[0,1],ArrowUp:[0,-1]};
+  const d=dirs[key];
+  if(!d||!coords.length)return curIdx;
+  if(curIdx==null||curIdx<0||curIdx>=coords.length)return 0;
+  const [ux,uy]=d,ox=coords[curIdx][0],oy=coords[curIdx][1];
+  let best=-1,bestScore=Infinity;
+  for(let i=0;i<coords.length;i++){
+    if(i===curIdx)continue;
+    const dx=coords[i][0]-ox,dy=coords[i][1]-oy;
+    const proj=dx*ux+dy*uy;
+    if(proj<=1e-6)continue;
+    const perp=Math.abs(dx*uy-dy*ux);
+    const score=Math.hypot(dx,dy)+1.5*perp;
+    if(score<bestScore){bestScore=score;best=i}
+  }
+  return best>=0?best:curIdx;
 }
 
 function findHit(ox,oy){
@@ -518,7 +573,13 @@ function sortValue(c,col){
 }
 
 function renderTable(){
-  const tbl=$('condTable');tbl.replaceChildren();
+  const tbl=$('condTable');
+  const activeEl=document.activeElement;
+  const focusSort=activeEl&&tbl.contains(activeEl)?activeEl.dataset?.sort:null;
+  const focusCond=activeEl&&tbl.contains(activeEl)?activeEl.dataset?.cond:null;
+  let focusTarget=null;
+  tbl.replaceChildren();
+  tbl.createCaption().textContent=t('tableTitle')+(activeObs?' · '+activeObs:'');
   const cols=[
     ['index',t('colCondition')],
     ...axes.map(a=>['axis:'+a.path,a.path]),
@@ -533,14 +594,16 @@ function renderTable(){
   const thead=tbl.createTHead().insertRow();
   for(const [key,label] of cols){
     const th=document.createElement('th');
+    th.scope='col';
     if(sortCol===key)th.setAttribute('aria-sort',sortDir>0?'ascending':'descending');
     const btn=make('button',label+(sortCol===key?(sortDir>0?' ▲':' ▼'):''));
-    btn.type='button';btn.className='sort';
+    btn.type='button';btn.className='sort';btn.dataset.sort=key;
     btn.onclick=()=>{
       if(sortCol===key)sortDir=-sortDir;
       else{sortCol=key;sortDir=1}
       renderTable();
     };
+    if(focusSort===key)focusTarget=btn;
     th.append(btn);
     thead.append(th);
   }
@@ -552,9 +615,17 @@ function renderTable(){
   const tbody=tbl.createTBody();
   for(const c of sorted){
     const row=tbody.insertRow();
-    row.className='clickable'+(c.index===selectedCond?' active':'');
+    const isSel=c.index===selectedCond;
+    row.className='clickable'+(isSel?' active':'');
     row.onclick=()=>{selectedCond=c.index;syncSliceToCondition(c);render()};
-    row.insertCell().textContent='#'+c.index;
+    const condBtn=make('button','#'+c.index);
+    condBtn.type='button';
+    condBtn.dataset.cond=String(c.index);
+    condBtn.setAttribute('aria-pressed',String(isSel));
+    condBtn.setAttribute('aria-label',t('conditionLabel',{index:c.index}));
+    condBtn.onclick=e=>{e.stopPropagation();selectedCond=c.index;syncSliceToCondition(c);render()};
+    if(focusCond===String(c.index))focusTarget=condBtn;
+    row.insertCell().append(condBtn);
     for(const a of axes){
       row.insertCell().textContent=fmt(c.params?.[a.path]);
     }
@@ -576,6 +647,7 @@ function renderTable(){
     }
     cvCell.append(wrap);
   }
+  if(focusTarget)focusTarget.focus({preventScroll:true});
 }
 
 function renderDetails(){
@@ -599,8 +671,11 @@ function renderDetails(){
       const m=make('span',cv.nonCanonicalReason);m.className='diag-meta';cavBox.append(m);
     }
   }
+  tbl.createCaption().textContent=t('runFiles')+' · '+t('conditionLabel',{index:c.index});
   const head=tbl.createTHead().insertRow();
-  [t('seed'),t('summaryFile'),t('thermoFile'),t('bundleDir'),t('wallTime')].forEach(h=>head.append(make('th',h)));
+  [t('seed'),t('summaryFile'),t('thermoFile'),t('bundleDir'),t('wallTime')].forEach(h=>{
+    const th=make('th',h);th.scope='col';head.append(th);
+  });
   const body=tbl.createTBody();
   for(const r of c.runs||[]){
     const row=body.insertRow();
@@ -682,6 +757,34 @@ $('plot').onpointermove=e=>{
 $('plot').onclick=e=>{
   const hit=findHit(e.offsetX,e.offsetY);
   if(hit){selectedCond=hit.index;render()}
+};
+$('plot').onkeydown=e=>{
+  if(!hitTargets.length)return;
+  const curIdx=hitTargets.findIndex(h=>h.c.index===selectedCond);
+  let nextIdx=-1;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key==='ArrowUp'||e.key==='ArrowDown'){
+    e.preventDefault();
+    if(hitTargets[0].type==='rect'){
+      const coords=hitTargets.map(h=>[h.x+h.w/2,h.y+h.h/2]);
+      nextIdx=stepSpatial(coords,curIdx,e.key);
+    }else{
+      const step=(e.key==='ArrowLeft'||e.key==='ArrowUp')?-1:1;
+      nextIdx=curIdx<0?0:Math.max(0,Math.min(hitTargets.length-1,curIdx+step));
+    }
+  }else if(e.key==='Home'){
+    e.preventDefault();
+    nextIdx=0;
+  }else if(e.key==='End'){
+    e.preventDefault();
+    nextIdx=hitTargets.length-1;
+  }else{
+    return;
+  }
+  const target=hitTargets[nextIdx];
+  if(target&&target.c){
+    selectedCond=target.c.index;
+    render();
+  }
 };
 window.addEventListener('resize',renderPlot);
 render();
