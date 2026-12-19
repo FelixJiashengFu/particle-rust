@@ -23,6 +23,8 @@ pub(super) type ThermoField = fn(&ThermoPoint) -> f32;
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
     pub kinetic_only_pressure_through_step: Option<u64>,
+    pub used_synthetic_timestamps: bool,
+    pub reconstructed_unwrapped_positions: bool,
     pub velocity_hist: Option<VelocityHistogram>,
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
@@ -86,6 +88,8 @@ impl AnalyticsCache {
         Self {
             thermo_history: ThermoHistory::new(2048),
             kinetic_only_pressure_through_step: None,
+            used_synthetic_timestamps: false,
+            reconstructed_unwrapped_positions: false,
             velocity_hist: None,
             rdf: None,
             msd_tracker: MsdTracker::new(),
@@ -400,6 +404,8 @@ impl AnalyticsCache {
             frames,
             thermo_history,
             kinetic_only_pressure_through_step,
+            used_synthetic_timestamps,
+            reconstructed_unwrapped_positions,
             msd_tracker,
             order_history,
             mixing_history,
@@ -411,6 +417,8 @@ impl AnalyticsCache {
 
         self.thermo_history = thermo_history;
         self.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+        self.used_synthetic_timestamps = used_synthetic_timestamps;
+        self.reconstructed_unwrapped_positions = reconstructed_unwrapped_positions;
         self.energy_reference = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
@@ -440,6 +448,8 @@ impl AnalyticsCache {
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
         self.kinetic_only_pressure_through_step = None;
+        self.used_synthetic_timestamps = false;
+        self.reconstructed_unwrapped_positions = false;
         self.msd_tracker.clear();
         self.mixing_history.clear();
         self.last_sample_step = 0;

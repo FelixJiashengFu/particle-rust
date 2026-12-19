@@ -936,6 +936,8 @@
   "trajectory_export_failed": "Trajectory export failed",
   "trajectory_fallback_no_forces": "Using fallback config without interaction forces",
   "trajectory_load_failed": "Trajectory load failed",
+  "trajectory_reconstructed_unwrapped": "Reconstructed periodic unwrapped coordinates (assumes displacements < L/2)",
+  "trajectory_synthetic_timestamps": "Synthesized timestamps from frame/step index",
   "turns_off_springs_and_camera_glides": "Turns off springs and camera glides",
   "two_finger_trackpad_gestures": "Two-finger trackpad gestures",
   "unapplied": "UNAPPLIED",

@@ -936,6 +936,8 @@
   "trajectory_export_failed": "轨迹导出失败",
   "trajectory_fallback_no_forces": "已使用无相互作用力的默认回退配置",
   "trajectory_load_failed": "轨迹加载失败",
+  "trajectory_reconstructed_unwrapped": "已重建周期性展开坐标（假设单步位移 < L/2）",
+  "trajectory_synthetic_timestamps": "已按帧/步索引合成时间戳",
   "turns_off_springs_and_camera_glides": "关闭弹簧动画与相机滑行",
   "two_finger_trackpad_gestures": "触控板双指手势",
   "unapplied": "未应用",

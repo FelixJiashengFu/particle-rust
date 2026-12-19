@@ -936,6 +936,8 @@
   "trajectory_export_failed": "Échec de l’export de la trajectoire",
   "trajectory_fallback_no_forces": "Configuration de secours utilisée sans forces d’interaction",
   "trajectory_load_failed": "Échec du chargement de la trajectoire",
+  "trajectory_reconstructed_unwrapped": "Coordonnées périodiques dépliées reconstruites (suppose des déplacements < L/2)",
+  "trajectory_synthetic_timestamps": "Horodatages synthétisés à partir de l’indice de trame/pas",
   "turns_off_springs_and_camera_glides": "Désactiver les effets de ressort et les glissements de la caméra",
   "two_finger_trackpad_gestures": "Gestes à deux doigts sur le pavé tactile",
   "unapplied": "NON APPLIQUÉ",
