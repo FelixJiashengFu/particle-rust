@@ -1,6 +1,7 @@
 mod a11y;
 mod cache_and_render;
 mod session;
+mod trajectory;
 mod workflow;
 
 impl super::Laboratory {

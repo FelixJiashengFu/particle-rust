@@ -26,6 +26,7 @@ mod ruler;
 use plots::num;
 mod session;
 pub(crate) use session::open_or_sync_from_studio;
+mod trajectory;
 mod viewport;
 
 pub enum Action {
@@ -48,6 +49,7 @@ enum Work {
     Capture,
     Study,
     Replay(replay_cache::ReplayKey),
+    Trajectory(trajectory::TrajectoryKey),
     Save,
     Load,
 }
@@ -90,6 +92,7 @@ pub struct Laboratory {
     selected_sample: Option<usize>,
     study_gen: u64,
     replay_cache: replay_cache::ObservationCache,
+    trajectory: trajectory::TrajectoryState,
     map_viewport: viewport::Viewport2D,
     diff_viewport: viewport::Viewport2D,
     show_example: bool,
@@ -154,6 +157,7 @@ impl Laboratory {
             selected_sample: None,
             study_gen: 0,
             replay_cache: replay_cache::ObservationCache::default(),
+            trajectory: trajectory::TrajectoryState::default(),
             map_viewport: viewport::Viewport2D::default(),
             diff_viewport: viewport::Viewport2D::default(),
             show_example: false,
@@ -202,6 +206,7 @@ impl Laboratory {
     }
 
     fn start(&mut self, ctx: &egui::Context, what: Work, lang: UiLang) -> Result<()> {
+        self.cancel_trajectory_job();
         ensure!(self.job.is_none(), "A job is already active");
         let plan = self.plan.clone();
         let job = match what {
@@ -238,7 +243,7 @@ impl Laboratory {
                     worker::experiment(&cfg, plan, provenance, progress)
                 })?
             }
-            Work::Save | Work::Load | Work::Replay(_) => {
+            Work::Save | Work::Load | Work::Replay(_) | Work::Trajectory(_) => {
                 anyhow::bail!("Use the dedicated job launcher")
             }
         };
@@ -289,7 +294,9 @@ impl Laboratory {
                     self.replay_cache.insert(key, Arc::from(*observation));
                     self.obs_version = self.obs_version.wrapping_add(1);
                 }
+                Work::Trajectory(key) => self.finish_trajectory_frame(key, observation),
                 _ => {
+                    self.trajectory.clear();
                     self.frame = Some(observation);
                     self.captured = *kind == Work::Capture;
                     self.show_example = false;
@@ -297,6 +304,7 @@ impl Laboratory {
                 }
             },
             Ok(Output::Run(result)) => {
+                self.trajectory.clear();
                 self.last = Some(result);
                 self.study_gen = self.study_gen.wrapping_add(1);
                 self.replay_cache.clear();
@@ -343,7 +351,10 @@ impl Laboratory {
     ) -> Action {
         self.poll_dialogs(ui.ctx());
         self.poll(*l);
-        let busy = self.job.is_some();
+        let busy = self
+            .job
+            .as_ref()
+            .is_some_and(|(k, _)| !matches!(k, Work::Trajectory(_)));
         let mut action = Action::Stay;
         let fg = surface_fill(&crate::ui::themes::pal());
         egui::CentralPanel::no_frame()
@@ -363,6 +374,7 @@ impl Laboratory {
                     action = pane_action;
                 }
             });
+        self.handle_trajectory_keys(ui.ctx());
         if !busy
             && !ui.ctx().text_edit_focused()
             && !egui::Popup::is_any_open(ui.ctx())
@@ -371,38 +383,6 @@ impl Laboratory {
             action = Action::Return;
         }
         action
-    }
-
-    fn show_header(
-        &mut self,
-        ui: &mut Ui,
-        l: &mut UiLang,
-        busy: bool,
-        focus_initial: bool,
-    ) -> Action {
-        let lang = *l;
-        let back = show_workspace_header(
-            ui,
-            l,
-            WorkspaceHeaderConfig {
-                title: lang.tr(Msg::LabName),
-                back_enabled: !busy,
-                right_note: Some(lang.tr(Msg::LabUnits)),
-            },
-            |ui| {
-                ui.add_space(18.);
-                let map = ui.selectable_value(&mut self.scan, false, lang.tr(Msg::LabMap));
-                if focus_initial {
-                    map.request_focus();
-                }
-                ui.selectable_value(&mut self.scan, true, lang.tr(Msg::LabScan));
-            },
-        );
-        if back {
-            Action::Return
-        } else {
-            Action::Stay
-        }
     }
 
     fn show_panes(&mut self, ui: &mut Ui, l: UiLang, dirty: bool, busy: bool) -> Action {

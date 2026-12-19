@@ -189,6 +189,9 @@ impl Laboratory {
 
     fn probe_controls(&mut self, ui: &mut Ui, l: UiLang) {
         let names = self.cfg.species_names();
+        let prev_axes = self.plan.axes;
+        let prev_scatter = self.plan.scatter_species;
+        let prev_order = self.plan.order;
         let probe = &mut self.plan.probe;
         let prev = *probe;
         let all = l.tr(Msg::All);
@@ -227,7 +230,7 @@ impl Laboratory {
                 .labelled_by(id)
         });
         probe.angle_deg = (angle > 0.).then_some(angle);
-        self.analysis_changed |= prev != *probe;
+        let mut changed = prev != *probe;
         if self.cfg.simulation.three_dimensions {
             ui.horizontal_wrapped(|ui| {
                 let plane_label = ui.label(l.tr(Msg::LabPlane));
@@ -236,12 +239,12 @@ impl Laboratory {
                         .selectable_value(&mut self.plan.axes, axes, name)
                         .labelled_by(plane_label.id);
                     glass::a11y_name(&r, format!("{} {name}", l.tr(Msg::LabPlane)));
-                    self.analysis_changed |= r.changed();
+                    changed |= r.changed();
                 }
             });
         }
         if self.cfg.simulation.boundary == hive_core::BoundaryMode::Periodic {
-            self.analysis_changed |= species_choice(
+            changed |= species_choice(
                 ui,
                 "section-atom",
                 l.tr(Msg::LabDiffraction),
@@ -249,9 +252,19 @@ impl Laboratory {
                 &mut self.plan.scatter_species,
                 all,
             );
-            self.analysis_changed |= ui
+            changed |= ui
                 .add(Slider::new(&mut self.plan.order, 4..=48).text("± h, k"))
                 .changed();
+        }
+        changed |= self.plan.axes != prev_axes
+            || self.plan.scatter_species != prev_scatter
+            || self.plan.order != prev_order;
+        if changed {
+            if !self.show_example && self.trajectory.is_active() {
+                self.invalidate_trajectory_and_recompute(ui.ctx());
+            } else {
+                self.analysis_changed = true;
+            }
         }
     }
 }
