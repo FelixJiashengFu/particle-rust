@@ -27,6 +27,8 @@ struct MockSimInner {
     readback_fails: bool,
     reload_fails: bool,
     trajectory_reload_fails: bool,
+    upload_fails: bool,
+    sim_epoch_fails: bool,
     override_error: Option<OverrideUpdateError>,
     buffer_generation: u64,
     sim_epoch: u64,
@@ -48,6 +50,8 @@ impl MockSimBackend {
                 readback_fails: false,
                 reload_fails: false,
                 trajectory_reload_fails: false,
+                upload_fails: false,
+                sim_epoch_fails: false,
                 override_error: None,
                 buffer_generation: 0,
                 sim_epoch: 0,
@@ -85,6 +89,21 @@ impl MockSimBackend {
     /// Configures the next `update_overrides` call(s) to fail with a typed engine error.
     pub fn set_override_error(&self, err: Option<OverrideUpdateError>) {
         self.inner.lock().unwrap().override_error = err;
+    }
+
+    /// Toggles lock poisoning at runtime for fault-injection tests.
+    pub fn set_poisoned(&self, poisoned: bool) {
+        self.inner.lock().unwrap().poisoned = poisoned;
+    }
+
+    /// Makes `upload_snapshot` return a GPU upload error.
+    pub fn set_upload_fails(&self, fails: bool) {
+        self.inner.lock().unwrap().upload_fails = fails;
+    }
+
+    /// Makes `sim_epoch` return a lock error without poisoning other calls.
+    pub fn set_sim_epoch_fails(&self, fails: bool) {
+        self.inner.lock().unwrap().sim_epoch_fails = fails;
     }
 
     pub fn snapshot_for_config(
@@ -340,6 +359,9 @@ impl SimulationBackend for MockSimBackend {
                 context: "upload_snapshot",
             });
         }
+        if g.upload_fails {
+            return Ok(Err(anyhow::anyhow!("mock GPU snapshot upload failure")));
+        }
         g.step = snapshot.step;
         g.sim_time = snapshot.sim_time;
         g.snapshot = snapshot.clone();
@@ -396,7 +418,7 @@ impl SimulationBackend for MockSimBackend {
 
     fn sim_epoch(&self) -> Result<u64, SimLockError> {
         let g = self.inner.lock().unwrap();
-        if g.poisoned {
+        if g.poisoned || g.sim_epoch_fails {
             return Err(SimLockError {
                 context: "sim_epoch",
             });
