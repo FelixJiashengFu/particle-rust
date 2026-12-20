@@ -202,7 +202,7 @@ impl Laboratory {
     }
 
     fn start(&mut self, ctx: &egui::Context, what: Work, lang: UiLang) -> Result<()> {
-        ensure!(self.job.is_none(), "A job is already active");
+        ensure!(!self.busy(), "A job or file dialog is already active");
         let plan = self.plan.clone();
         let job = match what {
             Work::Capture => {
@@ -341,9 +341,9 @@ impl Laboratory {
         dirty: bool,
         focus_initial: bool,
     ) -> Action {
-        self.poll_dialogs(ui.ctx());
         self.poll(*l);
-        let busy = self.job.is_some();
+        self.poll_dialogs(ui.ctx());
+        let busy = self.busy();
         let mut action = Action::Stay;
         let fg = surface_fill(&crate::ui::themes::pal());
         egui::CentralPanel::no_frame()
@@ -474,7 +474,7 @@ impl Laboratory {
         }
     }
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.dialogs.has_active()
     }
     /// Drops the active job, which signals its worker to stop.
     pub fn cancel_job(&mut self) {

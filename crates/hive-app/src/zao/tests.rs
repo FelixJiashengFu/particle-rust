@@ -443,3 +443,38 @@ fn renders_in_light_and_dark_themes() {
     }
     set_pal(prev);
 }
+
+#[test]
+fn same_frame_job_completion_allows_export_dialog_to_spawn() {
+    use crate::ui::file_dialog::DialogResult;
+    use crate::ui::i18n::UiLang;
+    use std::sync::mpsc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut panel = view::Panel::new(None, None);
+    let ctx = egui::Context::default();
+    let (tx, rx) = mpsc::channel();
+    tx.send(Ok(view::Output::Launched)).unwrap();
+    panel.job = Some(rx);
+    panel.dialogs.mark_active(view::ZaoDialog::ExportBundle);
+    panel.dialogs.inject_result(DialogResult::Selected {
+        key: view::ZaoDialog::ExportBundle,
+        path: tmp.path().to_path_buf(),
+    });
+
+    panel.poll(&ctx, UiLang::En);
+    assert!(!panel.dialogs.has_active());
+    assert!(
+        panel.job.is_some(),
+        "export job should spawn after completed job is drained"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while panel.busy() {
+        panel.poll(&ctx, UiLang::En);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(panel.error.is_none(), "{:?}", panel.error);
+    assert!(panel.message.contains("Particle-Dance-ZAO-"));
+}
