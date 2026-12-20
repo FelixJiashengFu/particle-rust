@@ -13,11 +13,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths
+import bundle_contract
 import molecular_qm
 import qm_envelope
 import quantum_morse
 import research
-import research_report
+from _bundle_fixtures import (
+    make_sealed_lab_bundle,
+    make_sealed_sweep_bundle,
+    make_sealed_zao_bundle,
+)
+from _bundle_fixtures import (
+    make_sealed_research_bundle as _make_sealed_research_bundle,
+)
 
 FIXTURES = _paths.REPO_ROOT / "tests" / "fixtures"
 ALL_14_QM_TOOLS = (
@@ -38,143 +46,6 @@ ALL_14_QM_TOOLS = (
 )
 
 
-def _make_sealed_research_bundle(root: Path, name: str, *, schema: str = "hive-study/2") -> Path:
-    """Create a minimal valid sealed hive-study/2 or hive-research/1 bundle."""
-    bundle = root / name
-    bundle.mkdir()
-    seeds = [17, 42]
-    (bundle / "config.yml").write_text("simulation:\n  steps: 40\n", encoding="utf-8")
-    for seed in seeds:
-        (bundle / f"seed-{seed}.csv").write_text(
-            "step,time,potential_energy\n0,0,-1.0\n10,0.1,-1.1\n20,0.2,-1.05\n",
-            encoding="utf-8",
-        )
-        (bundle / f"seed-{seed}-order.csv").write_text(
-            "step,time,dimensions,particles,cutoff,min_neighbors,qualified_sites,"
-            "qualified_fraction,mean_coordination,mean_abs_psi6,global_psi6\n"
-            "0,0,2,10,1.25,3,10,1,4,0.82,0.41\n"
-            "10,0.1,2,10,1.25,3,10,1,4,0.85,0.44\n",
-            encoding="utf-8",
-        )
-        (bundle / f"seed-{seed}-sk.csv").write_text(
-            "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,2,10,2,1.42\n",
-            encoding="utf-8",
-        )
-        seed_json = {
-            "schema_version": "hive-run/1",
-            "backend": "cpu",
-            "step": 20,
-            "sim_time": 0.2,
-            "particle_count": 10,
-            "is_3d": False,
-            "box_size": [10.0, 10.0],
-            "boundary": "periodic",
-            "integrator": "velocity_verlet",
-            "thermostat": "none",
-            "provenance": {
-                "schema_version": "hive-run/1",
-                "app_version": "0.12.1",
-                "seed": seed,
-                "dt": 0.01,
-                "backend": "cpu",
-                "annealing": False,
-            },
-            "caveats": {
-                "canonical_fluctuations": True,
-                "omitted_observables": [],
-            },
-        }
-        (bundle / f"seed-{seed}.json").write_text(json.dumps(seed_json), encoding="utf-8")
-
-    runs = [
-        {
-            "seed": seed,
-            "file": f"seed-{seed}.csv",
-            "n": 3,
-            "t0_step": 0,
-            "retained": 3,
-            "mean": -1.05,
-            "g": 1.0,
-            "n_eff": 3.0,
-            "sem": 0.02,
-            "naive_sem": 0.02,
-            "warnings": [],
-        }
-        for seed in seeds
-    ]
-    replicas = {
-        "count": 2,
-        "common_start_step": 0,
-        "common_n": 3,
-        "rhat": 1.001,
-        "rhat_bulk": 1.001,
-        "rhat_folded": 1.001,
-        "warnings": [],
-    }
-    diagnostics: dict[str, object] = {
-        "column": "potential_energy",
-        "detect": True,
-        "runs": runs,
-        "replicas": replicas,
-    }
-    if schema == "hive-study/2":
-        diagnostics["schema"] = "hive-diagnostics/2"
-        diagnostics["study_kind"] = "research"
-        diagnostics["conditions"] = [{"condition_index": 0, "params": {}, "runs": runs, "replicas": replicas}]
-        manifest: dict[str, object] = {
-            "schema": "hive-study/2",
-            "study_kind": "research",
-            "name": f"Study {name}",
-            "seeds": seeds,
-            "steps": 20,
-            "backend": "cpu",
-            "units": "reduced",
-            "binary_version": "0.12.1",
-            "config_sha256": research.sha256(bundle / "config.yml"),
-            "parameter_axes": [],
-            "conditions": [
-                {
-                    "condition_index": 0,
-                    "params": {},
-                    "run_files": [f"seed-{s}.json" for s in seeds],
-                    "thermo_files": [f"seed-{s}.csv" for s in seeds],
-                    "config_file": "config.yml",
-                }
-            ],
-            "artifacts": {
-                "diagnostics": "diagnostics.json",
-                "report_html": "index.html",
-                "ro_crate": "ro-crate-metadata.json",
-            },
-            "diagnostics": {
-                "status": "available",
-                "file": "diagnostics.json",
-                "column": "potential_energy",
-            },
-            "openmm_passed": None,
-        }
-    else:
-        manifest = {
-            "schema": "hive-research/1",
-            "seeds": seeds,
-            "steps": 20,
-            "backend": "cpu",
-            "cutoff": 1.25,
-            "thermo_every": 10,
-            "xyz_every": 10,
-            "units": "reduced",
-            "config_sha256": research.sha256(bundle / "config.yml"),
-            "openmm_passed": None,
-        }
-
-    (bundle / "diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
-    (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    research_report.write_report(bundle, lang="en")
-    research._seal(bundle, name=f"Study {name}")
-    research.verify(bundle)
-    return bundle
-
-
 class QmEnvelopeParserAndContractTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -187,7 +58,7 @@ class QmEnvelopeParserAndContractTests(unittest.TestCase):
                 mod = importlib.import_module(tool_name)
                 cli = mod.command() if hasattr(mod, "command") else mod.parser()
                 option_strings = {opt for action in cli._actions for opt in action.option_strings}
-                for flag in ("--out-json", "--study-dir", "--seed", "--label"):
+                for flag in ("--out-json", "--study-dir", "--seed", "--condition", "--label"):
                     self.assertIn(flag, option_strings, f"{tool_name} missing {flag}")
 
                 script_path = _paths.TOOLS_DIR / f"{tool_name}.py"
@@ -541,6 +412,119 @@ class QmEnvelopeParserAndContractTests(unittest.TestCase):
             },
         }
         self.assertEqual(qm_nmr.reference_values(wrapped, [1], "hf", "sto-3g"), {"H": 32.5})
+
+    def test_qm_artifact_filename_and_condition_validation(self):
+        self.assertEqual(
+            qm_envelope.qm_artifact_filename("periodic_xtb", seed=17, label="singlepoint"),
+            "seed-17-qm-periodic_xtb-singlepoint.json",
+        )
+        self.assertEqual(
+            qm_envelope.qm_artifact_filename("periodic_xtb", seed=17, condition=0, label="singlepoint"),
+            "cond-0-seed-17-qm-periodic_xtb-singlepoint.json",
+        )
+        self.assertEqual(
+            qm_envelope.qm_artifact_filename("periodic_xtb", seed=17, condition=1, label="singlepoint"),
+            "cond-1-seed-17-qm-periodic_xtb-singlepoint.json",
+        )
+        self.assertEqual(
+            qm_envelope.qm_artifact_filename("periodic_xtb", condition=2),
+            "cond-2-qm-periodic_xtb.json",
+        )
+        for bad_cond in (-1, True, False, 1_000_000, "0"):
+            with self.assertRaises(ValueError):
+                qm_envelope.qm_artifact_filename("periodic_xtb", seed=17, condition=bad_cond)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            qm_envelope.qm_artifact_filename("a" * 60, seed=17, condition=123456, label="b" * 60)
+
+        cli = molecular_qm.parser()
+        args = cli.parse_args(
+            [str(FIXTURES / "qm-water.xyz"), "--basis", "sto-3g", "--seed", "17", "--condition", "1"]
+        )
+        env = qm_envelope.build_envelope(
+            "molecular_qm",
+            _paths.TOOLS_DIR / "molecular_qm.py",
+            args,
+            {"pyscf_version": "2.15.1", "method": "hf", "basis": "sto-3g", "total_energy_eh": -74.9},
+        )
+        self.assertEqual(env["input"]["condition"], 1)
+        self.assertEqual(env["input"]["seed"], 17)
+
+    def test_multi_condition_attachment_sweep_lab_v1_and_zao(self):
+        base_args = molecular_qm.parser().parse_args([str(FIXTURES / "qm-water.xyz"), "--basis", "sto-3g"])
+        env = qm_envelope.build_envelope(
+            "molecular_qm",
+            _paths.TOOLS_DIR / "molecular_qm.py",
+            base_args,
+            {"pyscf_version": "2.15.1", "method": "hf", "basis": "sto-3g", "total_energy_eh": -74.9},
+        )
+        for kind, builder in (("sweep", make_sealed_sweep_bundle), ("lab", make_sealed_lab_bundle)):
+            with self.subTest(kind=kind):
+                bundle = builder(self.root, f"cond-{kind}")
+                for cond_idx in (0, 1):
+                    schema = research.preflight_qm_attachment(
+                        bundle, "molecular_qm", seed=17, condition=cond_idx, label="singlepoint"
+                    )
+                    self.assertEqual(schema, "hive-study/2")
+                    path = research.attach_qm_result(
+                        bundle, env, seed=17, condition=cond_idx, label="singlepoint"
+                    )
+                    self.assertEqual(path.name, f"cond-{cond_idx}-seed-17-qm-molecular_qm-singlepoint.json")
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(doc["input"]["condition"], cond_idx)
+                    self.assertEqual(doc["input"]["seed"], 17)
+
+                research.verify(bundle)
+                manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual([e["condition"] for e in manifest["qm_results"]], [0, 1])
+
+                # Duplicate for the same (condition, seed, tool, label) fails in both preflight and attach.
+                with self.assertRaises(ValueError):
+                    research.preflight_qm_attachment(
+                        bundle, "molecular_qm", seed=17, condition=0, label="singlepoint"
+                    )
+                with self.assertRaises(ValueError):
+                    research.attach_qm_result(bundle, env, seed=17, condition=0, label="singlepoint")
+
+                # Unknown, negative, and boolean conditions fail before writing.
+                for bad in (99, -1, True):
+                    with self.assertRaises(ValueError):
+                        research.preflight_qm_attachment(
+                            bundle, "molecular_qm", seed=17, condition=bad, label="other"
+                        )
+                    with self.assertRaises(ValueError):
+                        research.attach_qm_result(bundle, env, seed=17, condition=bad, label="other")
+
+        # Legacy hive-research/1 and zao bundles reject non-zero condition values.
+        v1_bundle = _make_sealed_research_bundle(self.root, "legacy-v1-cond", schema="hive-research/1")
+        zao_bundle = make_sealed_zao_bundle(self.root, "zao-cond")
+        for bundle in (v1_bundle, zao_bundle):
+            with self.assertRaises(ValueError):
+                research.preflight_qm_attachment(bundle, "molecular_qm", seed=17, condition=1, label="bad")
+            with self.assertRaises(ValueError):
+                research.attach_qm_result(bundle, env, seed=17, condition=1, label="bad")
+            path = research.attach_qm_result(bundle, env, seed=17, condition=None, label="ok")
+            self.assertEqual(path.name, "seed-17-qm-molecular_qm-ok.json")
+            research.verify(bundle)
+
+        # Contract validator preserves optional condition and rejects unknown/bool values.
+        valid_desc = {
+            "file": "cond-1-seed-17-qm-molecular_qm.json",
+            "schema": "hive-qm/1",
+            "tool": "molecular_qm",
+            "method": "hf",
+            "basis": "sto-3g",
+            "seed": 17,
+            "condition": 1,
+            "label": None,
+            "summary": {},
+        }
+        validated = bundle_contract.validate_qm_results([valid_desc], [17], condition_indices={0, 1})
+        self.assertEqual(validated[0]["condition"], 1)
+        for bad_cond in (2, -1, True):
+            with self.assertRaises(ValueError):
+                bundle_contract.validate_qm_results(
+                    [{**valid_desc, "condition": bad_cond}], [17], condition_indices={0, 1}
+                )
 
 
 if __name__ == "__main__":

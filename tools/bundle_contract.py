@@ -118,14 +118,7 @@ def required_v2_files(kind: str, manifest: dict[str, Any]) -> set[str]:
     if kind == "sweep":
         required = base | {"sweep_summary.json", "sweep_table.csv"}
     elif kind == "lab":
-        required = base | {
-            "study.json",
-            "summary.csv",
-            "samples.csv",
-            "sites.csv",
-            "modes.csv",
-            "index.html",
-        }
+        required = base | {"study.json", "summary.csv", "samples.csv", "sites.csv", "modes.csv", "index.html"}
     elif kind == "research":
         required = base | {"config.yml", "index.html"}
     elif kind == "zao":
@@ -174,22 +167,15 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
         _require(type(idx) is int and 0 <= idx < 1_000_000 and idx not in seen_indices)
         seen_indices.add(idx)
         params = validate_params(cond.get("params", {}))
-        run_files = cond.get("run_files")
-        if run_files is not None:
-            _require(
-                isinstance(run_files, list)
-                and len(run_files) == len(seeds)
-                and all(is_safe_flat_filename(f) for f in run_files),
-                "invalid run_files in condition",
-            )
-        thermo_files = cond.get("thermo_files")
-        if thermo_files is not None:
-            _require(
-                isinstance(thermo_files, list)
-                and len(thermo_files) == len(seeds)
-                and all(is_safe_flat_filename(f) for f in thermo_files),
-                "invalid thermo_files in condition",
-            )
+        for key in ("run_files", "thermo_files"):
+            files = cond.get(key)
+            if files is not None:
+                _require(
+                    isinstance(files, list)
+                    and len(files) == len(seeds)
+                    and all(is_safe_flat_filename(f) for f in files),
+                    f"invalid {key} in condition",
+                )
         config_file = cond.get("config_file")
         if config_file is not None:
             _require(is_safe_flat_filename(config_file), "invalid config_file in condition")
@@ -197,8 +183,8 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
             {
                 "condition_index": idx,
                 "params": params,
-                "run_files": run_files,
-                "thermo_files": thermo_files,
+                "run_files": cond.get("run_files"),
+                "thermo_files": cond.get("thermo_files"),
                 "config_file": config_file,
             }
         )
@@ -327,12 +313,15 @@ def validate_qm_results(
     raw_qm: Any,
     seeds: list[int],
     check_file: FileChecker | None = None,
+    *,
+    condition_indices: set[int] | frozenset[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate optional manifest['qm_results'] descriptors and check referenced files."""
     if raw_qm is None:
         return []
     _require(isinstance(raw_qm, list) and len(raw_qm) <= MAX_QM_RESULTS, "invalid qm_results list")
     assert isinstance(raw_qm, list)
+    allowed_conditions = {0} if condition_indices is None else condition_indices
     seen_files: set[str] = set()
     clean: list[dict[str, Any]] = []
     for item in raw_qm:
@@ -354,14 +343,21 @@ def validate_qm_results(
         _require(basis is None or (isinstance(basis, str) and 1 <= len(basis) <= 64), "invalid qm basis")
         seed = item.get("seed")
         _require(seed is None or (type(seed) is int and seed in seeds), "invalid qm seed")
+        condition = item.get("condition")
+        _require(
+            condition is None or (type(condition) is int and condition in allowed_conditions),
+            "invalid qm condition",
+        )
         label = item.get("label")
         _require(
             label is None or (isinstance(label, str) and bool(QM_LABEL_RE.fullmatch(label))),
             "invalid qm label",
         )
         digest = item.get("sha256")
-        if digest is not None:
-            _require(isinstance(digest, str) and bool(SHA256_RE.fullmatch(digest)), "invalid qm sha256")
+        _require(
+            digest is None or (isinstance(digest, str) and bool(SHA256_RE.fullmatch(digest))),
+            "invalid qm sha256",
+        )
         summary = _validate_qm_summary(item.get("summary", {}))
         if check_file is not None:
             check_file(fname, MAX_JSON)
@@ -373,6 +369,7 @@ def validate_qm_results(
                 "method": method,
                 "basis": basis,
                 "seed": seed,
+                "condition": condition,
                 "label": label,
                 "sha256": digest,
                 "summary": summary,
@@ -456,7 +453,10 @@ def validate_manifest_v2(
     _validate_v2_artifacts(artifacts, kind, seeds, conditions, check_file)
     assert isinstance(artifacts, dict)
     diag_available = _validate_v2_diagnostics(raw, artifacts, check_file)
-    qm_entries = validate_qm_results(raw.get("qm_results"), seeds, check_file)
+    valid_conditions = {c["condition_index"] for c in conditions} if conditions else {0}
+    qm_entries = validate_qm_results(
+        raw.get("qm_results"), seeds, check_file, condition_indices=valid_conditions
+    )
 
     meta: dict[str, Any] = {
         "schema": SCHEMA_V2,
@@ -475,9 +475,7 @@ def validate_manifest_v2(
     return meta, conditions
 
 
-# ---------------------------------------------------------------------------
-# Isolated legacy read-only support for archived `hive-research/1` bundles
-# ---------------------------------------------------------------------------
+# Isolated legacy read-only support for archived `hive-research/1` bundles.
 
 
 def required_legacy_v1_files(manifest: dict[str, Any] | None = None) -> set[str]:
@@ -527,7 +525,7 @@ def validate_legacy_v1_manifest(
     if "sk_window_mode" in raw:
         _require(raw["sk_window_mode"] in ("auto", "manual"))
         meta["sk_window_mode"] = raw["sk_window_mode"]
-    qm_entries = validate_qm_results(raw.get("qm_results"), seeds, check_file)
+    qm_entries = validate_qm_results(raw.get("qm_results"), seeds, check_file, condition_indices={0})
     meta["qm_count"] = len(qm_entries)
     meta["qm_tools"] = sorted({entry["tool"] for entry in qm_entries})
     if check_file is not None:

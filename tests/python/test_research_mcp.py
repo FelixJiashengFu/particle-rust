@@ -10,6 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import _paths
+from _bundle_fixtures import (
+    make_lab_bundle,
+    make_sealed_lab_bundle,
+    make_sealed_research_bundle,
+    make_sealed_sweep_bundle,
+    make_sweep_bundle,
+)
 
 
 def make_v1_bundle(root, name):
@@ -60,228 +67,6 @@ def make_v1_bundle(root, name):
         "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k\n0.1,0.2,0.15,3,11,10,2,1.42\n",
         encoding="utf-8",
     )
-    return folder
-
-
-def make_sweep_bundle(root, name, *, with_diagnostics=False, seeds=None, observables_by_cond=None):
-    folder = root / name
-    folder.mkdir()
-    default_seeds = seeds is None
-    seeds = [17, 42, 73] if default_seeds else list(seeds)
-    raw_cond_vals = [
-        (0, 1.0, [10.0, 20.0, 30.0]),
-        (1, 2.0, [11.0, 22.0, 33.0]),
-        (2, 3.0, [15.0, 25.0, 35.0]),
-    ]
-    cond_vals = [(idx, val, metrics[: len(seeds)]) for idx, val, metrics in raw_cond_vals]
-    conditions_summary = []
-    conditions_manifest = []
-    runs = []
-    for idx, val, metrics in cond_vals:
-        params = {"simulation.targetVelocity": val}
-        run_files = []
-        thermo_files = []
-        for seed, metric_val in zip(seeds, metrics, strict=True):
-            rfile = f"run_c{idx:03}_s{seed}.json"
-            tfile = f"run_c{idx:03}_s{seed}_thermo.csv"
-            run_files.append(rfile)
-            thermo_files.append(tfile)
-            runs.append(dict(condition_index=idx, seed=seed, file=rfile, wall_seconds=0.1))
-            run_doc = dict(
-                step=40,
-                provenance=dict(seed=seed, overrides=dict(params={"simulation.count": 32, **params})),
-                statistics=dict(thermo=dict(potential=dict(mean=metric_val))),
-            )
-            (folder / rfile).write_text(json.dumps(run_doc), encoding="utf-8")
-            (folder / tfile).write_text("step,time,potential_energy\n0,0,-1.0\n", encoding="utf-8")
-        mean_val = sum(metrics) / len(metrics)
-        if observables_by_cond is not None:
-            observables = observables_by_cond[idx]
-        elif default_seeds:
-            observables = {"statistics.thermo.potential.mean": dict(mean=mean_val, std=1.0, sem=0.5)}
-        else:
-            observables = {
-                "statistics.thermo.potential.mean": dict(
-                    n=len(metrics),
-                    mean=mean_val,
-                    std=1.0 if len(metrics) >= 2 else None,
-                    sem=0.5 if len(metrics) >= 2 else None,
-                    min=min(metrics),
-                    max=max(metrics),
-                )
-            }
-        conditions_summary.append(
-            dict(
-                condition_index=idx,
-                params=params,
-                n_seeds=len(seeds),
-                run_files=run_files,
-                observables=observables,
-            )
-        )
-        conditions_manifest.append(
-            dict(
-                condition_index=idx,
-                params=params,
-                run_files=run_files,
-                thermo_files=thermo_files,
-            )
-        )
-
-    sweep_summary = dict(
-        name="Sweep Study",
-        backend="gpu",
-        steps=40,
-        seeds=seeds,
-        fixed_overrides={"simulation.count": 32},
-        axes=[dict(path="simulation.targetVelocity", values=[1.0, 2.0, 3.0])],
-        total_runs=len(runs),
-        wall_seconds=1.2,
-        conditions=conditions_summary,
-        runs=runs,
-    )
-    (folder / "sweep_summary.json").write_text(json.dumps(sweep_summary), encoding="utf-8")
-    (folder / "sweep_table.csv").write_text("condition_index,n_seeds\n0,3\n1,3\n2,3\n", encoding="utf-8")
-    (folder / "ro-crate-metadata.json").write_text(
-        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
-    )
-
-    diag_status = dict(status="unavailable", file=None)
-    diag_artifact = None
-    if with_diagnostics:
-        diag_doc = dict(
-            schema="hive-diagnostics/2",
-            study_kind="sweep",
-            column="potential_energy",
-            detect=True,
-            pymbar_version="4.0.3",
-            conditions=[
-                dict(
-                    condition_index=idx,
-                    params={"simulation.targetVelocity": val},
-                    runs=[
-                        dict(
-                            seed=seed,
-                            file=f"run_c{idx:03}_s{seed}_thermo.csv",
-                            n=20,
-                            t0_step=4,
-                            retained=16,
-                            mean=-1.0,
-                            g=1.5,
-                            n_eff=10.6,
-                            sem=0.05,
-                            naive_sem=0.04,
-                            warnings=["low_effective_count"],
-                        )
-                        for seed in seeds
-                    ],
-                    replicas=dict(
-                        count=3,
-                        common_start_step=4,
-                        common_n=16,
-                        rhat=1.005,
-                        rhat_bulk=1.004,
-                        rhat_folded=1.005,
-                        warnings=[],
-                    ),
-                )
-                for idx, val, _ in cond_vals
-            ],
-        )
-        (folder / "diagnostics.json").write_text(json.dumps(diag_doc), encoding="utf-8")
-        diag_status = dict(status="available", file="diagnostics.json", column="potential_energy")
-        diag_artifact = "diagnostics.json"
-
-    manifest = dict(
-        schema="hive-study/2",
-        study_kind="sweep",
-        name="Sweep Study",
-        backend="gpu",
-        seeds=seeds,
-        steps=40,
-        units="reduced",
-        binary_version="0.10.0",
-        parameter_axes=[dict(path="simulation.targetVelocity", values=[1.0, 2.0, 3.0])],
-        conditions=conditions_manifest,
-        artifacts=dict(
-            sweep_summary="sweep_summary.json",
-            sweep_table="sweep_table.csv",
-            diagnostics=diag_artifact,
-            ro_crate="ro-crate-metadata.json",
-        ),
-        diagnostics=diag_status,
-        openmm_passed=None,
-        note="do not expose this",
-    )
-    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    return folder
-
-
-def make_lab_bundle(root, name):
-    folder = root / name
-    folder.mkdir()
-    seeds = [17, 42, 73]
-    (folder / "study.json").write_text(
-        json.dumps({"version": "0.10.0", "name": "Graphene"}), encoding="utf-8"
-    )
-    (folder / "summary.csv").write_text(
-        "condition,value,metric,seeds,mean,sem,paired_delta_vs_0,paired_sem\n"
-        "0,4,angle_rms_deg,3,6.0,0.2,,\n"
-        "1,65,angle_rms_deg,3,2.0,0.1,-4.0,0.1\n",
-        encoding="utf-8",
-    )
-    (folder / "samples.csv").write_text(
-        "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
-        "0,4,17,10,0.1,10,10,5.0,-1.0\n"
-        "0,4,17,20,0.2,10,10,7.0,-1.0\n"
-        "0,4,42,10,0.1,10,10,5.5,-1.1\n"
-        "0,4,42,20,0.2,10,10,6.5,-1.1\n"
-        "0,4,73,10,0.1,10,10,6.0,-1.2\n"
-        "0,4,73,20,0.2,10,10,6.0,-1.2\n"
-        "1,65,17,10,0.1,10,10,1.5,-1.5\n"
-        "1,65,17,20,0.2,10,10,2.5,-1.5\n"
-        "1,65,42,10,0.1,10,10,1.5,-1.6\n"
-        "1,65,42,20,0.2,10,10,2.5,-1.6\n"
-        "1,65,73,10,0.1,10,10,2.0,-1.7\n"
-        "1,65,73,20,0.2,10,10,2.0,-1.7\n",
-        encoding="utf-8",
-    )
-    (folder / "ro-crate-metadata.json").write_text(
-        json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}), encoding="utf-8"
-    )
-    manifest = dict(
-        schema="hive-study/2",
-        study_kind="lab",
-        name="Graphene",
-        backend="cpu",
-        seeds=seeds,
-        steps=20,
-        units="reduced",
-        binary_version="0.10.0",
-        parameter_axes=[dict(path="interactions.stillinger_weber.lambda", values=[4.0, 65.0])],
-        conditions=[
-            dict(
-                condition_index=0,
-                params={"interactions.stillinger_weber.lambda": 4.0},
-                config_file="condition-00.yml",
-            ),
-            dict(
-                condition_index=1,
-                params={"interactions.stillinger_weber.lambda": 65.0},
-                config_file="condition-01.yml",
-            ),
-        ],
-        artifacts=dict(
-            study_json="study.json",
-            summary_csv="summary.csv",
-            samples_csv="samples.csv",
-            diagnostics=None,
-            ro_crate="ro-crate-metadata.json",
-        ),
-        diagnostics=dict(status="unavailable", file=None),
-        openmm_passed=None,
-    )
-    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return folder
 
 
@@ -2372,6 +2157,99 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
                             self.assertEqual(mv, cv)
                         else:
                             self.assertTrue(math.isclose(mv, cv, rel_tol=1e-12, abs_tol=1e-12))
+
+    def test_qm_condition_scoping_in_seed_summary_and_qm_results(self):
+        import research
+        from research_mcp import _directory, qm_results_data, seed_summary_data
+
+        def _make_env(tool: str, energy: float) -> dict:
+            return {
+                "schema": "hive-qm/1",
+                "tool": tool,
+                "script_sha256": "b" * 64,
+                "input": {"file": "frame.xyz", "sha256": "c" * 64},
+                "solver": {
+                    "packages": {"numpy": "2.0.0"},
+                    "method": "GFN2-xTB" if tool == "periodic_xtb" else "pbe",
+                    "basis": None if tool == "periodic_xtb" else "sto-3g",
+                    "conv_tol": 1e-10,
+                    "dft_grid_level": None if tool == "periodic_xtb" else 3,
+                    "device": "cpu",
+                    "density_fit": False,
+                },
+                "summary": {"total_energy_eh": energy},
+                "payload": {"total_energy_eh": energy},
+            }
+
+        sweep_dir = make_sealed_sweep_bundle(self.root, "qm-sweep")
+        lab_dir = make_sealed_lab_bundle(self.root, "qm-lab")
+        res_dir = make_sealed_research_bundle(self.root, "qm-research-unscoped")
+
+        for bundle in (sweep_dir, lab_dir):
+            research.attach_qm_result(
+                bundle, _make_env("molecular_qm", -10.0), seed=17, condition=0, label="sp"
+            )
+            research.attach_qm_result(
+                bundle, _make_env("molecular_qm", -20.0), seed=17, condition=1, label="sp"
+            )
+            research.attach_qm_result(
+                bundle, _make_env("periodic_xtb", -30.0), seed=42, condition=1, label="sp"
+            )
+        # Legacy unscoped attachment (condition=None) on single-condition research bundle.
+        research.attach_qm_result(res_dir, _make_env("molecular_qm", -5.0), seed=17, label="legacy")
+
+        with _directory(self.root) as root_fd:
+            for study_name in ("qm-sweep", "qm-lab"):
+                with self.subTest(study=study_name):
+                    s17_c0 = seed_summary_data(root_fd, study_name, 17, condition=0)
+                    self.assertEqual(len(s17_c0["qm_results"]), 1)
+                    self.assertEqual(s17_c0["qm_results"][0]["condition"], 0)
+                    self.assertEqual(s17_c0["qm_results"][0]["input"]["condition"], 0)
+                    self.assertEqual(s17_c0["qm_results"][0]["summary"]["total_energy_eh"], -10.0)
+
+                    s17_c1 = seed_summary_data(root_fd, study_name, 17, condition=1)
+                    self.assertEqual(len(s17_c1["qm_results"]), 1)
+                    self.assertEqual(s17_c1["qm_results"][0]["condition"], 1)
+                    self.assertEqual(s17_c1["qm_results"][0]["input"]["condition"], 1)
+                    self.assertEqual(s17_c1["qm_results"][0]["summary"]["total_energy_eh"], -20.0)
+
+                    s42_c0 = seed_summary_data(root_fd, study_name, 42, condition=0)
+                    self.assertEqual(s42_c0["qm_results"], [])
+                    s42_c1 = seed_summary_data(root_fd, study_name, 42, condition=1)
+                    self.assertEqual(len(s42_c1["qm_results"]), 1)
+                    self.assertEqual(s42_c1["qm_results"][0]["tool"], "periodic_xtb")
+
+                    all_qm = qm_results_data(root_fd, study_name)
+                    self.assertEqual(all_qm["total"], 3)
+                    c1_qm = qm_results_data(root_fd, study_name, condition=1)
+                    self.assertEqual(c1_qm["total"], 2)
+                    self.assertTrue(all(r["condition"] == 1 for r in c1_qm["results"]))
+                    c1_s17 = qm_results_data(root_fd, study_name, seed=17, condition=1)
+                    self.assertEqual(c1_s17["total"], 1)
+                    self.assertEqual(c1_s17["results"][0]["file"], "cond-1-seed-17-qm-molecular_qm-sp.json")
+                    c1_xtb = qm_results_data(root_fd, study_name, tool="periodic_xtb", condition=1)
+                    self.assertEqual(c1_xtb["total"], 1)
+                    self.assertEqual(c1_xtb["results"][0]["seed"], 42)
+
+                    for bad_cond in (-1, True, 99):
+                        with self.assertRaises(ValueError):
+                            qm_results_data(root_fd, study_name, condition=bad_cond)
+
+            if find_spec("mcp") is not None:
+                from research_mcp import server
+
+                mcp = server(root_fd)
+                qm_fn = mcp._tool_manager._tools["qm_results"].fn
+                self.assertEqual(qm_fn("qm-sweep", condition=1)["total"], 2)
+                self.assertEqual(qm_fn("qm-lab", seed=17, condition=1)["total"], 1)
+
+            # Single-condition research bundle retains legacy seed-only matching for unscoped entries.
+            res_s17 = seed_summary_data(root_fd, "qm-research-unscoped", 17)
+            self.assertEqual(len(res_s17["qm_results"]), 1)
+            self.assertIsNone(res_s17["qm_results"][0]["condition"])
+            self.assertEqual(qm_results_data(root_fd, "qm-research-unscoped")["total"], 1)
+            with self.assertRaises(ValueError):
+                qm_results_data(root_fd, "qm-research-unscoped", condition=1)
 
 
 if __name__ == "__main__":

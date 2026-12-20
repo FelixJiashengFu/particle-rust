@@ -38,10 +38,6 @@ def _json(path, value, *, overwrite=False):
         stream.write("\n")
 
 
-def _files(directory):
-    return collect_bundle_files(directory)
-
-
 def _write_ro_crate(directory, *, name, description):
     payload = collect_bundle_files(directory, include_ro_crate=False)
     try:
@@ -49,8 +45,7 @@ def _write_ro_crate(directory, *, name, description):
 
         # https://www.researchobject.org/ro-crate/specification/1.2/root-data-entity.html
         crate = ROCrate(version="1.2")
-        crate.name = name
-        crate.description = description
+        crate.name, crate.description = name, description
         crate.root_dataset["license"] = "No data reuse license specified. Ask the data owner."
         for relpath, path in payload:
             crate.add_file(path, dest_path=relpath, properties={"contentSize": str(path.stat().st_size)})
@@ -76,13 +71,7 @@ def _write_ro_crate(directory, *, name, description):
         },
     ]
     for relpath, path in payload:
-        graph.append(
-            {
-                "@id": relpath,
-                "@type": "File",
-                "contentSize": str(path.stat().st_size),
-            }
-        )
+        graph.append({"@id": relpath, "@type": "File", "contentSize": str(path.stat().st_size)})
     doc = {"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": graph}
     _json(directory / "ro-crate-metadata.json", doc, overwrite=True)
 
@@ -357,11 +346,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
     _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
 
     manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"
-    manifest["diagnostics"] = {
-        "status": "available",
-        "file": "diagnostics.json",
-        "column": column,
-    }
+    manifest["diagnostics"] = dict(status="available", file="diagnostics.json", column=column)
     _json(directory / "manifest.json", manifest, overwrite=True)
 
     _seal(
@@ -384,27 +369,43 @@ def _detect_report_lang(directory: Path) -> str:
     return "en"
 
 
+def _validate_qm_condition(manifest: dict, condition: int | None) -> None:
+    if condition is None:
+        return
+    schema = manifest.get("schema")
+    raw_conds = manifest.get("conditions") if schema == SCHEMA_V2 else None
+    valid = (
+        {0}
+        if schema == SCHEMA_V1 or manifest.get("study_kind") == "zao" or not raw_conds
+        else {c["condition_index"] for c in raw_conds if isinstance(c, dict)}
+    )
+    if condition not in valid:
+        raise ValueError(f"condition {condition} is not valid for bundle conditions {sorted(valid)}")
+
+
 def _validate_qm_target(
     directory: Path,
     tool: str,
     *,
     seed: int | None = None,
+    condition: int | None = None,
     label: str | None = None,
 ) -> tuple[dict, str]:
-    from qm_envelope import qm_artifact_filename
+    from qm_envelope import qm_artifact_filename, validate_condition_arg
 
+    validate_condition_arg(condition)
     directory = Path(directory)
     verify(directory)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     schema = manifest.get("schema")
     if schema not in (SCHEMA_V1, SCHEMA_V2):
         raise ValueError(f"unsupported manifest schema: {schema!r}")
-    seeds = manifest.get("seeds")
-    if not isinstance(seeds, list) or not seeds:
+    if not isinstance(seeds := manifest.get("seeds"), list) or not seeds:
         raise ValueError("manifest missing seeds")
     if seed is not None and seed not in seeds:
         raise ValueError(f"seed {seed} is not present in bundle seeds {seeds}")
-    filename = qm_artifact_filename(tool, seed=seed, label=label)
+    _validate_qm_condition(manifest, condition)
+    filename = qm_artifact_filename(tool, seed=seed, condition=condition, label=label)
     if not is_safe_flat_filename(filename):
         raise ValueError(f"unsafe QM artifact filename: {filename!r}")
     target = directory / filename
@@ -419,54 +420,52 @@ def _validate_qm_target(
     return manifest, filename
 
 
-def preflight_qm_attachment(directory, tool, *, seed=None, label=None):
+def preflight_qm_attachment(directory, tool, *, seed=None, condition=None, label=None):
     """Verify bundle integrity and ensure the target QM artifact filename is available."""
-    manifest, _ = _validate_qm_target(Path(directory), tool, seed=seed, label=label)
+    manifest, _ = _validate_qm_target(Path(directory), tool, seed=seed, condition=condition, label=label)
     return manifest["schema"]
 
 
-def attach_qm_result(directory, envelope, *, seed=None, label=None):
+def attach_qm_result(directory, envelope, *, seed=None, condition=None, label=None):
     """Attach a hive-qm/1 JSON artifact to a verified study bundle, refresh HTML, and reseal."""
     from qm_envelope import QM_SCHEMA
 
     if not isinstance(envelope, dict) or envelope.get("schema") != QM_SCHEMA:
         raise ValueError(f"expected a {QM_SCHEMA} envelope")
-    tool = envelope.get("tool")
-    if not isinstance(tool, str):
+    if not isinstance(tool := envelope.get("tool"), str):
         raise ValueError("QM envelope missing tool name")
     directory = Path(directory)
-    manifest, filename = _validate_qm_target(directory, tool, seed=seed, label=label)
+    manifest, filename = _validate_qm_target(directory, tool, seed=seed, condition=condition, label=label)
 
     record = dict(envelope)
     input_block = dict(record.get("input") or {})
     input_block["study_schema"] = manifest["schema"]
     if seed is not None:
         input_block["seed"] = seed
+    if condition is not None:
+        input_block["condition"] = condition
     record["input"] = input_block
 
     target = directory / filename
     _json(target, record, overwrite=False)
     digest = sha256(target)
 
-    raw_solver = record.get("solver")
-    solver: dict = raw_solver if isinstance(raw_solver, dict) else {}
-    raw_summary = record.get("summary")
-    summary: dict = raw_summary if isinstance(raw_summary, dict) else {}
-    descriptor = {
-        "file": filename,
-        "schema": QM_SCHEMA,
-        "tool": tool,
-        "method": str(solver.get("method") or "unknown"),
-        "basis": solver.get("basis"),
-        "seed": seed,
-        "label": label,
-        "sha256": digest,
-        "summary": dict(summary),
-    }
+    solver: dict = raw_s if isinstance(raw_s := record.get("solver"), dict) else {}
+    summary: dict = raw_m if isinstance(raw_m := record.get("summary"), dict) else {}
+    descriptor = dict(
+        file=filename,
+        schema=QM_SCHEMA,
+        tool=tool,
+        method=str(solver.get("method") or "unknown"),
+        basis=solver.get("basis"),
+        seed=seed,
+        condition=condition,
+        label=label,
+        sha256=digest,
+        summary=dict(summary),
+    )
 
-    qm_list = list(manifest.get("qm_results") or [])
-    qm_list.append(descriptor)
-    manifest["qm_results"] = qm_list
+    manifest["qm_results"] = [*list(manifest.get("qm_results") or []), descriptor]
 
     artifacts = manifest.setdefault("artifacts", {})
     if not isinstance(artifacts, dict):
