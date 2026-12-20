@@ -4,7 +4,7 @@ use crate::ui::i18n::UiLang;
 use hive_core::builtin_presets;
 
 mod config_preservation;
-
+mod fault_injection;
 fn setup() -> (StudioState, MockSimBackend, AnalyticsController) {
     let preset = &builtin_presets()[0];
     let state =
