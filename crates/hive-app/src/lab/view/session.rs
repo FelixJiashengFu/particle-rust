@@ -252,6 +252,7 @@ impl Laboratory {
         kind: Work,
         work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
     ) -> bool {
+        self.cancel_trajectory_job();
         if self.job.is_some() {
             self.error = Some("A job is already active".to_owned());
             return false;
@@ -284,17 +285,11 @@ impl Laboratory {
     pub(super) fn apply_loaded_trajectory(&mut self, loaded: LoadedTrajectory) {
         let studio_fp = self.studio_fingerprint.clone();
         let pending = self.pending_studio_sync.take();
-        *self = Self::new(
-            *loaded.cfg,
-            None,
-            Some(loaded.frame),
-            loaded.reference,
-            self.seed,
-        );
+        *self = Self::new(*loaded.cfg, None, None, None, self.seed);
         self.studio_fingerprint = studio_fp;
         self.pending_studio_sync = pending;
         self.plan = loaded.plan;
-        self.frame = Some(loaded.obs);
+        self.trajectory.load(loaded.frames, Arc::from(*loaded.obs));
         self.captured = true;
         self.obs_version = self.obs_version.wrapping_add(1);
     }
