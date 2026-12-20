@@ -16,9 +16,11 @@ from typing import Any
 
 try:
     import bundle_contract as _contract
+    import research_mcp_lab as _lab
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import bundle_contract as _contract
+    import research_mcp_lab as _lab
 
 MAX_JSON = _contract.MAX_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
@@ -924,21 +926,34 @@ def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _paired_summary(pairs):
-    deltas = [row["delta"] for row in pairs]
+    deltas = [row["delta"] for row in pairs if row["delta"] is not None]
+    if len(deltas) < 2:
+        return dict(
+            n=len(deltas),
+            mean_delta=None,
+            median_delta=None,
+            sd_delta=None,
+            sem_delta=None,
+            positive=0,
+            negative=0,
+            ties=0,
+            sign_test_p=None,
+            p_underflow=False,
+        )
     positive = sum(d > 0 for d in deltas)
     negative = sum(d < 0 for d in deltas)
     deviation = statistics.stdev(deltas)
     _require(math.isfinite(deviation))
     p = _sign_test(positive, negative)
     return dict(
-        n=len(pairs),
+        n=len(deltas),
         mean_delta=statistics.mean(deltas),
         median_delta=statistics.median(deltas),
         sd_delta=deviation,
-        sem_delta=deviation / math.sqrt(len(pairs)),
+        sem_delta=deviation / math.sqrt(len(deltas)),
         positive=positive,
         negative=negative,
-        ties=len(pairs) - positive - negative,
+        ties=len(deltas) - positive - negative,
         sign_test_p=None if p == 0 else p,
         p_underflow=p == 0,
     )
@@ -1290,45 +1305,11 @@ def sampling_diagnostics_data(root, study, column=None):  # noqa: C901 - legacy 
         return result
 
 
-def _parse_optional_float(raw):
-    if raw is None or raw == "":
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 64)
-    val = float(raw)
-    _require(math.isfinite(val))
-    return val
-
-
-def _parse_optional_prob(raw):
-    val = _parse_optional_float(raw)
-    if val is not None:
-        _require(0.0 <= val <= 1.0)
-    return val
-
-
-def _parse_optional_int(raw):
-    if raw is None or raw == "":
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 32 and raw.isascii() and raw.isdigit())
-    return int(raw)
-
-
-def _parse_optional_bool(raw):
-    if raw is None or raw == "":
-        return None
-    _require(raw in ("true", "false"))
-    return raw == "true"
-
-
-def _parse_optional_lab_warnings(raw):
-    if raw is None:
-        return None
-    _require(isinstance(raw, str) and len(raw) <= 1024)
-    if raw == "":
-        return []
-    parts = raw.split(";")
-    _require(len(parts) <= 32 and all(LAB_WARNING_RE.fullmatch(p) for p in parts))
-    return parts
+_parse_optional_float = _lab.parse_optional_float
+_parse_optional_prob = _lab.parse_optional_prob
+_parse_optional_int = _lab.parse_optional_int
+_parse_optional_bool = _lab.parse_optional_bool
+_parse_optional_lab_warnings = _lab.parse_optional_lab_warnings
 
 
 def _sanitize_observables(obs):
@@ -1373,52 +1354,11 @@ def _parse_sweep_conditions(directory):
     return all_conds, provenance_summary, analytics_params
 
 
-def _parse_lab_summary_row(row):
-    return dict(
-        mean=_parse_optional_float(row["mean"]),
-        sem=_parse_optional_float(row["sem"]),
-        paired_delta_vs_0=_parse_optional_float(row["paired_delta_vs_0"]),
-        paired_sem=_parse_optional_float(row["paired_sem"]),
-        baseline_condition=_parse_optional_int(row.get("baseline_condition")),
-        valid_seeds=_parse_optional_int(row.get("valid_seeds")),
-        total_seeds=_parse_optional_int(row.get("total_seeds")),
-        valid_frames=_parse_optional_int(row.get("valid_frames")),
-        total_frames=_parse_optional_int(row.get("total_frames")),
-        paired_ci95_low=_parse_optional_float(row.get("paired_ci95_low")),
-        paired_ci95_high=_parse_optional_float(row.get("paired_ci95_high")),
-        sign_test_p=_parse_optional_prob(row.get("sign_test_p")),
-        holm_p=_parse_optional_prob(row.get("holm_p")),
-        equilibrated=_parse_optional_bool(row.get("equilibrated")),
-        equilibration_warnings=_parse_optional_lab_warnings(row.get("equilibration_warnings")),
-    )
+_parse_lab_summary_row = _lab.parse_lab_summary_row
 
 
-def _parse_lab_summary_csv(directory, manifest_conds, default_seeds):
-    obs_by_cond: dict[int, dict[str, Any]] = {c["condition_index"]: {} for c in manifest_conds}
-    seeds_by_cond = {c["condition_index"]: default_seeds for c in manifest_conds}
-    meta_by_cond: dict[int, dict[str, Any]] = {
-        c["condition_index"]: dict(baseline_condition=None, equilibrated=None, equilibration_warnings=None)
-        for c in manifest_conds
-    }
-    with _read(directory, "summary.csv", MAX_CSV) as src:
-        reader = csv.DictReader(src)
-        _require(reader.fieldnames is not None and LAB_SUMMARY_REQUIRED.issubset(reader.fieldnames))
-        for row in reader:
-            idx = _parse_optional_int(row["condition"])
-            _require(idx is not None and idx in obs_by_cond)
-            metric_name = row["metric"]
-            _require(isinstance(metric_name, str) and METRIC_RE.fullmatch(metric_name))
-            n_seeds = _parse_optional_int(row["seeds"])
-            _require(n_seeds is not None)
-            seeds_by_cond[idx] = n_seeds
-            parsed = _parse_lab_summary_row(row)
-            obs_by_cond[idx][metric_name] = parsed
-            meta_by_cond[idx] = dict(
-                baseline_condition=parsed["baseline_condition"],
-                equilibrated=parsed["equilibrated"],
-                equilibration_warnings=parsed["equilibration_warnings"],
-            )
-    return obs_by_cond, seeds_by_cond, meta_by_cond
+def _parse_lab_summary_csv(directory, manifest_conds, default_seeds, collapse_reasons=None):
+    return _lab.parse_lab_summary_csv(directory, manifest_conds, default_seeds, _read, collapse_reasons)
 
 
 def study_conditions_data(root, study, offset=0, limit=20):
@@ -1435,8 +1375,12 @@ def study_conditions_data(root, study, offset=0, limit=20):
             all_conds, prov_summary, analytics_params = _parse_sweep_conditions(directory)
             extra = dict(provenance_summary=prov_summary, analytics_params=analytics_params)
         elif kind == "lab":
+            study_json = _json(directory, "study.json", MAX_STUDY_JSON)
+            collapse_reasons = _lab.extract_lab_collapse_reasons(
+                study_json, [c["condition_index"] for c in manifest_conds]
+            )
             obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
-                directory, manifest_conds, len(meta["seeds"])
+                directory, manifest_conds, len(meta["seeds"]), collapse_reasons
             )
             all_conds = [
                 dict(
@@ -1510,95 +1454,12 @@ def _sweep_condition_data(directory, summary, index, metrics):
     return dict(params=params, values=values, runs=runs)
 
 
-def _lab_drift_seeds_from_study(study_json, cond_indices):
-    raw_conds = study_json.get("conditions")
-    if not isinstance(raw_conds, list):
-        return []
-    drift_seeds: set[int] = set()
-    for idx in cond_indices:
-        if idx >= len(raw_conds) or not isinstance(raw_conds[idx], dict):
-            continue
-        eq = raw_conds[idx].get("equilibration")
-        if not isinstance(eq, dict):
-            continue
-        for obs_key in ("temperature", "potential_per_site"):
-            obs = eq.get(obs_key)
-            if not isinstance(obs, dict) or not isinstance(obs.get("seeds"), list):
-                continue
-            for entry in obs["seeds"]:
-                if isinstance(entry, dict) and entry.get("drift_significant") is True:
-                    seed = entry.get("seed")
-                    if type(seed) is int and seed >= 0:
-                        drift_seeds.add(seed)
-    return sorted(drift_seeds)
-
-
-def _aggregate_lab_caveats(cond_indices, meta_by_cond, study_json):
-    unequilibrated: list[int] = []
-    warnings_set: set[str] = set()
-    flagged: list[dict[str, Any]] = []
-    eq_flags: list[bool] = []
-    for idx in sorted(set(cond_indices)):
-        cmeta = meta_by_cond.get(idx, {})
-        eq = cmeta.get("equilibrated")
-        warns = cmeta.get("equilibration_warnings")
-        if eq is not None:
-            eq_flags.append(eq)
-            if not eq:
-                unequilibrated.append(idx)
-        if warns:
-            warnings_set.update(warns)
-        if eq is False or warns:
-            flagged.append(dict(condition_index=idx, equilibrated=eq, warnings=list(warns or [])))
-    drift_seeds = _lab_drift_seeds_from_study(study_json, cond_indices)
-    all_eq = all(eq_flags) if eq_flags else None
-    return dict(
-        has_caveats=bool(flagged or drift_seeds),
-        all_equilibrated=all_eq,
-        unequilibrated_conditions=unequilibrated,
-        equilibration_warnings=sorted(warnings_set),
-        drift_significant_seeds=drift_seeds,
-        flagged_conditions=flagged,
-    )
+_lab_drift_seeds_from_study = _lab.lab_drift_seeds_from_study
+_aggregate_lab_caveats = _lab.aggregate_lab_caveats
 
 
 def _lab_conditions_data(directory, manifest_conds, seeds, indices, metrics):
-    by_idx = {c["condition_index"]: c for c in manifest_conds}
-    for idx in indices:
-        _require(idx in by_idx)
-    needed = set(indices)
-    per_cond: dict[int, dict[str, dict[int, list[float]]]] = {
-        idx: {m: {s: [] for s in seeds} for m in metrics} for idx in needed
-    }
-    with _read(directory, "samples.csv", MAX_CSV) as src:
-        reader = csv.DictReader(src)
-        _require(
-            reader.fieldnames is not None
-            and all(m in reader.fieldnames and m not in LAB_META_COLS for m in metrics)
-        )
-        for row in reader:
-            cidx = _parse_optional_int(row["condition"])
-            if cidx not in needed:
-                continue
-            seed = _parse_optional_int(row["seed"])
-            _require(seed is not None and seed in seeds)
-            for m in metrics:
-                raw_val = row[m]
-                _require(raw_val != "" and len(raw_val) <= 64)
-                val = float(raw_val)
-                _require(math.isfinite(val))
-                per_cond[cidx][m][seed].append(val)
-    result: dict[int, dict[str, Any]] = {}
-    for idx in needed:
-        means: dict[str, dict[int, float]] = {}
-        for m in metrics:
-            lengths = {len(vals) for vals in per_cond[idx][m].values()}
-            _require(len(lengths) == 1 and next(iter(lengths)) > 0)
-            means[m] = {s: statistics.mean(vals) for s, vals in per_cond[idx][m].items()}
-        result[idx] = dict(params=by_idx[idx]["params"], values=means)
-    _, _, meta_by_cond = _parse_lab_summary_csv(directory, manifest_conds, len(seeds))
-    study_json = _json(directory, "study.json", MAX_STUDY_JSON)
-    return result, meta_by_cond, study_json
+    return _lab.lab_conditions_data(directory, manifest_conds, seeds, indices, metrics, _read, _json)
 
 
 def _validate_paired_candidates(baseline, candidate, candidates, all_conditions):
@@ -1650,11 +1511,23 @@ def _resolve_all_candidates(all_indices, baseline):
 
 
 def _build_pairs(seeds, a_vals, b_vals):
-    pairs = [
-        dict(seed=s, baseline=a_vals[s], candidate=b_vals[s], delta=b_vals[s] - a_vals[s]) for s in seeds
-    ]
-    _require(all(math.isfinite(row["delta"]) for row in pairs))
+    pairs = []
+    for s in seeds:
+        a = a_vals[s]
+        b = b_vals[s]
+        if a is None or b is None:
+            pairs.append(dict(seed=s, baseline=a, candidate=b, delta=None, collapsed=True))
+        else:
+            delta = b - a
+            _require(math.isfinite(delta))
+            pairs.append(dict(seed=s, baseline=a, candidate=b, delta=delta))
     return pairs
+
+
+def _comparison_caveats(kind, base_cav, pairs, baseline, cidx, metric, collapse_reasons):
+    if kind != "lab":
+        return base_cav
+    return _lab.lab_pair_caveats(base_cav, pairs, baseline, cidx, metric, collapse_reasons)
 
 
 def _build_batch_report(
@@ -1663,6 +1536,8 @@ def _build_batch_report(
     raw_ps = [0.0 if item["summary"]["p_underflow"] else item["summary"]["sign_test_p"] for item in pending]
     holm_ps = _holm_bonferroni(raw_ps)
     bh_ps = _benjamini_hochberg_fdr(raw_ps)
+    if kind == "lab":
+        overall_caveats = _lab.merge_lab_batch_caveats(overall_caveats, pending)
     comparisons = []
     for i, item in enumerate(pending):
         selected = holm_ps[i] if p_adjust == "holm" else bh_ps[i]
@@ -1720,7 +1595,7 @@ def _load_paired_bundle_data(
         for idx in resolved:
             all_runs.extend(cand_data[idx]["runs"])
         overall_cav = _aggregate_sweep_caveats(all_runs)
-        return resolved, base_data, cand_data, pair_cav, overall_cav
+        return resolved, base_data, cand_data, pair_cav, overall_cav, {}
 
     if kind == "lab":
         resolved = (
@@ -1728,7 +1603,7 @@ def _load_paired_bundle_data(
             if all_conditions
             else cand_list
         )
-        all_data, meta_by_cond, study_json = _lab_conditions_data(
+        all_data, meta_by_cond, study_json, collapse_reasons = _lab_conditions_data(
             directory, manifest_conds, seeds, [baseline, *resolved], metric_list
         )
         base_data = all_data[baseline]
@@ -1737,7 +1612,7 @@ def _load_paired_bundle_data(
             idx: _aggregate_lab_caveats([baseline, idx], meta_by_cond, study_json) for idx in resolved
         }
         overall_cav = _aggregate_lab_caveats([baseline, *resolved], meta_by_cond, study_json)
-        return resolved, base_data, cand_data, pair_cav, overall_cav
+        return resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons
 
     raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
 
@@ -1763,7 +1638,7 @@ def paired_comparison_data(
             raise _PublicError("paired_comparison requires a multi-condition sweep or lab study")
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
-        resolved, base_data, cand_data, pair_cav, overall_cav = _load_paired_bundle_data(
+        resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons = _load_paired_bundle_data(
             directory, kind, seeds, manifest_conds, baseline, cand_list, all_conditions, metric_list
         )
         sorted_seeds = sorted(seeds)
@@ -1783,7 +1658,7 @@ def paired_comparison_data(
                 candidate_params=cand_data[cidx]["params"],
                 summary=_paired_summary(pairs),
                 pairs=pairs,
-                caveats=pair_cav[cidx],
+                caveats=_comparison_caveats(kind, pair_cav[cidx], pairs, baseline, cidx, m, collapse_reasons),
             )
         pending = []
         for cidx in resolved:
@@ -1796,7 +1671,9 @@ def paired_comparison_data(
                         candidate_params=cand_data[cidx]["params"],
                         summary=_paired_summary(pairs),
                         pairs=pairs,
-                        caveats=pair_cav[cidx],
+                        caveats=_comparison_caveats(
+                            kind, pair_cav[cidx], pairs, baseline, cidx, m, collapse_reasons
+                        ),
                     )
                 )
         return _build_batch_report(
@@ -1999,26 +1876,7 @@ def _extract_lab_study_seed_info(study_json, cond_idx, seed):
 
 
 def _read_lab_seed_means(directory, cond_idx, seed):
-    per_metric: dict[str, list[float]] = {}
-    sample_count = 0
-    with _read(directory, "samples.csv", MAX_CSV) as src:
-        reader = csv.DictReader(src)
-        fieldnames = reader.fieldnames
-        _require(fieldnames is not None and {"condition", "seed"}.issubset(fieldnames))
-        assert fieldnames is not None
-        metric_cols = [c for c in fieldnames if c not in LAB_META_COLS and COLUMN_RE.fullmatch(c)]
-        for m in metric_cols:
-            per_metric[m] = []
-        for row in reader:
-            if _parse_optional_int(row["condition"]) != cond_idx or _parse_optional_int(row["seed"]) != seed:
-                continue
-            sample_count += 1
-            for m in metric_cols:
-                val = _parse_optional_float(row[m])
-                if val is not None:
-                    per_metric[m].append(val)
-    means = {m: (statistics.mean(vals) if vals else None) for m, vals in per_metric.items()}
-    return sample_count, means
+    return _lab.read_lab_seed_means(directory, cond_idx, seed, _read)
 
 
 def seed_summary_data(root, study, seed, condition=None):
