@@ -8,7 +8,6 @@
     "crates/hive-analytics/tests/analytics_tests/pipeline.rs": 514,
     "crates/hive-analytics/tests/analytics_tests/rdf.rs": 532,
     "crates/hive-analytics/tests/analytics_tests/thermo_and_msd.rs": 620,
-    "crates/hive-app/build.rs": 1035,
     "crates/hive-app/src/analytics_worker.rs": 1049,
     "crates/hive-app/src/app_state/mod.rs": 598,
     "crates/hive-app/src/cli/tests/sweep_and_compare.rs": 578,
