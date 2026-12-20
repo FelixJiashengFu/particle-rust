@@ -17,7 +17,7 @@ The concentrated case replaces neutral solvent beads with equal numbers of posit
 
 浓盐组以等量的阳离子和阴离子替换一部分中性溶剂珠。两组电中性，512 个单位质量粒子随机初始化于边长 18 的三维周期盒中。数密度、质量、相互作用、步长（0.002）和 BAOAB Langevin 摩擦系数（$\gamma=1$）相同。代码在三维中以 `targetVelocity / 3` 为 Langevin 更新的 $k_BT$，因此用 `targetVelocity: 1.5` 实现约化目标温度 0.5。
 
-WCA repulsion gives each pair an excluded volume. Ion pairs use an energy-shifted Yukawa interaction with strengths $+7.5$ for like charges and $-7.5$ for unlike charges, screening parameter $\kappa=0.8$ and cutoff $4.6$. The solvent is uncharged. Short-ranged Morse attractions couple solvent beads to each ion species with well depths $D_e=0.64$ and $0.49$ for cations and anions, respectively. The visual `Cation-Anion` link uses a separate distance cutoff of $1.95$. [Pair force implementations](../crates/hive-core/src/potentials.rs)
+WCA repulsion gives each pair an excluded volume. Ion pairs use an energy-shifted Yukawa interaction with strengths $+7.5$ for like charges and $-7.5$ for unlike charges, screening parameter $\kappa=0.8$ and cutoff $4.6$. The solvent is uncharged. Short-ranged Morse attractions couple solvent beads to each ion species with well depths $D_e=0.64$ and $0.49$ for cations and anions, respectively. The visual `Cation-Anion` link uses a separate distance cutoff of $1.95$. [Pair force implementations](../crates/hive-core/src/potentials/pairwise.rs)
 
 各粒子对用 WCA 排斥产生排除体积。离子间使用势能平移后的 Yukawa 势，同号强度为 $+7.5$、异号为 $-7.5$，屏蔽参数 $\kappa=0.8$，截断半径 4.6。中性溶剂珠通过短程 Morse 势吸引阳离子与阴离子，势阱深度分别为 0.64 和 0.49。`Cation-Anion` 连线仅按 1.95 的距离显示邻近离子。
 
