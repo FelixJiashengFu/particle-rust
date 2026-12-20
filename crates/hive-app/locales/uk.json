@@ -936,6 +936,8 @@
   "trajectory_export_failed": "Не вдалося експортувати траєкторію",
   "trajectory_fallback_no_forces": "Використано резервну конфігурацію без сил взаємодії",
   "trajectory_load_failed": "Не вдалося завантажити траєкторію",
+  "trajectory_reconstructed_unwrapped": "Відновлено періодичні розгорнуті координати (за припущенням зміщень < L/2)",
+  "trajectory_synthetic_timestamps": "Синтезовано часові мітки за індексом кадру/кроку",
   "turns_off_springs_and_camera_glides": "Вимикає пружні анімації та плавне переміщення камери",
   "two_finger_trackpad_gestures": "Жести двома пальцями на трекпаді",
   "unapplied": "НЕ ЗАСТОСОВАНО",

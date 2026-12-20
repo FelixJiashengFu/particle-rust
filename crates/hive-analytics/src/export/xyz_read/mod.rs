@@ -45,6 +45,10 @@ pub struct ExtendedXyzFrame {
     pub order: Option<OrderMetrics>,
     /// All scalar metadata and dimension-appropriate local vectors came from this frame.
     pub order_complete: bool,
+    /// Whether the frame header supplied an explicit `time=` / `Time=` value.
+    pub has_explicit_time: bool,
+    /// Whether the frame supplied an explicit `unwrapped_pos` property column.
+    pub has_unwrapped_positions: bool,
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
@@ -72,11 +76,25 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
     )
 }
 
+fn resolve_frame_sim_time(time_val: Option<f64>, step: u64, prev_time: Option<f64>) -> f64 {
+    match time_val {
+        Some(t) => t,
+        None => {
+            let candidate = step as f64;
+            match prev_time {
+                Some(prev) if candidate <= prev => prev + 1.0,
+                _ => candidate,
+            }
+        }
+    }
+}
+
 fn build_extended_xyz_frame(
     header: header::ParsedHeader,
     cols: rows::FrameColumns,
     frame_idx: usize,
     header_line_no: usize,
+    prev_time: Option<f64>,
     line_no: usize,
 ) -> Result<ExtendedXyzFrame> {
     let boundary = match header.pbc_flags {
@@ -102,6 +120,9 @@ fn build_extended_xyz_frame(
         per_particle_q6: cols.q6_vals,
         ..OrderMetrics::default()
     });
+    let step = header.step_val.unwrap_or(frame_idx as u64);
+    let sim_time = resolve_frame_sim_time(header.time_val, step, prev_time);
+
     let mut frame = ExtendedXyzFrame {
         snapshot: ParticleSnapshot {
             positions: cols.positions,
@@ -113,8 +134,8 @@ fn build_extended_xyz_frame(
             orig_ids: cols.orig_ids,
             local_counts: cols.local_counts,
             cluster_ids: cols.cluster_ids,
-            step: header.step_val.unwrap_or(frame_idx as u64),
-            sim_time: header.time_val.unwrap_or(0.0),
+            step,
+            sim_time,
             box_size,
             is_3d,
             boundary,
@@ -124,6 +145,8 @@ fn build_extended_xyz_frame(
         },
         order,
         order_complete: false,
+        has_explicit_time: header.time_val.is_some(),
+        has_unwrapped_positions: cols.has_unwrapped,
     };
     reconcile_order_metrics(&mut frame, &header.kvs, cols.order_flags, line_no)?;
     Ok(frame)
@@ -135,7 +158,7 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
     max_total_particles: usize,
     max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
-    let mut frames = Vec::new();
+    let mut frames: Vec<ExtendedXyzFrame> = Vec::new();
     let mut total_particles = 0usize;
     let mut budget = ParsedBudget {
         frame_number: 0,
@@ -187,8 +210,15 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
             &header.prop_specs,
             &mut species_meta,
         )?;
-
-        let frame = build_extended_xyz_frame(header, cols, frames.len(), header_line_no, line_no)?;
+        let prev_time = frames.last().map(|prev| prev.snapshot.sim_time);
+        let frame = build_extended_xyz_frame(
+            header,
+            cols,
+            frames.len(),
+            header_line_no,
+            prev_time,
+            line_no,
+        )?;
         frames.push(frame);
     }
 

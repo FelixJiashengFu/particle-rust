@@ -360,18 +360,15 @@ pub fn attach_hydrated_trajectory(
 
     camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
     camera.pending_fit = true;
-    let summary = format!(
-        "{}: {} ({frame_count} {})",
-        lang.tr(Msg::LoadedTrajectory),
-        path.display(),
-        lang.tr(Msg::Frames)
+    let (notice, kind) = notice::format_trajectory_load_notice(
+        lang,
+        path,
+        frame_count,
+        used_fallback,
+        analytics.cache.used_synthetic_timestamps,
+        analytics.cache.reconstructed_unwrapped_positions,
     );
-    if used_fallback {
-        let warn = format!("{summary} — {}", lang.tr(Msg::TrajectoryFallbackNoForces));
-        state.notify(warn, ToastKind::Error);
-    } else {
-        state.notify(summary, ToastKind::Success);
-    }
+    state.notify(notice, kind);
 }
 
 /// Commit only a complete, current trajectory. Budget changes while the worker
@@ -529,6 +526,7 @@ pub fn trajectory_frames_for_export(
     Some(frames)
 }
 
+mod notice;
 pub mod trails;
 pub use trails::ReplayTrailSeedCache;
 
