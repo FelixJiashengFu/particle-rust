@@ -184,16 +184,30 @@ pub(super) fn show_conformers_card(panel: &mut Panel, ui: &mut Ui, l: UiLang) {
                 ui.weak("Boltz %");
                 ui.weak("RMSD Å");
                 ui.end_row();
+                let min_idx = entry.study.has_energies.then(|| {
+                    e.conformers
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| a.relative_energy.total_cmp(&b.relative_energy))
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0)
+                });
                 for (i, c) in e.conformers.iter().enumerate() {
                     ui.selectable_value(&mut active, i, format!("{:02}", i + 1));
-                    ui.monospace(format!("{:.2}", c.energy));
-                    ui.monospace(format!("{:.2}", c.relative_energy));
-                    let w = boltz.get(i).copied().unwrap_or(0.0);
-                    let w_text = RichText::new(format!("{w:.1}")).monospace();
-                    if i == 0 {
-                        ui.label(w_text.color(emerald()));
+                    if entry.study.has_energies {
+                        ui.monospace(format!("{:.2}", c.energy));
+                        ui.monospace(format!("{:.2}", c.relative_energy));
+                        let w = boltz.get(i).copied().unwrap_or(0.0);
+                        let w_text = RichText::new(format!("{w:.1}")).monospace();
+                        if min_idx == Some(i) {
+                            ui.label(w_text.color(emerald()));
+                        } else {
+                            ui.label(w_text);
+                        }
                     } else {
-                        ui.label(w_text);
+                        ui.monospace("N/A");
+                        ui.monospace("N/A");
+                        ui.monospace("N/A");
                     }
                     let rmsd = rmsds.get(i).copied().unwrap_or(0.0);
                     ui.monospace(format!("{rmsd:.3}"));

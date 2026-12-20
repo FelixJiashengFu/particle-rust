@@ -8,6 +8,7 @@ import os
 import re
 from functools import lru_cache
 from html import escape
+from importlib import resources
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -16,6 +17,7 @@ from bundle_contract import is_safe_flat_filename
 COLORS = ("#006f68", "#a64710", "#5549ad", "#126099", "#9e2866", "#52671b")
 SUPPORTED_LOCALES = ("en", "zh", "uk", "fr", "de")
 _LOCALES_DIR = Path(__file__).resolve().parents[1] / "crates" / "hive-app" / "locales"
+_LOCALES_PACKAGE = "_hive_report_locales"
 _QM_UI: dict[str, dict[str, str]] = {
     "en": {
         "title": "Quantum chemistry checks",
@@ -40,19 +42,34 @@ _QM_UI: dict[str, dict[str, str]] = {
 }
 
 
+def _read_locale_text(filename: str) -> str:
+    source_path = _LOCALES_DIR / filename
+    if source_path.is_file():
+        return source_path.read_text(encoding="utf-8")
+    try:
+        resource = resources.files(_LOCALES_PACKAGE).joinpath(filename)
+        if resource.is_file():
+            return resource.read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError, TypeError):
+        pass
+    raise FileNotFoundError(
+        f"locale asset {filename!r} not found in {_LOCALES_DIR} or package {_LOCALES_PACKAGE!r}"
+    )
+
+
 @lru_cache(maxsize=1)
 def _raw_report_catalog() -> dict:
-    return json.loads((_LOCALES_DIR / "reports.json").read_text(encoding="utf-8"))
+    return json.loads(_read_locale_text("reports.json"))
 
 
 @lru_cache(maxsize=1)
 def _report_tokens_css() -> str:
-    return (_LOCALES_DIR / "report_tokens.css").read_text(encoding="utf-8").strip()
+    return _read_locale_text("report_tokens.css").strip()
 
 
 @lru_cache(maxsize=len(SUPPORTED_LOCALES))
 def _studio_catalog(lang: str) -> dict[str, str]:
-    return json.loads((_LOCALES_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+    return json.loads(_read_locale_text(f"{lang}.json"))
 
 
 def _resolve_entry(entry: object, lang: str) -> str:
@@ -78,37 +95,20 @@ def _load_locale(lang: str) -> tuple[dict[str, str], dict[str, str], dict[str, s
 
 
 STYLE = """
-*{box-sizing:border-box}body{margin:0;background:var(--hive-bg);color:var(--hive-fg);font:16px/var(--hive-line-height) var(--hive-font-sans);
-font-variant-numeric:tabular-nums}main{max-width:1220px;margin:auto;padding:0 24px 24px}
-header,article,figure{border-radius:var(--hive-radius-md);background:var(--hive-surface);padding:24px;margin:0 0 18px}
-header{background:var(--hive-header-bg);color:var(--hive-header-fg);padding:32px;max-width:min(1172px,calc(100% - 48px));margin:24px auto 18px}
-header b{letter-spacing:.19em;color:var(--hive-header-accent);font-size:13px}
-h1{font-size:clamp(25px,4vw,40px);margin:6px 0}h2{font-size:21px;margin:0 0 12px}p{margin:8px 0 0}
+*{box-sizing:border-box}body{margin:0;background:var(--hive-bg);color:var(--hive-fg);font:16px/var(--hive-line-height) var(--hive-font-sans);font-variant-numeric:tabular-nums}main{max-width:1220px;margin:auto;padding:0 24px 24px}
+header,article,figure{border-radius:var(--hive-radius-md);background:var(--hive-surface);padding:24px;margin:0 0 18px}header{background:var(--hive-header-bg);color:var(--hive-header-fg);padding:32px;max-width:min(1172px,calc(100% - 48px));margin:24px auto 18px}
+header b{letter-spacing:.19em;color:var(--hive-header-accent);font-size:13px}h1{font-size:clamp(25px,4vw,40px);margin:6px 0}h2{font-size:21px;margin:0 0 12px}p{margin:8px 0 0}
 a{color:var(--hive-accent);text-underline-offset:3px}a:focus-visible,.scroll:focus-visible,.legend input:focus-visible{outline:3px solid var(--hive-focus);outline-offset:2px}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}caption{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 th,td{text-align:right;white-space:nowrap;padding:10px 12px;border-bottom:1px solid var(--hive-border)}th{font-weight:600}thead th{background:var(--hive-surface-subtle)}
-td:first-child,th:first-child,th:last-child{text-align:left}td:last-child{text-align:left;white-space:normal;min-width:170px}
-.warn{color:var(--hive-warn-fg);background:var(--hive-warn-bg);padding:9px 12px;border-radius:6px}
-.legend{display:flex;flex-wrap:wrap;gap:12px 24px;border:0;margin:0;padding:2px 0 14px;font-weight:650}
-.legend legend{padding:0;margin:0 0 8px;font-size:14px;font-weight:600;color:var(--hive-muted)}
-.legend svg{vertical-align:middle}.legend label{cursor:pointer}.legend input{vertical-align:middle;accent-color:var(--hive-accent);
-height:16px;width:16px;margin:0 8px 0 0}.legend label:has(input:not(:checked)){color:var(--hive-muted)}section{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
-figure{min-width:0;padding:18px}figcaption{font-size:17px;font-weight:650}figure p,.note{font-size:14px;color:var(--hive-muted)}
-figure svg{width:100%;display:block;font:14px var(--hive-font-sans);fill:var(--hive-muted)}nav{display:flex;flex-wrap:wrap;gap:10px 20px;
-margin:10px 0;font-size:15px}.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;
-list-style:none;padding:0;margin:12px 0 0}.checks li{padding:12px;background:var(--hive-surface-subtle);border-radius:var(--hive-radius-sm)}
-.checks li.warn{background:var(--hive-warn-bg)}.checks b{display:block}.checks a{overflow-wrap:anywhere}
+td:first-child,th:first-child,th:last-child{text-align:left}td:last-child{text-align:left;white-space:normal;min-width:170px}.warn{color:var(--hive-warn-fg);background:var(--hive-warn-bg);padding:9px 12px;border-radius:6px}
+.legend{display:flex;flex-wrap:wrap;gap:12px 24px;border:0;margin:0;padding:2px 0 14px;font-weight:650}.legend legend{padding:0;margin:0 0 8px;font-size:14px;font-weight:600;color:var(--hive-muted)}
+.legend svg{vertical-align:middle}.legend label{cursor:pointer}.legend input{vertical-align:middle;accent-color:var(--hive-accent);height:16px;width:16px;margin:0 8px 0 0}.legend label:has(input:not(:checked)){color:var(--hive-muted)}section{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+figure{min-width:0;padding:18px}figcaption{font-size:17px;font-weight:650}figure p,.note{font-size:14px;color:var(--hive-muted)}figure svg{width:100%;display:block;font:14px var(--hive-font-sans);fill:var(--hive-muted)}nav{display:flex;flex-wrap:wrap;gap:10px 20px;margin:10px 0;font-size:15px}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;list-style:none;padding:0;margin:12px 0 0}.checks li{padding:12px;background:var(--hive-surface-subtle);border-radius:var(--hive-radius-sm)}.checks li.warn{background:var(--hive-warn-bg)}.checks b{display:block}.checks a{overflow-wrap:anywhere}
 @media(max-width:800px){main{padding:0 10px 10px}header{max-width:calc(100% - 20px);margin:10px auto 18px}article,header,figure{padding:16px}section{grid-template-columns:1fr}}
-@media screen and (max-width:800px){
-h1 span{display:block;font-size:20px}h2{font-size:18px}
-table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-tbody tr{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px 0;border-bottom:1px solid var(--hive-border-strong)}
-tbody th,td:last-child{grid-column:1/-1}tbody th,td{padding:3px;border:none;text-align:left}
-tbody th[data-label]::before{content:attr(data-label) "  ";font-weight:600}td[data-label]::before{content:attr(data-label);display:block;
-font-size:12px;color:var(--hive-muted)}td:last-child:not(.warn){display:none}tbody td.warn{padding:8px}
-}
-@media print{body{background:white}header,header b{color:var(--hive-fg);background:white}header{max-width:none;margin:0 0 18px}figure,article{break-inside:avoid}
-main{padding:0}section{grid-template-columns:1fr 1fr}.scroll{overflow:visible}th,td{font-size:10px;padding:5px}}
+@media screen and (max-width:800px){h1 span{display:block;font-size:20px}h2{font-size:18px}table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}tbody tr{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px 0;border-bottom:1px solid var(--hive-border-strong)}tbody th,td:last-child{grid-column:1/-1}tbody th,td{padding:3px;border:none;text-align:left}tbody th[data-label]::before{content:attr(data-label) "  ";font-weight:600}td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--hive-muted)}td:last-child:not(.warn){display:none}tbody td.warn{padding:8px}}
+@media print{body{background:white}header,header b{color:var(--hive-fg);background:white}header{max-width:none;margin:0 0 18px}figure,article{break-inside:avoid}main{padding:0}section{grid-template-columns:1fr 1fr}.scroll{overflow:visible}th,td{font-size:10px;padding:5px}}
 """
 
 

@@ -4,6 +4,7 @@ mod gpu_pack;
 mod reflection;
 mod schema;
 mod spatial;
+pub(crate) mod sw_pack;
 
 pub use bonds::{parse_hex_color, split_pair_name, BondRule, BondStyle, ResolvedBondRule};
 pub use cell::{CellSite, InitialCell};

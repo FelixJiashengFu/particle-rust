@@ -4,6 +4,7 @@ members = [
     "crates/hive-core",
     "crates/hive-analytics",
     "crates/hive-gpu",
+    "crates/hive-i18n-build",
     "crates/hive-app",
 ]
 
@@ -18,6 +19,7 @@ repository = "https://github.com/FelixJiashengFu/particle-rust"
 hive-core = { path = "crates/hive-core" }
 hive-analytics = { path = "crates/hive-analytics" }
 hive-gpu = { path = "crates/hive-gpu" }
+hive-i18n-build = { path = "crates/hive-i18n-build" }
 
 wgpu = "30.0"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
