@@ -314,22 +314,22 @@ pub fn build_native_diagnostics_with_warnings(
                         },
                     );
                 }
-                let (runs, replicas, summary) =
-                    if let Some(primary) = obs_map.get(&primary_column) {
+                let (runs, replicas, summary) = if let Some(primary) = obs_map.get(&primary_column)
+                {
+                    (
+                        primary.runs.clone(),
+                        primary.replicas.clone(),
                         (
-                            primary.runs.clone(),
-                            primary.replicas.clone(),
-                            (
-                                primary.ensemble_mean,
-                                primary.ensemble_sem,
-                                primary.within_chain_sem,
-                            ),
-                        )
-                    } else {
-                        let (runs, replicas) = diagnose_condition_series(&cond.series);
-                        let summary = ensemble_summary(&runs);
-                        (runs, replicas, summary)
-                    };
+                            primary.ensemble_mean,
+                            primary.ensemble_sem,
+                            primary.within_chain_sem,
+                        ),
+                    )
+                } else {
+                    let (runs, replicas) = diagnose_condition_series(&cond.series);
+                    let summary = ensemble_summary(&runs);
+                    (runs, replicas, summary)
+                };
                 (runs, replicas, summary, Some(obs_map))
             };
         cond_reports.push(ConditionDiagnosticsV2 {
