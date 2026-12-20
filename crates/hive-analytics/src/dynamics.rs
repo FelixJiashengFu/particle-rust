@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
+use rayon::prelude::*;
 
 use crate::replicates::{mean_finite, plateau_range};
 use crate::trajectory::Trajectory;
@@ -42,27 +43,47 @@ pub fn tracer_dynamics(
     let indices = data.species(species)?;
     let (max, dt) = data.lag_grid(max_lag)?;
     let frames = &data.frames;
+    let n_frames = frames.len();
+    let n_species = indices.len();
+    let mut positions = Vec::with_capacity(n_frames * n_species);
+    let mut velocities = Vec::with_capacity(n_frames * n_species);
+    for frame in frames {
+        for &i in &indices {
+            positions.push(frame.positions[i]);
+            velocities.push(frame.velocities[i]);
+        }
+    }
+
+    let raw: Vec<(f64, f64, f64)> = (0..=max)
+        .into_par_iter()
+        .map(|lag| {
+            let origins = n_frames - lag;
+            let count = origins * n_species;
+            let offset = lag * n_species;
+            let samples = count as f64;
+            let (mut msd, mut fourth) = (0.0, 0.0);
+            for (&pa, &pb) in positions[..count].iter().zip(&positions[offset..]) {
+                let r2 = pa.distance_squared(pb);
+                msd += r2;
+                fourth += r2 * r2;
+            }
+            let vacf: f64 = velocities[..count]
+                .iter()
+                .zip(&velocities[offset..])
+                .map(|(&va, &vb)| va.dot(vb))
+                .sum();
+            (msd / samples, fourth / samples, vacf / samples)
+        })
+        .collect();
+
     let d = data.dimensions as f64;
     let mut initial = 0.0;
     let mut previous = 0.0;
     let mut integral = 0.0;
     let mut rows = Vec::with_capacity(max + 1);
-    for lag in 0..=max {
+    for (lag, (msd, fourth, vacf)) in raw.into_iter().enumerate() {
         let time = lag as f64 * dt;
-        let origins = frames.len() - lag;
-        let samples = (indices.len() * origins) as f64;
-        let (mut msd, mut fourth, mut vacf) = (0.0, 0.0, 0.0);
-        for (a, b) in frames.iter().zip(&frames[lag..]) {
-            for &i in &indices {
-                let r2 = a.positions[i].distance_squared(b.positions[i]);
-                msd += r2;
-                fourth += r2 * r2;
-                vacf += a.velocities[i].dot(b.velocities[i]);
-            }
-        }
-        msd /= samples;
-        fourth /= samples;
-        vacf /= samples;
+        let origins = n_frames - lag;
         if lag == 0 {
             initial = vacf;
         } else {
@@ -84,7 +105,7 @@ pub fn tracer_dynamics(
             lag_frames: lag,
             lag_time: time,
             origins,
-            particles: indices.len(),
+            particles: n_species,
             dimensions: data.dimensions,
             msd,
             fourth_moment: fourth,
@@ -292,5 +313,132 @@ mod tests {
         assert_eq!(empty["plateau_diffusion_msd"], None);
         assert_eq!(empty["vacf_running_diffusion"], None);
         assert_eq!(empty["peak_alpha2"], None);
+    }
+
+    fn reference_tracer_dynamics(
+        data: &Trajectory,
+        species: &str,
+        max_lag: Option<usize>,
+    ) -> Vec<TracerDynamicsRow> {
+        let indices = data.species(species).unwrap();
+        let (max, dt) = data.lag_grid(max_lag).unwrap();
+        let frames = &data.frames;
+        let d = data.dimensions as f64;
+        let mut initial = 0.0;
+        let mut previous = 0.0;
+        let mut integral = 0.0;
+        let mut rows = Vec::with_capacity(max + 1);
+        for lag in 0..=max {
+            let time = lag as f64 * dt;
+            let origins = frames.len() - lag;
+            let samples = (indices.len() * origins) as f64;
+            let (mut msd, mut fourth, mut vacf) = (0.0, 0.0, 0.0);
+            for (a, b) in frames.iter().zip(&frames[lag..]) {
+                for &i in &indices {
+                    let r2 = a.positions[i].distance_squared(b.positions[i]);
+                    msd += r2;
+                    fourth += r2 * r2;
+                    vacf += a.velocities[i].dot(b.velocities[i]);
+                }
+            }
+            msd /= samples;
+            fourth /= samples;
+            vacf /= samples;
+            if lag == 0 {
+                initial = vacf;
+            } else {
+                integral += (previous + vacf) * dt / (2.0 * d);
+            }
+            previous = vacf;
+            let alpha2 = (msd != 0.0).then(|| d * fourth / ((d + 2.0) * msd.powi(2)) - 1.0);
+            rows.push(TracerDynamicsRow {
+                lag_frames: lag,
+                lag_time: time,
+                origins,
+                particles: indices.len(),
+                dimensions: data.dimensions,
+                msd,
+                fourth_moment: fourth,
+                alpha2,
+                vacf,
+                normalized_vacf: checked_ratio(vacf, initial).unwrap(),
+                diffusion_vacf_running: integral,
+                diffusion_msd_lag: checked_ratio(msd, 2.0 * d * time).unwrap(),
+            });
+        }
+        rows
+    }
+
+    fn assert_rows_equivalent(actual: &[TracerDynamicsRow], expected: &[TracerDynamicsRow]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert_eq!(a.lag_frames, e.lag_frames);
+            assert_eq!(a.origins, e.origins);
+            assert_eq!(a.particles, e.particles);
+            assert_eq!(a.dimensions, e.dimensions);
+            for (lhs, rhs) in [
+                (a.lag_time, e.lag_time),
+                (a.msd, e.msd),
+                (a.fourth_moment, e.fourth_moment),
+                (a.vacf, e.vacf),
+                (a.diffusion_vacf_running, e.diffusion_vacf_running),
+            ] {
+                let tol = 1e-12 * rhs.abs().max(1.0);
+                assert!((lhs - rhs).abs() <= tol, "mismatch: {lhs} vs {rhs}");
+            }
+            for (lhs, rhs) in [
+                (a.alpha2, e.alpha2),
+                (a.normalized_vacf, e.normalized_vacf),
+                (a.diffusion_msd_lag, e.diffusion_msd_lag),
+            ] {
+                match (lhs, rhs) {
+                    (Some(l), Some(r)) => {
+                        let tol = 1e-12 * r.abs().max(1.0);
+                        assert!((l - r).abs() <= tol, "option mismatch: {l} vs {r}");
+                    }
+                    (None, None) => {}
+                    pair => panic!("option variant mismatch: {pair:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn matches_direct_triple_loop_on_2d_and_3d_with_strided_indices_and_large_offsets() {
+        let species = [
+            "Li", "O", "P", "S", "Li", "Cl", "O", "Li", "P", "S", "O", "Li",
+        ];
+        for (dim, z_scale) in [(2, 0.0), (3, 1.0)] {
+            let frames = (0..14u64)
+                .map(|t| {
+                    let tf = t as f64;
+                    let positions = (0..species.len())
+                        .map(|i| {
+                            let idx = i as f64 + 1.0;
+                            DVec3::new(
+                                1e8 * idx + 0.35 * tf * (idx * 0.7 + tf * 0.2).sin(),
+                                -1e8 * idx + 0.25 * tf * (idx * 0.5 - tf * 0.3).cos(),
+                                z_scale * (5e7 * idx + 0.4 * tf * (idx * 0.9 + tf * 0.1).sin()),
+                            )
+                        })
+                        .collect();
+                    let velocities = (0..species.len())
+                        .map(|i| {
+                            let idx = i as f64 + 1.0;
+                            DVec3::new(
+                                0.6 * (idx * 0.4 + tf * 0.3).cos(),
+                                -0.45 * (idx * 0.6 - tf * 0.25).sin(),
+                                z_scale * 0.5 * (idx * 0.8 + tf * 0.15).cos(),
+                            )
+                        })
+                        .collect();
+                    (t * 5, tf * 0.25, positions, velocities)
+                })
+                .collect();
+            let data = make_traj(dim, &species, frames);
+            let actual = tracer_dynamics(&data, "Li", Some(10)).unwrap();
+            let expected = reference_tracer_dynamics(&data, "Li", Some(10));
+            assert_rows_equivalent(&actual, &expected);
+        }
     }
 }

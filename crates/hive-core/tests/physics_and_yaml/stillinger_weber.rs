@@ -797,17 +797,17 @@ interactions:
       cosTheta0: -0.3333333
     B-A-B:
       epsilon: 1.5
-      sigma: 1.95
-      a: 1.75
+      sigma: 1.85
+      a: 1.8
       lambda: 15.0
-      gamma: 1.25
+      gamma: 1.15
       cosTheta0: -0.5
     A-B-C:
       epsilon: 2.3
-      sigma: 2.1
-      a: 1.85
+      sigma: 1.85
+      a: 1.8
       lambda: 24.0
-      gamma: 1.05
+      gamma: 1.15
       cosTheta0: 0.0
 "#;
     let cfg = parse_yaml_config(yaml).unwrap();

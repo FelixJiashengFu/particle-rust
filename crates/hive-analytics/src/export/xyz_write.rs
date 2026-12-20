@@ -220,35 +220,42 @@ impl OptionalColumns {
     }
 }
 
-fn species_name_for_type(
-    snapshot: &ParticleSnapshot,
-    config: &SimulationConfig,
-    type_id: usize,
-) -> String {
-    let raw_name = snapshot
-        .species_names
+fn build_species_name_table(snapshot: &ParticleSnapshot, config: &SimulationConfig) -> Vec<String> {
+    let num_species = snapshot.species_names.len().max(config.particles.len());
+    (0..num_species)
+        .map(|type_id| {
+            let raw_name = snapshot
+                .species_names
+                .get(type_id)
+                .or_else(|| config.particles.get(type_id).map(|s| &s.name))
+                .map(String::as_str)
+                .unwrap_or("X");
+            let fallback = format!("S{type_id}");
+            sanitize_xyz_token(raw_name, &fallback)
+        })
+        .collect()
+}
+
+fn species_name_from_table(species_names: &[String], type_id: usize) -> &str {
+    species_names
         .get(type_id)
-        .or_else(|| config.particles.get(type_id).map(|s| &s.name))
         .map(String::as_str)
-        .unwrap_or("X");
-    let fallback = format!("S{type_id}");
-    sanitize_xyz_token(raw_name, &fallback)
+        .unwrap_or("X")
 }
 
 fn collect_species_metadata_tokens(
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,
+    species_names: &[String],
 ) -> (Vec<String>, Vec<String>) {
-    let num_species = snapshot
-        .species_names
+    let num_species = species_names
         .len()
         .max(snapshot.species_masses.len())
-        .max(snapshot.species_radii.len())
-        .max(config.particles.len());
+        .max(snapshot.species_radii.len());
     let mut masses = Vec::with_capacity(num_species);
     let mut radii = Vec::with_capacity(num_species);
     for type_id in 0..num_species {
-        let sp_name = species_name_for_type(snapshot, config, type_id);
+        let sp_name = species_name_from_table(species_names, type_id);
         if let Some(m) = snapshot
             .species_masses
             .get(type_id)
@@ -271,23 +278,17 @@ fn collect_species_metadata_tokens(
     (masses, radii)
 }
 
-fn write_frame_header<W: Write>(
-    w: &mut W,
-    snapshot: &ParticleSnapshot,
-    config: &SimulationConfig,
-    lattice: [f32; 3],
-    cols: OptionalColumns,
-    order: Option<&OrderMetrics>,
-) -> Result<()> {
+fn write_frame_header<W: Write>(w: &mut W, ctx: &RowWriteCtx<'_>, lattice: [f32; 3]) -> Result<()> {
+    let snapshot = ctx.snapshot;
     let [lx, ly, lz] = lattice;
     let pbc = match (snapshot.boundary, snapshot.is_3d) {
         (BoundaryMode::Periodic, true) => "T T T",
         (BoundaryMode::Periodic, false) => "T T F",
         (_, _) => "F F F",
     };
-    let props = cols.properties_descriptor();
+    let props = ctx.cols.properties_descriptor();
     let (species_masses_tokens, species_radii_tokens) =
-        collect_species_metadata_tokens(snapshot, config);
+        collect_species_metadata_tokens(snapshot, ctx.config, ctx.species_names);
 
     write!(
         w,
@@ -300,7 +301,7 @@ fn write_frame_header<W: Write>(
     if !species_radii_tokens.is_empty() {
         write!(w, " SpeciesRadii=\"{}\"", species_radii_tokens.join(" "))?;
     }
-    if let Some(ord) = order {
+    if let Some(ord) = ctx.order {
         for (key, value) in order_header_scalars(ord) {
             write!(w, " {key}={value}")?;
         }
@@ -312,6 +313,7 @@ fn write_frame_header<W: Write>(
 struct RowWriteCtx<'a> {
     snapshot: &'a ParticleSnapshot,
     config: &'a SimulationConfig,
+    species_names: &'a [String],
     cols: OptionalColumns,
     order: Option<&'a OrderMetrics>,
     clusters: Option<&'a ClusterResult>,
@@ -335,7 +337,7 @@ fn resolve_cluster_id(ctx: &RowWriteCtx<'_>, i: usize, oid: u32) -> i32 {
 fn write_particle_row<W: Write>(w: &mut W, ctx: &RowWriteCtx<'_>, i: usize) -> Result<()> {
     let snapshot = ctx.snapshot;
     let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-    let sp_name = species_name_for_type(snapshot, ctx.config, type_id);
+    let sp_name = species_name_from_table(ctx.species_names, type_id);
     let pos = snapshot.positions[i];
     let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
     let frc = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
@@ -394,19 +396,13 @@ fn open_xyz_file(path: &Path, append: bool) -> Result<File> {
     }
 }
 
-fn write_validated_frame(
-    path: &Path,
-    ctx: &RowWriteCtx<'_>,
-    lattice: [f32; 3],
-    append: bool,
-) -> Result<()> {
-    let n = ctx.snapshot.len();
-    let mut indices: Vec<usize> = (0..n).collect();
-    indices.sort_by_key(|&i| ctx.snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
-
+fn with_xyz_writer<F>(path: &Path, append: bool, write_fn: F) -> Result<()>
+where
+    F: FnOnce(&mut BufWriter<&mut dyn Write>) -> Result<()>,
+{
     let file = open_xyz_file(path, append)?;
-    // One gzip member per frame supports append-only streaming. Both our
-    // MultiGzDecoder and Python gzip read concatenated members in order.
+    // One gzip member per call supports append-only streaming for single-frame
+    // writes and a single compact gzip stream for multi-frame trajectories.
     let mut gzip = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
@@ -417,25 +413,29 @@ fn write_validated_frame(
         None => &mut plain,
     };
     let mut w = BufWriter::new(sink);
-
-    writeln!(w, "{n}")?;
-    write_frame_header(
-        &mut w,
-        ctx.snapshot,
-        ctx.config,
-        lattice,
-        ctx.cols,
-        ctx.order,
-    )?;
-
-    for &i in &indices {
-        write_particle_row(&mut w, ctx, i)?;
-    }
-
+    write_fn(&mut w)?;
     w.flush()?;
     drop(w);
     if let Some(encoder) = gzip {
         encoder.finish()?;
+    }
+    Ok(())
+}
+
+fn write_validated_frame<W: Write>(
+    w: &mut W,
+    ctx: &RowWriteCtx<'_>,
+    lattice: [f32; 3],
+) -> Result<()> {
+    let n = ctx.snapshot.len();
+    let mut indices: Vec<usize> = (0..n).collect();
+    indices.sort_by_key(|&i| ctx.snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
+
+    writeln!(w, "{n}")?;
+    write_frame_header(w, ctx, lattice)?;
+
+    for &i in &indices {
+        write_particle_row(w, ctx, i)?;
     }
     Ok(())
 }
@@ -454,14 +454,16 @@ pub fn write_extended_xyz(
     append: bool,
 ) -> Result<()> {
     let (lattice, cols) = validate_frame(snapshot, config, order, clusters)?;
+    let species_names = build_species_name_table(snapshot, config);
     let ctx = RowWriteCtx {
         snapshot,
         config,
+        species_names: &species_names,
         cols,
         order,
         clusters,
     };
-    write_validated_frame(path, &ctx, lattice, append)
+    with_xyz_writer(path, append, |w| write_validated_frame(w, &ctx, lattice))
 }
 
 /// Writes a sequence of snapshots as a multi-frame OVITO-compatible Extended XYZ trajectory.
@@ -479,15 +481,20 @@ pub fn write_extended_xyz_trajectory(
             .map_err(|err| anyhow::anyhow!("frame {frame_idx}: {err}"))?;
         validated.push(meta);
     }
-    for (i, (snapshot, (lattice, cols))) in snapshots.iter().zip(validated).enumerate() {
-        let ctx = RowWriteCtx {
-            snapshot: snapshot.borrow(),
-            config,
-            cols,
-            order: None,
-            clusters: None,
-        };
-        write_validated_frame(path, &ctx, lattice, i > 0)?;
-    }
-    Ok(())
+    with_xyz_writer(path, false, |w| {
+        for (snapshot, (lattice, cols)) in snapshots.iter().zip(validated) {
+            let snapshot = snapshot.borrow();
+            let species_names = build_species_name_table(snapshot, config);
+            let ctx = RowWriteCtx {
+                snapshot,
+                config,
+                species_names: &species_names,
+                cols,
+                order: None,
+                clusters: None,
+            };
+            write_validated_frame(w, &ctx, lattice)?;
+        }
+        Ok(())
+    })
 }

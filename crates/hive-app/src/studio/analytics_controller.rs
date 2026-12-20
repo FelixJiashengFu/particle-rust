@@ -870,10 +870,10 @@ impl AnalyticsController {
         action: AnalyticsAction,
     ) -> Option<DialogKind> {
         match action {
-            AnalyticsAction::None | AnalyticsAction::SeekTime(_) => {}
-            AnalyticsAction::ClearThermo => {
-                self.cache.clear_thermo();
-            }
+            AnalyticsAction::None
+            | AnalyticsAction::SeekTime(_)
+            | AnalyticsAction::SelectBundleRun { .. } => {}
+            AnalyticsAction::ClearThermo => self.cache.clear_thermo(),
             AnalyticsAction::RefreshDistribution { target, debounced } => {
                 if target == crate::ui::analytics_tab::DistributionTarget::Materials {
                     self.cache

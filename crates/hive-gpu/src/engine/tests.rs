@@ -273,3 +273,50 @@ fn stats_reduction_schedule_counts_across_modes_and_chunks() {
         }
     }
 }
+
+#[test]
+fn forces_dirty_coalesces_burst_spawns_and_survives_grid_refresh() {
+    let cfg = sample_config();
+    let Ok(mut sim) = super::GpuSimulation::new_headless(&cfg, 7) else {
+        eprintln!("Skipping forces_dirty GPU test: no wgpu adapter available");
+        return;
+    };
+    assert!(!sim.forces_dirty);
+    assert!(!sim.grid_dirty);
+    assert_eq!(sim.pre_step_force_refreshes, 0);
+
+    // Multiple consecutive spawn_particle calls before step trigger at most one refresh.
+    sim.spawn_particle(0, [3.0, 3.0, 3.0], [0.0; 3]);
+    sim.spawn_particle(0, [4.5, 3.0, 3.0], [0.0; 3]);
+    sim.spawn_particle(1, [6.0, 3.0, 3.0], [0.0; 3]);
+    assert!(sim.forces_dirty);
+    assert!(sim.grid_dirty);
+    assert_eq!(sim.pre_step_force_refreshes, 0);
+
+    sim.step(1);
+    assert!(!sim.forces_dirty);
+    assert!(!sim.grid_dirty);
+    assert_eq!(sim.pre_step_force_refreshes, 1);
+
+    // Subsequent stepping does not trigger another pre-step force refresh.
+    sim.step(2);
+    assert!(!sim.forces_dirty);
+    assert_eq!(sim.pre_step_force_refreshes, 1);
+
+    // Clearing grid_dirty via ensure_local_count must not clear forces_dirty.
+    let snap = sim.readback_snapshot().expect("snapshot");
+    sim.upload_snapshot(&snap).expect("upload_snapshot");
+    assert!(sim.grid_dirty);
+    assert!(sim.forces_dirty);
+
+    sim.ensure_local_count();
+    assert!(!sim.grid_dirty, "ensure_local_count refreshes the grid");
+    assert!(
+        sim.forces_dirty,
+        "ensure_local_count must preserve forces_dirty until step runs"
+    );
+
+    sim.step(1);
+    assert!(!sim.forces_dirty);
+    assert_eq!(sim.pre_step_force_refreshes, 2);
+}

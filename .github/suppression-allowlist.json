@@ -1,7 +1,6 @@
 {
   "expect_clippy_too_many_lines": {
     "crates/hive-analytics/src/pipeline/heavy.rs": 1,
-    "crates/hive-app/build.rs": 2,
     "crates/hive-app/src/experiment/compare.rs": 1,
     "crates/hive-app/src/experiment/manifest.rs": 1,
     "crates/hive-app/src/experiment/sweep.rs": 2,
@@ -65,7 +64,6 @@
     "tools/qm_neb.py": 1,
     "tools/qm_ts.py": 1,
     "tools/research.py": 3,
-    "tools/research_mcp.py": 2,
     "tools/sampling.py": 1
   },
   "noqa_c901_tests": {

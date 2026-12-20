@@ -44,6 +44,7 @@ pub enum StudioAction {
     SelectPreset(&'static PresetInfo),
     OpenYaml,
     OpenTrajectory,
+    OpenBundle,
     SaveYaml,
     SavePng,
     SaveStudioScreenshot,

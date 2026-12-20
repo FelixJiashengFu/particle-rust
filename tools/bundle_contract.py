@@ -167,7 +167,8 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
         _require(type(idx) is int and 0 <= idx < 1_000_000 and idx not in seen_indices)
         seen_indices.add(idx)
         params = validate_params(cond.get("params", {}))
-        for key in ("run_files", "thermo_files"):
+        file_lists: dict[str, list[str] | None] = {}
+        for key in ("run_files", "thermo_files", "xyz_files"):
             files = cond.get(key)
             if files is not None:
                 _require(
@@ -176,6 +177,7 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
                     and all(is_safe_flat_filename(f) for f in files),
                     f"invalid {key} in condition",
                 )
+            file_lists[key] = files
         config_file = cond.get("config_file")
         if config_file is not None:
             _require(is_safe_flat_filename(config_file), "invalid config_file in condition")
@@ -183,8 +185,9 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
             {
                 "condition_index": idx,
                 "params": params,
-                "run_files": cond.get("run_files"),
-                "thermo_files": cond.get("thermo_files"),
+                "run_files": file_lists["run_files"],
+                "thermo_files": file_lists["thermo_files"],
+                "xyz_files": file_lists["xyz_files"],
                 "config_file": config_file,
             }
         )
@@ -205,8 +208,10 @@ def _require_artifacts(
 def _check_sweep_condition_files(conditions: list[dict[str, Any]], check_file: FileChecker) -> None:
     for cond in conditions:
         for fname in cond["run_files"] or ():
-            check_file(fname, MAX_JSON)
+            check_file(fname, MAX_STUDY_JSON)
         for fname in cond["thermo_files"] or ():
+            check_file(fname, MAX_CSV)
+        for fname in cond.get("xyz_files") or ():
             check_file(fname, MAX_CSV)
 
 
@@ -220,17 +225,16 @@ def _check_v2_kind_files(
     if kind == "sweep":
         _check_sweep_condition_files(conditions, check_file)
     elif kind == "lab":
-        modes_csv = artifacts.get("modes_csv")
-        if modes_csv is not None:
-            check_file(modes_csv, MAX_CSV)
+        for key in ("thermo_trace_csv", "sites_csv", "modes_csv"):
+            if (fname := artifacts.get(key)) is not None:
+                check_file(fname, MAX_CSV)
     elif kind == "research":
         check_file("config.yml", MAX_JSON)
         for seed in seeds:
             for suffix in (".csv", "-order.csv", "-sk.csv"):
                 check_file(f"seed-{seed}{suffix}", MAX_CSV)
     elif kind == "zao":
-        embedding = artifacts.get("embedding_csv")
-        if embedding is not None:
+        if (embedding := artifacts.get("embedding_csv")) is not None:
             check_file(embedding, MAX_CSV)
 
 
@@ -267,11 +271,9 @@ def _validate_v2_artifacts(
 
     if check_file is not None:
         _check_v2_kind_files(artifacts, kind, seeds, conditions, check_file)
-        report_html = artifacts.get("report_html")
-        if report_html is not None:
+        if (report_html := artifacts.get("report_html")) is not None:
             check_file(report_html, MAX_STUDY_JSON)
-        ro_crate = artifacts.get("ro_crate")
-        if ro_crate is not None:
+        if (ro_crate := artifacts.get("ro_crate")) is not None:
             check_file(ro_crate, MAX_JSON)
 
 
@@ -321,7 +323,7 @@ def validate_qm_results(
         return []
     _require(isinstance(raw_qm, list) and len(raw_qm) <= MAX_QM_RESULTS, "invalid qm_results list")
     assert isinstance(raw_qm, list)
-    allowed_conditions = {0} if condition_indices is None else condition_indices
+    allowed = {0} if condition_indices is None else condition_indices
     seen_files: set[str] = set()
     clean: list[dict[str, Any]] = []
     for item in raw_qm:
@@ -345,35 +347,30 @@ def validate_qm_results(
         _require(seed is None or (type(seed) is int and seed in seeds), "invalid qm seed")
         condition = item.get("condition")
         _require(
-            condition is None or (type(condition) is int and condition in allowed_conditions),
-            "invalid qm condition",
+            condition is None or (type(condition) is int and condition in allowed), "invalid qm condition"
         )
         label = item.get("label")
-        _require(
-            label is None or (isinstance(label, str) and bool(QM_LABEL_RE.fullmatch(label))),
-            "invalid qm label",
-        )
+        label_ok = label is None or (isinstance(label, str) and bool(QM_LABEL_RE.fullmatch(label)))
+        _require(label_ok, "invalid qm label")
         digest = item.get("sha256")
-        _require(
-            digest is None or (isinstance(digest, str) and bool(SHA256_RE.fullmatch(digest))),
-            "invalid qm sha256",
-        )
+        sha_ok = digest is None or (isinstance(digest, str) and bool(SHA256_RE.fullmatch(digest)))
+        _require(sha_ok, "invalid qm sha256")
         summary = _validate_qm_summary(item.get("summary", {}))
         if check_file is not None:
             check_file(fname, MAX_JSON)
         clean.append(
-            {
-                "file": fname,
-                "schema": QM_SCHEMA,
-                "tool": tool,
-                "method": method,
-                "basis": basis,
-                "seed": seed,
-                "condition": condition,
-                "label": label,
-                "sha256": digest,
-                "summary": summary,
-            }
+            dict(
+                file=fname,
+                schema=QM_SCHEMA,
+                tool=tool,
+                method=method,
+                basis=basis,
+                seed=seed,
+                condition=condition,
+                label=label,
+                sha256=digest,
+                summary=summary,
+            )
         )
     return clean
 
@@ -471,6 +468,8 @@ def validate_manifest_v2(
         "qm_count": len(qm_entries),
         "qm_tools": sorted({entry["tool"] for entry in qm_entries}),
     }
+    if kind == "lab" and (trace_csv := artifacts.get("thermo_trace_csv")) is not None:
+        meta["thermo_trace_csv"] = trace_csv
     _validate_v2_optional_meta(raw, kind, meta)
     return meta, conditions
 

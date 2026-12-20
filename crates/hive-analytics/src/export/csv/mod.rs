@@ -224,6 +224,17 @@ pub fn write_rdf_csv_with_header(
     rdf: &RdfResult,
     comment_header: Option<&str>,
 ) -> Result<()> {
+    let rows = rdf.r_bins.len().min(rdf.total_gr.len());
+    for i in 0..rows {
+        ensure_finite_f32(rdf.r_bins[i], &format!("rdf[{i}].r"))?;
+        ensure_finite_f32(rdf.total_gr[i], &format!("rdf[{i}].total_gr"))?;
+        for (pair_name, vals) in &rdf.pair_gr {
+            if let Some(&v) = vals.get(i) {
+                ensure_finite_f32(v, &format!("rdf[{i}].{pair_name}"))?;
+            }
+        }
+    }
+
     write_csv_file(path, comment_header, |w| {
         write!(w, "r,total_gr")?;
         for (idx, (pair_name, _)) in rdf.pair_gr.iter().enumerate() {
@@ -233,7 +244,6 @@ pub fn write_rdf_csv_with_header(
         }
         writeln!(w)?;
 
-        let rows = rdf.r_bins.len().min(rdf.total_gr.len());
         for i in 0..rows {
             write!(w, "{:.6},{:.6}", rdf.r_bins[i], rdf.total_gr[i])?;
             for (_, vals) in &rdf.pair_gr {
