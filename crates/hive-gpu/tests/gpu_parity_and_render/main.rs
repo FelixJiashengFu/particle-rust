@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_lines)]
 
 mod common;
+mod deferred_force_refresh;
 mod overrides;
 mod parity_boundaries;
 mod parity_potentials;
