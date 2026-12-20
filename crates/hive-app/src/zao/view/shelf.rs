@@ -16,13 +16,17 @@ pub(in crate::zao) struct ShelfEntry {
 
 impl ShelfEntry {
     pub(in crate::zao) fn new(id: u64, study: Study, is_example: bool) -> Self {
-        let rel_energies: Vec<f64> = study
-            .ensemble
-            .conformers
-            .iter()
-            .map(|c| c.relative_energy)
-            .collect();
-        let boltzmann_pct = boltzmann_weights_pct(&rel_energies);
+        let boltzmann_pct = if study.has_energies {
+            let rel_energies: Vec<f64> = study
+                .ensemble
+                .conformers
+                .iter()
+                .map(|c| c.relative_energy)
+                .collect();
+            boltzmann_weights_pct(&rel_energies)
+        } else {
+            Vec::new()
+        };
         let rmsds_angstrom = if let Some(ref_mol) = study.molecules.first() {
             study
                 .molecules

@@ -176,9 +176,15 @@ fn standalone_sdf_and_xyz_files_load_and_validate() {
 
     let from_xyz = Study::load_path(&out.join("conformer-01.xyz")).unwrap();
     assert_eq!(from_xyz.ensemble.method, "XYZ");
+    assert!(from_xyz.has_energies);
     assert_eq!(from_xyz.molecules.len(), 1);
     assert_eq!(from_xyz.molecules[0].elements, study.molecules[0].elements);
     assert!(!from_xyz.molecules[0].bonds.is_empty());
+    assert!(
+        (from_xyz.ensemble.conformers[0].energy - study.ensemble.conformers[0].energy).abs() < 1e-6,
+        "reloaded conformer-01.xyz must preserve its kcal/mol energy"
+    );
+    assert_eq!(from_xyz.ensemble.conformers[0].relative_energy, 0.0);
 
     // Malformed XYZ with invalid element symbol must be rejected.
     let bad_xyz = tmp.path().join("bad.xyz");
@@ -275,5 +281,183 @@ fn cli_zao_bundle_flag_and_command_palette_entry_work() {
             .iter()
             .any(|e| matches!(e.action, StudioAction::OpenZao)),
         "Command Palette catalog must register StudioAction::OpenZao"
+    );
+}
+
+#[test]
+fn xyz_parses_relax_hartree_kj_conformer_sorting_and_malformed_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Single-frame QM relaxation XYZ from tools/qm_relax.py (`E <value> Eh`).
+    let relax_eh = -74.965_901_192_000_f64;
+    let relax_xyz = tmp.path().join("relax.xyz");
+    fs::write(
+        &relax_xyz,
+        format!(
+            "3\n\
+             Relaxed hf/sto-3g in angstrom, charge 0, multiplicity 1, E {relax_eh:.12} Eh\n\
+             O 0.0000 0.0000 0.0000\n\
+             H 0.7570 0.5860 0.0000\n\
+             H -0.7570 0.5860 0.0000\n"
+        ),
+    )
+    .unwrap();
+    let relax = Study::load_path(&relax_xyz).unwrap();
+    assert!(relax.has_energies);
+    let expected_kcal = relax_eh * xyz::HARTREE_TO_KCAL_MOL;
+    assert!((relax.ensemble.conformers[0].energy - expected_kcal).abs() < 1e-6);
+    assert_eq!(relax.ensemble.conformers[0].relative_energy, 0.0);
+
+    // Multi-frame conformer XYZ (kJ/mol, no trajectory tags) sorts ascending by energy.
+    let conf_xyz = tmp.path().join("conformers.xyz");
+    fs::write(
+        &conf_xyz,
+        "2\nconformer high -20.92 kJ/mol\nH 0.0 0.0 0.0\nH 0.74 0.0 0.0\n\
+         2\nconformer low -41.84 kJ/mol\nH 0.0 0.0 0.0\nH 0.75 0.0 0.0\n",
+    )
+    .unwrap();
+    let conf = Study::load_path(&conf_xyz).unwrap();
+    assert!(conf.has_energies);
+    assert!((conf.ensemble.conformers[0].energy - (-10.0)).abs() < 1e-9);
+    assert!((conf.ensemble.conformers[1].energy - (-5.0)).abs() < 1e-9);
+    assert_eq!(conf.ensemble.conformers[0].relative_energy, 0.0);
+    assert!((conf.ensemble.conformers[1].relative_energy - 5.0).abs() < 1e-9);
+
+    // Malformed / non-finite comment energies fall back cleanly without erroring.
+    for (name, header) in [
+        ("nan.xyz", "Step=0 energy=NaN"),
+        ("inf.xyz", "Relaxed E inf Eh"),
+        ("bad.xyz", "corrupt not_a_number kcal/mol"),
+    ] {
+        let p = tmp.path().join(name);
+        fs::write(&p, format!("2\n{header}\nH 0.0 0.0 0.0\nH 0.74 0.0 0.0\n")).unwrap();
+        let s = Study::load_path(&p).unwrap();
+        assert!(!s.has_energies, "{name} should fall back to missing energy");
+        assert_eq!(s.ensemble.conformers[0].energy, 0.0);
+    }
+}
+
+#[test]
+fn xyz_aimd_trajectory_preserves_order_converts_ev_and_updates_per_frame_bonds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let aimd_xyz = tmp.path().join("aimd_h2.xyz");
+    let e0_ev = -10.0_f64;
+    let e1_ev = -10.5_f64; // lower than frame 0 to verify chronological order is preserved
+    let e2_ev = -9.2_f64;
+    fs::write(
+        &aimd_xyz,
+        format!(
+            "2\n\
+             Properties=species:S:1:pos:R:3 pbc=\"F F F\" Step=0 time_fs=0 energy={e0_ev}\n\
+             H 0.0 0.0 0.0\nH 0.74 0.0 0.0\n\
+             2\n\
+             Properties=species:S:1:pos:R:3 pbc=\"F F F\" Step=1 time_fs=0.5 energy={e1_ev}\n\
+             H 0.0 0.0 0.0\nH 0.90 0.0 0.0\n\
+             2\n\
+             Properties=species:S:1:pos:R:3 pbc=\"F F F\" Step=2 time_fs=1.0 energy={e2_ev}\n\
+             H 0.0 0.0 0.0\nH 3.00 0.0 0.0\n"
+        ),
+    )
+    .unwrap();
+
+    let traj = Study::load_path(&aimd_xyz).unwrap();
+    assert!(traj.has_energies);
+    assert_eq!(traj.molecules.len(), 3);
+
+    // Chronological order preserved and energies converted from eV to kcal/mol.
+    let c = &traj.ensemble.conformers;
+    assert!((c[0].energy - e0_ev * xyz::EV_TO_KCAL_MOL).abs() < 1e-9);
+    assert!((c[1].energy - e1_ev * xyz::EV_TO_KCAL_MOL).abs() < 1e-9);
+    assert!((c[2].energy - e2_ev * xyz::EV_TO_KCAL_MOL).abs() < 1e-9);
+
+    // Relative energies computed against global minimum (frame 1).
+    assert_eq!(c[1].relative_energy, 0.0);
+    assert!((c[0].relative_energy - (e0_ev - e1_ev) * xyz::EV_TO_KCAL_MOL).abs() < 1e-9);
+    assert!((c[2].relative_energy - (e2_ev - e1_ev) * xyz::EV_TO_KCAL_MOL).abs() < 1e-9);
+
+    // Per-frame bonds update when H-H crosses the covalent threshold (0.31 + 0.31 + 0.45 = 1.07 A).
+    assert_eq!(traj.molecules[0].bonds, vec![(0, 1, 1)]);
+    assert_eq!(traj.molecules[1].bonds, vec![(0, 1, 1)]);
+    assert!(traj.molecules[2].bonds.is_empty());
+
+    // Mismatched atom elements across XYZ frames must still be rejected.
+    let bad_el = tmp.path().join("bad_el.xyz");
+    fs::write(
+        &bad_el,
+        "2\nStep=0 energy=-1.0\nH 0.0 0.0 0.0\nH 0.74 0.0 0.0\n\
+         2\nStep=1 energy=-1.0\nH 0.0 0.0 0.0\nO 0.74 0.0 0.0\n",
+    )
+    .unwrap();
+    assert!(Study::load_path(&bad_el).is_err());
+
+    // Guardrail: Study::new still enforces strict ascending energies and fixed bonds for MMFF94s.
+    let mut non_ascending: Ensemble = serde_json::from_str(include_str!("aspirin.json")).unwrap();
+    non_ascending.conformers.swap(0, 1);
+    assert!(Study::new(aspirin_query(), non_ascending).is_err());
+}
+
+#[test]
+fn energy_less_xyz_hides_boltzmann_and_renders_na_in_conformers_card() {
+    let tmp = tempfile::tempdir().unwrap();
+    let neb_xyz = tmp.path().join("neb_peak.xyz");
+    fs::write(
+        &neb_xyz,
+        "3\n\
+         CI-NEB saddle guess in angstrom, verify by Hessian\n\
+         O 0.0000 0.0000 0.0000\n\
+         H 0.9600 0.0000 0.0000\n\
+         H -0.2400 0.9300 0.0000\n",
+    )
+    .unwrap();
+
+    let study = Study::load_path(&neb_xyz).unwrap();
+    assert!(!study.has_energies);
+    assert!(!study.xyz(0).contains("kcal/mol"));
+
+    let mut panel = view::Panel::new(None, None);
+    panel.push_study(study);
+    assert!(panel.active_entry().boltzmann_pct.is_empty());
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200., 760.),
+        )),
+        ..Default::default()
+    };
+    let mut lang = UiLang::En;
+    let mut out = ctx.run_ui(raw, |ui| {
+        assert!(!panel.show(ui, &mut lang));
+    });
+    out.textures_delta.clear();
+
+    let mut rendered_texts = Vec::new();
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(list) => {
+                for child in list {
+                    collect_texts(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &out.shapes {
+        collect_texts(&clipped.shape, &mut rendered_texts);
+    }
+    let na_count = rendered_texts
+        .iter()
+        .filter(|t| t.as_str() == "N/A")
+        .count();
+    assert!(
+        na_count >= 3,
+        "expected N/A in E, ΔE, and Boltz % columns, found {na_count} in {rendered_texts:?}"
+    );
+    assert!(
+        !rendered_texts.iter().any(|t| t == "100.0"),
+        "energy-less XYZ must not render uniform 100.0 Boltzmann weight"
     );
 }
