@@ -2309,10 +2309,10 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("HIVE_BIN"), "requires HIVE_BIN for native CLI parity")
     def test_paired_comparison_cli_parity_with_native_binary(self):
-        import math
         import subprocess
 
         from research_mcp import _directory, paired_comparison_data
+        from test_research_mcp_stats import assert_paired_cli_parity
 
         hive_bin = os.environ["HIVE_BIN"]
         sweep_dir = self.root / "cli-morse"
@@ -2362,16 +2362,7 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
                 mcp = paired_comparison_data(
                     root_fd, "cli-morse", 0, all_conditions=True, metrics=metrics, p_adjust=p_adjust
                 )
-                self.assertEqual(mcp["comparison_count"], cli["comparison_count"])
-                self.assertEqual(mcp["caveats"], cli["caveats"])
-                for mc, cc in zip(mcp["comparisons"], cli["comparisons"], strict=True):
-                    self.assertEqual(mc["caveats"], cc["caveats"])
-                    for key in ("sign_test_p", "sign_test_p_adjusted", "sign_test_p_holm", "sign_test_p_bh"):
-                        mv, cv = mc["summary"][key], cc["summary"][key]
-                        if mv is None or cv is None:
-                            self.assertEqual(mv, cv)
-                        else:
-                            self.assertTrue(math.isclose(mv, cv, rel_tol=1e-12, abs_tol=1e-12))
+                assert_paired_cli_parity(self, mcp, cli)
 
 
 if __name__ == "__main__":

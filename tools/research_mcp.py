@@ -16,9 +16,11 @@ from typing import Any
 
 try:
     import bundle_contract as _contract
+    import research_stats as _stats
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import bundle_contract as _contract
+    import research_stats as _stats
 
 MAX_JSON = _contract.MAX_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
@@ -38,6 +40,11 @@ _validate_seeds = _contract.validate_seeds
 _validate_qm_results = _contract.validate_qm_results
 validate_legacy_v1_manifest = _contract.validate_legacy_v1_manifest
 validate_manifest_v2 = _contract.validate_manifest_v2
+_sign_test = _stats.sign_test
+_holm_bonferroni = _stats.holm_bonferroni
+_benjamini_hochberg_fdr = _stats.benjamini_hochberg_fdr
+_paired_summary = _stats.paired_summary
+_power_diagnostics = _stats.power_diagnostics
 ORDER = (
     "step",
     "time",
@@ -748,52 +755,6 @@ def _thermo_curve(root, study, seed, offset, limit, condition=None):
         raise ValueError("unsupported study_kind")
 
 
-def _sign_test(positive, negative):
-    """Two-sided binomial test of equal sign probabilities, excluding ties."""
-    n = positive + negative
-    if not n:
-        return None
-    term = tail = 1
-    for i in range(1, min(positive, negative) + 1):
-        term = term * (n - i + 1) // i
-        tail += term
-    return min(1.0, (2 * tail) / (1 << n))
-
-
-def _holm_bonferroni(p_values: list[float | None]) -> list[float | None]:
-    """Step-down Holm-Bonferroni adjustment matching hive_analytics::holm_bonferroni."""
-    out: list[float | None] = [None] * len(p_values)
-    valid = [(i, p) for i, p in enumerate(p_values) if p is not None and math.isfinite(p) and 0.0 <= p <= 1.0]
-    m = len(valid)
-    if m == 0:
-        return out
-    valid.sort(key=lambda item: item[1])
-    running_max = 0.0
-    for rank, (idx, p) in enumerate(valid):
-        adj = min(1.0, p * (m - rank))
-        running_max = max(running_max, adj)
-        out[idx] = running_max
-    return out
-
-
-def _benjamini_hochberg_fdr(p_values: list[float | None]) -> list[float | None]:
-    """Step-up Benjamini-Hochberg FDR adjustment matching hive_analytics::benjamini_hochberg_fdr."""
-    out: list[float | None] = [None] * len(p_values)
-    valid = [(i, p) for i, p in enumerate(p_values) if p is not None and math.isfinite(p) and 0.0 <= p <= 1.0]
-    m = len(valid)
-    if m == 0:
-        return out
-    valid.sort(key=lambda item: (item[1], item[0]))
-    running_min = 1.0
-    for pos in range(m - 1, -1, -1):
-        idx, p = valid[pos]
-        rank = pos + 1
-        q = min(1.0, p * m / rank)
-        running_min = min(running_min, q)
-        out[idx] = running_min
-    return out
-
-
 def _summarize_caveats(caveats_list: list[dict[str, Any] | None]) -> dict[str, Any]:
     """Aggregate per-run ExportCaveats matching hive_analytics::summarize_caveats."""
     total_runs = len(caveats_list)
@@ -915,32 +876,12 @@ def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
         drift_significant_by_observable={k: sorted(v) for k, v in drift_by_obs.items()},
         omitted_observables_count=counters["omitted"],
         omitted_observables_seeds=sorted(sets["omitted"]),
+        missing_caveats_count=summary["missing_caveats_runs"],
         missing_caveats_seeds=sorted(sets["missing"]),
         analytics_params_mismatch=counters["mismatch"] > 0,
         analytics_params_mismatch_count=counters["mismatch"],
         analytics_params_mismatch_seeds=sorted(sets["mismatch"]),
         flagged_runs=flagged_runs,
-    )
-
-
-def _paired_summary(pairs):
-    deltas = [row["delta"] for row in pairs]
-    positive = sum(d > 0 for d in deltas)
-    negative = sum(d < 0 for d in deltas)
-    deviation = statistics.stdev(deltas)
-    _require(math.isfinite(deviation))
-    p = _sign_test(positive, negative)
-    return dict(
-        n=len(pairs),
-        mean_delta=statistics.mean(deltas),
-        median_delta=statistics.median(deltas),
-        sd_delta=deviation,
-        sem_delta=deviation / math.sqrt(len(pairs)),
-        positive=positive,
-        negative=negative,
-        ties=len(pairs) - positive - negative,
-        sign_test_p=None if p == 0 else p,
-        p_underflow=p == 0,
     )
 
 
@@ -1421,6 +1362,14 @@ def _parse_lab_summary_csv(directory, manifest_conds, default_seeds):
     return obs_by_cond, seeds_by_cond, meta_by_cond
 
 
+def _lab_study_power(directory, obs_by_cond, seed_count):
+    study_json = _json(directory, "study.json", MAX_STUDY_JSON)
+    if "power" in study_json:
+        return _stats.project_power_diagnostics(study_json["power"], LAB_WARNING_RE, MAX_SEEDS)
+    tested = sum(1 for obs in obs_by_cond.values() for row in obs.values() if row["sign_test_p"] is not None)
+    return _power_diagnostics(seed_count, tested)
+
+
 def study_conditions_data(root, study, offset=0, limit=20):
     _page(offset, limit)
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
@@ -1433,11 +1382,16 @@ def study_conditions_data(root, study, offset=0, limit=20):
             all_conds = []
         elif kind == "sweep":
             all_conds, prov_summary, analytics_params = _parse_sweep_conditions(directory)
-            extra = dict(provenance_summary=prov_summary, analytics_params=analytics_params)
+            extra = dict(
+                provenance_summary=prov_summary,
+                analytics_params=analytics_params,
+                power=_power_diagnostics(len(meta["seeds"]), 0),
+            )
         elif kind == "lab":
             obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
                 directory, manifest_conds, len(meta["seeds"])
             )
+            extra = dict(power=_lab_study_power(directory, obs_by_cond, len(meta["seeds"])))
             all_conds = [
                 dict(
                     condition_index=c["condition_index"],
@@ -1657,20 +1611,46 @@ def _build_pairs(seeds, a_vals, b_vals):
     return pairs
 
 
+def _single_comparison_power(seed_count, summary):
+    tested = int(
+        summary["p_underflow"] or summary["sign_test_p"] is not None or summary["t_test_p"] is not None
+    )
+    return _power_diagnostics(seed_count, tested)
+
+
 def _build_batch_report(
-    study, kind, steps, baseline, base_params, cand_list, metric_list, pending, overall_caveats, p_adjust
+    study,
+    kind,
+    steps,
+    baseline,
+    base_params,
+    cand_list,
+    metric_list,
+    pending,
+    overall_caveats,
+    p_adjust,
+    seed_count,
 ):
     raw_ps = [0.0 if item["summary"]["p_underflow"] else item["summary"]["sign_test_p"] for item in pending]
     holm_ps = _holm_bonferroni(raw_ps)
     bh_ps = _benjamini_hochberg_fdr(raw_ps)
+    raw_t_ps = [item["summary"]["t_test_p"] for item in pending]
+    t_holm_ps = _holm_bonferroni(raw_t_ps)
+    t_bh_ps = _benjamini_hochberg_fdr(raw_t_ps)
+    comparisons_tested = sum(1 for sp, tp in zip(raw_ps, raw_t_ps) if sp is not None or tp is not None)
+    power = _power_diagnostics(seed_count, comparisons_tested)
     comparisons = []
     for i, item in enumerate(pending):
         selected = holm_ps[i] if p_adjust == "holm" else bh_ps[i]
+        t_selected = t_holm_ps[i] if p_adjust == "holm" else t_bh_ps[i]
         summary = dict(
             item["summary"],
             sign_test_p_adjusted=selected,
             sign_test_p_holm=holm_ps[i],
             sign_test_p_bh=bh_ps[i],
+            t_test_p_adjusted=t_selected,
+            t_test_p_holm=t_holm_ps[i],
+            t_test_p_bh=t_bh_ps[i],
         )
         comparisons.append(
             dict(
@@ -1695,6 +1675,7 @@ def _build_batch_report(
         candidate_conditions=cand_list,
         comparison_count=len(comparisons),
         p_adjust_method=p_adjust,
+        power=power,
         caveats=overall_caveats,
         comparisons=comparisons,
     )
@@ -1772,6 +1753,7 @@ def paired_comparison_data(
             cidx = resolved[0]
             m = metric_list[0]
             pairs = _build_pairs(sorted_seeds, base_data["values"][m], cand_data[cidx]["values"][m])
+            summary = _paired_summary(pairs)
             return dict(
                 study=study,
                 study_kind=kind,
@@ -1781,7 +1763,8 @@ def paired_comparison_data(
                 candidate_condition=cidx,
                 baseline_params=base_data["params"],
                 candidate_params=cand_data[cidx]["params"],
-                summary=_paired_summary(pairs),
+                summary=summary,
+                power=_single_comparison_power(len(sorted_seeds), summary),
                 pairs=pairs,
                 caveats=pair_cav[cidx],
             )
@@ -1810,6 +1793,7 @@ def paired_comparison_data(
             pending,
             overall_cav,
             p_adjust,
+            len(sorted_seeds),
         )
 
 
@@ -2184,7 +2168,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
 
     @mcp.tool(annotations=read_only)
     def study_conditions(study: str, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Return paginated condition parameters, rigor metadata, and observable summaries. Limit 1..50."""
+        """Return paginated condition parameters, rigor metadata, power diagnostics, and observable summaries. Limit 1..50."""
         return study_conditions_data(root, study, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
@@ -2198,7 +2182,7 @@ def server(root):  # noqa: C901 - legacy function predating C901 gate
         metrics: list[str] | None = None,
         p_adjust: str = "holm",
     ) -> dict[str, object]:
-        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and aggregated caveats."""
+        """Compare conditions by matched seed with 95% CIs, paired t-tests, sign tests, Holm/BH adjustments, power diagnostics, and caveats."""
         return paired_comparison_data(
             root,
             study,
