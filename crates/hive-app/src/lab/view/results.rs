@@ -125,6 +125,9 @@ impl Laboratory {
             .filter(|c| !self.is_default_example(c))
             .map(|c| self.active_replay_key(c));
         let replayed_obs = replay_key.and_then(|k| self.replay_cache.get_arc(k));
+        let traj_obs = (!self.show_example && self.trajectory.is_active())
+            .then(|| self.trajectory.active_or_last_obs())
+            .flatten();
         let cond = self
             .last
             .as_ref()
@@ -134,7 +137,7 @@ impl Laboratory {
         let obs = match cond {
             Some(c) if replay_key.is_none() => Some(&c.example),
             Some(_) => replayed_obs.as_deref(),
-            None => self.frame.as_deref(),
+            None => traj_obs.as_deref().or(self.frame.as_deref()),
         };
         let Some(obs) = obs else {
             if self.job.is_some() {
@@ -152,7 +155,15 @@ impl Laboratory {
             [1, 2] => "YZ",
             _ => "XY",
         };
+        let computing = self.is_trajectory_job_active();
+        let show_scrubber = !self.show_example && self.trajectory.is_multi_frame();
         self.structure_header(ui, l, m, axis, cond, active_seed);
+        let traj_action = if show_scrubber {
+            ui.add_space(6.);
+            self.trajectory.show_scrubber(ui, l, computing)
+        } else {
+            trajectory::TrajectoryAction::None
+        };
         ui.add_space(8.);
         structure_stats(ui, l, &m.stats);
         ui.add_space(8.);
@@ -194,7 +205,8 @@ impl Laboratory {
             );
         });
         ui.add_space(5.);
-        structure_footer(ui, l, m, &mut self.ruler);
+        footer::structure_footer(ui, l, m, &mut self.ruler);
+        self.apply_trajectory_action(ui.ctx(), traj_action);
     }
 
     fn structure_header(
@@ -209,6 +221,8 @@ impl Laboratory {
         ui.horizontal_wrapped(|ui| {
             let label = if cond.is_some() {
                 Msg::LabExample
+            } else if self.trajectory.is_active() {
+                Msg::LabTrajectory
             } else if self.captured {
                 Msg::LabCurrent
             } else {
@@ -322,50 +336,7 @@ fn structure_real_space(
     });
 }
 
-fn structure_footer(ui: &mut Ui, l: UiLang, m: &LocalMap, ruler: &mut ruler::Ruler) {
-    let s = &m.stats;
-    card_frame(false).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(l.tr(Msg::LabDegree));
-            for (z, &count) in s.histogram.iter().enumerate().filter(|(_, n)| **n != 0) {
-                pill_badge(ui, &format!("z = {z}   × {count}"), accent(), accent_dim());
-            }
-            ui.label(format!(
-                "{}  {}/{}",
-                l.tr(Msg::LabFitted),
-                s.fitted,
-                s.centers
-            ));
-            ui.label(format!("D²min  {}", num(s.mean_d2_min)));
-        });
-        ui.separator();
-        if let Some(site) = ruler.0.last().and_then(|&i| m.sites.get(i)) {
-            ruler.show(ui, m, l);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("#{}  {}", site.id, m.species[site.kind as usize]));
-                ui.monospace(format!(
-                    "({:.3}, {:.3}, {:.3})",
-                    site.position[0], site.position[1], site.position[2]
-                ));
-                ui.label(format!(
-                    "z = {}     D²min = {}     det F − 1 = {}     |Δr| = {}",
-                    num(site.neighbors.as_ref().map(|v| v.len() as f64)),
-                    num(site.d2_min),
-                    num(site.dilation),
-                    num(site.shift)
-                ));
-                ui.label(format!(
-                    "{}  {}",
-                    l.tr(Msg::LabLost),
-                    num(site.lost.map(|v| v as f64))
-                ));
-            });
-        } else {
-            ui.weak(l.tr(Msg::LabFocus));
-        }
-    });
-}
+mod footer;
 
 impl Laboratory {
     pub(super) fn results(&mut self, ui: &mut Ui, l: UiLang, dirty: bool) -> Action {
@@ -441,7 +412,7 @@ impl Laboratory {
             glass::a11y_name(&r, l.tr(Msg::LabCurve));
             if ui
                 .add_enabled(
-                    self.job.is_none(),
+                    !self.busy(),
                     egui::Button::new(l.tr(Msg::LabExport))
                         .fill(accent_dim())
                         .stroke(Stroke::new(1., accent())),
@@ -510,7 +481,7 @@ impl Laboratory {
             }
             if ui
                 .add_enabled(
-                    !dirty && self.job.is_none(),
+                    !dirty && !self.busy(),
                     egui::Button::new(l.tr(Msg::LabApply)),
                 )
                 .clicked()

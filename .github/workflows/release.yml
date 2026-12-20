@@ -311,6 +311,9 @@ jobs:
           Copy-Item -Recurse ".agents" "$stage\.agents"
           New-Item -ItemType Directory -Path "$stage\tests" | Out-Null
           Copy-Item -Recurse "tests\fixtures" "$stage\tests\fixtures"
+          New-Item -ItemType Directory -Force -Path "$stage\crates\hive-app" | Out-Null
+          Copy-Item -Recurse "crates\hive-app\locales" "$stage\crates\hive-app\locales"
+          Get-ChildItem -Path "$stage\crates\hive-app\locales" -Recurse -Force -Include "__pycache__", "*.pyc", "*.pyo" | Remove-Item -Recurse -Force
           Copy-Item "crates/hive-app/assets/fonts/OFL.txt" "$stage\LXGW-WenKai-OFL.txt"
           Copy-Item "pyproject.toml", "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
@@ -337,7 +340,7 @@ jobs:
           if (-not $expectedScripts.Count -or (Compare-Object $expectedScripts $toolScripts)) {
             throw "Archive tools differ from the production scripts"
           }
-          foreach ($required in @("$pkgName/particle-dance.exe", "$pkgName/particle-hive-rs.cmd", "$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml")) {
+          foreach ($required in @("$pkgName/particle-dance.exe", "$pkgName/particle-hive-rs.cmd", "$pkgName/pyproject.toml", "$pkgName/tools/examples/shifted-lj.yml", "$pkgName/crates/hive-app/locales/reports.json")) {
             if ($entries -notcontains $required) {
               throw "Release archive is missing required entry: $required"
             }
@@ -374,8 +377,11 @@ jobs:
           rm -f "${STAGE}/tools/.gitignore"
           find "${STAGE}/tools" -name "__pycache__" -type d -exec rm -rf {} +
           find "${STAGE}/tools" \( -name "*.pyc" -o -name "*.pyo" -o -name "test_*.py" \) -delete
-          mkdir -p "${STAGE}/tests"
+          mkdir -p "${STAGE}/tests" "${STAGE}/crates/hive-app"
           cp -R tests/fixtures "${STAGE}/tests/"
+          cp -R crates/hive-app/locales "${STAGE}/crates/hive-app/"
+          find "${STAGE}/crates/hive-app/locales" -name "__pycache__" -type d -exec rm -rf {} +
+          find "${STAGE}/crates/hive-app/locales" \( -name "*.pyc" -o -name "*.pyo" \) -delete
           cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
           cp pyproject.toml README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           if [ "$RUNNER_OS" = macOS ]; then
@@ -402,7 +408,7 @@ jobs:
           expected = [f"{pkg}/tools/{p.name}" for p in Path("tools").glob("*.py") if not p.name.startswith("test_")]
           if not expected or sorted(tool_scripts) != sorted(expected):
               raise SystemExit("Archive tools differ from the production scripts")
-          for required in (f"{pkg}/particle-dance", f"{pkg}/particle-hive-rs", f"{pkg}/pyproject.toml", f"{pkg}/tools/examples/shifted-lj.yml"):
+          for required in (f"{pkg}/particle-dance", f"{pkg}/particle-hive-rs", f"{pkg}/pyproject.toml", f"{pkg}/tools/examples/shifted-lj.yml", f"{pkg}/crates/hive-app/locales/reports.json"):
               if required not in names:
                   raise SystemExit(f"Release archive is missing required entry: {required}")
           PY

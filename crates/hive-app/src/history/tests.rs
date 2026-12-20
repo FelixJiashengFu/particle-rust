@@ -161,6 +161,12 @@ fn read_accessors_and_frames_vec_share_arc_pointers() {
     hist.push(Arc::clone(&f2));
 
     assert!(Arc::ptr_eq(&hist.current().unwrap(), &f2));
+    assert_eq!(hist.cursor(), 2);
+    assert!(Arc::ptr_eq(&hist.frame_at(0).unwrap(), &f0));
+    assert!(Arc::ptr_eq(&hist.frame_at(1).unwrap(), &f1));
+    assert!(Arc::ptr_eq(&hist.frame_at(2).unwrap(), &f2));
+    assert!(hist.frame_at(3).is_none());
+    assert_eq!(hist.cursor(), 2, "frame_at must not mutate cursor");
     assert!(Arc::ptr_eq(&hist.step_back().unwrap(), &f1));
     assert!(Arc::ptr_eq(&hist.step_back().unwrap(), &f0));
     assert!(Arc::ptr_eq(&hist.step_forward().unwrap(), &f1));

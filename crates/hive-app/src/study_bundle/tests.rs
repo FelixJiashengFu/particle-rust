@@ -130,6 +130,7 @@ fn native_diagnostics_computes_stats_and_rhat_for_multi_seed_condition() {
                 discard: 0.25,
             },
         ],
+        observables: BTreeMap::new(),
     };
 
     let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &[cond]);
@@ -163,12 +164,140 @@ fn native_diagnostics_computes_stats_and_rhat_for_multi_seed_condition() {
     assert!(rep.rhat_folded.is_some());
     assert!(rep.rhat.is_some());
 
+    let m0 = c0.runs[0].mean.unwrap();
+    let m1 = c0.runs[1].mean.unwrap();
+    let s0 = c0.runs[0].sem.unwrap();
+    let s1 = c0.runs[1].sem.unwrap();
+    let expected_mean = (m0 + m1) / 2.0;
+    let expected_ens_sem = (m0 - m1).abs() / 2.0;
+    let expected_within_sem = s0.hypot(s1) / 2.0;
+    assert!((c0.ensemble_mean.unwrap() - expected_mean).abs() < 1e-12);
+    assert!((c0.ensemble_sem.unwrap() - expected_ens_sem).abs() < 1e-12);
+    assert!((c0.within_chain_sem.unwrap() - expected_within_sem).abs() < 1e-12);
+
     let tmp = tempfile::tempdir().unwrap();
     write_diagnostics_json(tmp.path(), &doc).unwrap();
+    let raw_json: Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    assert!(raw_json["conditions"][0]["ensemble_mean"].is_number());
+    assert!(raw_json["conditions"][0]["ensemble_sem"].is_number());
+    assert!(raw_json["conditions"][0]["within_chain_sem"].is_number());
     let parsed: DiagnosticsDocumentV2 =
         serde_json::from_slice(&fs::read(tmp.path().join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
     assert_eq!(parsed.engine, DIAGNOSTICS_ENGINE_NATIVE);
     assert_eq!(parsed.conditions.len(), 1);
+    assert!(
+        (parsed.conditions[0].ensemble_mean.unwrap() - c0.ensemble_mean.unwrap()).abs() < 1e-12
+    );
+    assert!((parsed.conditions[0].ensemble_sem.unwrap() - c0.ensemble_sem.unwrap()).abs() < 1e-12);
+    assert!(
+        (parsed.conditions[0].within_chain_sem.unwrap() - c0.within_chain_sem.unwrap()).abs()
+            < 1e-12
+    );
+}
+
+#[test]
+fn native_diagnostics_ensemble_summary_handles_single_seed_trapped_and_missing_sem() {
+    let steps: Vec<u64> = (0..40).map(|i| i * 2).collect();
+    let times: Vec<f64> = (0..40).map(|i| i as f64 * 0.01).collect();
+    let osc_a: Vec<f64> = (0..40)
+        .map(|i| -1.0 + 0.02 * ((i as f64 * 0.9).sin()))
+        .collect();
+    let osc_b: Vec<f64> = (0..40)
+        .map(|i| 1.0 + 0.02 * ((i as f64 * 0.9).sin()))
+        .collect();
+    let constant_vals = vec![1.0; 40];
+
+    let single_seed = ConditionDiagnosticInput {
+        condition_index: 0,
+        params: BTreeMap::new(),
+        series: vec![DiagnosticSeriesInput {
+            seed: 1,
+            file: "s1.csv".to_string(),
+            steps: steps.clone(),
+            times: times.clone(),
+            values: osc_a.clone(),
+            discard: 0.0,
+        }],
+        observables: BTreeMap::new(),
+    };
+    let trapped_pair = ConditionDiagnosticInput {
+        condition_index: 1,
+        params: BTreeMap::new(),
+        series: vec![
+            DiagnosticSeriesInput {
+                seed: 1,
+                file: "s1.csv".to_string(),
+                steps: steps.clone(),
+                times: times.clone(),
+                values: osc_a.clone(),
+                discard: 0.0,
+            },
+            DiagnosticSeriesInput {
+                seed: 2,
+                file: "s2.csv".to_string(),
+                steps: steps.clone(),
+                times: times.clone(),
+                values: osc_b,
+                discard: 0.0,
+            },
+        ],
+        observables: BTreeMap::new(),
+    };
+    let missing_sem_pair = ConditionDiagnosticInput {
+        condition_index: 2,
+        params: BTreeMap::new(),
+        series: vec![
+            DiagnosticSeriesInput {
+                seed: 1,
+                file: "s1.csv".to_string(),
+                steps: steps.clone(),
+                times: times.clone(),
+                values: osc_a,
+                discard: 0.0,
+            },
+            DiagnosticSeriesInput {
+                seed: 2,
+                file: "s2.csv".to_string(),
+                steps,
+                times,
+                values: constant_vals,
+                discard: 0.0,
+            },
+        ],
+        observables: BTreeMap::new(),
+    };
+
+    let doc = build_native_diagnostics(
+        StudyKind::Sweep,
+        "potential_energy",
+        &[single_seed, trapped_pair, missing_sem_pair],
+    );
+
+    // Single seed: ensemble_mean == run.mean, ensemble_sem == None, within_chain_sem == run.sem
+    let c0 = &doc.conditions[0];
+    assert_eq!(c0.ensemble_mean, c0.runs[0].mean);
+    assert_eq!(c0.ensemble_sem, None);
+    assert!((c0.within_chain_sem.unwrap() - c0.runs[0].sem.unwrap()).abs() < 1e-12);
+
+    // Trapped pair: means separated by 2.0 -> ensemble_sem == 1.0 >> within_chain_sem
+    let c1 = &doc.conditions[1];
+    let expected_c1_mean = (c1.runs[0].mean.unwrap() + c1.runs[1].mean.unwrap()) / 2.0;
+    let expected_c1_within = c1.runs[0].sem.unwrap().hypot(c1.runs[1].sem.unwrap()) / 2.0;
+    assert!((c1.ensemble_mean.unwrap() - expected_c1_mean).abs() < 1e-12);
+    assert!((c1.ensemble_sem.unwrap() - 1.0).abs() < 1e-12);
+    assert!((c1.within_chain_sem.unwrap() - expected_c1_within).abs() < 1e-12);
+    assert!(c1.ensemble_sem.unwrap() > 10.0 * c1.within_chain_sem.unwrap());
+
+    // Missing sem (one constant run): ensemble_mean and ensemble_sem still defined, within_chain_sem is None
+    let c2 = &doc.conditions[2];
+    assert!(c2.runs[0].sem.is_some());
+    assert!(c2.runs[1].sem.is_none());
+    let expected_c2_mean = (c2.runs[0].mean.unwrap() + 1.0) / 2.0;
+    let expected_c2_sem = (1.0 - c2.runs[0].mean.unwrap()).abs() / 2.0;
+    assert!((c2.ensemble_mean.unwrap() - expected_c2_mean).abs() < 1e-12);
+    assert!((c2.ensemble_sem.unwrap() - expected_c2_sem).abs() < 1e-12);
+    assert_eq!(c2.within_chain_sem, None);
 }
 
 #[test]
@@ -194,6 +323,7 @@ fn native_diagnostics_emits_short_tail_and_constant_warnings_without_failing() {
                 discard: 0.0,
             },
         ],
+        observables: BTreeMap::new(),
     };
     let single_const = ConditionDiagnosticInput {
         condition_index: 1,
@@ -206,6 +336,7 @@ fn native_diagnostics_emits_short_tail_and_constant_warnings_without_failing() {
             values: vec![5.0; 10],
             discard: 0.0,
         }],
+        observables: BTreeMap::new(),
     };
 
     let doc = build_native_diagnostics(
@@ -268,4 +399,62 @@ fn seal_bundle_allows_one_level_run_c_subdirs_and_rejects_unsafe_entries() {
         assert!(seal_bundle(dir, "Sweep", "Symlink must fail.").is_err());
         fs::remove_file(dir.join("sym.txt")).unwrap();
     }
+}
+
+#[test]
+fn native_diagnostics_emits_per_condition_observables_and_optional_warnings() {
+    let steps: Vec<u64> = (0..24).map(|i| i * 2).collect();
+    let times: Vec<f64> = (0..24).map(|i| i as f64 * 0.01).collect();
+    let make_series = |seed: u64, offset: f64| DiagnosticSeriesInput {
+        seed,
+        file: format!("run_c000_s{seed}_thermo.csv"),
+        steps: steps.clone(),
+        times: times.clone(),
+        values: (0..24)
+            .map(|i| offset + 0.05 * ((i as f64 * 0.6 + seed as f64 * 0.1).sin()))
+            .collect(),
+        discard: 0.25,
+    };
+    let make_cond = |idx: usize, base: f64| {
+        let pe = vec![make_series(17, base), make_series(42, base + 0.01)];
+        let temp = vec![
+            make_series(17, 1.0 + base * 0.1),
+            make_series(42, 1.01 + base * 0.1),
+        ];
+        let mut observables = BTreeMap::new();
+        observables.insert("potential_energy".to_string(), pe.clone());
+        observables.insert("temperature".to_string(), temp);
+        ConditionDiagnosticInput {
+            condition_index: idx,
+            params: BTreeMap::from([("simulation.targetVelocity".to_string(), 1.0 + idx as f64)]),
+            series: pe,
+            observables,
+        }
+    };
+
+    let doc = build_native_diagnostics_with_warnings(
+        StudyKind::Sweep,
+        "potential_energy",
+        &[make_cond(0, -1.0), make_cond(1, -2.0)],
+        vec!["skipped_incomplete_metric".to_string()],
+    );
+    assert_eq!(doc.conditions.len(), 2);
+    for cond in &doc.conditions {
+        let obs = cond
+            .observables
+            .as_ref()
+            .expect("per-condition observables");
+        assert!(obs.contains_key("potential_energy"));
+        assert!(obs.contains_key("temperature"));
+        assert_eq!(obs["temperature"].runs.len(), 2);
+        assert!(obs["temperature"].replicas.is_some());
+    }
+    let val = serde_json::to_value(&doc).unwrap();
+    assert_eq!(val["warnings"], json!(["skipped_incomplete_metric"]));
+    assert!(val["conditions"][1]["observables"]["temperature"]["runs"][0]["mean"].is_f64());
+
+    let no_warn =
+        build_native_diagnostics(StudyKind::Sweep, "potential_energy", &[make_cond(0, -1.0)]);
+    let no_warn_val = serde_json::to_value(&no_warn).unwrap();
+    assert!(no_warn_val.get("warnings").is_none());
 }

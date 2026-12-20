@@ -630,13 +630,11 @@ fn execute_trial_inner(
     let start = sim.snapshot();
     let plan = ctx.plan;
     let (schedule_start, stride) = sample_schedule(plan);
-    let mut readings = Vec::with_capacity(plan.samples as usize);
-    let mut example = None;
-    // Sample zero advances to the uniform-stride start boundary without recording discarded data.
-    let window = u64::from(plan.steps - plan.discard);
-    let trace_stride = CANCELLABLE_STEP_CHUNK.min((window / u64::from(plan.samples)).max(1));
-    let mut next_trace_step = u64::from(plan.discard) + trace_stride;
-    let mut trace = Vec::with_capacity((window / trace_stride) as usize);
+    let (mut readings, mut example) = (Vec::with_capacity(plan.samples as usize), None);
+    let trace_window = u64::from(plan.steps - schedule_start);
+    let trace_stride = CANCELLABLE_STEP_CHUNK.min(u64::from(stride).max(1));
+    let mut next_trace_step = u64::from(schedule_start) + trace_stride;
+    let mut trace = Vec::with_capacity((trace_window / trace_stride) as usize);
     for sample in 0..=plan.samples {
         let target = u64::from(schedule_start + stride * sample);
         while sim.step_count() < target {
@@ -644,12 +642,14 @@ fn execute_trial_inner(
                 return Err(TrialError::Cancelled);
             }
             let cur = sim.step_count();
-            let stop_at = if sample != 0 && next_trace_step <= target {
-                next_trace_step
-            } else {
-                target
+            let stop_at = match sample {
+                0 => target,
+                _ => target.min(next_trace_step),
             };
-            let batch = (stop_at - cur).min(CANCELLABLE_STEP_CHUNK);
+            let Some(delta) = stop_at.checked_sub(cur).filter(|&d| d > 0) else {
+                return Err(TrialError::Failed(anyhow!("step {stop_at} <= {cur}")));
+            };
+            let batch = delta.min(CANCELLABLE_STEP_CHUNK);
             let mut local_done = cur;
             step_cpu_cancellable(
                 &mut sim,

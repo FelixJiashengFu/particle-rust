@@ -280,3 +280,123 @@ fn write_study_with_target_replays_selected_seed_and_step() {
     .is_err());
     assert!(!bad_step_out.exists());
 }
+
+#[test]
+fn write_lab_diagnostics_matches_study_equilibration_rhat_on_thermo_trace() {
+    let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+    let mut plan = Plan::new(&cfg);
+    plan.parameter = Some(cfg.live_params[0].path.clone());
+    plan.values = vec![4.0, 65.0];
+    plan.seeds = vec![17, 42, 73];
+    plan.steps = 600;
+    plan.discard = 300;
+    plan.samples = 8;
+    plan.order = 4;
+
+    let study = run(&cfg, plan, |_, _| true).expect("run default-like lab study");
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("native_lab_default");
+    write_study(&study, &out).expect("write study");
+
+    let study_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("study.json")).unwrap()).unwrap();
+    let diag_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+
+    let study_conds = study_doc["conditions"].as_array().unwrap();
+    let diag_conds = diag_doc["conditions"].as_array().unwrap();
+    assert_eq!(study_conds.len(), diag_conds.len());
+
+    for (sc, dc) in study_conds.iter().zip(diag_conds.iter()) {
+        for run in dc["runs"].as_array().unwrap() {
+            assert_eq!(run["file"].as_str(), Some("thermo_trace.csv"));
+            assert_eq!(run["n"].as_u64(), Some(18));
+        }
+        let s_rhat_bulk = sc["equilibration"]["potential_per_site"]["rhat_bulk"]
+            .as_f64()
+            .unwrap();
+        let d_rhat_bulk = dc["replicas"]["rhat_bulk"].as_f64().unwrap();
+        assert!(
+            (s_rhat_bulk - d_rhat_bulk).abs() < 1e-12,
+            "rhat_bulk mismatch: study={s_rhat_bulk} diag={d_rhat_bulk}"
+        );
+        let s_rhat_folded = sc["equilibration"]["potential_per_site"]["rhat_folded"]
+            .as_f64()
+            .unwrap();
+        let d_rhat_folded = dc["replicas"]["rhat_folded"].as_f64().unwrap();
+        assert!(
+            (s_rhat_folded - d_rhat_folded).abs() < 1e-12,
+            "rhat_folded mismatch: study={s_rhat_folded} diag={d_rhat_folded}"
+        );
+    }
+}
+
+#[test]
+fn write_lab_diagnostics_falls_back_to_samples_csv_when_thermo_trace_empty() {
+    let mut study = sample_study();
+    for cond in &mut study.conditions {
+        for trial in &mut cond.trials {
+            trial.thermo_trace.clear();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_lab_diagnostics(tmp.path(), &study).expect("write fallback diagnostics");
+    let diag_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    for dc in diag_doc["conditions"].as_array().unwrap() {
+        for run in dc["runs"].as_array().unwrap() {
+            assert_eq!(run["file"].as_str(), Some("samples.csv"));
+        }
+    }
+}
+
+#[test]
+fn write_study_emits_per_condition_observables_and_skips_incomplete_metrics() {
+    let mut study = sample_study();
+    let parent = tempfile::tempdir().expect("tempdir");
+
+    // 1. Clean study emits potential_per_site, temperature, and finite structural metrics.
+    let clean_out = parent.path().join("clean_lab");
+    write_study(&study, &clean_out).expect("write clean study");
+    let clean_diag: serde_json::Value =
+        serde_json::from_slice(&fs::read(clean_out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    assert_eq!(clean_diag["schema"], "hive-diagnostics/2");
+    assert_eq!(clean_diag["column"], "potential_per_site");
+    let clean_conds = clean_diag["conditions"].as_array().unwrap();
+    assert_eq!(clean_conds.len(), 2);
+    for cond in clean_conds {
+        let obs = cond["observables"]
+            .as_object()
+            .expect("condition observables map");
+        assert!(obs.contains_key("potential_per_site"));
+        assert!(obs.contains_key("temperature"));
+        assert!(obs.contains_key("coordination"));
+        assert_eq!(obs["temperature"]["runs"].as_array().unwrap().len(), 2);
+        assert!(obs["temperature"]["replicas"].is_object());
+    }
+
+    // 2. Missing/non-finite structural metric is skipped gracefully with an explicit warning.
+    study.conditions[0].trials[0].readings[0].shell.mean_d2_min = None;
+    study.conditions[1].trials[0].readings[0]
+        .shell
+        .mean_coordination = f64::NAN;
+    let warn_out = parent.path().join("warn_lab");
+    write_study(&study, &warn_out).expect("write study with incomplete metrics");
+    let warn_diag: serde_json::Value =
+        serde_json::from_slice(&fs::read(warn_out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    let warnings = warn_diag["warnings"].as_array().expect("warnings array");
+    assert!(warnings
+        .iter()
+        .any(|w| w.as_str() == Some("skipped_incomplete_metric")));
+    let c0_obs = warn_diag["conditions"][0]["observables"]
+        .as_object()
+        .unwrap();
+    assert!(!c0_obs.contains_key("d2_min"));
+    assert!(c0_obs.contains_key("potential_per_site"));
+    assert!(c0_obs.contains_key("temperature"));
+    let c1_obs = warn_diag["conditions"][1]["observables"]
+        .as_object()
+        .unwrap();
+    assert!(!c1_obs.contains_key("coordination"));
+    assert!(c1_obs.contains_key("potential_per_site"));
+}

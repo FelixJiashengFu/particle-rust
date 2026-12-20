@@ -6,17 +6,14 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{bail, ensure, Context, Result};
-use glam::Vec3;
 use serde::Deserialize;
 
-use super::molecule::Molecule;
 use super::{Conformer, Ensemble, Query, Study};
 
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_SDF_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CSV_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_XYZ_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_LOCAL_CONFORMERS: usize = 64;
+pub(super) const MAX_LOCAL_CONFORMERS: usize = 64;
 
 #[derive(Deserialize)]
 struct BundleSummary {
@@ -44,7 +41,7 @@ pub(crate) fn load_path(path: &Path) -> Result<Study> {
         .unwrap_or_default();
     match ext.as_str() {
         "sdf" | "mol" => load_sdf_file(path),
-        "xyz" => load_xyz_file(path),
+        "xyz" => super::xyz::load_xyz_file(path),
         _ => bail!(
             "Unsupported ZAO file '{}'. Expected a ZAO bundle directory, .sdf, or .xyz",
             path.display()
@@ -52,7 +49,7 @@ pub(crate) fn load_path(path: &Path) -> Result<Study> {
     }
 }
 
-fn read_bounded(path: &Path, max_bytes: u64) -> Result<String> {
+pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Result<String> {
     let meta = fs::metadata(path).with_context(|| format!("Cannot read {}", path.display()))?;
     ensure!(
         meta.is_file() && meta.len() <= max_bytes,
@@ -153,91 +150,6 @@ fn load_sdf_file(path: &Path) -> Result<Study> {
     let ensemble = Ensemble {
         canonical: label,
         method: "SDF".into(),
-        energy_unit: "kcal/mol".into(),
-        seed: 0,
-        unspecified_stereo: 0,
-        conformers,
-    };
-    Study::new(query, ensemble)
-}
-
-fn load_xyz_file(path: &Path) -> Result<Study> {
-    let text = read_bounded(path, MAX_XYZ_BYTES)?;
-    ensure!(
-        text.is_ascii() && !text.contains('\0'),
-        "XYZ file must be plain ASCII"
-    );
-    let mut lines = text.lines().peekable();
-    let mut conformers = Vec::new();
-    let mut ref_bonds: Option<Vec<(usize, usize, u8)>> = None;
-
-    while let Some(first) = lines.next() {
-        let trimmed = first.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        ensure!(
-            conformers.len() < MAX_LOCAL_CONFORMERS,
-            "XYZ file exceeds {MAX_LOCAL_CONFORMERS} frames"
-        );
-        let n: usize = trimmed.parse().context("Invalid XYZ atom count")?;
-        ensure!((1..=120).contains(&n), "Invalid XYZ atom count (1–120)");
-        let _comment = lines.next().context("Missing XYZ comment line")?;
-
-        let mut elements = Vec::with_capacity(n);
-        let mut positions = Vec::with_capacity(n);
-        for _ in 0..n {
-            let row = lines.next().context("Short XYZ atom table")?;
-            let mut parts = row.split_whitespace();
-            let symbol = parts.next().context("Missing XYZ element symbol")?;
-            let x: f32 = parts.next().context("Missing XYZ x")?.parse()?;
-            let y: f32 = parts.next().context("Missing XYZ y")?.parse()?;
-            let z: f32 = parts.next().context("Missing XYZ z")?.parse()?;
-            let pos = Vec3::new(x, y, z);
-            ensure!(
-                pos.is_finite()
-                    && pos.abs().max_element() < 10_000.0
-                    && (1..=2).contains(&symbol.len())
-                    && symbol.as_bytes()[0].is_ascii_uppercase()
-                    && symbol.bytes().skip(1).all(|c| c.is_ascii_lowercase()),
-                "Invalid 3D XYZ atom"
-            );
-            elements.push(symbol.to_owned());
-            positions.push(pos);
-        }
-        let bonds = match &ref_bonds {
-            Some(existing) => existing.clone(),
-            None => {
-                let inferred = infer_covalent_bonds(&elements, &positions);
-                ref_bonds = Some(inferred.clone());
-                inferred
-            }
-        };
-        let mol = Molecule {
-            elements,
-            positions,
-            bonds,
-        };
-        conformers.push(Conformer {
-            molblock: molecule_to_v2000(&mol),
-            energy: 0.0,
-            relative_energy: 0.0,
-            converged: true,
-        });
-    }
-    ensure!(!conformers.is_empty(), "Empty XYZ file");
-
-    let label = sanitized_file_label(path, "imported.xyz");
-    let count = conformers.len() as u8;
-    let query = Query {
-        smiles: label.clone(),
-        count,
-        encode: false,
-        port: 8765,
-    };
-    let ensemble = Ensemble {
-        canonical: label,
-        method: "XYZ".into(),
         energy_unit: "kcal/mol".into(),
         seed: 0,
         unspecified_stereo: 0,
@@ -382,7 +294,7 @@ fn parse_bundle_embedding_csv(csv: &str) -> Result<Vec<f32>> {
     Ok(values)
 }
 
-fn sanitized_file_label(path: &Path, fallback: &str) -> String {
+pub(super) fn sanitized_file_label(path: &Path, fallback: &str) -> String {
     let raw = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -403,61 +315,4 @@ fn sanitized_file_label(path: &Path, fallback: &str) -> String {
     } else {
         clean
     }
-}
-
-fn covalent_radius(symbol: &str) -> f32 {
-    match symbol {
-        "H" => 0.31,
-        "B" => 0.84,
-        "C" => 0.76,
-        "N" => 0.71,
-        "O" => 0.66,
-        "F" => 0.57,
-        "Si" => 1.11,
-        "P" => 1.07,
-        "S" => 1.05,
-        "Cl" => 1.02,
-        "Br" => 1.20,
-        "I" => 1.39,
-        _ => 0.80,
-    }
-}
-
-fn infer_covalent_bonds(elements: &[String], positions: &[Vec3]) -> Vec<(usize, usize, u8)> {
-    let mut bonds = Vec::new();
-    for i in 0..elements.len() {
-        let ri = covalent_radius(&elements[i]);
-        for j in (i + 1)..elements.len() {
-            let max_d = ri + covalent_radius(&elements[j]) + 0.45;
-            let d = (positions[i] - positions[j]).length();
-            if d > 0.4 && d <= max_d && bonds.len() < 480 {
-                bonds.push((i, j, 1));
-            }
-        }
-    }
-    bonds
-}
-
-fn molecule_to_v2000(mol: &Molecule) -> String {
-    let mut out = format!(
-        "Particle/Dance\n  ZAO-XYZ\n\n{:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n",
-        mol.elements.len(),
-        mol.bonds.len()
-    );
-    for (el, pos) in mol.elements.iter().zip(&mol.positions) {
-        out.push_str(&format!(
-            "{:>10.4}{:>10.4}{:>10.4} {:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n",
-            pos.x, pos.y, pos.z, el
-        ));
-    }
-    for &(a, b, order) in &mol.bonds {
-        out.push_str(&format!(
-            "{:>3}{:>3}{:>3}  0  0  0  0\n",
-            a + 1,
-            b + 1,
-            order
-        ));
-    }
-    out.push_str("M  END");
-    out
 }

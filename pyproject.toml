@@ -44,9 +44,11 @@ dev = [
 ]
 
 [tool.setuptools]
-package-dir = { "" = "tools" }
+packages = ["_hive_report_locales", "research_mcp_pkg"]
+package-dir = { "" = "tools", "_hive_report_locales" = "crates/hive-app/locales" }
 py-modules = [
     "bundle_contract",
+    "bundle_staging",
     "hive_xyz",
     "local_order",
     "molecular_qm",
@@ -68,16 +70,23 @@ py-modules = [
     "quantum_morse",
     "research",
     "research_mcp",
+    "research_mcp_lab",
+    "research_mcp_projections",
+    "research_mcp_sweep",
     "research_report",
     "research_stats",
     "sampling",
+    "study_diagnostics",
     "timestep_check",
 ]
+
+[tool.setuptools.package-data]
+_hive_report_locales = ["*.json", "*.css"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 110
-src = ["tools", "tests/python", "tests/python/reference"]
+src = ["tools", "tests/python", "tests/python/reference", "tests/python/research_mcp"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "C901"]
@@ -86,7 +95,9 @@ ignore = ["E501", "B905"]
 [tool.ruff.lint.isort]
 known-first-party = [
     "_paths",
+    "_research_mcp_lab_fixtures",
     "bundle_contract",
+    "bundle_staging",
     "hive_xyz",
     "local_order",
     "molecular_qm",
@@ -108,9 +119,14 @@ known-first-party = [
     "quantum_morse",
     "research",
     "research_mcp",
+    "research_mcp_lab",
+    "research_mcp_pkg",
+    "research_mcp_projections",
+    "research_mcp_sweep",
     "research_report",
     "research_stats",
     "sampling",
+    "study_diagnostics",
     "timestep_check",
 ]
 
@@ -132,7 +148,6 @@ module = [
     "test_paired_sweep",
     "test_qm_aimd",
     "test_research",
-    "test_research_mcp",
     "test_research_report",
 ]
 ignore_errors = true

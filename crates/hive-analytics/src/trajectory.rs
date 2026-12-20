@@ -9,7 +9,8 @@ use glam::DVec3;
 use hive_core::MAX_PARTICLE_COUNT;
 
 use crate::export::{
-    parse_extxyz_header_kv, trajectory_reader, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
+    parse_extxyz_header_kv, parse_orthorhombic_lattice, trajectory_reader, MAX_EXTXYZ_COLUMNS,
+    MAX_TRAJECTORY_BYTES,
 };
 
 pub use crate::replicates::{
@@ -94,32 +95,22 @@ impl Columns {
     }
 }
 
-fn cell_geometry(lattice: &str, flags: &str) -> Result<(usize, DVec3)> {
+fn cell_geometry(
+    lattice: &str,
+    flags: &str,
+    frame_no: usize,
+    line_no: usize,
+) -> Result<(usize, DVec3)> {
     let dimensions = match flags.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["T", "T", "F"] => 2,
         ["T", "T", "T"] => 3,
         _ => anyhow::bail!("expected a periodic HIVE film or bulk cell"),
     };
-    let values: Vec<f64> = lattice
-        .split_whitespace()
-        .map(str::parse)
-        .collect::<Result<_, _>>()?;
-    ensure!(
-        values.len() == 9
-            && values
-                .iter()
-                .enumerate()
-                .all(|(i, &x)| { x.is_finite() && (i % 4 == 0 || x == 0.0) }),
-        "expected a finite orthorhombic cell"
-    );
+    let diag = parse_orthorhombic_lattice(lattice, dimensions == 3, frame_no, line_no)?;
     let cell = DVec3::new(
-        values[0],
-        values[4],
-        if dimensions == 3 { values[8] } else { 1.0 },
-    );
-    ensure!(
-        cell.min_element() > 0.0,
-        "expected positive periodic lengths"
+        diag[0],
+        diag[1],
+        if dimensions == 3 { diag[2] } else { 1.0 },
     );
     Ok((dimensions, cell))
 }
@@ -171,6 +162,7 @@ fn parse_row<'a>(line: &'a str, c: &Columns, dim: usize, step: u64) -> Result<Ro
 struct FrameReader {
     reader: Box<dyn BufRead>,
     line_buf: String,
+    line_no: usize,
     id_to_index: Option<HashMap<u64, usize>>,
     seen: Vec<bool>,
 }
@@ -178,7 +170,11 @@ struct FrameReader {
 impl FrameReader {
     fn next_line(&mut self) -> Result<bool> {
         self.line_buf.clear();
-        Ok(self.reader.read_line(&mut self.line_buf)? > 0)
+        let n = self.reader.read_line(&mut self.line_buf)?;
+        if n > 0 {
+            self.line_no += 1;
+        }
+        Ok(n > 0)
     }
 
     fn read_first(
@@ -318,6 +314,7 @@ impl Trajectory {
         let mut fr = FrameReader {
             reader,
             line_buf: String::new(),
+            line_no: 0,
             id_to_index: None,
             seen: Vec::new(),
         };
@@ -328,7 +325,9 @@ impl Trajectory {
             frames: Vec::new(),
         };
         let mut previous = None;
+        let mut frame_no = 0usize;
         while fr.next_line()? {
+            frame_no += 1;
             let count = fr.line_buf.trim().parse::<usize>()?;
             ensure!(
                 (1..=MAX_PARTICLE_COUNT as usize).contains(&count),
@@ -343,7 +342,8 @@ impl Trajectory {
             let step: u64 = field("Step")?.parse()?;
             let time: f64 = field("Time")?.parse()?;
             ensure!(time.is_finite(), "non-finite time at step {step}");
-            let (dim, cell) = cell_geometry(field("Lattice")?, field("pbc")?)?;
+            let (dim, cell) =
+                cell_geometry(field("Lattice")?, field("pbc")?, frame_no, fr.line_no)?;
             if let Some((s, t)) = previous {
                 ensure!(step > s && time > t, "non-increasing step or time");
                 ensure!(

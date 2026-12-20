@@ -11,7 +11,6 @@ use crate::analytics_worker::TargetedFlags;
 use crate::app_state::{
     InteractiveTool, RightTab, SingleKeyShortcutMode, StudioState, UiChromeState,
 };
-use crate::config_io::read_yaml_file_bounded;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::io_worker::DialogKind;
 use crate::studio::panel_controller::PanelEvents;
@@ -325,41 +324,7 @@ pub fn process_global_inputs<B: SimulationBackend>(
     ctx: &egui::Context,
     session: &mut StudioSession<B>,
 ) -> StudioAction {
-    let lang = session.state.chrome.lang;
-    let dropped: Vec<PathBuf> = ctx.input(|i| {
-        i.raw
-            .dropped_files
-            .iter()
-            .map(|f| f.path().to_path_buf())
-            .collect()
-    });
-    if let Some(path) = dropped.into_iter().find(|p| {
-        replay::is_trajectory_path(p)
-            || p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
-    }) {
-        if replay::is_trajectory_path(&path) {
-            session
-                .io
-                .enqueue_trajectory_load(path, ctx, &mut session.state, &session.analytics);
-        } else {
-            match read_yaml_file_bounded(&path) {
-                Ok(text) => {
-                    if reload_simulation_from_yaml(session, &text, None, Some(path.clone()), true) {
-                        session.io.invalidate_trajectory_loads();
-                        session.state.notify(
-                            format!("{}: {}", lang.tr(Msg::LoadedDropped), path.display()),
-                            ToastKind::Success,
-                        );
-                    }
-                }
-                Err(e) => session
-                    .state
-                    .set_status(format!("{}: {e}", lang.tr(Msg::DropReadFailed)), true),
-            }
-        }
-    }
+    crate::studio::io_worker::handle_dropped_paths(ctx, session);
 
     // Command shortcuts work even while a text field has focus and in every shortcut mode.
     let cmd = ctx.input_mut(match_command_shortcut);
@@ -622,6 +587,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::SelectPreset(_) => apply_playback_action(action, session),
         StudioAction::OpenYaml
         | StudioAction::OpenTrajectory
+        | StudioAction::OpenBundle
         | StudioAction::SaveYaml
         | StudioAction::SavePng
         | StudioAction::SaveStudioScreenshot
@@ -727,6 +693,7 @@ fn apply_file_io_action<B: SimulationBackend>(
     let dialog_kind = match action {
         StudioAction::OpenYaml => Some(DialogKind::OpenYaml),
         StudioAction::OpenTrajectory => Some(DialogKind::OpenTrajectory),
+        StudioAction::OpenBundle => Some(DialogKind::OpenBundle),
         StudioAction::SaveYaml => Some(DialogKind::SaveYaml),
         StudioAction::SavePng => Some(DialogKind::SavePng),
         StudioAction::SaveStudioScreenshot => Some(DialogKind::SaveStudioScreenshot),
@@ -1028,6 +995,23 @@ pub fn apply_panel_events<B: SimulationBackend>(
     }
     match events.analytics_action {
         AnalyticsAction::SeekTime(time) => replay::seek_to_time(state, sim, analytics, time),
+        AnalyticsAction::SelectBundleRun {
+            condition_index,
+            run_index,
+        } => {
+            if let Some(dir) = analytics
+                .cache
+                .bundle
+                .as_ref()
+                .map(|b| b.bundle_dir.clone())
+            {
+                let sel = crate::studio::bundle::BundleRunSelection {
+                    condition_index,
+                    run_index,
+                };
+                io.enqueue_bundle_load(dir, Some(sel), ctx, state, analytics);
+            }
+        }
         other => {
             if let Some(kind) = analytics.handle_analytics_action(state, sim, other) {
                 if io.open_dialog(kind, ctx, state.chrome.lang) {

@@ -2,6 +2,9 @@
 
 import json
 import re
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -466,6 +469,29 @@ class ResearchReportTests(unittest.TestCase):
         self.add_run(17)
         en_page = self.render(lang="en")
         self.assertNotIn('<span lang="en">', en_page)
+
+    def test_non_editable_site_packages_fallback_all_locales(self):
+        self.add_run(17)
+        (self.directory / "diagnostics.json").write_text(json.dumps(self.diagnostics), encoding="utf-8")
+        with TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "site-packages"
+            sp.mkdir()
+            for name in ("research_report.py", "bundle_contract.py"):
+                shutil.copy2(REPO_ROOT / "tools" / name, sp / name)
+            shutil.copytree(REPO_ROOT / "crates" / "hive-app" / "locales", sp / "_hive_report_locales")
+            script = (
+                "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n"
+                "import research_report as rr; d = Path(sys.argv[2]); assert not rr._LOCALES_DIR.exists()\n"
+                "for lang in rr.SUPPORTED_LOCALES:\n"
+                "  assert rr.warning_text('check_replica_agreement', lang) != 'check_replica_agreement'\n"
+                "  html = rr.write_report(d, lang=lang, overwrite=True).read_text(encoding='utf-8')\n"
+                "  assert f'<html lang=\"{lang}\">' in html and '--hive-bg:' in html\n"
+                "try:\n  rr._read_locale_text('missing.json'); raise AssertionError('expected FileNotFoundError')\n"
+                "except FileNotFoundError: pass\n"
+            )
+            cmd = [sys.executable, "-I", "-S", "-c", script, str(sp), str(self.directory)]
+            proc = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

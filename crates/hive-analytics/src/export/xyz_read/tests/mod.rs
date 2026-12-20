@@ -1,3 +1,4 @@
+mod lattice_validation;
 mod limits_and_errors;
 mod roundtrip;
 
