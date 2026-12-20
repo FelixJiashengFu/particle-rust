@@ -7,6 +7,7 @@ use std::io::BufRead;
 use anyhow::{bail, Context, Result};
 use hive_core::{MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
 
+use super::lattice::parse_orthorhombic_lattice;
 use super::MAX_EXTXYZ_COLUMNS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,11 +359,12 @@ pub(super) fn read_next_particle_count<R: BufRead>(
 
 pub(super) fn parse_frame_header(
     header_line: &str,
+    frame_no: usize,
     line_no: usize,
     species_meta: &mut SpeciesMetadataAcc,
 ) -> Result<ParsedHeader> {
     let kvs = parse_extxyz_header_kv(header_line);
-    let mut lattice: Option<[f32; 3]> = None;
+    let mut raw_lattice: Option<&str> = None;
     let mut pbc_flags: Option<[bool; 3]> = None;
     let mut step_val: Option<u64> = None;
     let mut time_val: Option<f64> = None;
@@ -371,21 +373,7 @@ pub(super) fn parse_frame_header(
     for (k, v) in &kvs {
         match k.to_ascii_lowercase().as_str() {
             "lattice" => {
-                let nums: Vec<f32> = v
-                    .split_whitespace()
-                    .map(str::parse::<f32>)
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .with_context(|| format!("line {line_no}: invalid Lattice values `{v}`"))?;
-                if nums.len() != 9 || nums.iter().any(|x| !x.is_finite()) {
-                    bail!(
-                        "line {line_no}: Lattice must contain 9 finite numbers, got {}",
-                        nums.len()
-                    );
-                }
-                let lx = (nums[0] * nums[0] + nums[1] * nums[1] + nums[2] * nums[2]).sqrt();
-                let ly = (nums[3] * nums[3] + nums[4] * nums[4] + nums[5] * nums[5]).sqrt();
-                let lz = (nums[6] * nums[6] + nums[7] * nums[7] + nums[8] * nums[8]).sqrt();
-                lattice = Some([lx, ly, lz]);
+                raw_lattice = Some(v.as_str());
             }
             "pbc" => {
                 let toks: Vec<&str> = v.split_whitespace().collect();
@@ -435,6 +423,25 @@ pub(super) fn parse_frame_header(
             _ => {}
         }
     }
+
+    let lattice = if let Some(raw) = raw_lattice {
+        let require_positive_z = matches!(pbc_flags, Some([true, true, true]));
+        let diag = parse_orthorhombic_lattice(raw, require_positive_z, frame_no, line_no)?;
+        let [lx, ly, lz] = [diag[0] as f32, diag[1] as f32, diag[2] as f32];
+        if !lx.is_finite() || !ly.is_finite() || !lz.is_finite() {
+            bail!(
+                "frame {frame_no}, line {line_no}: Lattice diagonal length overflows f32; HIVE requires an axis-aligned orthorhombic cell; orthogonalize the cell before import"
+            );
+        }
+        if lx <= 0.0 || ly <= 0.0 || (require_positive_z && lz <= 0.0) {
+            bail!(
+                "frame {frame_no}, line {line_no}: degenerate zero-length Lattice after f32 conversion; HIVE requires an axis-aligned orthorhombic cell; orthogonalize the cell before import"
+            );
+        }
+        Some([lx, ly, lz])
+    } else {
+        None
+    };
 
     let prop_specs = props.unwrap_or_else(|| {
         vec![

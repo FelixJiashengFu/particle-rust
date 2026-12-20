@@ -61,6 +61,9 @@ pub(super) fn thermo_section(
     ) {
         *action = AnalyticsAction::SaveThermoCsv;
     }
+    if let Some(bundle) = cache.bundle.as_deref() {
+        super::bundle_panel::show_bundle_summary(ui, lang, bundle, action);
+    }
     if let Some(step) = cache.kinetic_only_pressure_through_step {
         ui.label(format!(
             "{} {step}.",

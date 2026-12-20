@@ -25,7 +25,11 @@ pub struct GuiArgs {
     #[arg(long, value_name = "PATH", conflicts_with = "lab")]
     pub zao_bundle: Option<PathBuf>,
 
-    /// Optional YAML configuration or Extended XYZ trajectory file to open at startup
+    /// Open a `hive-study/2` study bundle directory in Studio
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["file", "lab", "zao", "zao_bundle"])]
+    pub bundle: Option<PathBuf>,
+
+    /// Optional YAML configuration, Extended XYZ trajectory, or study bundle directory to open at startup
     #[arg(value_name = "FILE")]
     pub file: Option<PathBuf>,
 

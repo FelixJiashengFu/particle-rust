@@ -7,7 +7,7 @@ use hive_core::builtin_presets;
 
 use super::super::*;
 use super::write_test_trajectory;
-use crate::app_state::LeftTab;
+use crate::app_state::{LeftTab, StudioState};
 use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
 use crate::studio::sim_backend::mock::MockSimBackend;
 use crate::studio::SelectionCounts;

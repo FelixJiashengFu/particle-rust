@@ -195,6 +195,7 @@ pub(super) struct FrameColumns {
     pub(super) types: Vec<u32>,
     pub(super) orig_ids: Vec<u32>,
     pub(super) has_nonzero_z: bool,
+    pub(super) has_unwrapped: bool,
     pub(super) order_flags: OrderColumnFlags,
 }
 
@@ -229,6 +230,7 @@ impl FrameColumns {
             types: Vec::with_capacity(n_particles),
             orig_ids: Vec::with_capacity(n_particles),
             has_nonzero_z: false,
+            has_unwrapped,
             order_flags,
         }
     }

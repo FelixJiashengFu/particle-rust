@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -7,12 +7,85 @@ use hive_core::{ParticleSnapshot, SimulationConfig};
 use hive_gpu::GpuSimulation;
 
 use crate::app_state::StudioState;
-use crate::config_io::LoadedConfig;
+use crate::cli::GuiArgs;
+use crate::config_io::{load_config_source, LoadedConfig};
 use crate::history::DEFAULT_HISTORY_MAX_BYTES;
+use crate::studio::bundle::{self, BundleLoadResult};
 use crate::studio::replay::{self, PreparedTrajectory};
 use crate::ui::i18n::UiLang;
 
 const STARTUP_THERMO_CAPACITY: usize = 2048;
+
+/// Resolved startup payload before entering `eframe::run_native`.
+pub struct ResolvedStartup {
+    pub loaded: Option<LoadedConfig>,
+    pub prepared: Option<PreparedTrajectory>,
+    pub pending_lab_bundle: Option<PathBuf>,
+    pub gui_args: GuiArgs,
+}
+
+/// Resolves startup trajectory or `hive-study/2` bundle (including `Lab`/`Zao` dispatch).
+pub fn resolve_launch_payload(
+    mut loaded: Option<LoadedConfig>,
+    startup_trajectory: Option<PathBuf>,
+    startup_bundle: Option<PathBuf>,
+    mut gui_args: GuiArgs,
+) -> Result<ResolvedStartup> {
+    if let Some(bundle_dir) = startup_bundle {
+        let outcome = bundle::prepare_bundle_run(
+            &bundle_dir,
+            None,
+            DEFAULT_HISTORY_MAX_BYTES,
+            STARTUP_THERMO_CAPACITY,
+            loaded.as_ref().map(|l| &l.config),
+            ConfigMismatchPolicy::Error,
+        )
+        .map_err(|err| anyhow::anyhow!(err))?;
+        return match outcome {
+            BundleLoadResult::Trajectory(prepared) => Ok(ResolvedStartup {
+                loaded,
+                prepared: Some(*prepared),
+                pending_lab_bundle: None,
+                gui_args,
+            }),
+            BundleLoadResult::OpenLab(dir) => {
+                gui_args.lab = true;
+                if loaded.is_none() {
+                    loaded = Some(load_config_source(None, None, "21_graphene")?);
+                }
+                Ok(ResolvedStartup {
+                    loaded,
+                    prepared: None,
+                    pending_lab_bundle: Some(dir),
+                    gui_args,
+                })
+            }
+            BundleLoadResult::OpenZao(dir) => {
+                gui_args.zao_bundle = Some(dir);
+                if loaded.is_none() {
+                    loaded = Some(load_config_source(None, None, "01_morse_liquids")?);
+                }
+                Ok(ResolvedStartup {
+                    loaded,
+                    prepared: None,
+                    pending_lab_bundle: None,
+                    gui_args,
+                })
+            }
+        };
+    }
+
+    let prepared = startup_trajectory
+        .as_deref()
+        .map(|p| prepare_startup_trajectory(p, loaded.as_ref().map(|l| &l.config)))
+        .transpose()?;
+    Ok(ResolvedStartup {
+        loaded,
+        prepared,
+        pending_lab_bundle: None,
+        gui_args,
+    })
+}
 
 /// Parses and hydrates a CLI startup trajectory before opening the GUI window.
 /// Fails fast when an explicit `--config` or `--preset` does not match the trajectory species.
@@ -38,10 +111,11 @@ pub fn build_startup_state(
 ) -> Result<StudioState> {
     match (prepared, loaded) {
         (Some(p), _) => {
+            let seed = p.bundle.as_ref().map_or(42, |b| b.seed);
             let mut state = StudioState::from_config(
                 p.hydrated.config.clone(),
                 Some(p.path.clone()),
-                42,
+                seed,
                 lang,
             )?;
             state.sim.used_fallback_config = p.hydrated.used_fallback_config;
@@ -92,10 +166,60 @@ pub fn finalize_startup_trajectory(
     prepared: Option<PreparedTrajectory>,
 ) {
     if let Some(p) = prepared {
+        analytics.cache.bundle = p.bundle;
         replay::attach_hydrated_trajectory(
             state, sim, camera, analytics, None, &p.path, p.hydrated,
         );
     } else {
         analytics.on_color_mode_changed(state, sim);
+    }
+}
+
+pub(crate) fn poll_background_io_if_studio_active<
+    B: crate::studio::sim_backend::SimulationBackend,
+>(
+    session: &mut crate::studio::session::StudioSession<B>,
+    ctx: &egui::Context,
+    render_rgba: impl FnMut(
+        &StudioState,
+        &B,
+        Option<&hive_analytics::ClusterResult>,
+        [u32; 2],
+    ) -> Result<Vec<u8>>,
+) -> bool {
+    if session.state.runtime.zao_open || session.state.runtime.lab_open {
+        return false;
+    }
+    poll_background_io_with_backend(session, ctx, render_rgba);
+    true
+}
+
+pub(crate) fn poll_background_io_with_backend<B: crate::studio::sim_backend::SimulationBackend>(
+    session: &mut crate::studio::session::StudioSession<B>,
+    ctx: &egui::Context,
+    render_rgba: impl FnMut(
+        &StudioState,
+        &B,
+        Option<&hive_analytics::ClusterResult>,
+        [u32; 2],
+    ) -> Result<Vec<u8>>,
+) {
+    crate::studio::io_worker::IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
+    for outcome in session.io.poll_trajectory_loads() {
+        match outcome.result {
+            Ok(prepared) => {
+                replay::commit_prepared_trajectory(
+                    &mut session.state,
+                    &session.sim,
+                    &mut session.camera,
+                    &mut session.analytics,
+                    session.panels.layout.as_ref(),
+                    prepared,
+                );
+            }
+            Err(detail) => {
+                replay::report_trajectory_load_failed(&mut session.state, &detail);
+            }
+        }
     }
 }
