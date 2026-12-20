@@ -21,7 +21,7 @@ pub(super) struct SweepRunOutcome {
     pub(super) observables: BTreeMap<String, f64>,
     pub(super) provenance: RunProvenance,
     pub(super) caveats: ExportCaveats,
-    pub(super) potential_series: DiagnosticSeriesInput,
+    pub(super) thermo_series: SweepThermoSeries,
 }
 
 pub(super) struct SweepExecContext<'a> {
@@ -202,7 +202,7 @@ fn execute_sweep_job_with_gpu(
             .map(ToString::to_string)
     });
 
-    let potential_series = sweep_potential_series(
+    let thermo_series = sweep_thermo_series(
         job.seed,
         &thermo_file_name,
         &run.history,
@@ -219,7 +219,7 @@ fn execute_sweep_job_with_gpu(
         observables,
         provenance: bundle.provenance,
         caveats: bundle.caveats,
-        potential_series,
+        thermo_series,
     })
 }
 

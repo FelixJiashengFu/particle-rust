@@ -166,3 +166,42 @@ fn explicit_cli_config_species_mismatch_fails_fast() {
         "expected species mismatch error, got: {err}"
     );
 }
+
+#[test]
+fn loading_extxyz_without_time_or_unwrapped_notes_provenance_and_preserves_msd() {
+    let rich_cfg = rich_active_config();
+    let (mut state, sim, mut analytics) = setup_with_config(rich_cfg);
+
+    let xyz = "\
+2
+Lattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=species:S:1:pos:R:3:id:I:1
+Host 9.5 5.0 0.0 0
+Host 2.0 5.0 0.0 1
+2
+Lattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=species:S:1:pos:R:3:id:I:1
+Host 0.5 5.0 0.0 0
+Host 3.0 5.0 0.0 1
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("no_time_or_unwrapped.xyz");
+    std::fs::write(&path, xyz).expect("write xyz");
+    let mut camera = CameraController::new([10.0, 10.0, 1.0], false);
+
+    let ok = load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+
+    assert!(ok);
+    assert!(analytics.cache.used_synthetic_timestamps);
+    assert!(analytics.cache.reconstructed_unwrapped_positions);
+    assert_eq!(analytics.cache.msd_tracker.history().len(), 2);
+    assert!((analytics.cache.msd_tracker.history()[1].msd - 1.0).abs() < 1e-4);
+    assert!(
+        state.chrome.toasts.iter().any(|t| {
+            t.text
+                .contains(UiLang::En.tr(Msg::TrajectorySyntheticTimestamps))
+                && t.text
+                    .contains(UiLang::En.tr(Msg::TrajectoryReconstructedUnwrapped))
+        }),
+        "load notice should mention synthetic timestamps and reconstructed unwrapping, got: {:?}",
+        state.chrome.toasts
+    );
+}

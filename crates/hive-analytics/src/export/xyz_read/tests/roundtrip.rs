@@ -325,3 +325,103 @@ Ne tagB 4.0 5.0 6.0 0.5 0.6 0.7 0.8 99
     assert_eq!(snap.positions, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
     assert_eq!(snap.orig_ids, vec![42, 99]);
 }
+
+#[test]
+fn missing_time_headers_synthesize_monotonic_timestamps_and_record_provenance() {
+    // 1. Omitted time= and step= -> falls back to 0.0, 1.0, 2.0.
+    let no_time_or_step = "\
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3
+Ar 1.0 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3
+Ar 1.5 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3
+Ar 2.0 2.0 3.0
+";
+    let frames =
+        read_extended_xyz_frames_from_reader(Cursor::new(no_time_or_step)).expect("parse no time");
+    assert_eq!(frames.len(), 3);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.snapshot.sim_time)
+            .collect::<Vec<_>>(),
+        vec![0.0, 1.0, 2.0]
+    );
+    assert!(frames.iter().all(|f| !f.has_explicit_time));
+    assert!(frames.iter().all(|f| !f.has_unwrapped_positions));
+
+    // 2. Omitted time= with explicit step= (including non-increasing duplicate step).
+    let with_steps = "\
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=5
+Ar 1.0 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=5
+Ar 1.5 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=20
+Ar 2.0 2.0 3.0
+";
+    let frames =
+        read_extended_xyz_frames_from_reader(Cursor::new(with_steps)).expect("parse steps");
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.snapshot.sim_time)
+            .collect::<Vec<_>>(),
+        vec![5.0, 6.0, 20.0]
+    );
+    assert!(frames.iter().all(|f| !f.has_explicit_time));
+
+    // 3. Mixed headers: frame 0 has explicit Time=10.0, frame 1 omits time= (Step=1), frame 2 has explicit Time=12.5.
+    let mixed = "\
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=0 Time=10.0
+Ar 1.0 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=1
+Ar 1.5 2.0 3.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=2 Time=12.5
+Ar 2.0 2.0 3.0
+";
+    let frames = read_extended_xyz_frames_from_reader(Cursor::new(mixed)).expect("parse mixed");
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.snapshot.sim_time)
+            .collect::<Vec<_>>(),
+        vec![10.0, 11.0, 12.5]
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.has_explicit_time)
+            .collect::<Vec<_>>(),
+        vec![true, false, true]
+    );
+}
+
+#[test]
+fn explicit_time_and_unwrapped_pos_record_true_provenance_and_preserve_duplicates() {
+    let explicit = "\
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3:unwrapped_pos:R:3 Step=0 Time=0.25
+Ar 9.5 0.0 0.0 9.5 0.0 0.0
+1
+Lattice=\"10 0 0 0 10 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3:unwrapped_pos:R:3 Step=1 Time=0.25
+Ar 0.5 0.0 0.0 10.5 0.0 0.0
+";
+    let frames =
+        read_extended_xyz_frames_from_reader(Cursor::new(explicit)).expect("parse explicit");
+    assert_eq!(frames.len(), 2);
+    assert!(frames.iter().all(|f| f.has_explicit_time));
+    assert!(frames.iter().all(|f| f.has_unwrapped_positions));
+    // Intentional duplicate explicit timestamps are preserved verbatim.
+    assert_eq!(frames[0].snapshot.sim_time, 0.25);
+    assert_eq!(frames[1].snapshot.sim_time, 0.25);
+    assert_eq!(frames[1].snapshot.unwrapped_positions[0], [10.5, 0.0, 0.0]);
+}

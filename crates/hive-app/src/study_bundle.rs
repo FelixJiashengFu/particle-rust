@@ -15,12 +15,13 @@ use serde_json::{json, Value};
 
 mod diagnostics;
 
-pub use diagnostics::{
-    build_native_diagnostics, write_diagnostics_json, ConditionDiagnosticInput,
-    DiagnosticSeriesInput, DIAGNOSTICS_FILENAME,
-};
 #[cfg(test)]
-use diagnostics::{DiagnosticsDocumentV2, DIAGNOSTICS_ENGINE_NATIVE, DIAGNOSTICS_SCHEMA_V2};
+use diagnostics::DIAGNOSTICS_ENGINE_NATIVE;
+pub use diagnostics::{
+    build_native_diagnostics, build_native_diagnostics_with_warnings, write_diagnostics_json,
+    ConditionDiagnosticInput, DiagnosticSeriesInput, DiagnosticsDocumentV2, ReplicaDiagnosticsV2,
+    RunDiagnosticsV2, DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2,
+};
 
 pub const STUDY_SCHEMA_V2: &str = "hive-study/2";
 pub const RO_CRATE_CONTEXT: &str = "https://w3id.org/ro/crate/1.2/context";

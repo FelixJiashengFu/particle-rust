@@ -134,3 +134,65 @@ fn cmd_analyze_out_rdf_matches_with_and_without_bundle_output() {
         "summary.json must still contain full order_history when --out-json is set"
     );
 }
+
+#[test]
+fn cli_analyze_and_studio_replay_surface_non_orthogonal_and_degenerate_lattice_errors() {
+    use hive_analytics::ConfigMismatchPolicy;
+
+    let dir = tempfile::tempdir().expect("create temp test dir");
+    let cases = [
+        (
+            "hexagonal.xyz",
+            "1\nLattice=\"10 0 0 5 8.660254 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=0 Time=0.0\nA 1.0 2.0 3.0\n",
+            "non-orthogonal",
+        ),
+        (
+            "zero_length.xyz",
+            "1\nLattice=\"10 0 0 0 0 0 0 0 10\" pbc=\"T T T\" Properties=species:S:1:pos:R:3 Step=0 Time=0.0\nA 1.0 2.0 3.0\n",
+            "degenerate zero-length",
+        ),
+    ];
+
+    for (filename, content, expected_reason) in cases {
+        let path = dir.path().join(filename);
+        fs::write(&path, content).expect("write test xyz");
+
+        let analyze_err = cmd_analyze(base_analyze_args(path.clone()))
+            .expect_err(&format!("CLI analyze must reject {filename}"));
+        let analyze_msg = format!("{analyze_err:#}");
+        assert!(
+            analyze_msg.contains("frame 1") && analyze_msg.contains("line 2"),
+            "CLI analyze missing frame/line context for {filename}: {analyze_msg}"
+        );
+        assert!(
+            analyze_msg.contains(expected_reason),
+            "CLI analyze missing `{expected_reason}` for {filename}: {analyze_msg}"
+        );
+        assert!(
+            analyze_msg.contains("axis-aligned orthorhombic cell"),
+            "CLI analyze missing orthorhombic hint for {filename}: {analyze_msg}"
+        );
+
+        let replay_err = crate::studio::replay::prepare_trajectory_from_path(
+            &path,
+            1 << 20,
+            64,
+            None,
+            ConfigMismatchPolicy::FallbackToSynthesized,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("Studio replay must reject {filename}"));
+        assert!(
+            replay_err.contains("frame 1") && replay_err.contains("line 2"),
+            "Studio replay missing frame/line context for {filename}: {replay_err}"
+        );
+        assert!(
+            replay_err.contains(expected_reason),
+            "Studio replay missing `{expected_reason}` for {filename}: {replay_err}"
+        );
+        assert!(
+            replay_err.contains("axis-aligned orthorhombic cell"),
+            "Studio replay missing orthorhombic hint for {filename}: {replay_err}"
+        );
+    }
+}

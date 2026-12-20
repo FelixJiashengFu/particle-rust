@@ -3,6 +3,7 @@ mod force_suggestions;
 mod param_tags;
 mod parser;
 mod serializer;
+mod sw_validation;
 mod validation;
 
 /// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
