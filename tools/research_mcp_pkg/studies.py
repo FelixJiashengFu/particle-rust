@@ -246,7 +246,7 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
             _require(run_files is not None)
             assert run_files is not None
             rfile = run_files[meta["seeds"].index(seed)]
-            summary = _project_seed_summary(_json(directory, rfile, MAX_JSON), seed)
+            summary = _project_seed_summary(_json(directory, rfile, MAX_STUDY_JSON), seed)
             return dict(
                 study=study,
                 study_kind="sweep",

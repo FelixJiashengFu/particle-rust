@@ -18,9 +18,12 @@ from research_mcp_pkg.io import (
     _json,
     _numeric,
     _require,
+    _resolve_condition,
     _validate_params,
     _warnings_list,
 )
+from research_mcp_pkg.studies import _sanitize_observables
+from research_mcp_sweep import sweep_order_summary
 
 _RUN_DIAG_FIELDS = ("n", "t0_step", "retained", "mean", "g", "n_eff", "sem", "naive_sem")
 _REPLICA_DIAG_FIELDS = ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
@@ -370,10 +373,13 @@ def _parse_order_summary_v1(study: str, data: dict[str, Any], seeds: list[int]) 
     return dict(study=study, dimensions=dimensions, observables=order_obs)
 
 
-def order_summary_data(root: int, study: str) -> dict[str, Any]:
-    with _bundle_context(root, study) as (directory, meta, _):
+def order_summary_data(root: int, study: str, condition: int | None = None) -> dict[str, Any]:
+    if condition is not None and (type(condition) is not int or condition < 0):
+        raise ValueError("condition must be a nonnegative integer")
+    with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
+            _require(condition is None or condition == 0)
             if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
                 return dict(
                     study=study,
@@ -388,15 +394,21 @@ def order_summary_data(root: int, study: str) -> dict[str, Any]:
                 )
             data = _json(directory, "diagnostics.json")
             return _parse_order_summary_v1(study, data, meta["seeds"])
+        if kind == "sweep":
+            cond = _resolve_condition(conditions, condition)
+            return sweep_order_summary(
+                lambda name, lim: _json(directory, name, lim),
+                _sanitize_observables,
+                study,
+                cond,
+                meta["seeds"],
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order diagnostics (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order summaries."
-            ),
+            message=f"{kind!r} bundles do not include bond-order diagnostics.",
             dimensions=None,
             observables=None,
         )

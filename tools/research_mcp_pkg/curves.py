@@ -21,6 +21,7 @@ from research_mcp_pkg.io import (
     THERMO_SPECIES_COL_RE,
     _bundle,
     _bundle_context,
+    _json,
     _numeric,
     _page,
     _PublicError,
@@ -28,6 +29,7 @@ from research_mcp_pkg.io import (
     _require,
     _resolve_condition,
 )
+from research_mcp_sweep import sweep_order_curve, sweep_structure_factor
 
 
 def _parse_optional_float(raw: Any) -> float | None:
@@ -351,36 +353,45 @@ def structure_factor_data(
                 rows=rows,
                 next_offset=next_offset,
             )
+        if kind == "sweep":
+            cond = _resolve_condition(conditions, condition)
+            return sweep_structure_factor(
+                lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="structure_factor_not_exported",
-            message=(
-                f"{kind!r} bundles do not export per-seed structure-factor CSV curves. "
-                "Use `study_conditions` or `seed_summary` for sweep observables, "
-                "or run a `research` or `lab` study."
-            ),
+            message=f"{kind!r} bundles do not export structure-factor data.",
             rows=[],
             next_offset=None,
         )
 
 
-def order_curve_data(root: int, study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, Any]:
+def order_curve_data(
+    root: int, study: str, seed: int, offset: int = 0, limit: int = 20, condition: int | None = None
+) -> dict[str, Any]:
     _page(offset, limit)
-    with _bundle_context(root, study) as (_, meta, _):
+    if condition is not None and (type(condition) is not int or condition < 0):
+        raise ValueError("condition must be a nonnegative integer")
+    with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if meta["schema"] == SCHEMA_V1 or kind == "research":
+            _require(condition is None or condition == 0)
             return _curve(root, study, seed, "order", offset, limit)
+        if kind == "sweep":
+            _require(seed in meta["seeds"])
+            cond = _resolve_condition(conditions, condition)
+            return sweep_order_curve(
+                lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
+            )
         return dict(
             study=study,
             study_kind=kind,
             status="unavailable",
             reason="order_artifacts_unavailable",
-            message=(
-                f"{kind!r} bundles do not include legacy bond-order curves (`seed-{{seed}}-order.csv`). "
-                "Run a `research` study with `tools/research.py` to generate bond-order time series."
-            ),
+            message=f"{kind!r} bundles do not include bond-order curves.",
             rows=[],
             next_offset=None,
         )

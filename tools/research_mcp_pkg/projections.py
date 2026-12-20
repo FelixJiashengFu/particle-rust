@@ -5,6 +5,34 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from research_mcp_projections import (
+    project_analytics_params as _project_analytics_params,
+)
+from research_mcp_projections import (
+    project_materials_options as _project_materials_options,
+)
+from research_mcp_projections import (
+    project_non_thermo_stats,
+    project_seed_observables,
+    project_trajectory_analyses,
+)
+from research_mcp_projections import (
+    project_series_stats as _project_series_stats,
+)
+
+__all__ = [
+    "_load_validated_qm_entries",
+    "_project_analytics_params",
+    "_project_caveats_summary",
+    "_project_materials_options",
+    "_project_openmm",
+    "_project_provenance_summary",
+    "_project_qm_record",
+    "_project_run_caveats",
+    "_project_seed_summary",
+    "_project_series_stats",
+    "qm_results_data",
+]
 from research_mcp_pkg.io import (
     DRIFT_FIELDS,
     MAX_JSON,
@@ -13,7 +41,6 @@ from research_mcp_pkg.io import (
     QM_TOOL_RE,
     SCHEMA_V1,
     SCHEMA_V2,
-    SERIES_STATS_FIELDS,
     SHA256_RE,
     _bundle,
     _check_regular_fd,
@@ -26,21 +53,6 @@ from research_mcp_pkg.io import (
     _short_str,
     _validate_qm_results,
 )
-
-
-def _project_series_stats(raw: Any) -> dict[str, Any]:
-    _require(isinstance(raw, dict))
-    result: dict[str, Any] = {}
-    for key in SERIES_STATS_FIELDS:
-        val = raw.get(key)
-        if key == "drift_err":
-            _require(val is None or _numeric(val))
-        elif key == "n":
-            _require(type(val) is int and val >= 0)
-        else:
-            _require(_numeric(val))
-        result[key] = val
-    return result
 
 
 def _project_run_caveats(cav_raw: Any) -> dict[str, Any]:
@@ -60,50 +72,6 @@ def _project_run_caveats(cav_raw: Any) -> dict[str, Any]:
         drift_significant=drift,
         omitted_reason=_opt_str(cav_raw.get("omitted_reason"), 256),
         omitted_observables=omitted,
-    )
-
-
-def _project_materials_options(raw: Any) -> dict[str, Any] | None:
-    if raw is None:
-        return None
-    _require(isinstance(raw, dict))
-    _require(_numeric(raw["cutoff"]))
-    return dict(
-        species_a=_nonneg_int(raw["species_a"]),
-        species_b=_nonneg_int(raw["species_b"]),
-        cutoff=raw["cutoff"],
-        axis=_nonneg_int(raw["axis"]),
-        bins=_nonneg_int(raw["bins"]),
-    )
-
-
-def _project_analytics_params(raw: Any) -> dict[str, Any] | None:
-    if raw is None:
-        return None
-    _require(isinstance(raw, dict))
-    for fk in ("stats_discard", "msd_fit_skip", "rdf_r_max", "dbscan_radius"):
-        _require(_numeric(raw[fk]))
-    sp_filter = raw.get("dbscan_species_filter")
-    if sp_filter is not None:
-        _require(isinstance(sp_filter, list) and len(sp_filter) <= 64)
-        sp_filter = [_nonneg_int(x) for x in sp_filter]
-    pairs_raw = raw.get("materials_pairs", [])
-    _require(isinstance(pairs_raw, list) and len(pairs_raw) <= 64)
-    return dict(
-        stats_discard=raw["stats_discard"],
-        msd_fit_skip=raw["msd_fit_skip"],
-        rdf_r_max=raw["rdf_r_max"],
-        rdf_bins=_nonneg_int(raw["rdf_bins"]),
-        sq_q_points=_nonneg_int(raw["sq_q_points"]),
-        density_axis=_nonneg_int(raw["density_axis"]),
-        density_bins=_nonneg_int(raw["density_bins"]),
-        velocity_bins=_nonneg_int(raw["velocity_bins"]),
-        dbscan_radius=raw["dbscan_radius"],
-        dbscan_min_points=_nonneg_int(raw["dbscan_min_points"]),
-        dbscan_species_filter=sp_filter,
-        max_heavy_particles=_nonneg_int(raw["max_heavy_particles"]),
-        materials=_project_materials_options(raw.get("materials")),
-        materials_pairs=[_project_materials_options(m) for m in pairs_raw],
     )
 
 
@@ -181,6 +149,8 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
         kstep = prov_raw["kinetic_only_pressure_through_step"]
         _require(kstep is None or (type(kstep) is int and 0 <= kstep < 2**64))
         provenance["kinetic_only_pressure_through_step"] = kstep
+    if "trajectory_analyses" in prov_raw:
+        provenance["trajectory_analyses"] = project_trajectory_analyses(prov_raw["trajectory_analyses"])
 
     caveats = _project_run_caveats(raw["caveats"])
 
@@ -206,6 +176,7 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
             canonical_fluctuations=stats_raw["canonical_fluctuations"],
             thermo=thermo_stats,
         )
+        project_non_thermo_stats(stats_raw, statistics_out)
 
     thermo_raw = raw.get("thermodynamics")
     thermodynamics = None
@@ -231,7 +202,7 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
     _require(_numeric(raw["sim_time"]))
     _require(type(raw["particle_count"]) is int and raw["particle_count"] >= 0)
     _require(type(raw["is_3d"]) is bool)
-    return dict(
+    projected = dict(
         schema_version=_short_str(raw["schema_version"]),
         backend=raw["backend"],
         step=raw["step"],
@@ -247,6 +218,8 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
         thermodynamics=thermodynamics,
         statistics=statistics_out,
     )
+    project_seed_observables(raw, projected)
+    return projected
 
 
 def _project_openmm(raw: Any) -> dict[str, Any]:

@@ -71,7 +71,7 @@
     "tests/python/test_molecular_qm.py": 803,
     "tests/python/test_qm_envelope.py": 547,
     "tests/python/test_research.py": 986,
-    "tools/bundle_contract.py": 537,
+    "tools/bundle_contract.py": 535,
     "tools/research.py": 800,
     "tools/research_report.py": 558
   }

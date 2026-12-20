@@ -73,9 +73,15 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         return _thermo_curve(root, study, seed, offset, limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
-    def order_curve(study: str, seed: int, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Read local and global bond order versus step, or unavailable status on native bundles. Limit 1..50."""
-        return order_curve_data(root, study, seed, offset=offset, limit=limit)
+    def order_curve(
+        study: str,
+        seed: int,
+        offset: int = 0,
+        limit: int = 20,
+        condition: int | None = None,
+    ) -> dict[str, object]:
+        """Read bond-order time series for research or sweep bundles, or unavailable status. Limit 1..50."""
+        return order_curve_data(root, study, seed, offset=offset, limit=limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
     def structure_factor(
@@ -85,7 +91,7 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         limit: int = 20,
         condition: int | None = None,
     ) -> dict[str, object]:
-        """Read S(k) shells for research bundles, modes.csv for lab bundles, or unavailable status. Limit 1..50."""
+        """Read S(k) for research or sweep bundles, modes.csv for lab bundles, or unavailable status. Limit 1..50."""
         return structure_factor_data(root, study, seed=seed, offset=offset, limit=limit, condition=condition)
 
 
@@ -107,9 +113,9 @@ def _register_summary_tools(mcp: Any, root: int, read_only: Any) -> None:
         return qm_results_data(root, study, tool=tool, seed=seed, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
-    def order_summary(study: str) -> dict[str, object]:
-        """Read post-t0 bond-order ensemble summary from diagnostics.json, or unavailable status."""
-        return order_summary_data(root, study)
+    def order_summary(study: str, condition: int | None = None) -> dict[str, object]:
+        """Read bond-order summary for research or sweep bundles, or unavailable status."""
+        return order_summary_data(root, study, condition=condition)
 
     @mcp.tool(annotations=read_only)
     def zao_conformer_summary(study: str) -> dict[str, object]:

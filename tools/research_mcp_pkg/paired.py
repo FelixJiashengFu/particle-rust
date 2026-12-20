@@ -12,7 +12,6 @@ from research_mcp_pkg.curves import _parse_optional_int
 from research_mcp_pkg.io import (
     LAB_META_COLS,
     MAX_CSV,
-    MAX_JSON,
     MAX_STUDY_JSON,
     _bundle_context,
     _json,
@@ -33,6 +32,7 @@ from research_mcp_pkg.stats import (
     _validate_paired_inputs,
 )
 from research_mcp_pkg.studies import _parse_lab_summary_csv
+from research_mcp_sweep import combined_analysis_params, project_trajectory_analyses
 
 
 def _extract_metric(result: dict[str, Any], metric: str) -> float:
@@ -62,7 +62,7 @@ def _sweep_condition_data(
         filename = f"run_c{index:03}_s{seed}.json"
         _require(type(seed) is int and seed >= 0 and seed not in seen_seeds)
         _require(run.get("file") == filename)
-        result = _json(directory, filename, MAX_JSON)
+        result = _json(directory, filename, MAX_STUDY_JSON)
         source = result["provenance"]
         _require(
             source["seed"] == seed
@@ -76,7 +76,12 @@ def _sweep_condition_data(
         cav = _project_run_caveats(raw_cav) if raw_cav is not None else None
         raw_ap = source.get("analytics_params")
         ap = _project_analytics_params(raw_ap) if raw_ap is not None else None
-        runs.append(dict(condition_index=index, seed=seed, file=filename, caveats=cav, analytics_params=ap))
+        raw_ta = source.get("trajectory_analyses")
+        ta = project_trajectory_analyses(raw_ta) if raw_ta is not None else None
+        combined = combined_analysis_params(ap, ta)
+        runs.append(
+            dict(condition_index=index, seed=seed, file=filename, caveats=cav, analytics_params=combined)
+        )
     _require(seen_seeds == set(summary["seeds"]))
     runs.sort(key=lambda r: r["seed"])
     return dict(params=params, values=values, runs=runs)
