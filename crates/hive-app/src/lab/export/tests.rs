@@ -349,3 +349,54 @@ fn write_lab_diagnostics_falls_back_to_samples_csv_when_thermo_trace_empty() {
         }
     }
 }
+
+#[test]
+fn write_study_emits_per_condition_observables_and_skips_incomplete_metrics() {
+    let mut study = sample_study();
+    let parent = tempfile::tempdir().expect("tempdir");
+
+    // 1. Clean study emits potential_per_site, temperature, and finite structural metrics.
+    let clean_out = parent.path().join("clean_lab");
+    write_study(&study, &clean_out).expect("write clean study");
+    let clean_diag: serde_json::Value =
+        serde_json::from_slice(&fs::read(clean_out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    assert_eq!(clean_diag["schema"], "hive-diagnostics/2");
+    assert_eq!(clean_diag["column"], "potential_per_site");
+    let clean_conds = clean_diag["conditions"].as_array().unwrap();
+    assert_eq!(clean_conds.len(), 2);
+    for cond in clean_conds {
+        let obs = cond["observables"]
+            .as_object()
+            .expect("condition observables map");
+        assert!(obs.contains_key("potential_per_site"));
+        assert!(obs.contains_key("temperature"));
+        assert!(obs.contains_key("coordination"));
+        assert_eq!(obs["temperature"]["runs"].as_array().unwrap().len(), 2);
+        assert!(obs["temperature"]["replicas"].is_object());
+    }
+
+    // 2. Missing/non-finite structural metric is skipped gracefully with an explicit warning.
+    study.conditions[0].trials[0].readings[0].shell.mean_d2_min = None;
+    study.conditions[1].trials[0].readings[0]
+        .shell
+        .mean_coordination = f64::NAN;
+    let warn_out = parent.path().join("warn_lab");
+    write_study(&study, &warn_out).expect("write study with incomplete metrics");
+    let warn_diag: serde_json::Value =
+        serde_json::from_slice(&fs::read(warn_out.join(DIAGNOSTICS_FILENAME)).unwrap()).unwrap();
+    let warnings = warn_diag["warnings"].as_array().expect("warnings array");
+    assert!(warnings
+        .iter()
+        .any(|w| w.as_str() == Some("skipped_incomplete_metric")));
+    let c0_obs = warn_diag["conditions"][0]["observables"]
+        .as_object()
+        .unwrap();
+    assert!(!c0_obs.contains_key("d2_min"));
+    assert!(c0_obs.contains_key("potential_per_site"));
+    assert!(c0_obs.contains_key("temperature"));
+    let c1_obs = warn_diag["conditions"][1]["observables"]
+        .as_object()
+        .unwrap();
+    assert!(!c1_obs.contains_key("coordination"));
+    assert!(c1_obs.contains_key("potential_per_site"));
+}

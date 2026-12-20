@@ -72,6 +72,7 @@ py-modules = [
     "research_mcp",
     "research_report",
     "sampling",
+    "study_diagnostics",
     "timestep_check",
 ]
 
@@ -113,6 +114,7 @@ known-first-party = [
     "research_mcp_pkg",
     "research_report",
     "sampling",
+    "study_diagnostics",
     "timestep_check",
 ]
 

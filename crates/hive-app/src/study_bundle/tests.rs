@@ -130,6 +130,7 @@ fn native_diagnostics_computes_stats_and_rhat_for_multi_seed_condition() {
                 discard: 0.25,
             },
         ],
+        observables: BTreeMap::new(),
     };
 
     let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &[cond]);
@@ -218,6 +219,7 @@ fn native_diagnostics_ensemble_summary_handles_single_seed_trapped_and_missing_s
             values: osc_a.clone(),
             discard: 0.0,
         }],
+        observables: BTreeMap::new(),
     };
     let trapped_pair = ConditionDiagnosticInput {
         condition_index: 1,
@@ -240,6 +242,7 @@ fn native_diagnostics_ensemble_summary_handles_single_seed_trapped_and_missing_s
                 discard: 0.0,
             },
         ],
+        observables: BTreeMap::new(),
     };
     let missing_sem_pair = ConditionDiagnosticInput {
         condition_index: 2,
@@ -262,6 +265,7 @@ fn native_diagnostics_ensemble_summary_handles_single_seed_trapped_and_missing_s
                 discard: 0.0,
             },
         ],
+        observables: BTreeMap::new(),
     };
 
     let doc = build_native_diagnostics(
@@ -319,6 +323,7 @@ fn native_diagnostics_emits_short_tail_and_constant_warnings_without_failing() {
                 discard: 0.0,
             },
         ],
+        observables: BTreeMap::new(),
     };
     let single_const = ConditionDiagnosticInput {
         condition_index: 1,
@@ -331,6 +336,7 @@ fn native_diagnostics_emits_short_tail_and_constant_warnings_without_failing() {
             values: vec![5.0; 10],
             discard: 0.0,
         }],
+        observables: BTreeMap::new(),
     };
 
     let doc = build_native_diagnostics(
@@ -393,4 +399,62 @@ fn seal_bundle_allows_one_level_run_c_subdirs_and_rejects_unsafe_entries() {
         assert!(seal_bundle(dir, "Sweep", "Symlink must fail.").is_err());
         fs::remove_file(dir.join("sym.txt")).unwrap();
     }
+}
+
+#[test]
+fn native_diagnostics_emits_per_condition_observables_and_optional_warnings() {
+    let steps: Vec<u64> = (0..24).map(|i| i * 2).collect();
+    let times: Vec<f64> = (0..24).map(|i| i as f64 * 0.01).collect();
+    let make_series = |seed: u64, offset: f64| DiagnosticSeriesInput {
+        seed,
+        file: format!("run_c000_s{seed}_thermo.csv"),
+        steps: steps.clone(),
+        times: times.clone(),
+        values: (0..24)
+            .map(|i| offset + 0.05 * ((i as f64 * 0.6 + seed as f64 * 0.1).sin()))
+            .collect(),
+        discard: 0.25,
+    };
+    let make_cond = |idx: usize, base: f64| {
+        let pe = vec![make_series(17, base), make_series(42, base + 0.01)];
+        let temp = vec![
+            make_series(17, 1.0 + base * 0.1),
+            make_series(42, 1.01 + base * 0.1),
+        ];
+        let mut observables = BTreeMap::new();
+        observables.insert("potential_energy".to_string(), pe.clone());
+        observables.insert("temperature".to_string(), temp);
+        ConditionDiagnosticInput {
+            condition_index: idx,
+            params: BTreeMap::from([("simulation.targetVelocity".to_string(), 1.0 + idx as f64)]),
+            series: pe,
+            observables,
+        }
+    };
+
+    let doc = build_native_diagnostics_with_warnings(
+        StudyKind::Sweep,
+        "potential_energy",
+        &[make_cond(0, -1.0), make_cond(1, -2.0)],
+        vec!["skipped_incomplete_metric".to_string()],
+    );
+    assert_eq!(doc.conditions.len(), 2);
+    for cond in &doc.conditions {
+        let obs = cond
+            .observables
+            .as_ref()
+            .expect("per-condition observables");
+        assert!(obs.contains_key("potential_energy"));
+        assert!(obs.contains_key("temperature"));
+        assert_eq!(obs["temperature"].runs.len(), 2);
+        assert!(obs["temperature"].replicas.is_some());
+    }
+    let val = serde_json::to_value(&doc).unwrap();
+    assert_eq!(val["warnings"], json!(["skipped_incomplete_metric"]));
+    assert!(val["conditions"][1]["observables"]["temperature"]["runs"][0]["mean"].is_f64());
+
+    let no_warn =
+        build_native_diagnostics(StudyKind::Sweep, "potential_energy", &[make_cond(0, -1.0)]);
+    let no_warn_val = serde_json::to_value(&no_warn).unwrap();
+    assert!(no_warn_val.get("warnings").is_none());
 }

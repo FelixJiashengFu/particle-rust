@@ -24,6 +24,7 @@ from research_mcp_pkg.io import (
 
 _RUN_DIAG_FIELDS = ("n", "t0_step", "retained", "mean", "g", "n_eff", "sem", "naive_sem")
 _REPLICA_DIAG_FIELDS = ("count", "common_start_step", "common_n", "rhat", "rhat_bulk", "rhat_folded")
+_MAX_CONDITION_OBSERVABLES = 32
 
 
 def _parse_observable_diag(obs: Any, seeds: list[int], expected_suffix: str) -> dict[str, Any]:
@@ -138,9 +139,49 @@ def _condition_ensemble(source: dict[str, Any], runs: list[dict[str, Any]]) -> d
     return out
 
 
+def _parse_condition_observables(raw_obs: Any, seeds: list[int]) -> dict[str, dict[str, Any]]:
+    _require(isinstance(raw_obs, dict) and len(raw_obs) <= _MAX_CONDITION_OBSERVABLES)
+    parsed: dict[str, dict[str, Any]] = {}
+    for name, entry in raw_obs.items():
+        _require(isinstance(name, str) and COLUMN_RE.fullmatch(name))
+        _require(isinstance(entry, dict))
+        raw_runs = entry.get("runs")
+        _require(isinstance(raw_runs, list) and len(raw_runs) == len(seeds))
+        runs = []
+        for seed, row in zip(seeds, raw_runs, strict=True):
+            _require(isinstance(row, dict) and row.get("seed") == seed)
+            runs.append(dict(seed=seed, **_diagnostic(row, _RUN_DIAG_FIELDS)))
+        checks = entry.get("replicas")
+        _require((checks is None) == (len(runs) == 1))
+        if checks is not None:
+            _require(isinstance(checks, dict))
+            checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
+        parsed[name] = dict(runs=runs, replicas=checks, **_condition_ensemble(entry, runs))
+    return parsed
+
+
+def _project_condition_observable(conditions: list[dict[str, Any]], column: str) -> list[dict[str, Any]] | None:
+    if not conditions:
+        return None
+    if not all(isinstance(c.get("observables"), dict) and column in c["observables"] for c in conditions):
+        return None
+    return [
+        dict(
+            condition_index=c["condition_index"],
+            params=c["params"],
+            runs=c["observables"][column]["runs"],
+            replicas=c["observables"][column]["replicas"],
+            ensemble_mean=c["observables"][column]["ensemble_mean"],
+            ensemble_sem=c["observables"][column]["ensemble_sem"],
+            within_chain_sem=c["observables"][column]["within_chain_sem"],
+        )
+        for c in conditions
+    ]
+
+
 def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: int) -> list[dict[str, Any]]:
     _require(isinstance(raw_conds, list) and len(raw_conds) == expected_count)
-    conditions = []
+    conditions: list[dict[str, Any]] = []
     for cond in raw_conds:
         _require(isinstance(cond, dict))
         idx = cond.get("condition_index")
@@ -150,14 +191,19 @@ def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: 
         _require(isinstance(raw_runs, list) and len(raw_runs) == len(seeds))
         runs = []
         for seed, row in zip(seeds, raw_runs, strict=True):
-            _require(row.get("seed") == seed)
+            _require(isinstance(row, dict) and row.get("seed") == seed)
             runs.append(dict(seed=seed, **_diagnostic(row, _RUN_DIAG_FIELDS)))
         checks = cond.get("replicas")
         _require((checks is None) == (len(runs) == 1))
         if checks is not None:
+            _require(isinstance(checks, dict))
             checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
         ens = _condition_ensemble(cond, runs)
-        conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks, **ens))
+        cond_entry: dict[str, Any] = dict(condition_index=idx, params=params, runs=runs, replicas=checks, **ens)
+        raw_cond_obs = cond.get("observables")
+        if raw_cond_obs is not None:
+            cond_entry["observables"] = _parse_condition_observables(raw_cond_obs, seeds)
+        conditions.append(cond_entry)
     return conditions
 
 
@@ -222,6 +268,18 @@ def _sampling_diagnostics_v2(
                         **_condition_ensemble(raw_obs[column], parsed["runs"]),
                     )
                 ],
+                **extra_meta,
+            )
+        projected = _project_condition_observable(conditions, column)
+        if projected is not None:
+            return dict(
+                study=study,
+                study_kind=meta["study_kind"],
+                status="available",
+                column=column,
+                detect=data["detect"],
+                engine=engine,
+                conditions=projected,
                 **extra_meta,
             )
         _require(column == data.get("column"))

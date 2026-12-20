@@ -214,6 +214,19 @@ class ResearchMCPMultiFormatTests(unittest.TestCase):
                 sampling_diagnostics_data(root_fd, "c-sweep-diag")
             diag_path.write_text(json.dumps(original_diag), encoding="utf-8")
 
+    def test_v2_sweep_and_lab_per_condition_observables(self) -> None:
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from _multi_obs_fixtures import assert_mcp_sweep_and_lab_multi_observable, stub_diagnose
+
+        if find_spec("pymbar"):
+            assert_mcp_sweep_and_lab_multi_observable(self, self.root)
+        else:
+            with patch.dict(sys.modules, {"sampling": SimpleNamespace(diagnose=stub_diagnose)}):
+                assert_mcp_sweep_and_lab_multi_observable(self, self.root)
+
 
 if __name__ == "__main__":
     unittest.main()
