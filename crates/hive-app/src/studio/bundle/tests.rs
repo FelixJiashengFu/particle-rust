@@ -112,6 +112,7 @@ fn build_sweep_bundle(dir: &Path, include_xyz: bool, include_thermo: bool, inclu
                             discard: 0.2,
                         },
                     ],
+                    observables: BTreeMap::new(),
                 },
                 ConditionDiagnosticInput {
                     condition_index: 1,
@@ -124,6 +125,7 @@ fn build_sweep_bundle(dir: &Path, include_xyz: bool, include_thermo: bool, inclu
                         values: vec![-35.0; 20],
                         discard: 0.2,
                     }],
+                    observables: BTreeMap::new(),
                 },
             ],
         );
