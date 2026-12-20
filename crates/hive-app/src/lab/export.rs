@@ -228,17 +228,34 @@ fn write_lab_diagnostics(dir: &Path, study: &Study) -> Result<()> {
             let series = c
                 .trials
                 .iter()
-                .map(|trial| DiagnosticSeriesInput {
-                    seed: trial.seed,
-                    file: "samples.csv".to_string(),
-                    steps: trial.readings.iter().map(|r| r.step).collect(),
-                    times: trial.readings.iter().map(|r| r.time).collect(),
-                    values: trial
-                        .readings
-                        .iter()
-                        .map(|r| r.potential_per_site)
-                        .collect(),
-                    discard: 0.0,
+                .map(|trial| {
+                    if !trial.thermo_trace.is_empty() {
+                        DiagnosticSeriesInput {
+                            seed: trial.seed,
+                            file: "thermo_trace.csv".to_string(),
+                            steps: trial.thermo_trace.iter().map(|s| s.step).collect(),
+                            times: trial.thermo_trace.iter().map(|s| s.time).collect(),
+                            values: trial
+                                .thermo_trace
+                                .iter()
+                                .map(|s| s.potential_per_site)
+                                .collect(),
+                            discard: 0.0,
+                        }
+                    } else {
+                        DiagnosticSeriesInput {
+                            seed: trial.seed,
+                            file: "samples.csv".to_string(),
+                            steps: trial.readings.iter().map(|r| r.step).collect(),
+                            times: trial.readings.iter().map(|r| r.time).collect(),
+                            values: trial
+                                .readings
+                                .iter()
+                                .map(|r| r.potential_per_site)
+                                .collect(),
+                            discard: 0.0,
+                        }
+                    }
                 })
                 .collect();
             ConditionDiagnosticInput {

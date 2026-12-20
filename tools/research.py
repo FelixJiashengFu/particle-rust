@@ -167,13 +167,13 @@ def _lab_condition_series(samples_path, column):
         if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(
             reader.fieldnames
         ):
-            raise ValueError(f"samples.csv missing required columns for {column}")
+            raise ValueError(f"{samples_path.name} missing required columns for {column}")
         for row in reader:
-            cond = int(row["condition"])
-            seed = int(row["seed"])
-            raw_val = row[column]
+            cond, seed, raw_val = int(row["condition"]), int(row["seed"]), row[column]
             if raw_val == "":
-                raise ValueError(f"missing {column} value in samples.csv for condition {cond}, seed {seed}")
+                raise ValueError(
+                    f"missing {column} value in {samples_path.name} for condition {cond}, seed {seed}"
+                )
             grouped.setdefault((cond, seed), []).append((row["step"], row["time"], raw_val))
     return grouped
 
@@ -238,8 +238,10 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             )
     elif kind == "lab":
         min_samples = getattr(sampling, "MIN_SAMPLES", 8)
-        samples_path = _safe_local_file(directory, "samples.csv")
-        grouped = _lab_condition_series(samples_path, column)
+        trace_csv = manifest.get("artifacts", {}).get("thermo_trace_csv")
+        use_trace = column in ("potential_per_site", "temperature") and isinstance(trace_csv, str)
+        source_name = trace_csv if use_trace else "samples.csv"
+        grouped = _lab_condition_series(_safe_local_file(directory, source_name), column)
         with TemporaryDirectory(prefix=".hive-diag-") as tmp:
             tmp_dir = Path(tmp)
             for cond in conditions:
@@ -248,30 +250,28 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
                 for seed in seeds:
                     rows = grouped.get((idx, seed))
                     if not rows:
-                        raise ValueError(f"samples.csv missing rows for condition {idx}, seed {seed}")
+                        raise ValueError(f"{source_name} missing rows for condition {idx}, seed {seed}")
                     in_window = [
-                        row
-                        for row in rows
-                        if int(row[0]) >= start_step and (stop_step is None or int(row[0]) <= stop_step)
+                        r
+                        for r in rows
+                        if int(r[0]) >= start_step and (stop_step is None or int(r[0]) <= stop_step)
                     ]
                     if len(in_window) < min_samples:
                         raise ValueError(
                             f"insufficient samples for condition {idx}, seed {seed}: "
-                            f"found {len(in_window)} sample(s) in samples.csv, at least {min_samples} "
+                            f"found {len(in_window)} sample(s) in {source_name}, at least {min_samples} "
                             f"required (re-run lab with --samples {min_samples} or higher)"
                         )
                     csv_path = tmp_dir / f"cond-{idx:03}-seed-{seed}.csv"
                     with csv_path.open("w", encoding="utf-8", newline="") as out_f:
-                        writer = csv.writer(out_f)
-                        writer.writerow(["step", "time", column])
-                        writer.writerows(rows)
+                        csv.writer(out_f).writerows([["step", "time", column], *rows])
                     paths.append(csv_path)
                 diag = sampling.diagnose(
                     paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
                 )
                 pymbar_version = diag.get("pymbar_version")
                 runs = [
-                    dict(seed=seed, **(row | {"file": "samples.csv"}))
+                    dict(seed=seed, **(row | {"file": source_name}))
                     for seed, row in zip(seeds, diag["runs"], strict=True)
                 ]
                 condition_reports.append(

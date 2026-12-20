@@ -100,5 +100,123 @@ class SweepBundleContractTests(unittest.TestCase):
             verify(broken_dir)
 
 
+class LabBundleContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def _build_lab(
+        self,
+        folder: Path,
+        *,
+        declare_thermo_trace: bool = True,
+        write_thermo_trace: bool = True,
+        declare_sites: bool = True,
+        write_sites: bool = True,
+    ) -> dict:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "study.json").write_text(json.dumps({"name": "Lab"}), encoding="utf-8")
+        (folder / "summary.csv").write_text("condition,value,metric\n0,4,angle_rms_deg\n", encoding="utf-8")
+        (folder / "samples.csv").write_text(
+            "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
+            "0,4,17,10,0.1,10,10,5.0,-1.0\n",
+            encoding="utf-8",
+        )
+        (folder / "modes.csv").write_text("condition,seed,step,h,k,l,kx,ky,kz,s_k\n", encoding="utf-8")
+        (folder / "index.html").write_text("<!doctype html><html></html>\n", encoding="utf-8")
+        (folder / "ro-crate-metadata.json").write_text(
+            json.dumps({"@context": "https://w3id.org/ro/crate/1.2/context", "@graph": []}),
+            encoding="utf-8",
+        )
+        if write_thermo_trace:
+            (folder / "thermo_trace.csv").write_text(
+                "condition,value,seed,step,time,temperature,potential_per_site\n0,4,17,10,0.1,1.0,-1.0\n",
+                encoding="utf-8",
+            )
+        if write_sites:
+            (folder / "sites.csv").write_text(
+                "condition,seed,step,id,type,x,y,z\n0,17,10,0,0,0,0,0\n",
+                encoding="utf-8",
+            )
+        artifacts: dict[str, object] = {
+            "study_json": "study.json",
+            "summary_csv": "summary.csv",
+            "samples_csv": "samples.csv",
+            "modes_csv": "modes.csv",
+            "report_html": "index.html",
+            "diagnostics": None,
+            "ro_crate": "ro-crate-metadata.json",
+        }
+        if declare_thermo_trace:
+            artifacts["thermo_trace_csv"] = "thermo_trace.csv"
+        if declare_sites:
+            artifacts["sites_csv"] = "sites.csv"
+        manifest = {
+            "schema": "hive-study/2",
+            "study_kind": "lab",
+            "name": "Lab",
+            "backend": "cpu",
+            "seeds": [17],
+            "steps": 10,
+            "units": "reduced",
+            "binary_version": "0.12.1",
+            "parameter_axes": [],
+            "conditions": [{"condition_index": 0, "params": {}}],
+            "artifacts": artifacts,
+            "diagnostics": {"status": "unavailable", "file": None},
+            "openmm_passed": None,
+        }
+        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return manifest
+
+    @staticmethod
+    def _check_file(folder: Path):
+        def _check(name: str, _limit: int) -> None:
+            if not (folder / name).is_file():
+                raise ValueError(f"missing {name}")
+
+        return _check
+
+    def test_lab_validates_declared_thermo_trace_and_sites_and_exposes_meta(self) -> None:
+        lab_dir = self.root / "modern-lab"
+        manifest = self._build_lab(lab_dir)
+        meta, _ = validate_manifest_v2(manifest, check_file=self._check_file(lab_dir))
+        self.assertEqual(meta.get("thermo_trace_csv"), "thermo_trace.csv")
+
+    def test_lab_fails_when_declared_thermo_trace_missing(self) -> None:
+        lab_dir = self.root / "missing-trace"
+        manifest = self._build_lab(lab_dir, declare_thermo_trace=True, write_thermo_trace=False)
+        with self.assertRaises(ValueError):
+            validate_manifest_v2(manifest, check_file=self._check_file(lab_dir))
+
+    def test_lab_fails_when_declared_sites_missing(self) -> None:
+        lab_dir = self.root / "missing-sites"
+        manifest = self._build_lab(lab_dir, declare_sites=True, write_sites=False)
+        with self.assertRaises(ValueError):
+            validate_manifest_v2(manifest, check_file=self._check_file(lab_dir))
+
+    def test_lab_rejects_unsafe_thermo_trace_or_sites_filenames(self) -> None:
+        lab_dir = self.root / "unsafe-lab"
+        manifest = self._build_lab(lab_dir)
+        for key in ("thermo_trace_csv", "sites_csv"):
+            bad = json.loads(json.dumps(manifest))
+            bad["artifacts"][key] = "../escape.csv"
+            with self.assertRaises(ValueError):
+                validate_manifest_v2(bad, check_file=self._check_file(lab_dir))
+
+    def test_legacy_lab_without_thermo_trace_or_sites_in_manifest_passes(self) -> None:
+        lab_dir = self.root / "legacy-lab"
+        manifest = self._build_lab(
+            lab_dir,
+            declare_thermo_trace=False,
+            write_thermo_trace=False,
+            declare_sites=False,
+            write_sites=False,
+        )
+        meta, _ = validate_manifest_v2(manifest, check_file=self._check_file(lab_dir))
+        self.assertNotIn("thermo_trace_csv", meta)
+
+
 if __name__ == "__main__":
     unittest.main()
