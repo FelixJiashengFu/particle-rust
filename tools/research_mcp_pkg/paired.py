@@ -7,6 +7,7 @@ import math
 import statistics
 from typing import Any
 
+from research_mcp_lab import aggregate_lab_caveats
 from research_mcp_pkg.curves import _parse_optional_int
 from research_mcp_pkg.io import (
     LAB_META_COLS,
@@ -79,62 +80,6 @@ def _sweep_condition_data(
     _require(seen_seeds == set(summary["seeds"]))
     runs.sort(key=lambda r: r["seed"])
     return dict(params=params, values=values, runs=runs)
-
-
-def _lab_drift_seeds_from_study(study_json: dict[str, Any], cond_indices: list[int]) -> list[int]:
-    raw_conds = study_json.get("conditions")
-    if not isinstance(raw_conds, list):
-        return []
-    drift_seeds: set[int] = set()
-    for idx in cond_indices:
-        if idx >= len(raw_conds) or not isinstance(raw_conds[idx], dict):
-            continue
-        eq = raw_conds[idx].get("equilibration")
-        if not isinstance(eq, dict):
-            continue
-        for obs_key in ("temperature", "potential_per_site"):
-            obs = eq.get(obs_key)
-            if not isinstance(obs, dict) or not isinstance(obs.get("seeds"), list):
-                continue
-            for entry in obs["seeds"]:
-                if isinstance(entry, dict) and entry.get("drift_significant") is True:
-                    seed = entry.get("seed")
-                    if type(seed) is int and seed >= 0:
-                        drift_seeds.add(seed)
-    return sorted(drift_seeds)
-
-
-def _aggregate_lab_caveats(
-    cond_indices: list[int],
-    meta_by_cond: dict[int, dict[str, Any]],
-    study_json: dict[str, Any],
-) -> dict[str, Any]:
-    unequilibrated: list[int] = []
-    warnings_set: set[str] = set()
-    flagged: list[dict[str, Any]] = []
-    eq_flags: list[bool] = []
-    for idx in sorted(set(cond_indices)):
-        cmeta = meta_by_cond.get(idx, {})
-        eq = cmeta.get("equilibrated")
-        warns = cmeta.get("equilibration_warnings")
-        if eq is not None:
-            eq_flags.append(eq)
-            if not eq:
-                unequilibrated.append(idx)
-        if warns:
-            warnings_set.update(warns)
-        if eq is False or warns:
-            flagged.append(dict(condition_index=idx, equilibrated=eq, warnings=list(warns or [])))
-    drift_seeds = _lab_drift_seeds_from_study(study_json, cond_indices)
-    all_eq = all(eq_flags) if eq_flags else None
-    return dict(
-        has_caveats=bool(flagged or drift_seeds),
-        all_equilibrated=all_eq,
-        unequilibrated_conditions=unequilibrated,
-        equilibration_warnings=sorted(warnings_set),
-        drift_significant_seeds=drift_seeds,
-        flagged_conditions=flagged,
-    )
 
 
 def _lab_conditions_data(
@@ -225,10 +170,8 @@ def _load_paired_bundle_data(
         )
         base_data = all_data[baseline]
         cand_data = {idx: all_data[idx] for idx in resolved}
-        pair_cav = {
-            idx: _aggregate_lab_caveats([baseline, idx], meta_by_cond, study_json) for idx in resolved
-        }
-        overall_cav = _aggregate_lab_caveats([baseline, *resolved], meta_by_cond, study_json)
+        pair_cav = {idx: aggregate_lab_caveats([baseline, idx], meta_by_cond, study_json) for idx in resolved}
+        overall_cav = aggregate_lab_caveats([baseline, *resolved], meta_by_cond, study_json)
         return resolved, base_data, cand_data, pair_cav, overall_cav
 
     raise ValueError("paired_comparison requires a multi-condition sweep or lab study")

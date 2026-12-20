@@ -70,6 +70,7 @@ py-modules = [
     "quantum_morse",
     "research",
     "research_mcp",
+    "research_mcp_lab",
     "research_report",
     "sampling",
     "study_diagnostics",
@@ -88,6 +89,7 @@ ignore = ["E501", "B905"]
 [tool.ruff.lint.isort]
 known-first-party = [
     "_paths",
+    "_research_mcp_lab_fixtures",
     "bundle_contract",
     "bundle_staging",
     "hive_xyz",
@@ -111,6 +113,7 @@ known-first-party = [
     "quantum_morse",
     "research",
     "research_mcp",
+    "research_mcp_lab",
     "research_mcp_pkg",
     "research_report",
     "sampling",

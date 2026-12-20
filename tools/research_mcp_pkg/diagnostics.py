@@ -160,7 +160,9 @@ def _parse_condition_observables(raw_obs: Any, seeds: list[int]) -> dict[str, di
     return parsed
 
 
-def _project_condition_observable(conditions: list[dict[str, Any]], column: str) -> list[dict[str, Any]] | None:
+def _project_condition_observable(
+    conditions: list[dict[str, Any]], column: str
+) -> list[dict[str, Any]] | None:
     if not conditions:
         return None
     if not all(isinstance(c.get("observables"), dict) and column in c["observables"] for c in conditions):
@@ -199,7 +201,9 @@ def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: 
             _require(isinstance(checks, dict))
             checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
         ens = _condition_ensemble(cond, runs)
-        cond_entry: dict[str, Any] = dict(condition_index=idx, params=params, runs=runs, replicas=checks, **ens)
+        cond_entry: dict[str, Any] = dict(
+            condition_index=idx, params=params, runs=runs, replicas=checks, **ens
+        )
         raw_cond_obs = cond.get("observables")
         if raw_cond_obs is not None:
             cond_entry["observables"] = _parse_condition_observables(raw_cond_obs, seeds)

@@ -15,6 +15,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from _research_mcp_lab_fixtures import make_three_state_lab_bundle  # noqa: E402
 from fixtures import (  # noqa: E402
     make_lab_bundle,
     make_rich_lab_bundle,
@@ -56,10 +57,13 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
             c0 = lab19["conditions"][0]
             c1 = lab19["conditions"][1]
             self.assertIs(c0["equilibrated"], True)
+            self.assertIsNone(c0["equilibration_status"])
             self.assertEqual(c0["equilibration_warnings"], [])
             self.assertIs(c1["equilibrated"], False)
+            self.assertIsNone(c1["equilibration_status"])
             self.assertEqual(c1["equilibration_warnings"], ["significant_drift", "low_effective_samples"])
             obs1 = c1["observables"]["angle_rms_deg"]
+            self.assertIsNone(obs1["equilibration_status"])
             self.assertEqual(obs1["baseline_condition"], 0)
             self.assertEqual(obs1["valid_seeds"], 3)
             self.assertEqual(obs1["total_seeds"], 3)
@@ -73,9 +77,11 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
             # Older 8-column lab summary.csv still parses with None for optional columns
             lab8 = study_conditions_data(root_fd, "legacy-lab", offset=0, limit=10)
             self.assertIsNone(lab8["conditions"][0]["equilibrated"])
+            self.assertIsNone(lab8["conditions"][0]["equilibration_status"])
             self.assertIsNone(lab8["conditions"][0]["equilibration_warnings"])
             obs8 = lab8["conditions"][1]["observables"]["angle_rms_deg"]
             self.assertEqual(obs8["mean"], 2.0)
+            self.assertIsNone(obs8["equilibration_status"])
             self.assertIsNone(obs8["holm_p"])
             self.assertIsNone(obs8["valid_frames"])
 
@@ -230,6 +236,163 @@ class ResearchMCPNativeAdaptersTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 study_conditions_data(root_fd, "bad-lab-warn")
+
+    def test_lab_three_state_status_and_observable_metrics(self) -> None:
+        from research_mcp import (
+            _directory,
+            paired_comparison_data,
+            seed_summary_data,
+            study_conditions_data,
+        )
+
+        make_three_state_lab_bundle(self.root, "lab-20col", include_csv_status=True)
+        make_three_state_lab_bundle(self.root, "lab-fallback", include_csv_status=False)
+
+        with _directory(self.root) as root_fd:
+            # 20-column study_conditions exposes exact three-state status on conditions and observables
+            sc = study_conditions_data(root_fd, "lab-20col", offset=0, limit=10)
+            expected = [
+                (True, "equilibrated"),
+                (False, "inconclusive"),
+                (False, "not_equilibrated"),
+            ]
+            for idx, (exp_eq, exp_status) in enumerate(expected):
+                cond = sc["conditions"][idx]
+                self.assertIs(cond["equilibrated"], exp_eq)
+                self.assertEqual(cond["equilibration_status"], exp_status)
+                self.assertEqual(cond["observables"]["angle_rms_deg"]["equilibration_status"], exp_status)
+
+            # 19-column CSV without status keeps study_conditions status=None (no study.json read)
+            sc_fb = study_conditions_data(root_fd, "lab-fallback", offset=0, limit=10)
+            for cond in sc_fb["conditions"]:
+                self.assertIsNone(cond["equilibration_status"])
+
+            # Single-pair and batch paired_comparison separate inconclusive vs not_equilibrated
+            single_inc = paired_comparison_data(root_fd, "lab-20col", 0, 1, "angle_rms_deg")
+            self.assertEqual(single_inc["caveats"]["inconclusive_conditions"], [1])
+            self.assertEqual(single_inc["caveats"]["not_equilibrated_conditions"], [])
+            self.assertEqual(single_inc["caveats"]["unequilibrated_conditions"], [1])
+            self.assertEqual(
+                single_inc["caveats"]["flagged_conditions"][0]["equilibration_status"], "inconclusive"
+            )
+
+            single_fail = paired_comparison_data(root_fd, "lab-20col", 0, 2, "angle_rms_deg")
+            self.assertEqual(single_fail["caveats"]["inconclusive_conditions"], [])
+            self.assertEqual(single_fail["caveats"]["not_equilibrated_conditions"], [2])
+            self.assertEqual(
+                single_fail["caveats"]["flagged_conditions"][0]["equilibration_status"], "not_equilibrated"
+            )
+
+            batch = paired_comparison_data(
+                root_fd, "lab-20col", 0, all_conditions=True, metric="angle_rms_deg"
+            )
+            self.assertEqual(batch["caveats"]["unequilibrated_conditions"], [1, 2])
+            self.assertEqual(batch["caveats"]["inconclusive_conditions"], [1])
+            self.assertEqual(batch["caveats"]["not_equilibrated_conditions"], [2])
+            self.assertEqual(
+                [f["equilibration_status"] for f in batch["caveats"]["flagged_conditions"]],
+                ["inconclusive", "not_equilibrated"],
+            )
+
+            # paired_comparison falls back to study.json status when summary.csv omits equilibration_status
+            fb_batch = paired_comparison_data(
+                root_fd, "lab-fallback", 0, all_conditions=True, metric="angle_rms_deg"
+            )
+            self.assertEqual(fb_batch["caveats"]["inconclusive_conditions"], [1])
+            self.assertEqual(fb_batch["caveats"]["not_equilibrated_conditions"], [2])
+            self.assertEqual(
+                [f["equilibration_status"] for f in fb_batch["caveats"]["flagged_conditions"]],
+                ["inconclusive", "not_equilibrated"],
+            )
+
+            # seed_summary exposes condition-level status + observable_summaries while keeping per-seed fields
+            ss_inc = seed_summary_data(root_fd, "lab-20col", 17, condition=1)
+            eq_inc = ss_inc["equilibration"]
+            self.assertEqual(eq_inc["status"], "inconclusive")
+            self.assertIs(eq_inc["equilibrated"], False)
+            self.assertNotIn("untrusted_eq_key", eq_inc)
+            self.assertIsNone(eq_inc["observable_summaries"]["temperature"]["rhat"])
+            self.assertEqual(
+                eq_inc["observable_summaries"]["temperature"]["warnings"],
+                ["low_effective_samples", "short_tail"],
+            )
+            self.assertNotIn("untrusted_obs_key", eq_inc["observable_summaries"]["temperature"])
+
+            ss_fail = seed_summary_data(root_fd, "lab-20col", 17, condition=2)
+            eq_fail = ss_fail["equilibration"]
+            self.assertEqual(eq_fail["status"], "not_equilibrated")
+            self.assertTrue(eq_fail["temperature"]["drift_significant"])
+            t_sum = eq_fail["observable_summaries"]["temperature"]
+            p_sum = eq_fail["observable_summaries"]["potential_per_site"]
+            self.assertAlmostEqual(t_sum["rhat"], 2.085)
+            self.assertAlmostEqual(t_sum["rhat_bulk"], 2.085)
+            self.assertAlmostEqual(t_sum["rhat_folded"], 1.41)
+            self.assertAlmostEqual(t_sum["max_abs_drift_z"], 9.0)
+            self.assertAlmostEqual(t_sum["min_n_eff"], 5.0)
+            self.assertAlmostEqual(t_sum["mean_g"], 1.2)
+            self.assertIs(t_sum["any_drift_significant"], True)
+            self.assertEqual(t_sum["warnings"], ["high_rhat", "significant_drift"])
+            self.assertAlmostEqual(p_sum["rhat"], 1.92)
+            self.assertIs(p_sum["any_drift_significant"], False)
+
+    def test_lab_three_state_invalid_status_and_nonfinite_metrics_rejected(self) -> None:
+        from research_mcp import (
+            _directory,
+            paired_comparison_data,
+            seed_summary_data,
+            study_conditions_data,
+        )
+
+        with _directory(self.root) as root_fd:
+            # Non-allowlisted equilibration_status in summary.csv rejected
+            bad_csv = make_three_state_lab_bundle(self.root, "bad-csv-status", include_csv_status=True)
+            sum_path = bad_csv / "summary.csv"
+            sum_path.write_text(
+                sum_path.read_text(encoding="utf-8").replace("inconclusive", "maybe_ok"),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                study_conditions_data(root_fd, "bad-csv-status")
+            with self.assertRaises(ValueError):
+                paired_comparison_data(root_fd, "bad-csv-status", 0, 1, "angle_rms_deg")
+
+            # Non-allowlisted status in study.json rejected by seed_summary and paired_comparison fallback
+            bad_json = make_three_state_lab_bundle(self.root, "bad-json-status", include_csv_status=False)
+            sj_path = bad_json / "study.json"
+            doc = json.loads(sj_path.read_text(encoding="utf-8"))
+            doc["conditions"][1]["equilibration"]["status"] = "bogus_status"
+            sj_path.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                seed_summary_data(root_fd, "bad-json-status", 17, condition=1)
+            with self.assertRaises(ValueError):
+                paired_comparison_data(root_fd, "bad-json-status", 0, 1, "angle_rms_deg")
+
+            # Non-finite observable metric value in study.json rejected by seed_summary
+            bad_rhat = make_three_state_lab_bundle(self.root, "bad-rhat", include_csv_status=True)
+            rhat_path = bad_rhat / "study.json"
+            rhat_path.write_text(
+                rhat_path.read_text(encoding="utf-8").replace("2.085", "NaN"),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                seed_summary_data(root_fd, "bad-rhat", 17, condition=2)
+
+            # Malformed any_drift_significant or observable warnings rejected by seed_summary
+            bad_obs = make_three_state_lab_bundle(self.root, "bad-obs", include_csv_status=True)
+            obs_path = bad_obs / "study.json"
+            doc_obs = json.loads(obs_path.read_text(encoding="utf-8"))
+            doc_obs["conditions"][2]["equilibration"]["temperature"]["any_drift_significant"] = "yes"
+            obs_path.write_text(json.dumps(doc_obs), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                seed_summary_data(root_fd, "bad-obs", 17, condition=2)
+
+            # Legacy 19-col and 8-col bundles return None for missing status without error
+            ss_legacy19 = seed_summary_data(root_fd, "rich-lab", 17, condition=1)
+            self.assertIsNone(ss_legacy19["equilibration"]["status"])
+            self.assertIsNone(ss_legacy19["equilibration"]["observable_summaries"]["temperature"]["rhat"])
+            pc_legacy8 = paired_comparison_data(root_fd, "legacy-lab", 0, 1, "angle_rms_deg")
+            self.assertEqual(pc_legacy8["caveats"]["inconclusive_conditions"], [])
+            self.assertEqual(pc_legacy8["caveats"]["not_equilibrated_conditions"], [])
 
     @unittest.skipUnless(os.environ.get("HIVE_BIN"), "requires HIVE_BIN for native CLI parity")
     def test_paired_comparison_cli_parity_with_native_binary(self) -> None:

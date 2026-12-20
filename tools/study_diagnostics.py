@@ -41,9 +41,7 @@ def _is_finite_str(raw: str) -> bool:
 
 def _ensemble_fields(source: dict[str, Any]) -> dict[str, Any]:
     return {
-        key: source[key]
-        for key in ("ensemble_mean", "ensemble_sem", "within_chain_sem")
-        if key in source
+        key: source[key] for key in ("ensemble_mean", "ensemble_sem", "within_chain_sem") if key in source
     }
 
 
@@ -233,9 +231,7 @@ def _diagnose_lab_metric(
     if paths is None:
         return None, None, True
     try:
-        diag = sampling.diagnose(
-            paths, column=col, start_step=start_step, stop_step=stop_step, detect=detect
-        )
+        diag = sampling.diagnose(paths, column=col, start_step=start_step, stop_step=stop_step, detect=detect)
     except ValueError:
         if strict:
             raise
