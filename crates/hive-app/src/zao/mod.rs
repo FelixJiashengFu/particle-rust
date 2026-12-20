@@ -11,6 +11,7 @@ mod tests;
 #[cfg(test)]
 mod tests_inspector;
 pub(crate) mod view;
+mod xyz;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,7 @@ struct Study {
     ensemble: Ensemble,
     molecules: Vec<Molecule>,
     embedding: Option<Vec<f32>>,
+    has_energies: bool,
 }
 
 impl Query {
@@ -144,20 +146,84 @@ impl Study {
             ensemble,
             molecules,
             embedding: None,
+            has_energies: true,
+        })
+    }
+
+    fn new_xyz(query: Query, ensemble: Ensemble, has_energies: bool) -> Result<Self> {
+        ensure!(
+            (1..=query.count as usize).contains(&ensemble.conformers.len())
+                && ensemble.method == "XYZ"
+                && ensemble.energy_unit == "kcal/mol"
+                && !ensemble.canonical.is_empty()
+                && ensemble.canonical.len() <= 4096
+                && ensemble.canonical.bytes().all(|b| b.is_ascii_graphic()),
+            "Unexpected ZAO conformer response"
+        );
+        let min_e = if has_energies {
+            ensemble
+                .conformers
+                .iter()
+                .map(|c| c.energy)
+                .fold(f64::INFINITY, f64::min)
+        } else {
+            0.0
+        };
+        let mut molecules: Vec<Molecule> = Vec::with_capacity(ensemble.conformers.len());
+        for conf in &ensemble.conformers {
+            if has_energies {
+                ensure!(
+                    conf.energy.is_finite()
+                        && conf.relative_energy.is_finite()
+                        && conf.relative_energy >= 0.
+                        && (conf.energy - min_e - conf.relative_energy).abs() <= 1e-5,
+                    "Inconsistent conformer energies"
+                );
+            } else {
+                ensure!(
+                    conf.energy == 0.0 && conf.relative_energy == 0.0,
+                    "Inconsistent conformer energies"
+                );
+            }
+            let mol = Molecule::parse(&conf.molblock)?;
+            if let Some(first) = molecules.first() {
+                ensure!(
+                    mol.elements == first.elements,
+                    "Mismatched conformer topology"
+                );
+            }
+            molecules.push(mol);
+        }
+        Ok(Self {
+            query,
+            ensemble,
+            molecules,
+            embedding: None,
+            has_energies,
         })
     }
 
     fn xyz(&self, index: usize) -> String {
         let conf = &self.ensemble.conformers[index];
         let mol = &self.molecules[index];
-        let mut out = format!(
-            "{}\nParticle/Dance | {} | conformer {} | angstrom | {} {:.8} kcal/mol\n",
-            mol.elements.len(),
-            self.ensemble.canonical,
-            index + 1,
-            self.ensemble.method,
-            conf.energy
-        );
+        let mut out = if self.has_energies {
+            format!(
+                "{}\nParticle/Dance | {} | conformer {} | angstrom | {} {:.8} kcal/mol\n",
+                mol.elements.len(),
+                self.ensemble.canonical,
+                index + 1,
+                self.ensemble.method,
+                conf.energy
+            )
+        } else {
+            format!(
+                "{}\nParticle/Dance | {} | conformer {} | angstrom | {}\n",
+                mol.elements.len(),
+                self.ensemble.canonical,
+                index + 1,
+                self.ensemble.method
+            )
+        };
         for (symbol, pos) in mol.elements.iter().zip(&mol.positions) {
             out.push_str(&format!(
                 "{} {:.4} {:.4} {:.4}\n",

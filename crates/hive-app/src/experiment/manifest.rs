@@ -290,19 +290,47 @@ pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> S
         .join(", ")
 }
 
-pub(super) fn sweep_potential_series(
+pub(super) struct SweepThermoSeries {
+    pub(super) seed: u64,
+    pub(super) file: String,
+    pub(super) steps: Vec<u64>,
+    pub(super) times: Vec<f64>,
+    pub(super) potential_energy: Vec<f64>,
+    pub(super) temperature: Vec<f64>,
+    pub(super) pressure: Vec<f64>,
+    pub(super) kinetic_energy: Vec<f64>,
+    pub(super) discard: f64,
+}
+
+impl SweepThermoSeries {
+    fn to_series(&self, values: &[f64]) -> DiagnosticSeriesInput {
+        DiagnosticSeriesInput {
+            seed: self.seed,
+            file: self.file.clone(),
+            steps: self.steps.clone(),
+            times: self.times.clone(),
+            values: values.to_vec(),
+            discard: self.discard,
+        }
+    }
+}
+
+pub(super) fn sweep_thermo_series(
     seed: u64,
     thermo_file_name: &str,
     history: &hive_analytics::ThermoHistory,
     discard: f64,
-) -> DiagnosticSeriesInput {
+) -> SweepThermoSeries {
     let points = history.points();
-    DiagnosticSeriesInput {
+    SweepThermoSeries {
         seed,
         file: thermo_file_name.to_string(),
         steps: points.iter().map(|p| p.step).collect(),
         times: points.iter().map(|p| p.time).collect(),
-        values: points.iter().map(|p| p.potential_energy as f64).collect(),
+        potential_energy: points.iter().map(|p| p.potential_energy as f64).collect(),
+        temperature: points.iter().map(|p| p.temperature as f64).collect(),
+        pressure: points.iter().map(|p| p.pressure as f64).collect(),
+        kinetic_energy: points.iter().map(|p| p.kinetic_energy as f64).collect(),
         discard,
     }
 }
@@ -315,14 +343,44 @@ pub(super) fn write_sweep_diagnostics(
     let diag_conditions: Vec<ConditionDiagnosticInput> = conditions
         .iter()
         .enumerate()
-        .map(|(idx, params)| ConditionDiagnosticInput {
-            condition_index: idx,
-            params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
-            series: outcomes
+        .map(|(idx, params)| {
+            let cond_outcomes: Vec<&super::sweep::SweepRunOutcome> = outcomes
                 .iter()
                 .filter(|o| o.condition_index == idx)
-                .map(|o| o.potential_series.clone())
-                .collect(),
+                .collect();
+            let potential: Vec<DiagnosticSeriesInput> = cond_outcomes
+                .iter()
+                .map(|o| o.thermo_series.to_series(&o.thermo_series.potential_energy))
+                .collect();
+            let mut observables = BTreeMap::new();
+            observables.insert("potential_energy".to_string(), potential.clone());
+            observables.insert(
+                "temperature".to_string(),
+                cond_outcomes
+                    .iter()
+                    .map(|o| o.thermo_series.to_series(&o.thermo_series.temperature))
+                    .collect(),
+            );
+            observables.insert(
+                "pressure".to_string(),
+                cond_outcomes
+                    .iter()
+                    .map(|o| o.thermo_series.to_series(&o.thermo_series.pressure))
+                    .collect(),
+            );
+            observables.insert(
+                "kinetic_energy".to_string(),
+                cond_outcomes
+                    .iter()
+                    .map(|o| o.thermo_series.to_series(&o.thermo_series.kinetic_energy))
+                    .collect(),
+            );
+            ConditionDiagnosticInput {
+                condition_index: idx,
+                params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
+                series: potential,
+                observables,
+            }
         })
         .collect();
     let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &diag_conditions);

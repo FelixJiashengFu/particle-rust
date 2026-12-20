@@ -3,8 +3,8 @@ mod pair_table;
 use std::collections::BTreeMap;
 
 use crate::gpu_types::{
-    sw_triplet_index, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu, INDIV_ELECTRIC,
-    INDIV_GRAVITY, INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
+    ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu, INDIV_ELECTRIC, INDIV_GRAVITY,
+    INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
 };
 
 use super::reflection::{get_param_any, normalize_ident};
@@ -203,32 +203,7 @@ impl SimulationConfig {
         })?;
         table.resize(total, SwTripletGpu::default());
 
-        for rule in &self.three_body {
-            if rule.kind != ForceKind::StillingerWeber {
-                continue;
-            }
-            let epsilon = get_param_any(&rule.params, &["epsilon"], 1.0);
-            let lambda = get_param_any(&rule.params, &["lambda"], 21.0);
-            let cos_theta0 = get_param_any(&rule.params, &["cosTheta0", "cos_theta0"], -1.0 / 3.0);
-            let entry = SwTripletGpu {
-                params: [epsilon, lambda, cos_theta0, 1.0],
-            };
-
-            match &rule.triplet {
-                None => {
-                    table.fill(entry);
-                }
-                Some([t0, t1, t2]) => {
-                    if let (Some(i0), Some(i1), Some(i2)) = (
-                        self.species_index(t0),
-                        self.species_index(t1),
-                        self.species_index(t2),
-                    ) {
-                        table[sw_triplet_index(i0, i1, i2, n)] = entry;
-                    }
-                }
-            }
-        }
+        super::sw_pack::pack_stillinger_weber_triplets(self, &mut table, n);
 
         Ok(table)
     }

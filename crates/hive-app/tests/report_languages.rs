@@ -1,48 +1,69 @@
 #![allow(clippy::too_many_lines)]
 
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::Path;
 
-const EXPECTED_LOCALES: [&str; 5] = ["en", "zh", "uk", "fr", "de"];
+use hive_i18n_build::{
+    load_and_validate_report_catalog, load_studio_catalogs, REPORT_LOCALES,
+    REQUIRED_WARNING_ALIASES,
+};
 
-fn load_studio_catalogs() -> BTreeMap<&'static str, BTreeMap<String, String>> {
-    let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
-    EXPECTED_LOCALES
-        .into_iter()
-        .map(|lang| {
-            let raw = fs::read_to_string(locales_dir.join(format!("{lang}.json"))).unwrap();
-            let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
-            (lang, map)
-        })
-        .collect()
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn resolve_entry(
-    entry: &Value,
-    studio: &BTreeMap<&'static str, BTreeMap<String, String>>,
-) -> Vec<String> {
-    if let Some(s) = entry.as_str() {
-        let key = s
-            .strip_prefix("@studio:")
-            .expect("string catalog entries must use @studio:<key>");
-        return EXPECTED_LOCALES
-            .iter()
-            .map(|lang| studio[lang][key].clone())
-            .collect();
+fn is_ident_or_accessor_byte(b: u8) -> bool {
+    is_ident_byte(b) || b == b'$' || b == b'.'
+}
+
+/// Extracts static `t('key')`, `t("key")`, `data-t="key"`, and `data-t='key'` references from HTML.
+fn extract_template_i18n_keys(html: &str) -> BTreeSet<String> {
+    let bytes = html.as_bytes();
+    let mut keys = BTreeSet::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"data-t=") {
+            let q_idx = i + b"data-t=".len();
+            if let Some((key, next)) = parse_quoted_ident(bytes, q_idx) {
+                keys.insert(key);
+                i = next;
+                continue;
+            }
+        }
+        if bytes[i] == b't'
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'('
+            && (i == 0 || !is_ident_or_accessor_byte(bytes[i - 1]))
+        {
+            if let Some((key, next)) = parse_quoted_ident(bytes, i + 2) {
+                keys.insert(key);
+                i = next;
+                continue;
+            }
+        }
+        i += 1;
     }
-    let obj = entry
-        .as_object()
-        .expect("entry must be a @studio ref or locale object");
-    EXPECTED_LOCALES
-        .iter()
-        .map(|lang| {
-            let val = obj[*lang].as_str().unwrap();
-            assert!(!val.trim().is_empty(), "empty translation for {lang}");
-            val.to_owned()
-        })
-        .collect()
+
+    keys
+}
+
+fn parse_quoted_ident(bytes: &[u8], quote_idx: usize) -> Option<(String, usize)> {
+    let quote = *bytes.get(quote_idx)?;
+    if quote != b'\'' && quote != b'"' {
+        return None;
+    }
+    let start = quote_idx + 1;
+    let mut end = start;
+    while end < bytes.len() && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    if end > start && bytes.get(end) == Some(&quote) {
+        let key = std::str::from_utf8(&bytes[start..end]).ok()?.to_owned();
+        Some((key, end + 1))
+    } else {
+        None
+    }
 }
 
 #[test]
@@ -71,50 +92,70 @@ fn standalone_reports_start_in_english_enforce_strict_csp_and_use_shared_placeho
             .skip(1)
             .map(|option| option.split_once('"').unwrap().0)
             .collect();
-        assert_eq!(languages, EXPECTED_LOCALES);
+        assert_eq!(languages, REPORT_LOCALES);
     }
 }
 
 #[test]
 fn shared_report_catalog_translates_all_five_locales_and_normalizes_warning_aliases() {
-    let studio = load_studio_catalogs();
-    let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/reports.json");
-    let catalog: Value = serde_json::from_str(&fs::read_to_string(catalog_path).unwrap()).unwrap();
+    let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let studio = load_studio_catalogs(&locales_dir).expect("Studio catalogs load cleanly");
+    let catalog = load_and_validate_report_catalog(&locales_dir, &studio)
+        .expect("reports.json validates cleanly");
 
-    let locales: Vec<&str> = catalog["locales"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(locales, EXPECTED_LOCALES);
+    assert!(!catalog.warnings.is_empty());
+    assert!(!catalog.lab.is_empty());
+    assert!(!catalog.mixing.is_empty());
+    assert!(!catalog.research.is_empty());
+    assert!(!catalog.sweep.is_empty());
 
-    for section in ["warnings", "lab", "mixing", "research", "sweep"] {
-        let entries = catalog[section].as_object().unwrap();
-        assert!(!entries.is_empty(), "section `{section}` must not be empty");
-        for (key, value) in entries {
-            if let Some(items) = value.as_array() {
-                assert!(!items.is_empty(), "empty array for {section}.{key}");
-                for item in items {
-                    let row = resolve_entry(item, &studio);
-                    assert_eq!(row.len(), EXPECTED_LOCALES.len());
-                }
-            } else {
-                let row = resolve_entry(value, &studio);
-                assert_eq!(row.len(), EXPECTED_LOCALES.len());
-            }
-        }
-    }
-
-    let aliases = catalog["warning_aliases"].as_object().unwrap();
-    assert_eq!(aliases["low_effective_count"], "low_effective_samples");
-    assert_eq!(aliases["high_rhat"], "check_replica_agreement");
-    let warnings = catalog["warnings"].as_object().unwrap();
-    for (alias, target) in aliases {
-        let target_key = target.as_str().unwrap();
+    for &(alias, target) in REQUIRED_WARNING_ALIASES {
+        assert_eq!(
+            catalog.warning_aliases.get(alias).map(String::as_str),
+            Some(target)
+        );
         assert!(
-            warnings.contains_key(target_key),
-            "warning alias `{alias}` points to missing warning `{target_key}`"
+            catalog.warnings.contains_key(target),
+            "warning alias `{alias}` points to missing warning `{target}`"
+        );
+    }
+}
+
+#[test]
+fn html_report_templates_reference_existing_keys_in_reports_json() {
+    let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let studio = load_studio_catalogs(&locales_dir).expect("Studio catalogs load cleanly");
+    let catalog = load_and_validate_report_catalog(&locales_dir, &studio)
+        .expect("reports.json validates cleanly");
+
+    let templates = [
+        ("lab", include_str!("../src/lab/report.html"), &catalog.lab),
+        (
+            "mixing",
+            include_str!("../src/trajectory/mixing.html"),
+            &catalog.mixing,
+        ),
+        (
+            "sweep",
+            include_str!("../src/experiment/report.html"),
+            &catalog.sweep,
+        ),
+    ];
+
+    for (section, html, entries) in templates {
+        let referenced = extract_template_i18n_keys(html);
+        assert!(
+            !referenced.is_empty(),
+            "expected static i18n references in `{section}` HTML template"
+        );
+        let missing: Vec<&str> = referenced
+            .iter()
+            .filter(|key| !entries.contains_key(key.as_str()))
+            .map(String::as_str)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "HTML template for `{section}` references missing keys in reports.json: {missing:?}"
         );
     }
 }

@@ -2,13 +2,11 @@ mod analytics_csv;
 mod export_dispatch;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use anyhow::{Context, Result};
-use hive_analytics::ConfigMismatchPolicy;
-use hive_core::SimulationConfig;
+use anyhow::Result;
 
 use self::export_dispatch::{
     apply_analytics_export, apply_export_outcome, apply_image_capture, apply_save_yaml,
@@ -21,6 +19,7 @@ use crate::png_worker::{
     DrainingPngWorker, PngEncodeWorker, PngWorkerSummary, PNG_WORKER_QUEUE_BOUND,
 };
 use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::bundle::BundleRunSelection;
 use crate::studio::export_worker::{ExportJob, ExportWorker};
 use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::recording_capture::{
@@ -31,11 +30,15 @@ use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::SimulationBackend;
 mod dialogs;
+mod trajectory_worker;
 use dialogs::dialog_spec;
+pub use dialogs::save_color_image_png;
+pub(crate) use trajectory_worker::handle_dropped_paths;
+pub use trajectory_worker::BundleWorkspaceDispatch;
+use trajectory_worker::{spawn_trajectory_worker, TrajectoryLoadRequest, TrajectoryLoadSource};
 
 use crate::ui::file_dialog::{AsyncDialogRunner, DialogResult};
 use crate::ui::i18n::{Msg, UiLang};
-use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
 
 /// Default frame limit for interactive Studio PNG sequence recordings.
@@ -48,6 +51,7 @@ type PendingShot = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
 pub enum DialogKind {
     OpenYaml,
     OpenTrajectory,
+    OpenBundle,
     SaveYaml,
     SavePng,
     SaveStudioScreenshot,
@@ -90,15 +94,6 @@ pub struct TrajectoryLoadOutcome {
     pub result: std::result::Result<replay::PreparedTrajectory, String>,
 }
 
-struct TrajectoryLoadRequest {
-    max_bytes: usize,
-    thermo_capacity: usize,
-    generation: u64,
-    path: PathBuf,
-    active_config: Option<SimulationConfig>,
-    ctx: egui::Context,
-}
-
 struct DrainingRecording {
     worker: DrainingPngWorker,
     dir: Option<PathBuf>,
@@ -112,6 +107,8 @@ pub struct IoWorker {
     trajectory_req_tx: Option<mpsc::Sender<TrajectoryLoadRequest>>,
     pub(crate) trajectory_tx: mpsc::Sender<TrajectoryLoadOutcome>,
     trajectory_rx: mpsc::Receiver<TrajectoryLoadOutcome>,
+    workspace_tx: mpsc::Sender<(u64, BundleWorkspaceDispatch)>,
+    workspace_rx: mpsc::Receiver<(u64, BundleWorkspaceDispatch)>,
     load_generation: u64,
     latest_load_generation: Arc<AtomicU64>,
     studio_shot: PendingShot,
@@ -139,11 +136,14 @@ impl Default for IoWorker {
 impl IoWorker {
     pub fn new() -> Self {
         let (trajectory_tx, trajectory_rx) = mpsc::channel();
+        let (workspace_tx, workspace_rx) = mpsc::channel();
         Self {
             dialogs: AsyncDialogRunner::new(),
             trajectory_req_tx: None,
             trajectory_tx,
             trajectory_rx,
+            workspace_tx,
+            workspace_rx,
             load_generation: 0,
             latest_load_generation: Arc::new(AtomicU64::new(0)),
             studio_shot: Arc::new(Mutex::new(None)),
@@ -220,8 +220,41 @@ impl IoWorker {
             (!state.sim.used_fallback_config).then(|| state.sim.effective_config().clone());
         let request = TrajectoryLoadRequest {
             generation,
-            path,
+            source: TrajectoryLoadSource::File(path),
             active_config,
+            max_bytes: analytics.history.max_bytes(),
+            thermo_capacity: analytics.cache.thermo_history.capacity(),
+            ctx: ctx.clone(),
+        };
+        if let Err(err) = self
+            .ensure_trajectory_worker()
+            .and_then(|tx| tx.send(request).map_err(anyhow::Error::from))
+        {
+            self.trajectory_req_tx = None;
+            replay::report_trajectory_load_failed(state, &err.to_string());
+        }
+        generation
+    }
+
+    /// Enqueues a background `hive-study/2` bundle load on the trajectory worker thread.
+    pub fn enqueue_bundle_load(
+        &mut self,
+        dir: PathBuf,
+        selection: Option<BundleRunSelection>,
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        analytics: &AnalyticsController,
+    ) -> u64 {
+        let generation = self.invalidate_trajectory_loads();
+        let lang = state.chrome.lang;
+        state.notify(
+            format!("{}: {}", lang.tr(Msg::LoadingBundle), dir.display()),
+            ToastKind::Info,
+        );
+        let request = TrajectoryLoadRequest {
+            generation,
+            source: TrajectoryLoadSource::Bundle { dir, selection },
+            active_config: None,
             max_bytes: analytics.history.max_bytes(),
             thermo_capacity: analytics.cache.thermo_history.capacity(),
             ctx: ctx.clone(),
@@ -238,39 +271,28 @@ impl IoWorker {
 
     fn ensure_trajectory_worker(&mut self) -> Result<&mpsc::Sender<TrajectoryLoadRequest>> {
         if self.trajectory_req_tx.is_none() {
-            let (req_tx, req_rx) = mpsc::channel::<TrajectoryLoadRequest>();
-            let out_tx = self.trajectory_tx.clone();
-            let latest_gen = Arc::clone(&self.latest_load_generation);
-            std::thread::Builder::new()
-                .name("hive-trajectory-loader".to_string())
-                .spawn(move || {
-                    while let Ok(req) = req_rx.recv() {
-                        if req.generation != latest_gen.load(Ordering::Acquire) {
-                            continue;
-                        }
-                        let result = replay::prepare_trajectory_from_path(
-                            &req.path,
-                            req.max_bytes,
-                            req.thermo_capacity,
-                            req.active_config.as_ref(),
-                            ConfigMismatchPolicy::FallbackToSynthesized,
-                        );
-                        if req.generation != latest_gen.load(Ordering::Acquire) {
-                            continue;
-                        }
-                        let _ = out_tx.send(TrajectoryLoadOutcome {
-                            generation: req.generation,
-                            result,
-                        });
-                        req.ctx.request_repaint();
-                    }
-                })?;
+            let req_tx = spawn_trajectory_worker(
+                self.trajectory_tx.clone(),
+                self.workspace_tx.clone(),
+                Arc::clone(&self.latest_load_generation),
+            )?;
             self.trajectory_req_tx = Some(req_tx);
         }
         Ok(self
             .trajectory_req_tx
             .as_ref()
             .expect("trajectory worker channel initialized"))
+    }
+
+    /// Drains workspace redirects (`StudyKind::Lab` / `StudyKind::Zao`) matching the active generation.
+    pub fn poll_workspace_dispatches(&mut self) -> Vec<BundleWorkspaceDispatch> {
+        let mut ready = Vec::new();
+        while let Ok((gen, dispatch)) = self.workspace_rx.try_recv() {
+            if gen == self.load_generation {
+                ready.push(dispatch);
+            }
+        }
+        ready
     }
 
     /// Drains completed trajectory loads from the background worker channel, discarding any
@@ -569,7 +591,7 @@ impl IoWorker {
         };
         let lang = session.state.chrome.lang;
         match kind {
-            DialogKind::OpenTrajectory | DialogKind::OpenYaml => {
+            DialogKind::OpenTrajectory | DialogKind::OpenYaml | DialogKind::OpenBundle => {
                 apply_open_dialog(kind, path, ctx, session, lang);
             }
             DialogKind::SaveYaml => apply_save_yaml(path, ctx, session),
@@ -653,6 +675,12 @@ fn apply_open_dialog<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     lang: UiLang,
 ) {
+    if kind == DialogKind::OpenBundle {
+        session
+            .io
+            .enqueue_bundle_load(path, None, ctx, &mut session.state, &session.analytics);
+        return;
+    }
     if kind == DialogKind::OpenTrajectory || replay::is_trajectory_path(&path) {
         session
             .io
@@ -731,38 +759,6 @@ fn report_recording_summary(
         ),
         ToastKind::Success,
     );
-}
-
-pub fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
-    let w = img.width() as u32;
-    let h = img.height() as u32;
-    if w == 0 || h == 0 {
-        anyhow::bail!("Screenshot image has zero dimensions ({w}x{h})");
-    }
-    let bg = [
-        BG_OBSIDIAN.r() as u16,
-        BG_OBSIDIAN.g() as u16,
-        BG_OBSIDIAN.b() as u16,
-    ];
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in img.pixels() {
-        let a = px.a() as u16;
-        let inv_a = 255u16.saturating_sub(a);
-        let r = (px.r() as u16 + (bg[0] * inv_a + 127) / 255).min(255) as u8;
-        let g = (px.g() as u16 + (bg[1] * inv_a + 127) / 255).min(255) as u8;
-        let b = (px.b() as u16 + (bg[2] * inv_a + 127) / 255).min(255) as u8;
-        rgba.extend_from_slice(&[r, g, b, 255]);
-    }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let out = image::RgbaImage::from_raw(w, h, rgba)
-        .context("Failed to create RgbaImage from egui screenshot")?;
-    out.save(path)
-        .with_context(|| format!("Failed to save screenshot PNG `{}`", path.display()))?;
-    Ok(())
 }
 
 #[cfg(test)]

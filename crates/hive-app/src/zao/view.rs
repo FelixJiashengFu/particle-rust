@@ -185,13 +185,48 @@ impl Panel {
         });
     }
 
-    fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
+    pub(crate) fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.spawn_job("zao-load", Some(ctx.clone()), move || {
             Study::load_path(&path).map(Output::Geometry)
         });
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context, lang: UiLang) {
+        if let Some(outcome) = self.job.as_ref().map(Receiver::try_recv) {
+            match outcome {
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                done => {
+                    self.job = None;
+                    match done {
+                        Err(TryRecvError::Disconnected) => {
+                            self.error = Some("ZAO worker stopped".into());
+                        }
+                        Ok(Err(e)) => self.error = Some(format!("{e:#}")),
+                        Ok(Ok(Output::Geometry(study))) => {
+                            self.push_study(study);
+                        }
+                        Ok(Ok(Output::Vector { study_id, values })) => {
+                            if let Some(entry) = self.studies.iter_mut().find(|e| e.id == study_id)
+                            {
+                                entry.set_embedding(values);
+                            }
+                        }
+                        Ok(Ok(Output::Exported(out))) => {
+                            self.error = None;
+                            self.message =
+                                format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
+                        }
+                        Ok(Ok(Output::Launched)) => {
+                            self.error = None;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
+                }
+            }
+        }
+
         for result in self.dialogs.poll() {
             if let DialogResult::Selected { key, path } = result {
                 match key {
@@ -209,34 +244,6 @@ impl Panel {
                 }
             }
         }
-
-        let Some(job) = &self.job else {
-            return;
-        };
-        match job.try_recv() {
-            Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(100));
-                return;
-            }
-            Err(TryRecvError::Disconnected) => self.error = Some("ZAO worker stopped".into()),
-            Ok(Err(e)) => self.error = Some(format!("{e:#}")),
-            Ok(Ok(Output::Geometry(study))) => {
-                self.push_study(study);
-            }
-            Ok(Ok(Output::Vector { study_id, values })) => {
-                if let Some(entry) = self.studies.iter_mut().find(|e| e.id == study_id) {
-                    entry.set_embedding(values);
-                }
-            }
-            Ok(Ok(Output::Exported(out))) => {
-                self.error = None;
-                self.message = format!("{} · {}", lang.tr(Msg::LabSaved), out.display());
-            }
-            Ok(Ok(Output::Launched)) => {
-                self.error = None;
-            }
-        }
-        self.job = None;
     }
 
     fn handle_conformer_keys(&mut self, ctx: &egui::Context) {

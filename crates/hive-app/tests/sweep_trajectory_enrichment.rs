@@ -54,6 +54,40 @@ fn verify_sha256sums(dir: &Path) -> usize {
     count
 }
 
+fn run_sweep_xyz(preset: &str, seeds: &str, extra: &[&str], out_dir: &Path, label: &str) {
+    let out_str = out_dir.to_str().unwrap();
+    let mut args = vec![
+        "sweep",
+        "--preset",
+        preset,
+        "--set",
+        "simulation.count=32",
+        "--seeds",
+        seeds,
+        "--steps",
+        "20",
+        "--out-xyz",
+        "--xyz-every",
+        "10",
+        "--out-dir",
+        out_str,
+    ];
+    args.extend_from_slice(extra);
+    assert_ok(run_cli(&args), label);
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn extract_report_payload(dir: &Path) -> Value {
+    let html = fs::read_to_string(dir.join("index.html")).expect("read index.html");
+    let marker = r#"<script id="data" type="application/json">"#;
+    let (_, rest) = html.split_once(marker).expect("missing report data script");
+    let (json_str, _) = rest.split_once("</script>").expect("unclosed data script");
+    serde_json::from_str(json_str).expect("parse embedded report JSON")
+}
+
 fn snapshot_dir_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(dir)
         .expect("read_dir")
@@ -77,25 +111,11 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
     let sweep_str = sweep_dir.to_str().unwrap();
 
     // 1. sweep --out-xyz --xyz-every 10
-    assert_ok(
-        run_cli(&[
-            "sweep",
-            "--preset",
-            "01_morse_liquids",
-            "--set",
-            "simulation.count=32",
-            "--param",
-            "simulation.targetVelocity=1.0,3.0",
-            "--seeds",
-            "1,2",
-            "--steps",
-            "20",
-            "--out-xyz",
-            "--xyz-every",
-            "10",
-            "--out-dir",
-            sweep_str,
-        ]),
+    run_sweep_xyz(
+        "01_morse_liquids",
+        "1,2",
+        &["--param", "simulation.targetVelocity=1.0,3.0"],
+        &sweep_dir,
         "sweep --out-xyz",
     );
 
@@ -105,18 +125,14 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
             assert!(sweep_dir.join(&xyz).is_file(), "missing {xyz}");
         }
     }
-    let summary_before: Value =
-        serde_json::from_str(&fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap())
-            .unwrap();
+    let summary_before = read_json(&sweep_dir.join("sweep_summary.json"));
     for run in summary_before["runs"].as_array().unwrap() {
         assert!(run["xyz_file"].as_str().unwrap().ends_with(".xyz.gz"));
     }
     for cond in summary_before["conditions"].as_array().unwrap() {
         assert_eq!(cond["xyz_files"].as_array().unwrap().len(), 2);
     }
-    let manifest: Value =
-        serde_json::from_str(&fs::read_to_string(sweep_dir.join("manifest.json")).unwrap())
-            .unwrap();
+    let manifest = read_json(&sweep_dir.join("manifest.json"));
     for cond in manifest["conditions"].as_array().unwrap() {
         assert_eq!(cond["xyz_files"].as_array().unwrap().len(), 2);
     }
@@ -174,10 +190,8 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
         "trajectory tracer-dynamics --sweep-dir",
     );
 
-    // Verify per-run JSON, sweep_summary.json, sweep_table.csv, ro-crate-metadata.json, SHA256SUMS.
-    let run0: Value =
-        serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s1.json")).unwrap())
-            .unwrap();
+    // Verify per-run JSON, sweep_summary.json, sweep_table.csv, index.html, ro-crate-metadata.json, SHA256SUMS.
+    let run0 = read_json(&sweep_dir.join("run_c000_s1.json"));
     assert!(run0["trajectory"]["structure_factor"]["s_k_peak"]
         .as_f64()
         .is_some_and(f64::is_finite));
@@ -213,9 +227,7 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
         );
     }
 
-    let summary_after: Value =
-        serde_json::from_str(&fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap())
-            .unwrap();
+    let summary_after = read_json(&sweep_dir.join("sweep_summary.json"));
     let cond0_obs = summary_after["conditions"][0]["observables"]
         .as_object()
         .unwrap();
@@ -231,11 +243,33 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
     assert!(csv_header.contains("trajectory.structure_factor.s_k_peak_mean"));
     assert!(csv_header.contains("trajectory.mixing.mean_unlike_fraction_mean"));
 
-    let crate_meta: Value = serde_json::from_str(
-        &fs::read_to_string(sweep_dir.join("ro-crate-metadata.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(crate_meta["@graph"].is_array());
+    let report_after = extract_report_payload(&sweep_dir);
+    let report_obs: Vec<&str> = report_after["observables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for key in [
+        "trajectory.structure_factor.s_k_peak",
+        "trajectory.mixing.mean_unlike_fraction",
+    ] {
+        assert!(report_obs.contains(&key), "index.html missing {key}");
+        let html_stat = &report_after["conditions"][0]["observables"][key];
+        assert!(html_stat["mean"].as_f64().is_some_and(f64::is_finite));
+        assert_eq!(html_stat["mean"], cond0_obs[key]["mean"]);
+        assert_eq!(html_stat["n"], cond0_obs[key]["n"]);
+    }
+
+    let crate_meta = read_json(&sweep_dir.join("ro-crate-metadata.json"));
+    let graph = crate_meta["@graph"].as_array().unwrap();
+    let html_len = fs::metadata(sweep_dir.join("index.html"))
+        .unwrap()
+        .len()
+        .to_string();
+    assert!(graph
+        .iter()
+        .any(|n| n["@id"] == "index.html" && n["contentSize"] == html_len));
     verify_sha256sums(&sweep_dir);
 
     // 3. compare --all-conditions reports trajectory.* alongside thermodynamics.
@@ -250,7 +284,7 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
         ]),
         "compare --all-conditions",
     );
-    let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
+    let cmp_val = read_json(&cmp_json);
     let obs_rows = cmp_val["comparisons"][0]["observables"].as_array().unwrap();
     let sf_row = obs_rows
         .iter()
@@ -286,8 +320,7 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
         ]),
         "paired-sweep trajectory metric",
     );
-    let paired_val: Value =
-        serde_json::from_str(&fs::read_to_string(&paired_json).unwrap()).unwrap();
+    let paired_val = read_json(&paired_json);
     assert_eq!(paired_val["baseline_condition"], 0);
     let p_comp = &paired_val["comparisons"][0];
     assert_eq!(p_comp["candidate_condition"], 1);
@@ -299,7 +332,7 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
     // 5. Parameter mismatch detection in both compare --strict and paired-sweep.
     for seed in [1u64, 2] {
         let p = sweep_dir.join(format!("run_c001_s{seed}.json"));
-        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        let mut doc = read_json(&p);
         doc["provenance"]["trajectory_analyses"]["structure_factor"]["k_max"] =
             serde_json::json!(9.9);
         fs::write(&p, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
@@ -337,8 +370,7 @@ fn end_to_end_sweep_xyz_enrichment_compare_and_paired_sweep() {
         ]),
         "paired-sweep with mismatched params",
     );
-    let pm_val: Value =
-        serde_json::from_str(&fs::read_to_string(&paired_mismatch).unwrap()).unwrap();
+    let pm_val = read_json(&paired_mismatch);
     assert_eq!(
         pm_val["comparisons"][0]["caveats"]["analytics_params_mismatch"],
         true
@@ -350,25 +382,9 @@ fn charge_transport_and_silicon_order_sweep_dir_work() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ionic_dir = tmp.path().join("ionic_sweep");
     let ionic_str = ionic_dir.to_str().unwrap();
-    assert_ok(
-        run_cli(&[
-            "sweep",
-            "--preset",
-            "07_ionic_nacl_crystal",
-            "--set",
-            "simulation.count=32",
-            "--seeds",
-            "1",
-            "--steps",
-            "20",
-            "--out-xyz",
-            "--xyz-every",
-            "10",
-            "--out-dir",
-            ionic_str,
-        ]),
-        "ionic sweep",
-    );
+    run_sweep_xyz("07_ionic_nacl_crystal", "1", &[], &ionic_dir, "ionic sweep");
+    // Simulate an older sweep directory lacking index.html; enrichment must recreate and seal it.
+    fs::remove_file(ionic_dir.join("index.html")).unwrap();
     assert_ok(
         run_cli(&[
             "trajectory",
@@ -397,9 +413,7 @@ fn charge_transport_and_silicon_order_sweep_dir_work() {
         ]),
         "trajectory silicon-order --sweep-dir",
     );
-    let ionic_run: Value =
-        serde_json::from_str(&fs::read_to_string(ionic_dir.join("run_c000_s1.json")).unwrap())
-            .unwrap();
+    let ionic_run = read_json(&ionic_dir.join("run_c000_s1.json"));
     assert!(ionic_run["trajectory"]["charge_transport"]
         .as_object()
         .unwrap()
@@ -410,6 +424,18 @@ fn charge_transport_and_silicon_order_sweep_dir_work() {
         .unwrap()
         .values()
         .any(|v| v.as_f64().is_some_and(f64::is_finite)));
+    let ionic_report = extract_report_payload(&ionic_dir);
+    let ionic_obs = ionic_report["conditions"][0]["observables"]
+        .as_object()
+        .unwrap();
+    assert!(ionic_obs
+        .iter()
+        .any(|(k, v)| k.starts_with("trajectory.charge_transport.")
+            && v["mean"].as_f64().is_some_and(f64::is_finite)));
+    assert!(ionic_obs
+        .iter()
+        .any(|(k, v)| k.starts_with("trajectory.silicon_order.")
+            && v["mean"].as_f64().is_some_and(f64::is_finite)));
     verify_sha256sums(&ionic_dir);
 }
 
@@ -417,25 +443,7 @@ fn charge_transport_and_silicon_order_sweep_dir_work() {
 fn multi_replicate_mixing_and_single_trajectory_backward_compat() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let sweep_dir = tmp.path().join("mix_sweep");
-    assert_ok(
-        run_cli(&[
-            "sweep",
-            "--preset",
-            "01_morse_liquids",
-            "--set",
-            "simulation.count=32",
-            "--seeds",
-            "1,2",
-            "--steps",
-            "20",
-            "--out-xyz",
-            "--xyz-every",
-            "10",
-            "--out-dir",
-            sweep_dir.to_str().unwrap(),
-        ]),
-        "mixing sweep",
-    );
+    run_sweep_xyz("01_morse_liquids", "1,2", &[], &sweep_dir, "mixing sweep");
     let f1 = sweep_dir.join("run_c000_s1.xyz.gz");
     let f2 = sweep_dir.join("run_c000_s2.xyz.gz");
 
@@ -548,7 +556,7 @@ interactions:
             "analyze with provenance flags",
         );
     }
-    let a1_val: Value = serde_json::from_str(&fs::read_to_string(&a1).unwrap()).unwrap();
+    let a1_val = read_json(&a1);
     assert_eq!(a1_val["provenance"]["seed"], 42);
     assert_eq!(
         a1_val["provenance"]["overrides"]["params"]["simulation.count"],
@@ -607,8 +615,7 @@ interactions:
         ]),
         "trajectory bundle with provenance flags",
     );
-    let b_summary: Value =
-        serde_json::from_str(&fs::read_to_string(bdir.join("summary.json")).unwrap()).unwrap();
+    let b_summary = read_json(&bdir.join("summary.json"));
     assert_eq!(b_summary["provenance"]["seed"], 42);
     assert_eq!(
         b_summary["provenance"]["overrides"]["params"]["simulation.count"],
@@ -622,23 +629,11 @@ fn sweep_dir_rejects_symlinks_path_escape_and_preserves_dir_on_failure() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let sweep_dir = tmp.path().join("atomic_sweep");
     let sweep_str = sweep_dir.to_str().unwrap();
-    assert_ok(
-        run_cli(&[
-            "sweep",
-            "--preset",
-            "01_morse_liquids",
-            "--set",
-            "simulation.count=32",
-            "--seeds",
-            "1",
-            "--steps",
-            "20",
-            "--out-xyz",
-            "--xyz-every",
-            "10",
-            "--out-dir",
-            sweep_str,
-        ]),
+    run_sweep_xyz(
+        "01_morse_liquids",
+        "1",
+        &[],
+        &sweep_dir,
         "sweep for atomicity test",
     );
 
@@ -677,8 +672,7 @@ fn sweep_dir_rejects_symlinks_path_escape_and_preserves_dir_on_failure() {
 
     // 3. Path escape in sweep_summary.json xyz_file must be rejected cleanly.
     let summary_path = sweep_dir.join("sweep_summary.json");
-    let mut manifest: Value =
-        serde_json::from_str(&fs::read_to_string(&summary_path).unwrap()).unwrap();
+    let mut manifest = read_json(&summary_path);
     manifest["runs"][0]["xyz_file"] = serde_json::json!("../escape.xyz.gz");
     fs::write(
         &summary_path,

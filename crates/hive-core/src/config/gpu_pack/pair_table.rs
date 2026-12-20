@@ -2,7 +2,7 @@
 
 use crate::gpu_types::{
     PairInteractionGpu, PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES,
-    PAIR_MIE, PAIR_MORSE, PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
+    PAIR_MIE, PAIR_MORSE, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
 };
 use crate::potentials::{mie_validated_norm, yukawa_v_shift, PairCutoff};
 
@@ -68,56 +68,7 @@ impl SimulationConfig {
     }
 
     fn pack_stillinger_weber_rules(&self, table: &mut [PairInteractionGpu], n: usize) {
-        // Stillinger-Weber parameters apply to matching triplets or globally across species
-        for rule in &self.three_body {
-            if rule.kind != ForceKind::StillingerWeber {
-                continue;
-            }
-            let sw_two = [
-                get_param_any(&rule.params, &["epsilon"], 1.0),
-                get_param_any(&rule.params, &["sigma"], 2.0),
-                get_param_any(&rule.params, &["a", "a_cut", "cutoffFactor"], 1.8),
-                get_param_any(&rule.params, &["A", "bigA"], 7.049_556),
-            ];
-            let sw_three = [
-                get_param_any(&rule.params, &["B", "bigB"], 0.602_224_6),
-                get_param_any(&rule.params, &["p"], 4.0),
-                get_param_any(&rule.params, &["q"], 0.0),
-                get_param_any(&rule.params, &["lambda"], 21.0),
-            ];
-            let sw_gamma = get_param_any(&rule.params, &["gamma"], 1.2);
-            let sw_cos_theta0 =
-                get_param_any(&rule.params, &["cosTheta0", "cos_theta0"], -1.0 / 3.0);
-
-            let apply_sw = |entry: &mut PairInteractionGpu| {
-                entry.meta[0] |= PAIR_STILLINGER_WEBER;
-                entry.sw_two = sw_two;
-                entry.sw_three = sw_three;
-                entry.sw_angle[0] = sw_gamma;
-                entry.sw_angle[1] = sw_cos_theta0;
-            };
-
-            match &rule.triplet {
-                None => {
-                    for entry in table.iter_mut() {
-                        apply_sw(entry);
-                    }
-                }
-                Some([t0, t1, t2]) => {
-                    if let (Some(i0), Some(i1), Some(i2)) = (
-                        self.species_index(t0),
-                        self.species_index(t1),
-                        self.species_index(t2),
-                    ) {
-                        for arm in [i1, i2] {
-                            for idx in symmetric_pair_indices(n, i0, arm) {
-                                apply_sw(&mut table[idx]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        super::super::sw_pack::pack_stillinger_weber_rules(self, table, n);
     }
 
     fn pack_bond_rules(&self, table: &mut [PairInteractionGpu], n: usize) {

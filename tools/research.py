@@ -24,6 +24,8 @@ from bundle_contract import (
     required_v2_files,
     validate_manifest_v2,
 )
+from bundle_staging import staged_bundle_mutation
+from study_diagnostics import diagnose_lab_conditions, diagnose_sweep_conditions
 
 
 def sha256(path):
@@ -166,15 +168,27 @@ def _lab_condition_series(samples_path, column):
         if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(
             reader.fieldnames
         ):
-            raise ValueError(f"samples.csv missing required columns for {column}")
+            raise ValueError(f"{samples_path.name} missing required columns for {column}")
         for row in reader:
-            cond = int(row["condition"])
-            seed = int(row["seed"])
-            raw_val = row[column]
+            cond, seed, raw_val = int(row["condition"]), int(row["seed"]), row[column]
             if raw_val == "":
-                raise ValueError(f"missing {column} value in samples.csv for condition {cond}, seed {seed}")
+                raise ValueError(
+                    f"missing {column} value in {samples_path.name} for condition {cond}, seed {seed}"
+                )
             grouped.setdefault((cond, seed), []).append((row["step"], row["time"], raw_val))
     return grouped
+
+
+def _condition_report(idx, params, runs, source):
+    return {
+        "condition_index": idx,
+        "params": params,
+        "runs": runs,
+        "replicas": source["replicas"],
+        "ensemble_mean": source.get("ensemble_mean"),
+        "ensemble_sem": source.get("ensemble_sem"),
+        "within_chain_sem": source.get("within_chain_sem"),
+    }
 
 
 def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
@@ -212,75 +226,37 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
     if column is None:
         column = "potential_per_site" if kind == "lab" else "potential_energy"
 
-    condition_reports = []
+    condition_reports: list[dict[str, object]] = []
     pymbar_version = None
+    doc_warnings: list[str] = []
 
     if kind == "sweep":
-        for cond in conditions:
-            idx = cond["condition_index"]
-            thermo_files = cond.get("thermo_files") or [f"run_c{idx:03}_s{s}_thermo.csv" for s in seeds]
-            if len(thermo_files) != len(seeds):
-                raise ValueError(f"condition {idx}: thermo_files count does not match seeds")
-            paths = [_safe_local_file(directory, name) for name in thermo_files]
-            diag = sampling.diagnose(
-                paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
-            )
-            pymbar_version = diag.get("pymbar_version")
-            runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
-            condition_reports.append(
-                {
-                    "condition_index": idx,
-                    "params": cond.get("params", {}),
-                    "runs": runs,
-                    "replicas": diag["replicas"],
-                }
-            )
+        condition_reports, pymbar_version = diagnose_sweep_conditions(
+            directory,
+            conditions,
+            seeds,
+            column=column,
+            start_step=start_step,
+            stop_step=stop_step,
+            detect=detect,
+            sampling=sampling,
+            safe_file=_safe_local_file,
+        )
     elif kind == "lab":
-        min_samples = getattr(sampling, "MIN_SAMPLES", 8)
-        samples_path = _safe_local_file(directory, "samples.csv")
-        grouped = _lab_condition_series(samples_path, column)
-        with TemporaryDirectory(prefix=".hive-diag-") as tmp:
-            tmp_dir = Path(tmp)
-            for cond in conditions:
-                idx = cond["condition_index"]
-                paths = []
-                for seed in seeds:
-                    rows = grouped.get((idx, seed))
-                    if not rows:
-                        raise ValueError(f"samples.csv missing rows for condition {idx}, seed {seed}")
-                    in_window = [
-                        row
-                        for row in rows
-                        if int(row[0]) >= start_step and (stop_step is None or int(row[0]) <= stop_step)
-                    ]
-                    if len(in_window) < min_samples:
-                        raise ValueError(
-                            f"insufficient samples for condition {idx}, seed {seed}: "
-                            f"found {len(in_window)} sample(s) in samples.csv, at least {min_samples} "
-                            f"required (re-run lab with --samples {min_samples} or higher)"
-                        )
-                    csv_path = tmp_dir / f"cond-{idx:03}-seed-{seed}.csv"
-                    with csv_path.open("w", encoding="utf-8", newline="") as out_f:
-                        writer = csv.writer(out_f)
-                        writer.writerow(["step", "time", column])
-                        writer.writerows(rows)
-                    paths.append(csv_path)
-                diag = sampling.diagnose(
-                    paths, column=column, start_step=start_step, stop_step=stop_step, detect=detect
-                )
-                pymbar_version = diag.get("pymbar_version")
-                runs = [
-                    dict(seed=seed, **(row | {"file": "samples.csv"}))
-                    for seed, row in zip(seeds, diag["runs"], strict=True)
-                ]
-                condition_reports.append(
-                    {
-                        "condition_index": idx,
-                        "params": cond.get("params", {}),
-                        "runs": runs,
-                        "replicas": diag["replicas"],
-                    }
-                )
+        raw_trace = manifest.get("artifacts", {}).get("thermo_trace_csv")
+        trace_csv = raw_trace if isinstance(raw_trace, str) else None
+        condition_reports, pymbar_version, doc_warnings = diagnose_lab_conditions(
+            directory,
+            conditions,
+            seeds,
+            column=column,
+            start_step=start_step,
+            stop_step=stop_step,
+            detect=detect,
+            sampling=sampling,
+            safe_file=_safe_local_file,
+            thermo_trace_csv=trace_csv,
+        )
     elif kind == "research":
         existing_diag = {}
         diag_path = directory / "diagnostics.json"
@@ -313,14 +289,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
         if primary_obs is None:
             raise ValueError(f"observable column {column!r} not found in bundle")
         runs = [dict(seed=seed, **row) for seed, row in zip(seeds, primary_obs["runs"], strict=True)]
-        condition_reports.append(
-            {
-                "condition_index": 0,
-                "params": conditions[0].get("params", {}),
-                "runs": runs,
-                "replicas": primary_obs["replicas"],
-            }
-        )
+        condition_reports.append(_condition_report(0, conditions[0].get("params", {}), runs, primary_obs))
         diagnostics_doc = {
             "schema": "hive-diagnostics/2",
             "study_kind": kind,
@@ -329,6 +298,9 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             "pymbar_version": pymbar_version,
             "runs": primary_obs["runs"],
             "replicas": primary_obs["replicas"],
+            "ensemble_mean": primary_obs.get("ensemble_mean"),
+            "ensemble_sem": primary_obs.get("ensemble_sem"),
+            "within_chain_sem": primary_obs.get("within_chain_sem"),
             "observables": observables,
             "conditions": condition_reports,
         }
@@ -354,23 +326,20 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             "pymbar_version": pymbar_version,
             "conditions": condition_reports,
         }
-    _json(directory / "diagnostics.json", diagnostics_doc, overwrite=True)
-
+        if doc_warnings:
+            diagnostics_doc["warnings"] = doc_warnings
     manifest.setdefault("artifacts", {})["diagnostics"] = "diagnostics.json"
-    manifest["diagnostics"] = {
-        "status": "available",
-        "file": "diagnostics.json",
-        "column": column,
-    }
-    _json(directory / "manifest.json", manifest, overwrite=True)
-
-    _seal(
-        directory,
-        name=manifest.get("name") or "Particle/Dance study",
-        description=f"Particle/Dance {kind} study with per-condition PyMBAR and R-hat diagnostics.",
-        overwrite=True,
-    )
-    verify(directory)
+    manifest["diagnostics"] = {"status": "available", "file": "diagnostics.json", "column": column}
+    with staged_bundle_mutation(directory) as stage:
+        _json(stage / "diagnostics.json", diagnostics_doc, overwrite=True)
+        _json(stage / "manifest.json", manifest, overwrite=True)
+        _seal(
+            stage,
+            name=manifest.get("name") or "Particle/Dance study",
+            description=f"Particle/Dance {kind} study with per-condition PyMBAR and R-hat diagnostics.",
+            overwrite=True,
+        )
+        verify(stage)
     return diagnostics_doc
 
 
@@ -382,6 +351,20 @@ def _detect_report_lang(directory: Path) -> str:
         if match and match.group(1) in ("en", "zh", "uk", "fr", "de"):
             return match.group(1)
     return "en"
+
+
+def _validate_qm_manifest_slots(manifest: dict, filename: str) -> None:
+    existing_qm = manifest.get("qm_results") or []
+    if any(isinstance(entry, dict) and entry.get("file") == filename for entry in existing_qm):
+        raise ValueError(f"QM artifact already registered in manifest: {filename}")
+    artifacts = manifest.get("artifacts", {})
+    if not isinstance(artifacts, dict):
+        raise ValueError("invalid artifact mapping")
+    if filename in artifacts.values():
+        raise ValueError(f"QM artifact already registered in artifacts: {filename}")
+    artifact_key = filename.removesuffix(".json")
+    if artifact_key in artifacts:
+        raise ValueError(f"artifact key already exists in manifest: {artifact_key}")
 
 
 def _validate_qm_target(
@@ -410,12 +393,7 @@ def _validate_qm_target(
     target = directory / filename
     if target.exists() or target.is_symlink():
         raise ValueError(f"QM artifact already exists in bundle: {filename}")
-    existing_qm = manifest.get("qm_results") or []
-    if any(isinstance(entry, dict) and entry.get("file") == filename for entry in existing_qm):
-        raise ValueError(f"QM artifact already registered in manifest: {filename}")
-    artifacts = manifest.get("artifacts")
-    if isinstance(artifacts, dict) and filename in artifacts.values():
-        raise ValueError(f"QM artifact already registered in artifacts: {filename}")
+    _validate_qm_manifest_slots(manifest, filename)
     return manifest, filename
 
 
@@ -444,53 +422,43 @@ def attach_qm_result(directory, envelope, *, seed=None, label=None):
         input_block["seed"] = seed
     record["input"] = input_block
 
-    target = directory / filename
-    _json(target, record, overwrite=False)
-    digest = sha256(target)
-
     raw_solver = record.get("solver")
     solver: dict = raw_solver if isinstance(raw_solver, dict) else {}
     raw_summary = record.get("summary")
     summary: dict = raw_summary if isinstance(raw_summary, dict) else {}
-    descriptor = {
-        "file": filename,
-        "schema": QM_SCHEMA,
-        "tool": tool,
-        "method": str(solver.get("method") or "unknown"),
-        "basis": solver.get("basis"),
-        "seed": seed,
-        "label": label,
-        "sha256": digest,
-        "summary": dict(summary),
-    }
 
-    qm_list = list(manifest.get("qm_results") or [])
-    qm_list.append(descriptor)
-    manifest["qm_results"] = qm_list
+    with staged_bundle_mutation(directory) as stage:
+        staged_target = stage / filename
+        _json(staged_target, record, overwrite=False)
+        descriptor = {
+            "file": filename,
+            "schema": QM_SCHEMA,
+            "tool": tool,
+            "method": str(solver.get("method") or "unknown"),
+            "basis": solver.get("basis"),
+            "seed": seed,
+            "label": label,
+            "sha256": sha256(staged_target),
+            "summary": dict(summary),
+        }
+        manifest["qm_results"] = [*list(manifest.get("qm_results") or []), descriptor]
+        manifest.setdefault("artifacts", {})[filename.removesuffix(".json")] = filename
+        _json(stage / "manifest.json", manifest, overwrite=True)
 
-    artifacts = manifest.setdefault("artifacts", {})
-    if not isinstance(artifacts, dict):
-        raise ValueError("invalid artifact mapping")
-    artifact_key = filename.removesuffix(".json")
-    if artifact_key in artifacts:
-        raise ValueError(f"artifact key already exists in manifest: {artifact_key}")
-    artifacts[artifact_key] = filename
-    _json(directory / "manifest.json", manifest, overwrite=True)
+        is_research = manifest["schema"] == SCHEMA_V1 or manifest.get("study_kind") == "research"
+        if is_research and (stage / "index.html").is_file() and (stage / "diagnostics.json").is_file():
+            from research_report import write_report
 
-    is_research = manifest["schema"] == SCHEMA_V1 or manifest.get("study_kind") == "research"
-    if is_research and (directory / "index.html").is_file() and (directory / "diagnostics.json").is_file():
-        from research_report import write_report
+            write_report(stage, lang=_detect_report_lang(stage), overwrite=True)
 
-        write_report(directory, lang=_detect_report_lang(directory), overwrite=True)
-
-    _seal(
-        directory,
-        name=manifest.get("name") or "Particle/Dance ensemble",
-        description="Reduced-unit trajectory, sampling diagnostics, structure analysis and QM checks.",
-        overwrite=True,
-    )
-    verify(directory)
-    return target
+        _seal(
+            stage,
+            name=manifest.get("name") or "Particle/Dance ensemble",
+            description="Reduced-unit trajectory, sampling diagnostics, structure analysis and QM checks.",
+            overwrite=True,
+        )
+        verify(stage)
+    return directory / filename
 
 
 def _execute(directory, binary, args, output=subprocess.PIPE):
@@ -589,7 +557,9 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
             name: version(name) for name in ("numpy", "scipy", "freud-analysis", "gsd", "pymbar", "rocrate")
         },
     )
-    modules = ["bundle_contract", "research", "sampling", "local_order", "hive_xyz", "research_report"]
+    modules = (
+        "bundle_contract bundle_staging research sampling local_order hive_xyz research_report"
+    ).split()
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
         modules.append("openmm_check")
@@ -662,14 +632,8 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
     diagnostics["schema"] = "hive-diagnostics/2"
     diagnostics["study_kind"] = "research"
     diagnostics["engine"] = "pymbar"
-    diagnostics["conditions"] = [
-        {
-            "condition_index": 0,
-            "params": {},
-            "runs": [dict(seed=seed, **row) for seed, row in zip(seeds, diagnostics["runs"], strict=True)],
-            "replicas": diagnostics["replicas"],
-        }
-    ]
+    cond_runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diagnostics["runs"], strict=True)]
+    diagnostics["conditions"] = [_condition_report(0, {}, cond_runs, diagnostics)]
     diagnostics["sk_start_step"] = sk_start_step
     diagnostics["sk_window_mode"] = sk_window_mode
     diagnostics["warnings"] = sk_warnings

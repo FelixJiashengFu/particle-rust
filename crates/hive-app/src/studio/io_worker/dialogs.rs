@@ -1,5 +1,10 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+
 use crate::ui::file_dialog::FileDialogSpec;
 use crate::ui::i18n::{Msg, UiLang};
+use crate::ui::theme::BG_OBSIDIAN;
 
 use super::DialogKind;
 
@@ -19,6 +24,9 @@ pub(super) fn dialog_spec(kind: DialogKind, lang: UiLang) -> FileDialogSpec {
             lang.tr(Msg::ExtendedXyzTrajectory),
             &["xyz", "extxyz", "gz"],
         ),
+        DialogKind::OpenBundle | DialogKind::ExportBundle | DialogKind::PickRecordingDir => {
+            FileDialogSpec::pick_folder()
+        }
         DialogKind::SaveYaml => FileDialogSpec::save_file("simulation.yml")
             .with_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"]),
         DialogKind::SavePng => {
@@ -60,6 +68,37 @@ pub(super) fn dialog_spec(kind: DialogKind, lang: UiLang) -> FileDialogSpec {
             };
             FileDialogSpec::save_file(file_name).with_filter("CSV", &["csv"])
         }
-        DialogKind::ExportBundle | DialogKind::PickRecordingDir => FileDialogSpec::pick_folder(),
     }
+}
+
+pub fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
+    let w = img.width() as u32;
+    let h = img.height() as u32;
+    if w == 0 || h == 0 {
+        anyhow::bail!("Screenshot image has zero dimensions ({w}x{h})");
+    }
+    let bg = [
+        BG_OBSIDIAN.r() as u16,
+        BG_OBSIDIAN.g() as u16,
+        BG_OBSIDIAN.b() as u16,
+    ];
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in img.pixels() {
+        let a = px.a() as u16;
+        let inv_a = 255u16.saturating_sub(a);
+        let r = (px.r() as u16 + (bg[0] * inv_a + 127) / 255).min(255) as u8;
+        let g = (px.g() as u16 + (bg[1] * inv_a + 127) / 255).min(255) as u8;
+        let b = (px.b() as u16 + (bg[2] * inv_a + 127) / 255).min(255) as u8;
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let out = image::RgbaImage::from_raw(w, h, rgba)
+        .context("Failed to create RgbaImage from egui screenshot")?;
+    out.save(path)
+        .with_context(|| format!("Failed to save screenshot PNG `{}`", path.display()))?;
+    Ok(())
 }

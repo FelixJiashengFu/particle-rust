@@ -254,6 +254,10 @@ impl SnapshotHistory {
         !self.frames.is_empty() && self.cursor + 1 < self.frames.len()
     }
 
+    pub fn frame_at(&self, idx: usize) -> Option<Arc<ParticleSnapshot>> {
+        self.frames.get(idx).map(Arc::clone)
+    }
+
     pub fn set_cursor(&mut self, idx: usize) -> Option<Arc<ParticleSnapshot>> {
         if self.frames.is_empty() {
             return None;
@@ -262,6 +266,7 @@ impl SnapshotHistory {
         self.frames.get(self.cursor).map(Arc::clone)
     }
 
+    #[cfg(test)]
     pub fn step_back(&mut self) -> Option<Arc<ParticleSnapshot>> {
         if self.can_step_back() {
             self.cursor -= 1;
@@ -271,6 +276,7 @@ impl SnapshotHistory {
         }
     }
 
+    #[cfg(test)]
     pub fn step_forward(&mut self) -> Option<Arc<ParticleSnapshot>> {
         if self.can_step_forward() {
             self.cursor += 1;

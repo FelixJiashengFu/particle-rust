@@ -1,6 +1,7 @@
 pub mod analytics_controller;
 pub use analytics_controller::SelectionCounts;
 pub mod automation;
+pub mod bundle;
 pub mod camera_controller;
 pub mod export_worker;
 pub mod input;

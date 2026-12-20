@@ -219,7 +219,7 @@ impl Laboratory {
     }
 
     pub(super) fn ensure_selected_replayed(&mut self, ctx: &egui::Context) {
-        if !self.show_example {
+        if !self.show_example || self.dialogs.has_active() {
             return;
         }
         let Some(study) = self.last.as_ref() else {
