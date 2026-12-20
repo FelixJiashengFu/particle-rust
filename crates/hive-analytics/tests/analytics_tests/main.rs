@@ -8,3 +8,4 @@ mod order;
 mod pipeline;
 mod rdf;
 mod thermo_and_msd;
+mod xyz_write;
