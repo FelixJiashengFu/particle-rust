@@ -31,6 +31,7 @@ pub struct ConditionDiagnosticInput {
     pub condition_index: usize,
     pub params: BTreeMap<String, f64>,
     pub series: Vec<DiagnosticSeriesInput>,
+    pub observables: BTreeMap<String, Vec<DiagnosticSeriesInput>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,11 +66,31 @@ pub struct ReplicaDiagnosticsV2 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObservableDiagnosticsV2 {
+    pub runs: Vec<RunDiagnosticsV2>,
+    pub replicas: Option<ReplicaDiagnosticsV2>,
+    #[serde(default)]
+    pub ensemble_mean: Option<f64>,
+    #[serde(default)]
+    pub ensemble_sem: Option<f64>,
+    #[serde(default)]
+    pub within_chain_sem: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConditionDiagnosticsV2 {
     pub condition_index: usize,
     pub params: BTreeMap<String, f64>,
     pub runs: Vec<RunDiagnosticsV2>,
     pub replicas: Option<ReplicaDiagnosticsV2>,
+    #[serde(default)]
+    pub ensemble_mean: Option<f64>,
+    #[serde(default)]
+    pub ensemble_sem: Option<f64>,
+    #[serde(default)]
+    pub within_chain_sem: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observables: Option<BTreeMap<String, ObservableDiagnosticsV2>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,10 +102,52 @@ pub struct DiagnosticsDocumentV2 {
     pub engine: String,
     pub pymbar_version: Option<String>,
     pub conditions: Vec<ConditionDiagnosticsV2>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn finite_opt(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
+}
+
+/// Computes `(ensemble_mean, ensemble_sem, within_chain_sem)` matching
+/// `tools/sampling.py::_ensemble_summary`.
+fn ensemble_summary(runs: &[RunDiagnosticsV2]) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let valid_means: Vec<f64> = runs
+        .iter()
+        .filter_map(|r| r.mean.filter(|v| v.is_finite()))
+        .collect();
+    let ensemble_mean = (!valid_means.is_empty())
+        .then(|| valid_means.iter().sum::<f64>() / valid_means.len() as f64)
+        .and_then(finite_opt);
+    let ensemble_sem = if valid_means.len() >= 2 {
+        ensemble_mean.and_then(|mean| {
+            let k = valid_means.len() as f64;
+            let var = valid_means.iter().map(|&m| (m - mean).powi(2)).sum::<f64>() / (k - 1.0);
+            finite_opt(var.sqrt() / k.sqrt())
+        })
+    } else {
+        None
+    };
+    let within_chain_sem =
+        if !runs.is_empty() && runs.iter().all(|r| r.sem.is_some_and(f64::is_finite)) {
+            let sems: Vec<f64> = runs.iter().filter_map(|r| r.sem).collect();
+            let max_abs = sems.iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
+            let norm = if max_abs == 0.0 {
+                0.0
+            } else {
+                max_abs
+                    * sems
+                        .iter()
+                        .map(|&s| (s / max_abs).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+            };
+            finite_opt(norm / runs.len() as f64)
+        } else {
+            None
+        };
+    (ensemble_mean, ensemble_sem, within_chain_sem)
 }
 
 fn diagnose_series(input: &DiagnosticSeriesInput) -> (RunDiagnosticsV2, Vec<f64>) {
@@ -188,46 +251,107 @@ fn diagnose_series(input: &DiagnosticSeriesInput) -> (RunDiagnosticsV2, Vec<f64>
     (run, tail_y.to_vec())
 }
 
+fn diagnose_condition_series(
+    series_list: &[DiagnosticSeriesInput],
+) -> (Vec<RunDiagnosticsV2>, Option<ReplicaDiagnosticsV2>) {
+    let mut runs = Vec::with_capacity(series_list.len());
+    let mut tails = Vec::with_capacity(series_list.len());
+    for series in series_list {
+        let (run, tail) = diagnose_series(series);
+        runs.push(run);
+        tails.push(tail);
+    }
+    let tail_slices: Vec<&[f64]> = tails.iter().map(Vec::as_slice).collect();
+    let replicas = split_rhat(&tail_slices).map(|sr| ReplicaDiagnosticsV2 {
+        count: sr.count,
+        common_start_step: runs.iter().filter_map(|r| r.t0_step).max(),
+        common_n: sr.common_n,
+        rhat_bulk: sr.rhat_bulk.and_then(finite_opt),
+        rhat_folded: sr.rhat_folded.and_then(finite_opt),
+        rhat: sr.rhat.and_then(finite_opt),
+        warnings: sr.warnings,
+    });
+    (runs, replicas)
+}
+
 /// Builds a native `hive-diagnostics/2` document from per-condition scalar time series.
 pub fn build_native_diagnostics(
     study_kind: StudyKind,
     column: impl Into<String>,
     conditions: &[ConditionDiagnosticInput],
 ) -> DiagnosticsDocumentV2 {
+    build_native_diagnostics_with_warnings(study_kind, column, conditions, Vec::new())
+}
+
+/// Builds a native `hive-diagnostics/2` document with optional document-level warnings.
+pub fn build_native_diagnostics_with_warnings(
+    study_kind: StudyKind,
+    column: impl Into<String>,
+    conditions: &[ConditionDiagnosticInput],
+    warnings: Vec<String>,
+) -> DiagnosticsDocumentV2 {
+    let primary_column = column.into();
     let mut cond_reports = Vec::with_capacity(conditions.len());
     for cond in conditions {
-        let mut runs = Vec::with_capacity(cond.series.len());
-        let mut tails = Vec::with_capacity(cond.series.len());
-        for series in &cond.series {
-            let (run, tail) = diagnose_series(series);
-            runs.push(run);
-            tails.push(tail);
-        }
-        let tail_slices: Vec<&[f64]> = tails.iter().map(Vec::as_slice).collect();
-        let replicas = split_rhat(&tail_slices).map(|sr| ReplicaDiagnosticsV2 {
-            count: sr.count,
-            common_start_step: runs.iter().filter_map(|r| r.t0_step).max(),
-            common_n: sr.common_n,
-            rhat_bulk: sr.rhat_bulk.and_then(finite_opt),
-            rhat_folded: sr.rhat_folded.and_then(finite_opt),
-            rhat: sr.rhat.and_then(finite_opt),
-            warnings: sr.warnings,
-        });
+        let (runs, replicas, (ensemble_mean, ensemble_sem, within_chain_sem), observables) =
+            if cond.observables.is_empty() {
+                let (runs, replicas) = diagnose_condition_series(&cond.series);
+                let summary = ensemble_summary(&runs);
+                (runs, replicas, summary, None)
+            } else {
+                let mut obs_map = BTreeMap::new();
+                for (name, obs_series) in &cond.observables {
+                    let (obs_runs, obs_replicas) = diagnose_condition_series(obs_series);
+                    let (obs_mean, obs_sem, obs_within) = ensemble_summary(&obs_runs);
+                    obs_map.insert(
+                        name.clone(),
+                        ObservableDiagnosticsV2 {
+                            runs: obs_runs,
+                            replicas: obs_replicas,
+                            ensemble_mean: obs_mean,
+                            ensemble_sem: obs_sem,
+                            within_chain_sem: obs_within,
+                        },
+                    );
+                }
+                let (runs, replicas, summary) = if let Some(primary) = obs_map.get(&primary_column)
+                {
+                    (
+                        primary.runs.clone(),
+                        primary.replicas.clone(),
+                        (
+                            primary.ensemble_mean,
+                            primary.ensemble_sem,
+                            primary.within_chain_sem,
+                        ),
+                    )
+                } else {
+                    let (runs, replicas) = diagnose_condition_series(&cond.series);
+                    let summary = ensemble_summary(&runs);
+                    (runs, replicas, summary)
+                };
+                (runs, replicas, summary, Some(obs_map))
+            };
         cond_reports.push(ConditionDiagnosticsV2 {
             condition_index: cond.condition_index,
             params: cond.params.clone(),
             runs,
             replicas,
+            ensemble_mean,
+            ensemble_sem,
+            within_chain_sem,
+            observables,
         });
     }
     DiagnosticsDocumentV2 {
         schema: DIAGNOSTICS_SCHEMA_V2.to_string(),
         study_kind,
-        column: column.into(),
+        column: primary_column,
         detect: false,
         engine: DIAGNOSTICS_ENGINE_NATIVE.to_string(),
         pymbar_version: None,
         conditions: cond_reports,
+        warnings,
     }
 }
 

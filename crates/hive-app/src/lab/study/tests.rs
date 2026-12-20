@@ -64,7 +64,12 @@ fn sample_schedule_uses_constant_stride_and_respects_bounds() {
 #[test]
 fn non_divisible_and_default_schedules_record_uniform_step_deltas() {
     let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
-    for (steps, discard, samples, expected_stride) in [(600, 300, 8, 37), (50, 17, 6, 5)] {
+    for (steps, discard, samples, expected_stride) in [
+        (600, 300, 8, 37),
+        (50, 17, 6, 5),
+        (1000, 300, 32, 21),
+        (1000, 300, 36, 19),
+    ] {
         let mut plan = Plan::new(&cfg);
         plan.seeds = vec![17];
         plan.steps = steps;
@@ -72,6 +77,11 @@ fn non_divisible_and_default_schedules_record_uniform_step_deltas() {
         plan.samples = samples;
         plan.order = 4;
 
+        let (schedule_start, stride) = sample_schedule(&plan);
+        assert_eq!(u64::from(stride), expected_stride);
+        let expected_steps: Vec<u64> = (1..=samples)
+            .map(|s| u64::from(schedule_start + stride * s))
+            .collect();
         let expected_total = u64::from(steps);
         let mut done = 0;
         let study = run(&cfg, plan, |n, total| {
@@ -83,15 +93,16 @@ fn non_divisible_and_default_schedules_record_uniform_step_deltas() {
         .unwrap();
 
         assert_eq!(done, expected_total);
-        let readings = &study.conditions[0].trials[0].readings;
-        let recorded: Vec<u64> = readings.iter().map(|r| r.step).collect();
-        assert_eq!(recorded.len(), samples as usize);
-        assert!(recorded[0] > u64::from(discard));
-        assert_eq!(*recorded.last().unwrap(), u64::from(steps));
-        for pair in recorded.windows(2) {
-            assert_eq!(pair[1] - pair[0], expected_stride);
-        }
-        assert_eq!(study.conditions[0].example.map.step, u64::from(steps));
+        let trial = &study.conditions[0].trials[0];
+        let recorded: Vec<u64> = trial.readings.iter().map(|r| r.step).collect();
+        assert_eq!(recorded, expected_steps);
+        assert_eq!(*recorded.last().unwrap(), expected_total);
+        let trace = &trial.thermo_trace;
+        assert!(!trace.is_empty() && trace[0].step > u64::from(schedule_start));
+        assert!(trace.last().unwrap().step <= expected_total);
+        let gaps: Vec<u64> = trace.windows(2).map(|w| w[1].step - w[0].step).collect();
+        assert!(gaps.iter().all(|&g| g == gaps[0] && g > 0));
+        assert_eq!(study.conditions[0].example.map.step, expected_total);
     }
 }
 

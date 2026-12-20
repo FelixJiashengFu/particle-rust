@@ -37,7 +37,7 @@ pub use xyz_read::{
     MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES, MAX_TRAJECTORY_FRAMES,
     MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
-pub(crate) use xyz_read::{parse_extxyz_header_kv, trajectory_reader};
+pub(crate) use xyz_read::{parse_extxyz_header_kv, parse_orthorhombic_lattice, trajectory_reader};
 pub use xyz_write::{write_extended_xyz, write_extended_xyz_trajectory};
 
 pub(crate) fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {

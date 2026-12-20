@@ -3,9 +3,9 @@
 //! Reads `sweep_summary.json`, validates every referenced run JSON and `.xyz.gz` trajectory
 //! stays inside the sweep directory without symlinks, computes per-run scalars in parallel,
 //! merges them into `trajectory.<analysis>` and `provenance.trajectory_analyses.<analysis>`,
-//! refreshes `sweep_summary.json` and `sweep_table.csv`, seals `ro-crate-metadata.json` and
-//! `SHA256SUMS.txt` in a same-filesystem staging directory, and atomically replaces the updated
-//! files.
+//! refreshes `sweep_summary.json`, `sweep_table.csv`, and `index.html`, seals
+//! `ro-crate-metadata.json` and `SHA256SUMS.txt` in a same-filesystem staging directory, and
+//! atomically replaces the updated files.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -20,7 +20,10 @@ use hive_analytics::{ensemble_stats, extract_numeric_observables, to_finite_json
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
-use crate::experiment::{write_sweep_table_csv_from_manifest, MAX_SUMMARY_JSON_BYTES};
+use crate::experiment::{
+    write_sweep_report_html, write_sweep_table_csv_from_manifest, MAX_SUMMARY_JSON_BYTES,
+    SWEEP_REPORT_FILENAME,
+};
 use crate::study_bundle::{
     collect_files, sha256_file, DEFAULT_DATA_LICENSE, RO_CRATE_CONFORMS_TO, RO_CRATE_CONTEXT,
 };
@@ -304,8 +307,8 @@ fn seal_staged_enrichment(
 }
 
 /// Runs a trajectory post-analysis across every run in `sweep_dir` in parallel and atomically
-/// updates per-run JSONs, `sweep_summary.json`, `sweep_table.csv`, `ro-crate-metadata.json`, and
-/// `SHA256SUMS.txt`.
+/// updates per-run JSONs, `sweep_summary.json`, `sweep_table.csv`, `index.html`,
+/// `ro-crate-metadata.json`, and `SHA256SUMS.txt`.
 pub(super) fn enrich_sweep_dir<F>(
     sweep_dir: &Path,
     spec: SweepEnrichSpec,
@@ -340,7 +343,7 @@ where
         .with_context(|| format!("failed to create staging dir in {}", parent.display()))?;
     let stage_dir = staging.path();
 
-    let mut staged_names: Vec<String> = Vec::with_capacity(validated.len() + 4);
+    let mut staged_names: Vec<String> = Vec::with_capacity(validated.len() + 5);
     let mut cond_obs: BTreeMap<usize, BTreeMap<String, Vec<f64>>> = BTreeMap::new();
 
     for (run, scalars) in validated.iter().zip(&computed) {
@@ -383,6 +386,9 @@ where
 
     write_sweep_table_csv_from_manifest(&stage_dir.join("sweep_table.csv"), &manifest)?;
     staged_names.push("sweep_table.csv".to_string());
+
+    write_sweep_report_html(&stage_dir.join(SWEEP_REPORT_FILENAME), &manifest)?;
+    staged_names.push(SWEEP_REPORT_FILENAME.to_string());
 
     let (dataset_name, dataset_desc) = read_existing_crate_meta(&abs_dir, &manifest.name);
     seal_staged_enrichment(

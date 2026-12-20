@@ -336,4 +336,51 @@ mod tests {
         assert!(!html.contains("https://"));
         assert!(html.contains(&format!("\"{}\"", u64::MAX)));
     }
+
+    #[test]
+    fn report_enforces_wcag_landmarks_focus_contrast_and_keyboard_hooks() {
+        let html = render_sweep_report_html(&sample_manifest()).expect("render sweep report");
+
+        let header_end = html.find("</header>").expect("closing </header>");
+        let main_start = html.find("<main>").expect("opening <main>");
+        let main_end = html.find("</main>").expect("closing </main>");
+        let footer_start = html.find("<footer>").expect("opening <footer>");
+        assert!(html.contains("<div class=\"page\">"));
+        assert!(header_end < main_start, "<header> must precede <main>");
+        assert!(main_end < footer_start, "<footer> must follow </main>");
+
+        assert!(html.contains(
+            "<canvas id=\"plot\" role=\"img\" tabindex=\"0\" aria-labelledby=\"chartTitle\" aria-describedby=\"plotReadout\"></canvas>"
+        ));
+        assert!(
+            html.contains("<div id=\"plotReadout\" role=\"status\" aria-live=\"polite\"></div>")
+        );
+        assert!(html.contains(
+            "<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-labelledby=\"tableTitle\">"
+        ));
+        assert!(html.contains(
+            "<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-labelledby=\"runFilesTitle\">"
+        ));
+
+        assert!(html.contains("tbl.createCaption()"));
+        assert!(html.contains("th.scope='col'"));
+        assert!(html.contains("aria-pressed"));
+        assert!(html.contains("$('plot').onkeydown="));
+        assert!(html.contains("ArrowLeft"));
+        assert!(html.contains("ArrowRight"));
+        assert!(html.contains("ArrowUp"));
+        assert!(html.contains("ArrowDown"));
+        assert!(html.contains("Home"));
+        assert!(html.contains("End"));
+
+        assert!(html.contains(
+            "a.link{color:var(--hive-accent);text-decoration:underline;text-underline-offset:3px}"
+        ));
+        assert!(!html.contains("all:unset"));
+        assert!(html.contains(":focus-visible{outline:3px solid var(--hive-focus)"));
+        assert!(html.contains("th button.sort:focus-visible{outline:3px solid var(--hive-focus)"));
+        assert!(html.contains(".scroll:focus-visible{outline:3px solid var(--hive-focus)"));
+        assert!(html.contains("heatTextColor("));
+        assert!(html.contains("ctx.strokeStyle='#081522';ctx.lineWidth=2;ctx.stroke()"));
+    }
 }

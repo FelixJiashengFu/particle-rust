@@ -120,6 +120,7 @@ impl GpuSimulation {
         self.step_count = snapshot.step;
         self.sim_time = snapshot.sim_time;
         self.grid_dirty = true;
+        self.forces_dirty = true;
         self.local_count_fresh = false;
 
         self.upload_initial_buffers(
@@ -341,6 +342,7 @@ impl GpuSimulation {
         self.write_spawned_particle(old_count, sid, orig_id, p_pos, p_vel);
         self.particle_count = new_count as u32;
         self.grid_dirty = true;
+        self.forces_dirty = true;
         self.local_count_fresh = false;
         let u = self.build_step_uniforms(self.step_count);
         self.queue

@@ -195,6 +195,10 @@ pub struct HydratedTrajectory {
     pub config: SimulationConfig,
     /// True when `config` was synthesized via `config_from_trajectory_frame` (force-free fallback).
     pub used_fallback_config: bool,
+    /// True when one or more retained frames omitted `time=` headers and used synthetic timestamps.
+    pub used_synthetic_timestamps: bool,
+    /// True when periodic unwrapped coordinates were reconstructed via minimum-image unwrapping.
+    pub reconstructed_unwrapped_positions: bool,
     pub frames: Vec<Arc<ParticleSnapshot>>,
     pub thermo_history: ThermoHistory,
     /// Temperature of the first retained frame (preserved even if `thermo_history` evicts it).
@@ -435,6 +439,9 @@ pub fn hydrate_trajectory(
         retained.truncate(frame_idx + 1);
     }
     let (config, used_fallback_config) = resolve_hydration_config(&mut retained, options)?;
+    let used_synthetic_timestamps = retained.iter().any(|f| !f.has_explicit_time);
+    let reconstructed_unwrapped_positions =
+        unwrap::reconstruct_periodic_unwrapped_positions(&mut retained);
 
     let frame_count = retained.len();
     let mut frames = Vec::with_capacity(frame_count);
@@ -463,6 +470,8 @@ pub fn hydrate_trajectory(
     Ok(HydratedTrajectory {
         config,
         used_fallback_config,
+        used_synthetic_timestamps,
+        reconstructed_unwrapped_positions,
         frames,
         thermo_history,
         first_temperature,
@@ -483,3 +492,4 @@ pub fn hydrate_trajectory(
 mod mixing;
 #[cfg(test)]
 mod tests;
+mod unwrap;
