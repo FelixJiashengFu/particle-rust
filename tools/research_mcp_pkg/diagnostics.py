@@ -19,6 +19,7 @@ from research_mcp_pkg.io import (
     _numeric,
     _require,
     _resolve_condition,
+    _unavailable,
     _validate_params,
     _warnings_list,
 )
@@ -236,12 +237,11 @@ def _sampling_diagnostics_v2(
     directory: int, study: str, meta: dict[str, Any], column: str | None
 ) -> dict[str, Any]:
     if not meta["diagnostics_available"]:
-        return dict(
-            study=study,
-            study_kind=meta["study_kind"],
-            status="unavailable",
-            reason="diagnostics_not_run",
-            message="Run `python tools/research.py diagnose <study_dir>` to attach PyMBAR and R-hat diagnostics.",
+        return _unavailable(
+            study,
+            meta["study_kind"],
+            "diagnostics_not_run",
+            "Run `python tools/research.py diagnose <study_dir>` to attach PyMBAR and R-hat diagnostics.",
             conditions=[],
         )
 
@@ -381,14 +381,11 @@ def order_summary_data(root: int, study: str, condition: int | None = None) -> d
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             _require(condition is None or condition == 0)
             if meta["schema"] == SCHEMA_V2 and not meta["diagnostics_available"]:
-                return dict(
-                    study=study,
-                    study_kind="research",
-                    status="unavailable",
-                    reason="diagnostics_not_run",
-                    message=(
-                        "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics."
-                    ),
+                return _unavailable(
+                    study,
+                    "research",
+                    "diagnostics_not_run",
+                    "Run `python tools/research.py diagnose <study_dir>` to attach bond-order diagnostics.",
                     dimensions=None,
                     observables=None,
                 )
@@ -403,12 +400,11 @@ def order_summary_data(root: int, study: str, condition: int | None = None) -> d
                 cond,
                 meta["seeds"],
             )
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="order_artifacts_unavailable",
-            message=f"{kind!r} bundles do not include bond-order diagnostics.",
+        return _unavailable(
+            study,
+            kind,
+            "order_artifacts_unavailable",
+            f"{kind!r} bundles do not include bond-order diagnostics.",
             dimensions=None,
             observables=None,
         )

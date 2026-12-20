@@ -24,10 +24,10 @@ from research_mcp_pkg.io import (
     _json,
     _numeric,
     _page,
-    _PublicError,
     _read,
     _require,
     _resolve_condition,
+    _unavailable_curve,
 )
 from research_mcp_sweep import sweep_order_curve, sweep_structure_factor
 
@@ -167,7 +167,12 @@ def _thermo_curve(
     with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if kind == "zao":
-            raise _PublicError("thermo_curve is not supported for zao conformer bundles")
+            return _unavailable_curve(
+                study,
+                "zao",
+                "not_applicable",
+                "ZAO conformer bundles do not contain thermodynamic time series.",
+            )
         _require(seed in meta["seeds"])
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             _require(condition is None or condition == 0)
@@ -178,16 +183,13 @@ def _thermo_curve(
         if kind == "sweep":
             thermo_files = cond.get("thermo_files")
             if not thermo_files:
-                return dict(
-                    study=study,
-                    study_kind="sweep",
+                return _unavailable_curve(
+                    study,
+                    "sweep",
+                    "thermo_files_missing",
+                    "This sweep bundle does not list per-seed thermo CSV files in manifest.json.",
                     condition=cond_idx,
                     seed=seed,
-                    status="unavailable",
-                    reason="thermo_files_missing",
-                    message="This sweep bundle does not list per-seed thermo CSV files in manifest.json.",
-                    rows=[],
-                    next_offset=None,
                 )
             tfile = thermo_files[meta["seeds"].index(seed)]
             rows, next_offset = _read_thermo_csv(directory, tfile, offset, limit)
@@ -334,14 +336,8 @@ def structure_factor_data(
             try:
                 os.stat("modes.csv", dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
-                return dict(
-                    study=study,
-                    study_kind="lab",
-                    status="unavailable",
-                    reason="modes_csv_missing",
-                    message="This lab bundle does not contain modes.csv.",
-                    rows=[],
-                    next_offset=None,
+                return _unavailable_curve(
+                    study, "lab", "modes_csv_missing", "This lab bundle does not contain modes.csv."
                 )
             rows, next_offset = _read_lab_modes_csv(directory, condition, seed, offset, limit)
             return dict(
@@ -358,14 +354,11 @@ def structure_factor_data(
             return sweep_structure_factor(
                 lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
             )
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="structure_factor_not_exported",
-            message=f"{kind!r} bundles do not export structure-factor data.",
-            rows=[],
-            next_offset=None,
+        return _unavailable_curve(
+            study,
+            kind,
+            "structure_factor_not_exported",
+            f"{kind!r} bundles do not export structure-factor data.",
         )
 
 
@@ -386,12 +379,9 @@ def order_curve_data(
             return sweep_order_curve(
                 lambda name, lim: _json(directory, name, lim), study, cond, meta["seeds"], seed, offset, limit
             )
-        return dict(
-            study=study,
-            study_kind=kind,
-            status="unavailable",
-            reason="order_artifacts_unavailable",
-            message=f"{kind!r} bundles do not include bond-order curves.",
-            rows=[],
-            next_offset=None,
+        return _unavailable_curve(
+            study,
+            kind,
+            "order_artifacts_unavailable",
+            f"{kind!r} bundles do not include bond-order curves.",
         )

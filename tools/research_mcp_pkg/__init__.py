@@ -20,7 +20,6 @@ from research_mcp_pkg.io import (
     _bundle,
     _bundle_context,
     _directory,
-    _PublicError,
 )
 from research_mcp_pkg.paired import paired_comparison_data
 from research_mcp_pkg.projections import qm_results_data
@@ -41,7 +40,6 @@ __all__ = [
     "SCHEMA_V2",
     "SPECTRUM",
     "THERMO",
-    "_PublicError",
     "_bundle",
     "_bundle_context",
     "_curve",

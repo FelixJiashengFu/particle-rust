@@ -14,9 +14,9 @@ from research_mcp_pkg.io import (
     _bundle,
     _json,
     _opt_str,
-    _PublicError,
     _read,
     _require,
+    _unavailable,
 )
 
 
@@ -116,8 +116,17 @@ def _parse_zao_embedding_meta(directory: int) -> dict[str, Any]:
 
 def zao_conformer_summary_data(root: int, study: str) -> dict[str, Any]:
     with _bundle(root, study) as (directory, meta):
-        if meta["study_kind"] != "zao":
-            raise _PublicError("zao_conformer_summary requires a zao study")
+        kind = meta["study_kind"]
+        if kind != "zao":
+            return _unavailable(
+                study,
+                kind,
+                "not_applicable",
+                "zao_conformer_summary is only available for zao conformer bundles.",
+                molecule=None,
+                conformers=[],
+                embedding=None,
+            )
         molecule = _project_zao_molecule(_json(directory, "molecule.json", MAX_JSON))
         conformers = _parse_zao_energies(directory, molecule.get("conformers"))
         embedding = _parse_zao_embedding_meta(directory)

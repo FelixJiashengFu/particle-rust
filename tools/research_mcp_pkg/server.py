@@ -46,7 +46,7 @@ def _register_discovery_tools(mcp: Any, root: int, read_only: Any) -> None:
         metrics: list[str] | None = None,
         p_adjust: str = "holm",
     ) -> dict[str, object]:
-        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and aggregated caveats."""
+        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and caveats, or unavailable status."""
         return paired_comparison_data(
             root,
             study,
@@ -69,7 +69,7 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         limit: int = 20,
         condition: int | None = None,
     ) -> dict[str, object]:
-        """Read thermodynamic time-series rows for research, sweep, or lab bundles. Limit 1..50."""
+        """Read thermodynamic time-series rows for research, sweep, or lab bundles, or unavailable status. Limit 1..50."""
         return _thermo_curve(root, study, seed, offset, limit, condition=condition)
 
     @mcp.tool(annotations=read_only)
@@ -119,7 +119,7 @@ def _register_summary_tools(mcp: Any, root: int, read_only: Any) -> None:
 
     @mcp.tool(annotations=read_only)
     def zao_conformer_summary(study: str) -> dict[str, object]:
-        """Read allowlisted ZAO molecule metadata, ranked conformer energies, and embedding dimensions."""
+        """Read allowlisted ZAO molecule metadata, conformer energies, and embedding dims, or unavailable status."""
         return zao_conformer_summary_data(root, study)
 
 

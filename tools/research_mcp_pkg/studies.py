@@ -28,6 +28,7 @@ from research_mcp_pkg.io import (
     _read,
     _require,
     _resolve_condition,
+    _unavailable,
     _validate_params,
 )
 from research_mcp_pkg.projections import (
@@ -215,12 +216,8 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
     with _bundle_context(root, study) as (directory, meta, conditions):
         kind = meta["study_kind"]
         if kind == "zao":
-            return dict(
-                study=study,
-                study_kind="zao",
-                status="unavailable",
-                reason="not_applicable",
-                message="ZAO molecular bundles do not contain per-seed MD summaries.",
+            return _unavailable(
+                study, "zao", "not_applicable", "ZAO molecular bundles do not contain per-seed MD summaries."
             )
         _require(seed in meta["seeds"])
         if meta["schema"] == SCHEMA_V1 or kind == "research":

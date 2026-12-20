@@ -16,9 +16,9 @@ from research_mcp_pkg.io import (
     _bundle_context,
     _json,
     _numeric,
-    _PublicError,
     _read,
     _require,
+    _unavailable,
     _validate_params,
     _validate_seeds,
 )
@@ -200,7 +200,15 @@ def paired_comparison_data(
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
         kind = meta["study_kind"]
         if kind not in ("sweep", "lab"):
-            raise _PublicError("paired_comparison requires a multi-condition sweep or lab study")
+            return _unavailable(
+                study,
+                kind,
+                "not_applicable",
+                "paired_comparison requires a multi-condition sweep or lab study.",
+                summary=None,
+                pairs=[],
+                comparisons=[],
+            )
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
         resolved, base_data, cand_data, pair_cav, overall_cav = _load_paired_bundle_data(
