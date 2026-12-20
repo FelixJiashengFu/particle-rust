@@ -18,9 +18,9 @@ mod diagnostics;
 #[cfg(test)]
 use diagnostics::DIAGNOSTICS_ENGINE_NATIVE;
 pub use diagnostics::{
-    build_native_diagnostics, write_diagnostics_json, ConditionDiagnosticInput,
-    DiagnosticSeriesInput, DiagnosticsDocumentV2, ReplicaDiagnosticsV2, RunDiagnosticsV2,
-    DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2,
+    build_native_diagnostics, build_native_diagnostics_with_warnings, write_diagnostics_json,
+    ConditionDiagnosticInput, DiagnosticSeriesInput, DiagnosticsDocumentV2, ReplicaDiagnosticsV2,
+    RunDiagnosticsV2, DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2,
 };
 
 pub const STUDY_SCHEMA_V2: &str = "hive-study/2";

@@ -64,7 +64,6 @@
     "tools/qm_neb.py": 1,
     "tools/qm_ts.py": 1,
     "tools/research.py": 3,
-    "tools/research_mcp.py": 2,
     "tools/sampling.py": 1
   },
   "noqa_c901_tests": {
