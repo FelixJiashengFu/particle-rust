@@ -29,6 +29,7 @@ pub const MAX_TRAJECTORY_BYTES: u64 = hive_analytics::MAX_TRAJECTORY_BYTES;
 pub struct PreparedTrajectory {
     pub path: PathBuf,
     pub hydrated: HydratedTrajectory,
+    pub bundle: Option<Box<crate::studio::bundle::BundleRunContext>>,
     parsed_bytes: usize,
 }
 
@@ -89,6 +90,7 @@ pub fn prepare_trajectory_from_path(
     Ok(PreparedTrajectory {
         path: path.to_path_buf(),
         hydrated,
+        bundle: None,
         parsed_bytes,
     })
 }
@@ -143,10 +145,11 @@ pub fn commit_prepared_trajectory(
         return false;
     }
     let hydrated = prepared.hydrated;
+    let seed = prepared.bundle.as_ref().map_or(state.sim.seed, |b| b.seed);
     let mut new_state = match StudioState::from_config(
         hydrated.config.clone(),
         Some(prepared.path.clone()),
-        state.sim.seed,
+        seed,
         lang,
     ) {
         Ok(mut s) => {
@@ -191,6 +194,7 @@ pub fn commit_prepared_trajectory(
 
     let first_frame = Arc::clone(&hydrated.frames[0]);
     analytics.restart_analytics(state, first_frame, stats, sim_epoch);
+    analytics.cache.bundle = prepared.bundle;
     attach_hydrated_trajectory(
         state,
         sim,
@@ -233,20 +237,16 @@ pub fn load_trajectory_from_path(
 /// Whether `path` names an Extended XYZ file (plain or gzipped, opened as a trajectory rather
 /// than as YAML).
 pub fn is_trajectory_path(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    if ext.eq_ignore_ascii_case("xyz") || ext.eq_ignore_ascii_case("extxyz") {
-        return true;
-    }
-    if ext.eq_ignore_ascii_case("gz") {
-        return path
+    let is_xyz = |e: &str| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz");
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if is_xyz(ext) => true,
+        Some(ext) if ext.eq_ignore_ascii_case("gz") => path
             .file_stem()
-            .and_then(|stem| Path::new(stem).extension())
-            .and_then(|inner| inner.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"));
+            .and_then(|s| Path::new(s).extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(is_xyz),
+        _ => false,
     }
-    false
 }
 
 /// The frames to export as a trajectory: the buffered history, extended by the live tip when

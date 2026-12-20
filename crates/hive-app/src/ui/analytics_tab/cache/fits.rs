@@ -7,9 +7,38 @@ use hive_analytics::{
     ThermoSummary,
 };
 
-use super::{AnalyticsCache, PlotBufferCache};
+use super::super::robust_range_series;
+use super::{AnalyticsCache, PlotBufferCache, ThermoField};
 
 impl AnalyticsCache {
+    /// Cached robust y-range for the enabled thermodynamic series bitmask.
+    pub fn robust_range(&mut self, series_mask: u8) -> Option<(f64, f64)> {
+        let key = (self.thermo_gen, series_mask);
+        if let Some((cached_key, cached_val)) = self.cached_robust_range {
+            if cached_key == key {
+                return cached_val;
+            }
+        }
+        let pts = self.thermo_history.points();
+        let extractors: [(u8, ThermoField); 6] = [
+            (1 << 0, |p| p.kinetic_energy),
+            (1 << 1, |p| p.potential_energy),
+            (1 << 2, |p| p.total_energy),
+            (1 << 3, |p| p.temperature),
+            (1 << 4, |p| p.msqv),
+            (1 << 5, |p| p.pressure),
+        ];
+        let mut series = Vec::new();
+        for (bit, f) in extractors {
+            if series_mask & bit != 0 {
+                series.push(pts.iter().map(|p| f(p) as f64).collect());
+            }
+        }
+        let val = robust_range_series(&series);
+        self.cached_robust_range = Some((key, val));
+        val
+    }
+
     /// Cached thermodynamic statistics summary keyed by history generation and parameters.
     pub fn thermo_summary(
         &mut self,

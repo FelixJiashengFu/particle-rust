@@ -161,6 +161,13 @@ impl Laboratory {
         }
     }
 
+    /// Loads an offline Materials Lab study bundle directory on the Lab worker thread.
+    pub(crate) fn start_load_study_path(&mut self, path: std::path::PathBuf, ctx: &egui::Context) {
+        self.spawn_worker_job(ctx, Work::Load, move |_| {
+            Ok(Output::LoadedStudy(load::load_study_path(&path)?))
+        });
+    }
+
     pub(super) fn poll_dialogs(&mut self, ctx: &egui::Context) {
         for result in self.dialogs.poll() {
             match result {

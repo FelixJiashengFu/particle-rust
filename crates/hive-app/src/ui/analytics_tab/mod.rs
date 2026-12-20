@@ -2,6 +2,7 @@ mod brush;
 pub(super) use brush::{
     brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
 };
+pub(crate) mod bundle_panel;
 mod cache;
 mod clusters;
 mod distributions;
@@ -219,6 +220,10 @@ pub enum AnalyticsAction {
     ComputeClusters,
     ComputeMaterials,
     SeekTime(f64),
+    SelectBundleRun {
+        condition_index: usize,
+        run_index: usize,
+    },
     SaveMaterialsCsv,
     SaveMixingCsv,
     SaveThermoCsv,

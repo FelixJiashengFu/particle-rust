@@ -34,6 +34,7 @@ use crate::studio_app::StudioApp;
 pub(crate) struct GuiStartup {
     pub loaded: Option<LoadedConfig>,
     pub startup_trajectory: Option<PathBuf>,
+    pub startup_bundle: Option<PathBuf>,
 }
 
 pub(crate) fn resolve_gui_startup(gui_args: &GuiArgs) -> anyhow::Result<GuiStartup> {
@@ -42,6 +43,28 @@ pub(crate) fn resolve_gui_startup(gui_args: &GuiArgs) -> anyhow::Result<GuiStart
     } else {
         "01_morse_liquids"
     };
+    let explicit_bundle = gui_args.bundle.as_deref().or_else(|| {
+        gui_args
+            .file
+            .as_deref()
+            .filter(|p| crate::studio::bundle::is_study_bundle_dir(p))
+    });
+    if let Some(bundle_dir) = explicit_bundle {
+        let loaded = if gui_args.config.is_some() || gui_args.preset.is_some() {
+            Some(load_config_source(
+                gui_args.config.as_deref(),
+                gui_args.preset.as_deref(),
+                default_preset,
+            )?)
+        } else {
+            None
+        };
+        return Ok(GuiStartup {
+            loaded,
+            startup_trajectory: None,
+            startup_bundle: Some(bundle_dir.to_path_buf()),
+        });
+    }
     if let Some(path) = gui_args.file.as_deref() {
         if replay::is_trajectory_path(path) {
             let loaded = if gui_args.config.is_some() || gui_args.preset.is_some() {
@@ -56,6 +79,7 @@ pub(crate) fn resolve_gui_startup(gui_args: &GuiArgs) -> anyhow::Result<GuiStart
             return Ok(GuiStartup {
                 loaded,
                 startup_trajectory: Some(path.to_path_buf()),
+                startup_bundle: None,
             });
         }
         if gui_args.config.is_some() {
@@ -70,6 +94,7 @@ pub(crate) fn resolve_gui_startup(gui_args: &GuiArgs) -> anyhow::Result<GuiStart
     Ok(GuiStartup {
         loaded: Some(loaded),
         startup_trajectory: None,
+        startup_bundle: None,
     })
 }
 
@@ -80,11 +105,21 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         None => {
             let startup = resolve_gui_startup(&cli.gui)?;
-            StudioApp::launch(startup.loaded, startup.startup_trajectory, cli.gui)
+            StudioApp::launch(
+                startup.loaded,
+                startup.startup_trajectory,
+                startup.startup_bundle,
+                cli.gui,
+            )
         }
         Some(Command::Gui(gui_args)) => {
             let startup = resolve_gui_startup(&gui_args)?;
-            StudioApp::launch(startup.loaded, startup.startup_trajectory, gui_args)
+            StudioApp::launch(
+                startup.loaded,
+                startup.startup_trajectory,
+                startup.startup_bundle,
+                gui_args,
+            )
         }
         Some(Command::Run(args)) => headless::cmd_run(*args),
         Some(Command::Analyze(args)) => headless::cmd_analyze(*args),

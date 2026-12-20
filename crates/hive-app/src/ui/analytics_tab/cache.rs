@@ -12,7 +12,6 @@ mod fits;
 
 use super::mixing_history::MixingHistoryPoint;
 pub use super::plot_buffers::{PlotBufferCache, PlotBufferId};
-use super::robust_range_series;
 
 type RobustRangeKey = (u64, u8);
 type ThermoSummaryKey = (u64, usize, bool, Ensemble, u64);
@@ -25,6 +24,7 @@ pub struct AnalyticsCache {
     pub kinetic_only_pressure_through_step: Option<u64>,
     pub used_synthetic_timestamps: bool,
     pub reconstructed_unwrapped_positions: bool,
+    pub bundle: Option<Box<crate::studio::bundle::BundleRunContext>>,
     pub velocity_hist: Option<VelocityHistogram>,
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
@@ -90,6 +90,7 @@ impl AnalyticsCache {
             kinetic_only_pressure_through_step: None,
             used_synthetic_timestamps: false,
             reconstructed_unwrapped_positions: false,
+            bundle: None,
             velocity_hist: None,
             rdf: None,
             msd_tracker: MsdTracker::new(),
@@ -225,34 +226,6 @@ impl AnalyticsCache {
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.cached_diffusion_fit = None;
         self.cached_per_species_diffusion_fits = None;
-    }
-
-    /// Cached robust y-range for the enabled thermodynamic series bitmask.
-    pub fn robust_range(&mut self, series_mask: u8) -> Option<(f64, f64)> {
-        let key = (self.thermo_gen, series_mask);
-        if let Some((cached_key, cached_val)) = self.cached_robust_range {
-            if cached_key == key {
-                return cached_val;
-            }
-        }
-        let pts = self.thermo_history.points();
-        let extractors: [(u8, ThermoField); 6] = [
-            (1 << 0, |p| p.kinetic_energy),
-            (1 << 1, |p| p.potential_energy),
-            (1 << 2, |p| p.total_energy),
-            (1 << 3, |p| p.temperature),
-            (1 << 4, |p| p.msqv),
-            (1 << 5, |p| p.pressure),
-        ];
-        let mut series = Vec::new();
-        for (bit, f) in extractors {
-            if series_mask & bit != 0 {
-                series.push(pts.iter().map(|p| f(p) as f64).collect());
-            }
-        }
-        let val = robust_range_series(&series);
-        self.cached_robust_range = Some((key, val));
-        val
     }
 
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
@@ -450,6 +423,7 @@ impl AnalyticsCache {
         self.kinetic_only_pressure_through_step = None;
         self.used_synthetic_timestamps = false;
         self.reconstructed_unwrapped_positions = false;
+        self.bundle = None;
         self.msd_tracker.clear();
         self.mixing_history.clear();
         self.last_sample_step = 0;

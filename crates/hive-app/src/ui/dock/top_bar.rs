@@ -219,9 +219,16 @@ fn top_bar_center(
         format!("{}: {current}", lang.tr(Msg::Preset)),
     );
     glass::hairline_v(ui, 30.0);
-    if text_button(ui, lang.tr(Msg::Open), lang.tr(Msg::OpenYamlCtrlPlusO)) {
-        *action = StudioAction::OpenYaml;
-    }
+    ui.menu_button(RichText::new(lang.tr(Msg::Open)).size(12.5), |ui| {
+        if ui.button(lang.tr(Msg::OpenYamlCtrlPlusO)).clicked() {
+            *action = StudioAction::OpenYaml;
+            ui.close();
+        }
+        if ui.button(lang.tr(Msg::OpenStudyBundleFolder)).clicked() {
+            *action = StudioAction::OpenBundle;
+            ui.close();
+        }
+    });
     if text_button(ui, lang.tr(Msg::Save), lang.tr(Msg::SaveYamlCtrlPlusS)) {
         *action = StudioAction::SaveYaml;
     }

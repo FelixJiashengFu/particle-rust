@@ -6,12 +6,12 @@ use egui::ViewportCommand;
 use hive_core::MAX_PASSES_PER_FRAME;
 use hive_gpu::{FrameReadbackRing, GlassCompositor, SceneRenderer};
 
-use crate::app_state::{StudioState, UiPrefs};
+use crate::app_state::UiPrefs;
 use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
-use crate::studio::io_worker::IoWorker;
+use crate::studio::io_worker::{BundleWorkspaceDispatch, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
 use crate::studio::replay;
@@ -29,9 +29,10 @@ use crate::studio::{
     },
 };
 use crate::ui::glass;
-use crate::ui::i18n::studio_window_title;
 #[cfg(test)]
 use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{studio_window_title, Msg};
+use crate::ui::toasts::ToastKind;
 use crate::ui::{
     palette::{ModalFocusState, PaletteState},
     theme::{apply_palette, install_fonts},
@@ -56,6 +57,7 @@ fn load_app_icon() -> Result<egui::IconData> {
 pub struct StudioApp {
     session: StudioSession<GpuSimHandle>,
     laboratory: Option<crate::lab::view::Laboratory>,
+    pending_lab_bundle: Option<PathBuf>,
     lab_focus: ModalFocusState,
     lab_was_open: bool,
     lab_demo: bool,
@@ -83,8 +85,17 @@ impl StudioApp {
     pub fn launch(
         loaded: Option<LoadedConfig>,
         startup_trajectory: Option<PathBuf>,
+        startup_bundle: Option<PathBuf>,
         gui_args: GuiArgs,
     ) -> Result<()> {
+        let resolved =
+            startup::resolve_launch_payload(loaded, startup_trajectory, startup_bundle, gui_args)?;
+        let startup::ResolvedStartup {
+            loaded,
+            prepared,
+            pending_lab_bundle,
+            gui_args,
+        } = resolved;
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 620.0])
@@ -115,16 +126,11 @@ impl StudioApp {
             create_new.power_preference = wgpu::PowerPreference::HighPerformance;
         }
 
-        let prepared = startup_trajectory
-            .as_deref()
-            .map(|p| startup::prepare_startup_trajectory(p, loaded.as_ref().map(|l| &l.config)))
-            .transpose()?;
-
         eframe::run_native(
             "particle-hive-rs",
             native_options,
             Box::new(move |cc| {
-                let app = StudioApp::new(cc, loaded, prepared, gui_args)
+                let app = StudioApp::new(cc, loaded, prepared, pending_lab_bundle, gui_args)
                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
                 Ok(Box::new(app))
             }),
@@ -137,6 +143,7 @@ impl StudioApp {
         cc: &eframe::CreationContext<'_>,
         loaded: Option<LoadedConfig>,
         prepared: Option<replay::PreparedTrajectory>,
+        pending_lab_bundle: Option<PathBuf>,
         gui_args: GuiArgs,
     ) -> Result<Self> {
         let rs = cc
@@ -228,6 +235,7 @@ impl StudioApp {
                 help_focus,
             },
             laboratory: None,
+            pending_lab_bundle,
             lab_focus: ModalFocusState::default(),
             lab_was_open: false,
             zao: crate::zao::view::Panel::from_gui_args(&gui_args),
@@ -259,6 +267,9 @@ impl StudioApp {
             &ctx,
             &mut self.lab_demo,
         );
+        if let Some(path) = self.pending_lab_bundle.take() {
+            lab.start_load_study_path(path, &ctx);
+        }
         let old_lang = self.session.state.chrome.lang;
         let action = lab.show(
             ui,
@@ -368,6 +379,29 @@ impl StudioApp {
         poll_background_io_if_studio_active(&mut self.session, ctx, |st, sim, clusters, size| {
             viewport.render_scene_rgba(st, sim, export_cam, clusters, size)
         });
+        for dispatch in self.session.io.poll_workspace_dispatches() {
+            let lang = self.session.state.chrome.lang;
+            match dispatch {
+                BundleWorkspaceDispatch::OpenLab(dir) => {
+                    self.session.state.notify(
+                        format!("{}: {}", lang.tr(Msg::BundleOpenedLab), dir.display()),
+                        ToastKind::Info,
+                    );
+                    self.pending_lab_bundle = Some(dir);
+                    self.session.open_lab(ctx);
+                }
+                BundleWorkspaceDispatch::OpenZao(dir) => {
+                    self.session.state.notify(
+                        format!("{}: {}", lang.tr(Msg::BundleOpenedZao), dir.display()),
+                        ToastKind::Info,
+                    );
+                    self.zao
+                        .get_or_insert_with(|| crate::zao::view::Panel::new(None, None))
+                        .start_load(dir, ctx);
+                    self.session.open_zao(ctx);
+                }
+            }
+        }
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
@@ -471,52 +505,12 @@ fn ensure_laboratory<'a, B: SimulationBackend>(
         .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
-fn poll_background_io_if_studio_active<B: SimulationBackend>(
-    session: &mut StudioSession<B>,
-    ctx: &egui::Context,
-    render_rgba: impl FnMut(
-        &StudioState,
-        &B,
-        Option<&hive_analytics::ClusterResult>,
-        [u32; 2],
-    ) -> Result<Vec<u8>>,
-) -> bool {
-    if session.state.runtime.zao_open || session.state.runtime.lab_open {
-        return false;
-    }
-    poll_background_io_with_backend(session, ctx, render_rgba);
-    true
-}
-
-fn poll_background_io_with_backend<B: SimulationBackend>(
-    session: &mut StudioSession<B>,
-    ctx: &egui::Context,
-    render_rgba: impl FnMut(
-        &StudioState,
-        &B,
-        Option<&hive_analytics::ClusterResult>,
-        [u32; 2],
-    ) -> Result<Vec<u8>>,
-) {
-    IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
-    for outcome in session.io.poll_trajectory_loads() {
-        match outcome.result {
-            Ok(prepared) => {
-                replay::commit_prepared_trajectory(
-                    &mut session.state,
-                    &session.sim,
-                    &mut session.camera,
-                    &mut session.analytics,
-                    session.panels.layout.as_ref(),
-                    prepared,
-                );
-            }
-            Err(detail) => {
-                replay::report_trajectory_load_failed(&mut session.state, &detail);
-            }
-        }
-    }
-}
+#[cfg(not(test))]
+use crate::studio::startup::poll_background_io_if_studio_active;
+#[cfg(test)]
+use crate::studio::startup::{
+    poll_background_io_if_studio_active, poll_background_io_with_backend,
+};
 
 impl eframe::App for StudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
