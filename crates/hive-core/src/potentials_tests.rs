@@ -1,3 +1,12 @@
+use glam::Vec3;
+
+use crate::gpu_types::{
+    PairInteractionGpu, SpeciesGpu, INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP,
+    INDIV_MAGNETIC, INDIV_VORTEX, PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC,
+    PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE, PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA,
+    PAIR_YUKAWA,
+};
+
 use super::*;
 
 fn sample_pair_entry() -> PairInteractionGpu {
@@ -340,4 +349,91 @@ fn eval_pairwise_r2_fast_matches_r_path_and_falls_back_on_edge_cases() {
             "flag={flag:#x}: clamped force must fall back"
         );
     }
+}
+
+#[test]
+fn pair_cutoff_aligns_cpu_and_gpu_rounding_and_non_positive_cutoffs() {
+    use crate::config::{
+        ForceKind, PairwiseForceRule, ParticleDef, SimulationConfig, SpeciesSpec,
+        ThreeBodyForceRule,
+    };
+    use std::collections::BTreeMap;
+
+    // 1. Empty entry -> Empty -> CPU 0.0, GPU 0.0.
+    let empty = PairInteractionGpu::default();
+    assert_eq!(PairCutoff::from_entry(&empty), PairCutoff::Empty);
+    assert_eq!(PairCutoff::Empty.to_cpu_max_r_cut_sq(), 0.0);
+    assert_eq!(PairCutoff::Empty.to_gpu_max_cutoff_sq(), 0.0);
+
+    // 2. Non-positive Tersoff, WCA, and Stillinger-Weber cutoffs alone -> Empty (skipped).
+    let mut non_pos_wca = PairInteractionGpu::default();
+    non_pos_wca.meta[0] = PAIR_WCA;
+    non_pos_wca.lj_wca = [0.0, 0.0, 0.0, 1.0];
+    assert_eq!(PairCutoff::from_entry(&non_pos_wca), PairCutoff::Empty);
+
+    let mut non_pos_tersoff = PairInteractionGpu::default();
+    non_pos_tersoff.meta[0] = PAIR_TERSOFF_SIMPLE;
+    non_pos_tersoff.tersoff_b = [0.3, 1.0, -0.5, 0.1];
+    assert_eq!(PairCutoff::from_entry(&non_pos_tersoff), PairCutoff::Empty);
+
+    let mut non_pos_sw = PairInteractionGpu::default();
+    non_pos_sw.meta[0] = PAIR_STILLINGER_WEBER;
+    non_pos_sw.sw_two = [1.0, 2.0, 0.0, 7.0];
+    assert_eq!(PairCutoff::from_entry(&non_pos_sw), PairCutoff::Empty);
+
+    // 3. Non-positive WCA/Tersoff/SW combined with a finite Harmonic cutoff (5.0):
+    // Both CPU and GPU must preserve Finite(5.0) with .next_up() rounding.
+    let cfg = SimulationConfig {
+        particles: vec![SpeciesSpec {
+            name: "A".into(),
+            def: ParticleDef::default(),
+        }],
+        pairwise: vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Wca,
+                params: BTreeMap::from([("sigma".into(), 0.0), ("epsilon".into(), 1.0)]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::TersoffSimple,
+                params: BTreeMap::from([("cutoffR".into(), -1.0), ("cutoffD".into(), 0.1)]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Harmonic,
+                params: BTreeMap::from([
+                    ("k".into(), 5.0),
+                    ("r0".into(), 1.0),
+                    ("cutoff".into(), 5.0),
+                ]),
+            },
+        ],
+        three_body: vec![ThreeBodyForceRule {
+            triplet: None,
+            kind: ForceKind::StillingerWeber,
+            params: BTreeMap::from([("sigma".into(), 2.0), ("a".into(), 0.0)]),
+        }],
+        ..Default::default()
+    };
+    let gpu_entry = cfg.try_to_gpu_pair_table().unwrap()[0];
+    let cpu_cache = CachedPairInvariants::from_entry(&gpu_entry);
+    let expected_sq = (5.0f32 * 5.0f32).next_up();
+    assert_eq!(PairCutoff::from_entry(&gpu_entry), PairCutoff::Finite(5.0));
+    assert_eq!(cpu_cache.max_r_cut_sq, expected_sq);
+    assert_eq!(gpu_entry.morse[3], expected_sq);
+
+    // 4. Unbounded entry -> CPU f32::INFINITY, GPU 0.0 sentinel.
+    let mut unbounded = PairInteractionGpu::default();
+    unbounded.meta[0] = PAIR_MORSE;
+    unbounded.morse = [1.0, 1.0, 1.0, 0.0];
+    assert_eq!(PairCutoff::from_entry(&unbounded), PairCutoff::Unbounded);
+    assert_eq!(
+        CachedPairInvariants::from_entry(&unbounded).max_r_cut_sq,
+        f32::INFINITY
+    );
+    assert_eq!(
+        PairCutoff::from_entry(&unbounded).to_gpu_max_cutoff_sq(),
+        0.0
+    );
 }

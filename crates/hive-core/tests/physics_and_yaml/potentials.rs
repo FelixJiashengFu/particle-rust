@@ -639,25 +639,22 @@ fn cached_pair_evaluators_match_uncached_across_all_potentials_and_edge_cases() 
             1e-6,
         );
     }
-    let b_ij = tersoff_b_ij(local_count, 0.25, 0.78);
+    let tersoff_params = TersoffSimpleParams {
+        big_a: 1800.,
+        big_b: 450.,
+        lambda1: 2.6,
+        lambda2: 1.5,
+        beta: 0.25,
+        n: 0.78,
+        cutoff_r: 2.8,
+        cutoff_d: 0.3,
+    };
+    let b_ij = tersoff_b_ij(local_count, tersoff_params.beta, tersoff_params.n);
     for &r in &[1.2f32, 2.4, 2.8, 3.05, 3.1, 4.0] {
         assert_close(
             "tersoff_simple_with_b_ij",
-            tersoff_simple_with_b_ij(r, b_ij, 1800.0, 450.0, 2.6, 1.5, 2.8, 0.3),
-            tersoff_simple(
-                r,
-                local_count,
-                TersoffSimpleParams {
-                    big_a: 1800.,
-                    big_b: 450.,
-                    lambda1: 2.6,
-                    lambda2: 1.5,
-                    beta: 0.25,
-                    n: 0.78,
-                    cutoff_r: 2.8,
-                    cutoff_d: 0.3,
-                },
-            ),
+            tersoff_simple_with_b_ij(r, b_ij, tersoff_params),
+            tersoff_simple(r, local_count, tersoff_params),
             1e-6,
         );
     }
