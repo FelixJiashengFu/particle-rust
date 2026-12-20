@@ -178,6 +178,18 @@ def _lab_condition_series(samples_path, column):
     return grouped
 
 
+def _condition_report(idx, params, runs, source):
+    return {
+        "condition_index": idx,
+        "params": params,
+        "runs": runs,
+        "replicas": source["replicas"],
+        "ensemble_mean": source.get("ensemble_mean"),
+        "ensemble_sem": source.get("ensemble_sem"),
+        "within_chain_sem": source.get("within_chain_sem"),
+    }
+
+
 def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
     directory, *, column=None, start_step=0, stop_step=None, detect=True
 ):
@@ -228,14 +240,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             )
             pymbar_version = diag.get("pymbar_version")
             runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diag["runs"], strict=True)]
-            condition_reports.append(
-                {
-                    "condition_index": idx,
-                    "params": cond.get("params", {}),
-                    "runs": runs,
-                    "replicas": diag["replicas"],
-                }
-            )
+            condition_reports.append(_condition_report(idx, cond.get("params", {}), runs, diag))
     elif kind == "lab":
         min_samples = getattr(sampling, "MIN_SAMPLES", 8)
         trace_csv = manifest.get("artifacts", {}).get("thermo_trace_csv")
@@ -274,14 +279,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
                     dict(seed=seed, **(row | {"file": source_name}))
                     for seed, row in zip(seeds, diag["runs"], strict=True)
                 ]
-                condition_reports.append(
-                    {
-                        "condition_index": idx,
-                        "params": cond.get("params", {}),
-                        "runs": runs,
-                        "replicas": diag["replicas"],
-                    }
-                )
+                condition_reports.append(_condition_report(idx, cond.get("params", {}), runs, diag))
     elif kind == "research":
         existing_diag = {}
         diag_path = directory / "diagnostics.json"
@@ -314,14 +312,7 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
         if primary_obs is None:
             raise ValueError(f"observable column {column!r} not found in bundle")
         runs = [dict(seed=seed, **row) for seed, row in zip(seeds, primary_obs["runs"], strict=True)]
-        condition_reports.append(
-            {
-                "condition_index": 0,
-                "params": conditions[0].get("params", {}),
-                "runs": runs,
-                "replicas": primary_obs["replicas"],
-            }
-        )
+        condition_reports.append(_condition_report(0, conditions[0].get("params", {}), runs, primary_obs))
         diagnostics_doc = {
             "schema": "hive-diagnostics/2",
             "study_kind": kind,
@@ -330,6 +321,9 @@ def diagnose_bundle(  # noqa: C901 - legacy function predating C901 gate
             "pymbar_version": pymbar_version,
             "runs": primary_obs["runs"],
             "replicas": primary_obs["replicas"],
+            "ensemble_mean": primary_obs.get("ensemble_mean"),
+            "ensemble_sem": primary_obs.get("ensemble_sem"),
+            "within_chain_sem": primary_obs.get("within_chain_sem"),
             "observables": observables,
             "conditions": condition_reports,
         }
@@ -659,14 +653,8 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
     diagnostics["schema"] = "hive-diagnostics/2"
     diagnostics["study_kind"] = "research"
     diagnostics["engine"] = "pymbar"
-    diagnostics["conditions"] = [
-        {
-            "condition_index": 0,
-            "params": {},
-            "runs": [dict(seed=seed, **row) for seed, row in zip(seeds, diagnostics["runs"], strict=True)],
-            "replicas": diagnostics["replicas"],
-        }
-    ]
+    cond_runs = [dict(seed=seed, **row) for seed, row in zip(seeds, diagnostics["runs"], strict=True)]
+    diagnostics["conditions"] = [_condition_report(0, {}, cond_runs, diagnostics)]
     diagnostics["sk_start_step"] = sk_start_step
     diagnostics["sk_window_mode"] = sk_window_mode
     diagnostics["warnings"] = sk_warnings

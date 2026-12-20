@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import statistics
 from typing import Any
 
 from research_mcp_pkg.io import (
@@ -115,6 +117,27 @@ def _sampling_diagnostics_v1(
     )
 
 
+def _condition_ensemble(source: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, float | int | None]:
+    means = [float(r["mean"]) for r in runs if r["mean"] is not None]
+    out: dict[str, float | int | None] = {}
+    for key in ("ensemble_mean", "ensemble_sem", "within_chain_sem"):
+        if key in source:
+            raw_val = source[key]
+            _require(raw_val is None or _numeric(raw_val))
+            out[key] = raw_val
+    if "ensemble_mean" not in out:
+        val = statistics.fmean(means) if means else None
+        out["ensemble_mean"] = val if val is not None and math.isfinite(val) else None
+    if "ensemble_sem" not in out:
+        val = statistics.stdev(means) / math.sqrt(len(means)) if len(means) >= 2 else None
+        out["ensemble_sem"] = val if val is not None and math.isfinite(val) else None
+    if "within_chain_sem" not in out:
+        sems = [float(r["sem"]) for r in runs if r["sem"] is not None]
+        val = math.hypot(*sems) / len(runs) if runs and len(sems) == len(runs) else None
+        out["within_chain_sem"] = val if val is not None and math.isfinite(val) else None
+    return out
+
+
 def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: int) -> list[dict[str, Any]]:
     _require(isinstance(raw_conds, list) and len(raw_conds) == expected_count)
     conditions = []
@@ -133,7 +156,8 @@ def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: 
         _require((checks is None) == (len(runs) == 1))
         if checks is not None:
             checks = _diagnostic(checks, _REPLICA_DIAG_FIELDS)
-        conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks))
+        ens = _condition_ensemble(cond, runs)
+        conditions.append(dict(condition_index=idx, params=params, runs=runs, replicas=checks, **ens))
     return conditions
 
 
@@ -195,6 +219,7 @@ def _sampling_diagnostics_v2(
                         params=conditions[0]["params"],
                         runs=parsed["runs"],
                         replicas=parsed["replicas"],
+                        **_condition_ensemble(raw_obs[column], parsed["runs"]),
                     )
                 ],
                 **extra_meta,
