@@ -1,8 +1,23 @@
 # Energy Lab · 制氢与电池研究
 
-Energy Lab reads local CSV files and creates self-contained, bilingual reports. Start with the question and choose the evidence you have. The four modes preserve separate units and assumptions.
+## Studio · 原生工作区
 
-用 Python 3.12 或更新版本在仓库根目录运行 `python tools/energy.py gui`，选择 CSV、分析模式和空闲的输出路径。窗口需要 Tk，命令行只用标准库。报告可以离线打开，切换中英文、筛选图中条件、查看采样点。示例均为合成数据。请先复制模板，再填入自己的数据。保留采样顺序、原始单位、测量条件和独立重复编号。
+In v0.13.0 open **Workbench → Presets → Energy Lab** or use **Ctrl+Shift+E** (**⇧⌘E** on macOS). The GUI and native command line run entirely in Rust. Each mode starts with an embedded synthetic dataset. Select a mode before importing or dropping a single UTF-8 CSV. File reading, calculations and report writing run off the UI thread. Entering Energy Lab ends any recording and suspends simulation updates. Use **Back to Studio** or Esc to return.
+
+在「工作台 → 预设 → 能源实验室」选择模式，点击「导入 CSV」或拖入一份 CSV。程序自动计算，修改参数后请点击「开始分析」。选中一条曲线后，表格随之筛选。「导出报告」会在所选父目录中创建新文件夹，保存全部结果。可直接从压缩包启动，无需安装 Python。导出的交互网页支持中英文，其他界面语言默认导出英文。示例均明确标注为合成数据。[制氢与电池图表及复算步骤](energy-cases/README.md)
+
+To start directly from the extracted release directory, use the commands below. On Windows substitute `.\particle-dance.exe` for `./particle-dance`. The separate `energy` commands work on a headless CPU. Source builds use `target/release/particle-hive-rs`.
+
+```sh
+./particle-dance gui --energy hydrogen
+./particle-dance gui --energy battery --energy-csv tools/examples/energy/battery.csv --lang zh
+./particle-dance energy hydrogen docs/energy-cases/hodges-2022.csv --cells 1 --synthetic --out out/hydrogen
+./particle-dance energy battery tools/examples/energy/battery.csv --eol-pct 80 --project --out out/cycles
+./particle-dance energy her tools/examples/energy/her.csv --out out/her
+./particle-dance energy transport tools/examples/energy/transport.csv --start 1 --stop 4 --out out/transport
+```
+
+The native table previews the first 100 rows. The chart shows up to 12 traces together. Select a trace to see its values or export the full results. Each mode has its own parameters. For the transport fixture choose 1–4 in lag time. For HER use consistent decimal precision. The native implementation uses a shared fixed-point decimal grid, rejecting combinations that exceed its numeric range instead of rounding away site differences.
 
 | Question · 研究问题 | Evidence · 输入 | Results · 输出 |
 | --- | --- | --- |
@@ -11,7 +26,7 @@ Energy Lab reads local CSV files and creates self-contained, bilingual reports. 
 | [When did capacity cross a limit? · 电池寿命](energy-battery.md) | [Cell ID, cycle and discharge Ah, optional charge Ah](../tools/examples/energy/battery.csv) | 容量保持率、库仑效率、首次越线、右删失、同组生存曲线。默认阈值为初次记录的 80%，外推默认关闭。 |
 | [How robust is a charge-transport fit? · 离子输运](energy-transport.md) | [Native charge-transport CSV](../tools/examples/energy/transport.csv) from [presets 15–16](ELECTROLYTE-PRESETS.md) | 按约化时延拟合集体项与自项，比较截短窗口前后的斜率。示例窗口为 1 到 4。 |
 
-## Run offline
+## Optional Python tools · 可选 Python 工具
 
 Use Python 3.12+ from a checkout containing these tools. The desktop picker uses Tk. The CLI uses the standard library. The installed Python package also exposes `particle-energy`. Each command writes a **new** directory.
 

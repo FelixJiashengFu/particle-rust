@@ -74,6 +74,7 @@ pub enum StudioAction {
     OpenPalette,
     OpenLab,
     OpenZao,
+    OpenEnergy,
     ToggleHelp,
     ToggleTransparency,
     SetSingleKeyShortcutMode(SingleKeyShortcutMode),

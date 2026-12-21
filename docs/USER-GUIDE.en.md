@@ -1,10 +1,14 @@
-# Particle/Dance v0.12.1 user guide
+# Particle/Dance v0.13.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and saved layouts and themes continue to work.
+
+## Energy Lab
+
+In Workbench → Presets, select **Energy Lab** or press Ctrl+Shift+E (⇧⌘E on macOS). Choose water electrolysis, adsorption, battery cycling or charge transport. Import a CSV or drop it into the workspace. Change the parameters, run the analysis and export a self-contained report. Studio suspends simulation steps and stops any active recording when you enter a workspace. Return with Esc or **Back to Studio**. [Inputs, native commands and interpretation](ENERGY.md) · [Research examples](energy-cases/README.md)
 
 ## Install and start
 
@@ -407,7 +411,7 @@ The default equilibration discard is 20% of thermodynamic samples. Increase it o
 
 2D order uses $\psi_4$ and $\psi_6$, and 3D uses Steinhardt $q_4$ and $q_6$. Local and global order answer different questions: differently oriented crystallites can have high local order but low global order. The neighbor cutoff matters. RDF shells and coordination numbers depend on binning and cutoff; structure factor depends on the sampled spatial arrangement. DBSCAN is a geometric grouping with noise labels, not a chemical species detector.
 
-Values use the configuration's simulation units. The program does not infer SI conversions from names such as water or NaCl. Consult [the equations and conventions](../README.md#mathematical-formulation) and [architecture](ARCHITECTURE.md) before using results quantitatively.
+Values use the configuration's simulation units. The program does not infer SI conversions from names such as water or NaCl. Consult [the equations and conventions](REFERENCE.en.md#equations) and [architecture](ARCHITECTURE.md) before using results quantitatively.
 
 ## Rewind, trajectories, saves and exports
 
@@ -462,7 +466,7 @@ Numeric CLI overrides use canonical dotted paths. Examples:
   --set interactions.morse.ligand-monomer.De=8
 ```
 
-CLI `--set` is numeric; change string/enum settings such as boundary or thermostat in YAML/the GUI. Quote paths or filenames containing shell-special characters. `!param;min=0.1;max=15.0 2.5` makes a numeric field a live slider with bounds and default 2.5. Live updates to `particles.<Species>.mass` and `particles.<Species>.radius` take effect on existing particles without resetting positions, velocities, step count or simulated time. The effective mass has a floor of `0.0001`. Record when the change occurs if you interpret statistics spanning the edit. A slider range is not proof that every combination is stable. See the shipped presets and [README YAML example](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds) for complete configurations.
+CLI `--set` is numeric; change string/enum settings such as boundary or thermostat in YAML/the GUI. Quote paths or filenames containing shell-special characters. `!param;min=0.1;max=15.0 2.5` makes a numeric field a live slider with bounds and default 2.5. Live updates to `particles.<Species>.mass` and `particles.<Species>.radius` take effect on existing particles without resetting positions, velocities, step count or simulated time. The effective mass has a floor of `0.0001`. Record when the change occurs if you interpret statistics spanning the edit. A slider range is not proof that every combination is stable. See the shipped presets and [YAML example](REFERENCE.en.md#yaml) for complete configurations.
 
 ## Limits and troubleshooting
 

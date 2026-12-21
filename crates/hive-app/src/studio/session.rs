@@ -33,9 +33,20 @@ impl<B: SimulationBackend> StudioSession<B> {
         self.enter_modal_workspace(ctx, false);
     }
 
-    fn enter_modal_workspace(&mut self, ctx: &egui::Context, lab: bool) {
+    pub fn open_energy(&mut self, ctx: &egui::Context) {
+        self.prepare_workspace();
+        self.state.runtime.energy_focus.on_open(ctx);
+        self.state.runtime.energy_open = true;
+        ctx.request_repaint();
+    }
+
+    fn prepare_workspace(&mut self) {
         self.state.tool.clear_brush_actuation();
         self.io.stop_recording(&mut self.state);
+    }
+
+    fn enter_modal_workspace(&mut self, ctx: &egui::Context, lab: bool) {
+        self.prepare_workspace();
         if lab {
             self.state.runtime.lab_open = true;
             ctx.request_repaint();

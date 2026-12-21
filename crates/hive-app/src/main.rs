@@ -6,6 +6,7 @@ mod app_state;
 mod choices;
 mod cli;
 mod config_io;
+mod energy;
 mod experiment;
 mod export_helpers;
 mod headless;
@@ -127,6 +128,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::PairedSweep(args)) => paired_sweep::run(args),
         Some(Command::Trajectory(args)) => trajectory::run(args),
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
+        Some(Command::Energy(cmd)) => energy::run(cmd),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),

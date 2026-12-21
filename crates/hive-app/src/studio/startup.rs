@@ -187,7 +187,7 @@ pub(crate) fn poll_background_io_if_studio_active<
         [u32; 2],
     ) -> Result<Vec<u8>>,
 ) -> bool {
-    if session.state.runtime.zao_open || session.state.runtime.lab_open {
+    if session.state.runtime.workspace_open() {
         return false;
     }
     poll_background_io_with_backend(session, ctx, render_rgba);

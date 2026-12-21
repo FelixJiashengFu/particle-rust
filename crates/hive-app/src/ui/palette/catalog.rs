@@ -64,6 +64,13 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         zao_key,
         "zao workbench molecules conformers smiles embedding 3d sdf xyz rmsd boltzmann 分子工作台 构象 嵌入 Молекули конформери",
     ));
+    out.push(entry(
+        StudioAction::OpenEnergy,
+        lang.tr(Msg::EnergyLab),
+        lang.tr(Msg::Action),
+        crate::energy::SHORTCUT,
+        "energy lab hydrogen electrolysis adsorption HER battery life cycles transport csv 制氢 电解 吸附 电池寿命 离子输运",
+    ));
     push_preset_and_tool_entries(&cx, &mut out);
     push_brush_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);
