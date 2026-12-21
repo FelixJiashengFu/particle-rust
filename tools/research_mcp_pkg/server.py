@@ -32,7 +32,7 @@ def _register_discovery_tools(mcp: Any, root: int, read_only: Any) -> None:
 
     @mcp.tool(annotations=read_only)
     def study_conditions(study: str, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Return paginated condition parameters, rigor metadata, and observable summaries. Limit 1..50."""
+        """Return paginated condition parameters, rigor metadata, power diagnostics, and observable summaries. Limit 1..50."""
         return study_conditions_data(root, study, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
@@ -46,7 +46,7 @@ def _register_discovery_tools(mcp: Any, root: int, read_only: Any) -> None:
         metrics: list[str] | None = None,
         p_adjust: str = "holm",
     ) -> dict[str, object]:
-        """Compare conditions by matched seed with sign test, Holm/BH adjustments, and caveats, or unavailable status."""
+        """Compare conditions by matched seed with 95% CIs, paired t-tests, sign tests, Holm/BH adjustments, power diagnostics, and caveats, or unavailable status."""
         return paired_comparison_data(
             root,
             study,

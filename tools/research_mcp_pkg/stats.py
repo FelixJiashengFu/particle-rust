@@ -3,56 +3,24 @@
 from __future__ import annotations
 
 import math
-import statistics
+import sys
+from pathlib import Path
 from typing import Any
 
 from research_mcp_pkg.io import DRIFT_FIELDS, MAX_CONDITIONS, METRIC_RE, _require
 
+try:
+    import research_stats as _stats
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import research_stats as _stats
 
-def _sign_test(positive: int, negative: int) -> float | None:
-    """Two-sided binomial test of equal sign probabilities, excluding ties."""
-    n = positive + negative
-    if not n:
-        return None
-    term = tail = 1
-    for i in range(1, min(positive, negative) + 1):
-        term = term * (n - i + 1) // i
-        tail += term
-    return min(1.0, (2 * tail) / (1 << n))
-
-
-def _holm_bonferroni(p_values: list[float | None]) -> list[float | None]:
-    """Step-down Holm-Bonferroni adjustment matching hive_analytics::holm_bonferroni."""
-    out: list[float | None] = [None] * len(p_values)
-    valid = [(i, p) for i, p in enumerate(p_values) if p is not None and math.isfinite(p) and 0.0 <= p <= 1.0]
-    m = len(valid)
-    if m == 0:
-        return out
-    valid.sort(key=lambda item: item[1])
-    running_max = 0.0
-    for rank, (idx, p) in enumerate(valid):
-        adj = min(1.0, p * (m - rank))
-        running_max = max(running_max, adj)
-        out[idx] = running_max
-    return out
-
-
-def _benjamini_hochberg_fdr(p_values: list[float | None]) -> list[float | None]:
-    """Step-up Benjamini-Hochberg FDR adjustment matching hive_analytics::benjamini_hochberg_fdr."""
-    out: list[float | None] = [None] * len(p_values)
-    valid = [(i, p) for i, p in enumerate(p_values) if p is not None and math.isfinite(p) and 0.0 <= p <= 1.0]
-    m = len(valid)
-    if m == 0:
-        return out
-    valid.sort(key=lambda item: (item[1], item[0]))
-    running_min = 1.0
-    for pos in range(m - 1, -1, -1):
-        idx, p = valid[pos]
-        rank = pos + 1
-        q = min(1.0, p * m / rank)
-        running_min = min(running_min, q)
-        out[idx] = running_min
-    return out
+_sign_test = _stats.sign_test
+_holm_bonferroni = _stats.holm_bonferroni
+_benjamini_hochberg_fdr = _stats.benjamini_hochberg_fdr
+_paired_summary = _stats.paired_summary
+_power_diagnostics = _stats.power_diagnostics
+_project_power_diagnostics = _stats.project_power_diagnostics
 
 
 def _summarize_caveats(caveats_list: list[dict[str, Any] | None]) -> dict[str, Any]:
@@ -176,45 +144,12 @@ def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
         drift_significant_by_observable={k: sorted(v) for k, v in drift_by_obs.items()},
         omitted_observables_count=counters["omitted"],
         omitted_observables_seeds=sorted(sets["omitted"]),
+        missing_caveats_count=summary["missing_caveats_runs"],
         missing_caveats_seeds=sorted(sets["missing"]),
         analytics_params_mismatch=counters["mismatch"] > 0,
         analytics_params_mismatch_count=counters["mismatch"],
         analytics_params_mismatch_seeds=sorted(sets["mismatch"]),
         flagged_runs=flagged_runs,
-    )
-
-
-def _paired_summary(pairs: list[dict[str, Any]]) -> dict[str, Any]:
-    deltas = [row["delta"] for row in pairs if row["delta"] is not None]
-    if len(deltas) < 2:
-        return dict(
-            n=len(deltas),
-            mean_delta=None,
-            median_delta=None,
-            sd_delta=None,
-            sem_delta=None,
-            positive=0,
-            negative=0,
-            ties=0,
-            sign_test_p=None,
-            p_underflow=False,
-        )
-    positive = sum(d > 0 for d in deltas)
-    negative = sum(d < 0 for d in deltas)
-    deviation = statistics.stdev(deltas)
-    _require(math.isfinite(deviation))
-    p = _sign_test(positive, negative)
-    return dict(
-        n=len(deltas),
-        mean_delta=statistics.mean(deltas),
-        median_delta=statistics.median(deltas),
-        sd_delta=deviation,
-        sem_delta=deviation / math.sqrt(len(deltas)),
-        positive=positive,
-        negative=negative,
-        ties=len(deltas) - positive - negative,
-        sign_test_p=None if p == 0 else p,
-        p_underflow=p == 0,
     )
 
 
@@ -294,6 +229,13 @@ def _build_pairs(
     return pairs
 
 
+def _single_comparison_power(seed_count: int, summary: dict[str, Any]) -> dict[str, Any]:
+    tested = int(
+        summary["p_underflow"] or summary["sign_test_p"] is not None or summary["t_test_p"] is not None
+    )
+    return _power_diagnostics(seed_count, tested)
+
+
 def _build_batch_report(
     study: str,
     kind: str,
@@ -305,18 +247,28 @@ def _build_batch_report(
     pending: list[dict[str, Any]],
     overall_caveats: dict[str, Any],
     p_adjust: str,
+    seed_count: int,
 ) -> dict[str, Any]:
     raw_ps = [0.0 if item["summary"]["p_underflow"] else item["summary"]["sign_test_p"] for item in pending]
     holm_ps = _holm_bonferroni(raw_ps)
     bh_ps = _benjamini_hochberg_fdr(raw_ps)
+    raw_t_ps = [item["summary"]["t_test_p"] for item in pending]
+    t_holm_ps = _holm_bonferroni(raw_t_ps)
+    t_bh_ps = _benjamini_hochberg_fdr(raw_t_ps)
+    comparisons_tested = sum(1 for sp, tp in zip(raw_ps, raw_t_ps) if sp is not None or tp is not None)
+    power = _power_diagnostics(seed_count, comparisons_tested)
     comparisons = []
     for i, item in enumerate(pending):
         selected = holm_ps[i] if p_adjust == "holm" else bh_ps[i]
+        t_selected = t_holm_ps[i] if p_adjust == "holm" else t_bh_ps[i]
         summary = dict(
             item["summary"],
             sign_test_p_adjusted=selected,
             sign_test_p_holm=holm_ps[i],
             sign_test_p_bh=bh_ps[i],
+            t_test_p_adjusted=t_selected,
+            t_test_p_holm=t_holm_ps[i],
+            t_test_p_bh=t_bh_ps[i],
         )
         comparisons.append(
             dict(
@@ -327,6 +279,7 @@ def _build_batch_report(
                 baseline_params=base_params,
                 candidate_params=item["candidate_params"],
                 summary=summary,
+                power=_single_comparison_power(summary["n"], summary),
                 pairs=item["pairs"],
                 caveats=item["caveats"],
             )
@@ -341,6 +294,7 @@ def _build_batch_report(
         candidate_conditions=cand_list,
         comparison_count=len(comparisons),
         p_adjust_method=p_adjust,
+        power=power,
         caveats=overall_caveats,
         comparisons=comparisons,
     )

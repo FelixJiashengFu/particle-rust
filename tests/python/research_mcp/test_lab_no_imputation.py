@@ -201,6 +201,8 @@ class ResearchMCPLabNoImputationTests(unittest.TestCase):
             self.assertIsNone(by_seed[73]["delta"])
             self.assertIs(by_seed[73]["collapsed"], True)
             self.assertEqual(partial_cmp["summary"]["n"], 2)
+            self.assertEqual(partial_cmp["power"]["seed_count"], 2)
+            self.assertEqual(partial_cmp["summary"]["t_df"], 1)
             self.assertAlmostEqual(partial_cmp["summary"]["mean_delta"], -4.0)
             self.assertEqual(partial_cmp["summary"]["sign_test_p"], 0.5)
             self.assertTrue(partial_cmp["caveats"]["has_caveats"])
@@ -217,7 +219,11 @@ class ResearchMCPLabNoImputationTests(unittest.TestCase):
 
             zero_pairs = paired_comparison_data(root_fd, "disordered-lab", 0, 1, "shift_rms")
             self.assertEqual(zero_pairs["summary"]["n"], 0)
-            self.assertIsNone(zero_pairs["summary"]["mean_delta"])
+            for case in (one_pair, zero_pairs):
+                self.assertEqual(case["power"]["seed_count"], case["summary"]["n"])
+                self.assertEqual(case["power"]["comparisons_tested"], 0)
+                for key in ("mean_delta", "t_test_p", "t_stat", "t_df", "ci95"):
+                    self.assertIsNone(case["summary"][key])
             self.assertEqual(zero_pairs["caveats"]["excluded_seeds"], [17, 42, 73])
             self.assertEqual(zero_pairs["caveats"]["collapse_reason"], "no_reference_angle")
 
@@ -232,6 +238,8 @@ class ResearchMCPLabNoImputationTests(unittest.TestCase):
             )
             by_metric = {c["metric"]: c for c in batch["comparisons"]}
             self.assertIsNone(by_metric["distance_sd"]["summary"]["sign_test_p_holm"])
+            self.assertIsNone(by_metric["distance_sd"]["summary"]["t_test_p_adjusted"])
+            self.assertEqual(by_metric["distance_sd"]["power"]["seed_count"], 1)
             self.assertIsNone(by_metric["shift_rms"]["summary"]["sign_test_p_adjusted"])
             self.assertAlmostEqual(by_metric["potential_per_site"]["summary"]["sign_test_p_holm"], 0.5)
             self.assertTrue(batch["caveats"]["has_caveats"])

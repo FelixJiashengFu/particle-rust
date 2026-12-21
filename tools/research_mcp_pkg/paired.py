@@ -33,6 +33,7 @@ from research_mcp_pkg.stats import (
     _build_pairs,
     _paired_summary,
     _resolve_all_candidates,
+    _single_comparison_power,
     _validate_paired_inputs,
 )
 from research_mcp_pkg.studies import _parse_lab_summary_csv
@@ -234,6 +235,7 @@ def paired_comparison_data(
                 if kind == "lab"
                 else pair_cav[cidx]
             )
+            summary = _paired_summary(pairs)
             return dict(
                 study=study,
                 study_kind=kind,
@@ -243,7 +245,8 @@ def paired_comparison_data(
                 candidate_condition=cidx,
                 baseline_params=base_data["params"],
                 candidate_params=cand_data[cidx]["params"],
-                summary=_paired_summary(pairs),
+                summary=summary,
+                power=_single_comparison_power(summary["n"], summary),
                 pairs=pairs,
                 caveats=cav,
             )
@@ -278,4 +281,5 @@ def paired_comparison_data(
             pending,
             final_overall,
             p_adjust,
+            len(sorted_seeds),
         )

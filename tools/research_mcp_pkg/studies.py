@@ -17,6 +17,7 @@ from research_mcp_pkg.io import (
     COLUMN_RE,
     LAB_META_COLS,
     LAB_SUMMARY_REQUIRED,
+    LAB_WARNING_RE,
     MAX_CONDITIONS,
     MAX_CSV,
     MAX_SEEDS,
@@ -42,6 +43,7 @@ from research_mcp_pkg.projections import (
     _project_provenance_summary,
     _project_seed_summary,
 )
+from research_mcp_pkg.stats import _power_diagnostics, _project_power_diagnostics
 
 
 def list_studies_data(root: int, offset: int = 0, limit: int = 10) -> dict[str, Any]:
@@ -150,6 +152,15 @@ def _parse_lab_summary_csv(
     return obs_by_cond, seeds_by_cond, meta_by_cond
 
 
+def _lab_study_power(
+    study_json: dict[str, Any], obs_by_cond: dict[int, dict[str, Any]], seed_count: int
+) -> dict[str, Any]:
+    if "power" in study_json:
+        return _project_power_diagnostics(study_json["power"], LAB_WARNING_RE, MAX_SEEDS)
+    tested = sum(1 for obs in obs_by_cond.values() for row in obs.values() if row["sign_test_p"] is not None)
+    return _power_diagnostics(seed_count, tested)
+
+
 def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
     _page(offset, limit)
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
@@ -162,7 +173,11 @@ def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 2
             all_conds = []
         elif kind == "sweep":
             all_conds, prov_summary, analytics_params = _parse_sweep_conditions(directory)
-            extra = dict(provenance_summary=prov_summary, analytics_params=analytics_params)
+            extra = dict(
+                provenance_summary=prov_summary,
+                analytics_params=analytics_params,
+                power=_power_diagnostics(len(meta["seeds"]), 0),
+            )
         elif kind == "lab":
             study_json = _json(directory, "study.json", MAX_STUDY_JSON)
             collapse_reasons = extract_lab_collapse_reasons(
@@ -171,6 +186,7 @@ def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 2
             obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
                 directory, manifest_conds, len(meta["seeds"]), collapse_reasons
             )
+            extra = dict(power=_lab_study_power(study_json, obs_by_cond, len(meta["seeds"])))
             all_conds = [
                 dict(
                     condition_index=c["condition_index"],
