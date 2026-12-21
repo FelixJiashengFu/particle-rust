@@ -1,0 +1,9 @@
+condition,run_id,time_s,current_a,stack_voltage_v
+point-1,constant-reconstruction,0,0.294,1.47
+point-1,constant-reconstruction,3600,0.294,1.47
+point-2,constant-reconstruction,0,0.5,1.506
+point-2,constant-reconstruction,3600,0.5,1.506
+point-3,constant-reconstruction,0,0.8,1.551
+point-3,constant-reconstruction,3600,0.8,1.551
+point-4,constant-reconstruction,0,1.0,1.575
+point-4,constant-reconstruction,3600,1.0,1.575

@@ -1,10 +1,14 @@
-# Particle/Dance v0.12.1 完整使用指南
+# Particle/Dance v0.13.0 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-dance`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-dance` 换为 `.\particle-dance.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 
 发行包同时提供 `particle-dance` 和旧命令 `particle-hive-rs`，两者运行同一版本。源码构建的二进制名仍为 `particle-hive-rs`，已有的 YAML、HIVE 轨迹、`HIVE_BIN` 和外观及布局设置继续可用。
+
+## 能源实验室
+
+在工作台的「预设」页打开「能源实验室」，或按 Ctrl+Shift+E（macOS 为 ⇧⌘E）。选择电解水制氢、析氢位点筛选、电池循环寿命或电荷输运。导入或拖入 CSV 后可修改参数、重新分析并导出离线报告。进入工作区时模拟暂停推进，正在进行的录制会结束。按 Esc 或点击「返回工作室」即可回到原来的模拟。[字段、原生命令与解读](ENERGY.md) · [研究案例](energy-cases/README.md)
 
 ## 安装与启动
 
@@ -408,7 +412,7 @@ Space 或播放按钮切换暂停／运行；`.` 前进一步；`R` 根据当前
 
 二维使用 $\psi_4$ 和 $\psi_6$，三维使用 Steinhardt $q_4$ 和 $q_6$。局部和全局序参量回答不同问题：取向不同的晶粒可有很高局部序，但全局序较低；邻居截断也会改变结果。RDF 壳层与配位数受分箱和截断影响，结构因子反映采样构型。DBSCAN 是几何分组，带有噪声标签，不等于化学物种识别。
 
-数值单位由配置定义。程序不会根据 water、NaCl 等名字自动转换 SI 单位。定量使用前请阅读 [公式与约定](../README.md#mathematical-formulation) 和 [架构说明](ARCHITECTURE.md)。
+数值单位由配置定义。程序不会根据 water、NaCl 等名字自动转换 SI 单位。定量使用前请阅读 [公式与约定](REFERENCE.zh-CN.md#equations) 和 [架构说明](ARCHITECTURE.md)。
 
 ## 回退、轨迹、保存与导出
 
@@ -463,7 +467,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
   --set interactions.morse.ligand-monomer.De=8
 ```
 
-`--set` 只接受数值；边界、恒温器等字符串／枚举设置请在 YAML 或 GUI 修改。路径或文件名带 shell 特殊字符时应加引号。`!param;min=0.1;max=15.0 2.5` 将数值字段声明为有上下限、默认值 2.5 的实时滑块。实时修改 `particles.<Species>.mass` 和 `particles.<Species>.radius` 会更新已有粒子，保留位置、速度、步数与模拟时间。实际用于计算的质量下限为 `0.0001`。若要解释跨越修改前后的统计结果，应记录修改时刻。滑块范围不保证任意参数组合都稳定。完整配置参见预设和 [README YAML 示例](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds)。
+`--set` 只接受数值；边界、恒温器等字符串／枚举设置请在 YAML 或 GUI 修改。路径或文件名带 shell 特殊字符时应加引号。`!param;min=0.1;max=15.0 2.5` 将数值字段声明为有上下限、默认值 2.5 的实时滑块。实时修改 `particles.<Species>.mass` 和 `particles.<Species>.radius` 会更新已有粒子，保留位置、速度、步数与模拟时间。实际用于计算的质量下限为 `0.0001`。若要解释跨越修改前后的统计结果，应记录修改时刻。滑块范围不保证任意参数组合都稳定。完整配置参见预设和 [YAML 示例](REFERENCE.zh-CN.md#yaml)。
 
 ## 真实限制与排错
 

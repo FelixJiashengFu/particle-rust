@@ -23,8 +23,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  verify:
-    name: Verify (workspace + Lavapipe GPU tests)
+  validate:
+    name: Validate version and Git tag
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.validate_tag.outputs.tag }}
@@ -81,6 +81,16 @@ jobs:
             exit 1
           fi
 
+  verify:
+    name: Verify (workspace + Lavapipe GPU tests)
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout release ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -134,10 +144,10 @@ jobs:
 
   build:
     name: Build (${{ matrix.platform }})
-    needs: verify
+    needs: validate
     runs-on: ${{ matrix.os }}
     env:
-      TAG: ${{ needs.verify.outputs.tag }}
+      TAG: ${{ needs.validate.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -266,6 +276,22 @@ jobs:
             echo "::error::Expected Mach-O 64-bit x86_64 binary, got: ${FILE_INFO}"
             exit 1
           fi
+
+      - name: Smoke-test Energy Lab in the shipping executable
+        if: matrix.run_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          folder="$(mktemp -d)"
+          for mode in hydrogen her battery transport; do
+            extra=()
+            if [ "$mode" = transport ]; then extra=(--start 1 --stop 4); fi
+            "$BIN" energy "$mode" "tools/examples/energy/$mode.csv" --out "$folder/$mode" "${extra[@]}"
+            for item in index.html results.json summary.csv conditions.csv SHA256SUMS.txt; do
+              test -s "$folder/$mode/$item"
+            done
+          done
 
       - name: Check crystal edits and matched-seed exports
         if: matrix.run_tests
@@ -421,12 +447,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [verify, build]
+    needs: [validate, verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      TAG: ${{ needs.verify.outputs.tag }}
+      TAG: ${{ needs.validate.outputs.tag }}
 
     steps:
       - name: Checkout repository

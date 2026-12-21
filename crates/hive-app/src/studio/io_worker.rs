@@ -709,7 +709,7 @@ fn apply_recording_dir<B: SimulationBackend>(
     session: &mut StudioSession<B>,
     lang: UiLang,
 ) {
-    if session.state.runtime.lab_open || session.state.runtime.zao_open {
+    if session.state.runtime.workspace_open() {
         return;
     }
     match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {

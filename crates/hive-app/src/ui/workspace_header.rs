@@ -1,4 +1,4 @@
-//! Shared top header bar for full-screen workspaces (Lab and ZAO).
+//! Shared top header bar for full-screen workspaces (Materials, Energy and ZAO).
 
 use egui::{Align, Button, Layout, RichText, Role, Ui};
 
@@ -69,6 +69,46 @@ pub fn show_workspace_header_with_focus(
         });
     });
     back
+}
+
+/// Workbench launchers use the same actions as the keyboard and command palette.
+pub fn launchers(ui: &mut Ui, lang: UiLang) -> Option<crate::actions::StudioAction> {
+    use crate::actions::StudioAction;
+    for (label, key, action) in [
+        (
+            Msg::LabName,
+            if cfg!(target_os = "macos") {
+                "⌘ L"
+            } else {
+                "Ctrl L"
+            },
+            StudioAction::OpenLab,
+        ),
+        (
+            Msg::EnergyLab,
+            crate::energy::SHORTCUT,
+            StudioAction::OpenEnergy,
+        ),
+        (
+            Msg::ZaoOpen,
+            if cfg!(target_os = "macos") {
+                "⇧⌘ Z"
+            } else {
+                "Ctrl+Shift+Z"
+            },
+            StudioAction::OpenZao,
+        ),
+    ] {
+        let mut button =
+            egui::Button::new(format!("{}     {key}", lang.tr(label))).corner_radius(9.);
+        if matches!(action, StudioAction::OpenLab) {
+            button = button.fill(crate::ui::theme::accent_dim());
+        }
+        if ui.add_sized([ui.available_width(), 30.], button).clicked() {
+            return Some(action);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

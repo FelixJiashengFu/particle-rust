@@ -83,6 +83,9 @@ pub enum Command {
     Trajectory(crate::trajectory::Analysis),
     /// Compare two ensembles of summary JSON runs and report observable deltas
     Compare(CompareArgs),
+    /// Analyze electrolysis, hydrogen adsorption, battery life or charge transport
+    #[command(subcommand)]
+    Energy(crate::energy::Command),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline

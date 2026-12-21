@@ -372,6 +372,7 @@ fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
         (cmd, Key::K, StudioAction::OpenPalette),
         (cmd, Key::L, StudioAction::OpenLab),
         (shift, Key::Z, StudioAction::OpenZao),
+        (shift, Key::E, StudioAction::OpenEnergy),
         (shift, Key::S, StudioAction::SaveStudioScreenshot),
         (cmd, Key::S, StudioAction::SaveYaml),
         (cmd, Key::O, StudioAction::OpenYaml),
@@ -607,6 +608,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::OpenPalette
         | StudioAction::ToggleHelp
         | StudioAction::OpenLab
+        | StudioAction::OpenEnergy
         | StudioAction::OpenZao
         | StudioAction::OpenAppearance
         | StudioAction::ApplyLayout(_)
@@ -798,6 +800,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
         }
         StudioAction::OpenLab => session.open_lab(ctx),
         StudioAction::OpenZao => session.open_zao(ctx),
+        StudioAction::OpenEnergy => session.open_energy(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);
@@ -948,12 +951,8 @@ pub fn apply_panel_events<B: SimulationBackend>(
         let reloaded = reload_simulation_from_yaml(session, &yaml, None, file, false);
         if reloaded {
             session.io.invalidate_trajectory_loads();
-            let msg = session
-                .state
-                .chrome
-                .lang
-                .tr(Msg::HotReloadedYamlConfiguration)
-                .to_string();
+            let lang = session.state.chrome.lang;
+            let msg = lang.tr(Msg::HotReloadedYamlConfiguration).to_string();
             session.state.notify(msg, ToastKind::Success);
         }
     }
@@ -967,11 +966,8 @@ pub fn apply_panel_events<B: SimulationBackend>(
             .io
             .open_dialog(DialogKind::SaveYaml, ctx, session.state.chrome.lang);
     }
-    if events.open_lab {
-        session.open_lab(ctx);
-    }
-    if events.open_zao {
-        session.open_zao(ctx);
+    if let Some(action) = events.workspace {
+        apply_action(ctx, action, session);
     }
     if events.color_mode_changed {
         session

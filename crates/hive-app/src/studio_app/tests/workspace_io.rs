@@ -36,13 +36,13 @@ fn make_mock_session(preset_idx: usize, seed: u64) -> StudioSession<MockSimBacke
 }
 
 #[test]
-fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_return() {
+fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_return() {
     let ctx = egui::Context::default();
     let tmp = tempfile::tempdir().expect("create temp dir");
     let yaml_path = tmp.path().join("deferred_open.yml");
     let traj_path = tmp.path().join("deferred_traj.xyz");
 
-    for (lab_open, zao_open) in [(true, false), (false, true)] {
+    for (lab_open, zao_open) in [(true, false), (false, true), (false, false)] {
         let mut session = make_mock_session(0, 7);
         let alt_preset = &builtin_presets()[1];
         std::fs::write(&yaml_path, alt_preset.yaml).unwrap();
@@ -51,6 +51,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         // 1. OpenYaml dialog resolves while Lab or ZAO is open.
         session.state.runtime.lab_open = lab_open;
         session.state.runtime.zao_open = zao_open;
+        session.state.runtime.energy_open = !lab_open && !zao_open;
         session.io.inject_dialog_result(DialogResult::Selected {
             key: DialogKind::OpenYaml,
             path: yaml_path.clone(),
@@ -67,6 +68,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         // First frame back in Studio applies the queued OpenYaml outcome.
         session.state.runtime.lab_open = false;
         session.state.runtime.zao_open = false;
+        session.state.runtime.energy_open = false;
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
@@ -89,6 +91,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         let gen = session.io.invalidate_trajectory_loads();
         session.state.runtime.lab_open = lab_open;
         session.state.runtime.zao_open = zao_open;
+        session.state.runtime.energy_open = !lab_open && !zao_open;
         session
             .io
             .trajectory_tx
@@ -110,6 +113,7 @@ fn background_io_is_deferred_while_lab_or_zao_is_open_and_applies_on_studio_retu
         // First frame back in Studio commits the queued trajectory.
         session.state.runtime.lab_open = false;
         session.state.runtime.zao_open = false;
+        session.state.runtime.energy_open = false;
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
@@ -197,11 +201,12 @@ fn find_button_center(output: &egui::FullOutput, label_contains: &str) -> Option
 }
 
 #[test]
-fn workbench_lab_and_zao_buttons_stop_active_recording_before_entering_workspace() {
+fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace() {
     let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1480.0, 920.0));
     let cases = [
         (UiLang::En.tr(Msg::LabName), true, false),
         (UiLang::En.tr(Msg::ZaoOpen), false, true),
+        (UiLang::En.tr(Msg::EnergyLab), false, false),
     ];
 
     for (button_label, expect_lab, expect_zao) in cases {
@@ -290,6 +295,10 @@ fn workbench_lab_and_zao_buttons_stop_active_recording_before_entering_workspace
 
         assert_eq!(session.state.runtime.lab_open, expect_lab);
         assert_eq!(session.state.runtime.zao_open, expect_zao);
+        assert_eq!(
+            session.state.runtime.energy_open,
+            !expect_zao && !expect_lab
+        );
         assert!(
             !session.state.runtime.is_recording(),
             "clicking `{button_label}` must stop active recording"

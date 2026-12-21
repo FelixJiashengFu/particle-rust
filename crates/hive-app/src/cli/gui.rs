@@ -5,6 +5,15 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct GuiArgs {
+    /// Open Energy Lab in Studio (defaults to the hydrogen example)
+    #[arg(long, value_enum, num_args=0..=1, default_missing_value="hydrogen",
+          conflicts_with_all=["lab", "zao", "zao_bundle", "bundle", "file", "ui_demo"])]
+    pub energy: Option<crate::energy::Mode>,
+
+    /// Read an Energy Lab CSV instead of the bundled example
+    #[arg(long, value_name = "PATH", requires = "energy")]
+    pub energy_csv: Option<PathBuf>,
+
     /// Open the materials laboratory. Defaults to the graphene preset.
     #[arg(long)]
     pub lab: bool,

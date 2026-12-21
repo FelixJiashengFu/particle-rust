@@ -39,6 +39,8 @@ use crate::ui::{
     themes::Palette,
 };
 
+mod workspaces;
+
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn load_app_icon() -> Result<egui::IconData> {
@@ -62,6 +64,7 @@ pub struct StudioApp {
     lab_was_open: bool,
     lab_demo: bool,
     zao: Option<crate::zao::view::Panel>,
+    energy: Option<crate::energy::Panel>,
     viewport: ViewportController,
     automation: AutomationController,
     /// The palette egui was last styled with (restyled only when the theme changes).
@@ -219,6 +222,7 @@ impl StudioApp {
         }
 
         state.runtime.lab_open |= gui_args.lab;
+        let energy = workspaces::startup_energy(&gui_args, &mut state, &cc.egui_ctx);
         let _ = (gui_args.zao || gui_args.zao_bundle.is_some())
             .then(|| state.runtime.open_zao(&cc.egui_ctx));
         let mut io = IoWorker::new();
@@ -234,6 +238,7 @@ impl StudioApp {
                 palette,
                 help_focus,
             },
+            energy,
             laboratory: None,
             pending_lab_bundle,
             lab_focus: ModalFocusState::default(),
@@ -473,37 +478,7 @@ impl StudioApp {
     }
 }
 
-/// Closing Materials Lab keeps the session (study, reference frame, view state) so it can be
-/// resumed, but cancels any running lab job so no background work outlives the open workspace.
-fn sync_laboratory_lifecycle(
-    laboratory: &mut Option<crate::lab::view::Laboratory>,
-    lab_open: bool,
-) {
-    if !lab_open {
-        if let Some(lab) = laboratory.as_mut() {
-            lab.cancel_job();
-        }
-    }
-}
-
-fn ensure_laboratory<'a, B: SimulationBackend>(
-    laboratory: &'a mut Option<crate::lab::view::Laboratory>,
-    session: &mut StudioSession<B>,
-    ctx: &egui::Context,
-    lab_demo: &mut bool,
-) -> &'a mut crate::lab::view::Laboratory {
-    if laboratory.is_none() {
-        crate::lab::view::open_or_sync_from_studio(
-            laboratory,
-            session,
-            ctx,
-            std::mem::take(lab_demo),
-        );
-    }
-    laboratory
-        .as_mut()
-        .expect("open_or_sync_from_studio initializes the laboratory")
-}
+use workspaces::{ensure_laboratory, sync_laboratory_lifecycle};
 
 #[cfg(not(test))]
 use crate::studio::startup::poll_background_io_if_studio_active;
@@ -547,29 +522,7 @@ impl eframe::App for StudioApp {
         let ctx = ui.ctx().clone();
         self.sync_theme_and_frame(&ctx);
         sync_laboratory_lifecycle(&mut self.laboratory, self.session.state.runtime.lab_open);
-        if self.session.state.runtime.zao_open {
-            let panel = self
-                .zao
-                .get_or_insert_with(|| crate::zao::view::Panel::new(None, None));
-            let state = &mut self.session.state;
-            let lang = state.chrome.lang;
-            if panel.show_with_focus(ui, &mut state.chrome.lang, &mut state.runtime.zao_focus) {
-                state.runtime.close_zao(&ctx);
-                state.timing.reset_frame_timer();
-            }
-            if lang != state.chrome.lang {
-                ctx.send_viewport_cmd(ViewportCommand::Title(
-                    studio_window_title(state.chrome.lang).into(),
-                ));
-            }
-            if !panel.busy() {
-                state.timing.bump_frame_count();
-                self.automation.handle_automated_exit_and_screenshot(
-                    &ctx,
-                    state.timing.frame_count(),
-                    |_, _| anyhow::bail!("ZAO panel screenshot unavailable"),
-                );
-            }
+        if self.show_analysis_workspace(ui) {
             return;
         }
         if self.session.state.runtime.lab_open {
