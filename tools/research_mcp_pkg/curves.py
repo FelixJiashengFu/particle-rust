@@ -55,6 +55,11 @@ def _parse_optional_int(raw: Any) -> int | None:
     return int(raw)
 
 
+def _parse_lab_key_int(raw: str) -> int:
+    _require(len(raw) <= 32 and raw.isascii() and raw.isdigit())
+    return int(raw)
+
+
 def _parse_optional_bool(raw: Any) -> bool | None:
     if raw is None or raw == "":
         return None
@@ -136,17 +141,14 @@ def _read_lab_samples_curve(
             len(set(keys)) == len(keys) and req.issubset(keys) and all(COLUMN_RE.fullmatch(k) for k in keys)
         )
         cond_col, seed_col = keys.index("condition"), keys.index("seed")
-        matching = (
-            rec
-            for rec in records
-            if len(rec) == len(keys)
-            and rec[cond_col].isascii()
-            and rec[cond_col].isdigit()
-            and int(rec[cond_col]) == cond_idx
-            and rec[seed_col].isascii()
-            and rec[seed_col].isdigit()
-            and int(rec[seed_col]) == seed
-        )
+
+        def _matches(rec: list[str]) -> bool:
+            _require(len(rec) == len(keys))
+            row_cond = _parse_lab_key_int(rec[cond_col])
+            row_seed = _parse_lab_key_int(rec[seed_col])
+            return row_cond == cond_idx and row_seed == seed
+
+        matching = (rec for rec in records if _matches(rec))
         rows = [
             _parse_lab_sample_row(keys, rec, fcols) for rec in islice(matching, offset, offset + limit + 1)
         ]
@@ -293,16 +295,13 @@ def _read_lab_modes_csv(
         _require(keys == LAB_MODES)
 
         def _matches(rec: list[str]) -> bool:
-            if len(rec) != len(LAB_MODES):
+            _require(len(rec) == len(LAB_MODES))
+            row_cond = _parse_lab_key_int(rec[0])
+            row_seed = _parse_lab_key_int(rec[1])
+            if condition is not None and row_cond != condition:
                 return False
-            if condition is not None:
-                _require(rec[0].isascii() and rec[0].isdigit())
-                if int(rec[0]) != condition:
-                    return False
-            if seed is not None:
-                _require(rec[1].isascii() and rec[1].isdigit())
-                if int(rec[1]) != seed:
-                    return False
+            if seed is not None and row_seed != seed:
+                return False
             return True
 
         filtered = (rec for rec in records if _matches(rec))

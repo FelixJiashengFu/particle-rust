@@ -317,6 +317,90 @@ class ResearchMCPValidationSecurityTests(unittest.TestCase):
                 ):
                     study_conditions_data(root_fd, "bad-obs-sweep", offset=0, limit=10)
 
+    def test_lab_curve_csvs_fail_closed_on_malformed_rows(self) -> None:
+        from research_mcp import _directory, _thermo_curve, structure_factor_data
+
+        rich_lab = make_lab_bundle(self.root, "d-lab-rich", rich=True)
+        samples_path = rich_lab / "samples.csv"
+        modes_path = rich_lab / "modes.csv"
+        samples_hdr = "condition,value,seed,step,time,centers,fitted,angle_rms_deg,potential_per_site\n"
+        valid_sample_0 = "0,4,17,10,0.1,10,10,5.0,-1.0\n"
+        valid_sample_1 = "0,4,17,20,0.2,10,10,7.0,-1.0\n"
+        modes_hdr = "condition,seed,step,h,k,l,kx,ky,kz,s_k\n"
+        valid_mode_0 = "0,17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"
+        valid_mode_1 = "0,17,20,0,1,0,0.0,0.5,0.0,2.50\n"
+        masked = "unavailable study, invalid bundle or unknown seed"
+
+        bad_sample_rows = [
+            ("truncated", "0,4,17,10,0.1\n"),
+            ("blank", "\n"),
+            ("extra_col", "0,4,17,10,0.1,10,10,5.0,-1.0,extra\n"),
+            ("empty_cond", ",4,17,10,0.1,10,10,5.0,-1.0\n"),
+            ("neg_cond", "-1,4,17,10,0.1,10,10,5.0,-1.0\n"),
+            ("non_ascii_cond", "١,4,17,10,0.1,10,10,5.0,-1.0\n"),
+            ("long_cond", f"{'0' * 33},4,17,10,0.1,10,10,5.0,-1.0\n"),
+            ("empty_seed", "0,4,,10,0.1,10,10,5.0,-1.0\n"),
+            ("neg_seed", "0,4,-17,10,0.1,10,10,5.0,-1.0\n"),
+            ("non_ascii_seed", "0,4,١٧,10,0.1,10,10,5.0,-1.0\n"),
+            ("long_seed", f"0,4,{'1' * 33},10,0.1,10,10,5.0,-1.0\n"),
+            ("bad_seed_non_matching_cond", "1,65,bad,10,0.1,10,10,1.5,-1.5\n"),
+        ]
+        bad_mode_rows = [
+            ("truncated", "0,17,20,-1,0\n"),
+            ("blank", "\n"),
+            ("extra_col", "0,17,20,-1,0,0,-0.5,0.0,0.0,1.25,extra\n"),
+            ("empty_cond", ",17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("neg_cond", "-1,17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("non_ascii_cond", "١,17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("long_cond", f"{'0' * 33},17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("empty_seed", "0,,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("neg_seed", "0,-17,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("non_ascii_seed", "0,١٧,20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("long_seed", f"0,{'1' * 33},20,-1,0,0,-0.5,0.0,0.0,1.25\n"),
+            ("bad_seed_non_matching_cond", "1,bad,20,-2,1,0,-1.0,0.5,0.0,3.75\n"),
+        ]
+
+        with _directory(self.root) as root_fd:
+            for label, bad_row in bad_sample_rows:
+                samples_path.write_text(samples_hdr + bad_row + valid_sample_0, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, masked, msg=f"samples:{label}"):
+                    _thermo_curve(root_fd, "d-lab-rich", 17, 0, 10, condition=0)
+
+            # Pagination stops after offset + limit + 1 matching rows; later malformed row fails next page.
+            samples_path.write_text(
+                samples_hdr + valid_sample_0 + valid_sample_1 + "0,4,bad,30,0.3,10,10,8.0,-1.0\n",
+                encoding="utf-8",
+            )
+            page1 = _thermo_curve(root_fd, "d-lab-rich", 17, 0, 1, condition=0)
+            self.assertEqual([r["step"] for r in page1["rows"]], [10])
+            self.assertEqual(page1["next_offset"], 1)
+            with self.assertRaisesRegex(ValueError, masked):
+                _thermo_curve(root_fd, "d-lab-rich", 17, 1, 1, condition=0)
+
+            for label, bad_row in bad_mode_rows:
+                modes_path.write_text(modes_hdr + bad_row + valid_mode_0 + valid_mode_1, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, masked, msg=f"modes-filtered:{label}"):
+                    structure_factor_data(root_fd, "d-lab-rich", seed=17, offset=0, limit=10, condition=0)
+                with self.assertRaisesRegex(
+                    ValueError, masked, msg=f"modes-unfiltered-before-offset:{label}"
+                ):
+                    structure_factor_data(
+                        root_fd, "d-lab-rich", seed=None, offset=1, limit=10, condition=None
+                    )
+
+            # Bounded pagination for modes.csv
+            modes_path.write_text(
+                modes_hdr + valid_mode_0 + valid_mode_1 + "0,bad,20,1,0,0,0.5,0.0,0.0,3.0\n",
+                encoding="utf-8",
+            )
+            mpage1 = structure_factor_data(
+                root_fd, "d-lab-rich", seed=None, offset=0, limit=1, condition=None
+            )
+            self.assertEqual(len(mpage1["rows"]), 1)
+            self.assertEqual(mpage1["next_offset"], 1)
+            with self.assertRaisesRegex(ValueError, masked):
+                structure_factor_data(root_fd, "d-lab-rich", seed=None, offset=1, limit=1, condition=None)
+
 
 if __name__ == "__main__":
     unittest.main()
