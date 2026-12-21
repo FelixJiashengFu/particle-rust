@@ -438,5 +438,8 @@ pub fn write_study_with_target(study: &Study, out: &Path, target: ExportTarget) 
     Ok(())
 }
 
+mod trajectory;
+pub use trajectory::{write_trajectory_bundle, TrajectoryExportInput};
+
 #[cfg(test)]
 mod tests;

@@ -1,188 +1,25 @@
+#[path = "test_fixtures.rs"]
+mod fixtures;
+#[path = "ui_tests.rs"]
+mod ui_tests;
+
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use clap::Parser;
-use hive_analytics::{
-    write_extended_xyz_trajectory, write_thermo_csv_with_header, ConfigMismatchPolicy,
-    ThermoHistory, ThermoPoint,
-};
-use hive_core::{find_preset, parse_yaml_config, CpuSimulation, ParticleSnapshot};
+use hive_analytics::{write_extended_xyz_trajectory, ConfigMismatchPolicy, ThermoPoint};
+use hive_core::find_preset;
 use tempfile::TempDir;
 
+use self::fixtures::{
+    build_sweep_bundle, build_sweep_bundle_opts, sample_frames, write_sample_thermo_csv,
+};
 use super::*;
 use crate::cli::Cli;
 use crate::study_bundle::{
-    build_native_diagnostics, write_diagnostics_json, write_manifest_json,
-    ConditionDiagnosticInput, ConditionRef, DiagnosticSeriesInput, DiagnosticsStatus,
-    ParameterAxisRef, StudyArtifacts, StudyKind, StudyManifestV2, DIAGNOSTICS_FILENAME,
-    STUDY_SCHEMA_V2,
+    write_manifest_json, ConditionRef, DiagnosticsStatus, StudyArtifacts, StudyKind,
+    StudyManifestV2, STUDY_SCHEMA_V2,
 };
-
-fn sample_frames(
-    preset_id: &str,
-    seed: u64,
-    n_frames: usize,
-) -> (SimulationConfig, Vec<ParticleSnapshot>) {
-    let preset = find_preset(preset_id).expect("builtin preset");
-    let cfg = parse_yaml_config(preset.yaml).expect("valid preset yaml");
-    let mut sim = CpuSimulation::new(&cfg, seed);
-    let mut frames = Vec::with_capacity(n_frames);
-    for i in 0..n_frames {
-        if i > 0 {
-            sim.step(5);
-        }
-        frames.push(sim.snapshot());
-    }
-    (cfg, frames)
-}
-
-fn write_sample_thermo_csv(path: &Path, frames: &[ParticleSnapshot], virial_pressure_offset: f32) {
-    let mut hist = ThermoHistory::new(frames.len().max(1));
-    for f in frames {
-        hist.push(ThermoPoint {
-            step: f.step,
-            time: f.sim_time,
-            kinetic_energy: 12.5,
-            potential_energy: -40.0 + f.step as f32 * 0.1,
-            total_energy: -27.5 + f.step as f32 * 0.1,
-            temperature: 1.23,
-            msqv: 2.46,
-            pressure: 5.5 + virial_pressure_offset,
-            per_species_msqv: vec![2.46],
-            per_species_counts: vec![f.len()],
-        });
-    }
-    write_thermo_csv_with_header(path, &hist, &["A".to_string()], Some("test provenance"))
-        .expect("write thermo csv");
-}
-
-fn build_sweep_bundle(dir: &Path, include_xyz: bool, include_thermo: bool, include_diag: bool) {
-    let preset_id = "01_morse_liquids";
-    let (cfg, frames_c0_s1) = sample_frames(preset_id, 1, 4);
-    let (_, frames_c0_s2) = sample_frames(preset_id, 2, 4);
-    let (_, frames_c1_s1) = sample_frames(preset_id, 1, 4);
-
-    if include_xyz {
-        write_extended_xyz_trajectory(&dir.join("run_c0_s1.xyz"), &frames_c0_s1, &cfg)
-            .expect("write xyz c0 s1");
-        write_extended_xyz_trajectory(&dir.join("run_c0_s2.xyz"), &frames_c0_s2, &cfg)
-            .expect("write xyz c0 s2");
-        write_extended_xyz_trajectory(&dir.join("run_c1_s1.xyz"), &frames_c1_s1, &cfg)
-            .expect("write xyz c1 s1");
-    }
-    if include_thermo {
-        write_sample_thermo_csv(&dir.join("thermo_c0_s1.csv"), &frames_c0_s1, 10.0);
-        write_sample_thermo_csv(&dir.join("thermo_c0_s2.csv"), &frames_c0_s2, 20.0);
-        write_sample_thermo_csv(&dir.join("thermo_c1_s1.csv"), &frames_c1_s1, 30.0);
-    }
-
-    let mut params_c0 = BTreeMap::new();
-    params_c0.insert("simulation.targetVelocity".to_string(), 1.0);
-    let mut params_c1 = BTreeMap::new();
-    params_c1.insert("simulation.targetVelocity".to_string(), 1.5);
-
-    if include_diag {
-        let steps: Vec<u64> = (0..20).map(|i| i * 5).collect();
-        let times: Vec<f64> = (0..20).map(|i| i as f64 * 0.05).collect();
-        let vals1: Vec<f64> = (0..20).map(|i| -40.0 + (i as f64 * 0.3).sin()).collect();
-        let vals2: Vec<f64> = (0..20).map(|i| -39.9 + (i as f64 * 0.3).cos()).collect();
-        let diag = build_native_diagnostics(
-            StudyKind::Sweep,
-            "potential_energy",
-            &[
-                ConditionDiagnosticInput {
-                    condition_index: 0,
-                    params: params_c0.clone(),
-                    series: vec![
-                        DiagnosticSeriesInput {
-                            seed: 1,
-                            file: "thermo_c0_s1.csv".to_string(),
-                            steps: steps.clone(),
-                            times: times.clone(),
-                            values: vals1,
-                            discard: 0.2,
-                        },
-                        DiagnosticSeriesInput {
-                            seed: 2,
-                            file: "thermo_c0_s2.csv".to_string(),
-                            steps: steps.clone(),
-                            times: times.clone(),
-                            values: vals2,
-                            discard: 0.2,
-                        },
-                    ],
-                    observables: BTreeMap::new(),
-                },
-                ConditionDiagnosticInput {
-                    condition_index: 1,
-                    params: params_c1.clone(),
-                    series: vec![DiagnosticSeriesInput {
-                        seed: 1,
-                        file: "thermo_c1_s1.csv".to_string(),
-                        steps,
-                        times,
-                        values: vec![-35.0; 20],
-                        discard: 0.2,
-                    }],
-                    observables: BTreeMap::new(),
-                },
-            ],
-        );
-        write_diagnostics_json(dir, &diag).expect("write diagnostics.json");
-    }
-
-    let manifest = StudyManifestV2 {
-        schema: STUDY_SCHEMA_V2.to_string(),
-        study_kind: StudyKind::Sweep,
-        name: "morse_sweep_test".to_string(),
-        preset: Some(preset_id.to_string()),
-        backend: "cpu".to_string(),
-        seeds: vec![1, 2],
-        steps: 15,
-        units: "reduced".to_string(),
-        length_unit: None,
-        energy_unit: None,
-        binary_version: "0.1.0".to_string(),
-        config_sha256: None,
-        parameter_axes: vec![ParameterAxisRef {
-            path: "simulation.targetVelocity".to_string(),
-            values: vec![1.0, 1.5],
-        }],
-        conditions: vec![
-            ConditionRef {
-                condition_index: 0,
-                params: params_c0,
-                run_files: Some(vec!["run_c0_s1.json".into(), "run_c0_s2.json".into()]),
-                thermo_files: include_thermo
-                    .then(|| vec!["thermo_c0_s1.csv".into(), "thermo_c0_s2.csv".into()]),
-                xyz_files: include_xyz
-                    .then(|| vec!["run_c0_s1.xyz".into(), "run_c0_s2.xyz".into()]),
-                config_file: None,
-            },
-            ConditionRef {
-                condition_index: 1,
-                params: params_c1,
-                run_files: Some(vec!["run_c1_s1.json".into()]),
-                thermo_files: include_thermo.then(|| vec!["thermo_c1_s1.csv".into()]),
-                xyz_files: include_xyz.then(|| vec!["run_c1_s1.xyz".into()]),
-                config_file: None,
-            },
-        ],
-        artifacts: StudyArtifacts {
-            diagnostics: include_diag.then(|| DIAGNOSTICS_FILENAME.to_string()),
-            ro_crate: "ro-crate-metadata.json".to_string(),
-            ..Default::default()
-        },
-        diagnostics: if include_diag {
-            DiagnosticsStatus::available("potential_energy")
-        } else {
-            DiagnosticsStatus::unavailable()
-        },
-        openmm_passed: None,
-    };
-    write_manifest_json(dir, &manifest).expect("write manifest.json");
-}
 
 #[test]
 fn sweep_bundle_hydrates_virial_thermo_config_and_diagnostics() {
@@ -202,17 +39,11 @@ fn sweep_bundle_hydrates_virial_thermo_config_and_diagnostics() {
     let BundleLoadResult::Trajectory(prepared) = res else {
         panic!("expected Trajectory result");
     };
-    assert!(
-        !prepared.hydrated.used_fallback_config,
-        "bundle preset+params must resolve without force-free fallback"
-    );
-    assert!(
-        prepared
-            .hydrated
-            .kinetic_only_pressure_through_step
-            .is_none(),
-        "saved virial thermo CSV covering trajectory must clear kinetic-only pressure notice"
-    );
+    assert!(!prepared.hydrated.used_fallback_config);
+    assert!(prepared
+        .hydrated
+        .kinetic_only_pressure_through_step
+        .is_none());
     let latest = prepared
         .hydrated
         .thermo_history
@@ -223,11 +54,16 @@ fn sweep_bundle_hydrates_virial_thermo_config_and_diagnostics() {
     let ctx = prepared.bundle.expect("bundle provenance context");
     assert_eq!(ctx.study_name, "morse_sweep_test");
     assert_eq!(ctx.study_kind, StudyKind::Sweep);
+    assert!(!ctx.is_analytics_only);
     assert_eq!(ctx.condition_index, 0);
     assert_eq!(ctx.run_index, 0);
     assert_eq!(ctx.seed, 1);
     assert_eq!(ctx.total_runs(), 3);
     assert!(ctx.used_saved_thermo);
+    assert_eq!(ctx.parameter_axes.len(), 1);
+    assert!(ctx.sweep_summary.is_some());
+    assert_eq!(ctx.sweep_rows.len(), 2);
+    assert_eq!(ctx.active_observables.len(), 4);
     assert_eq!(ctx.diagnostics_column.as_deref(), Some("potential_energy"));
     assert!(ctx.run_diagnostics.is_some());
     assert!(ctx
@@ -235,7 +71,6 @@ fn sweep_bundle_hydrates_virial_thermo_config_and_diagnostics() {
         .as_ref()
         .is_some_and(|r| r.count == 2));
 
-    // Switch to condition 1, run 0
     let res2 = prepare_bundle_run(
         tmp.path(),
         Some(BundleRunSelection {
@@ -261,9 +96,121 @@ fn sweep_bundle_hydrates_virial_thermo_config_and_diagnostics() {
 }
 
 #[test]
-fn bundle_missing_xyz_files_reports_clear_error() {
+fn analytics_only_sweep_bundle_loads_thermo_summary_and_multi_observable_diagnostics() {
     let tmp = TempDir::new().unwrap();
     build_sweep_bundle(tmp.path(), false, true, true);
+
+    let res = prepare_bundle_run(
+        tmp.path(),
+        None,
+        64 * 1024 * 1024,
+        2048,
+        None,
+        ConfigMismatchPolicy::Error,
+    )
+    .expect("analytics-only sweep bundle must load");
+
+    let BundleLoadResult::AnalyticsOnly(prepared) = res else {
+        panic!("expected AnalyticsOnly result");
+    };
+    assert!(prepared.config.is_some());
+    assert!((prepared.thermo_history.latest().unwrap().pressure - 15.5).abs() < 1e-4);
+
+    let ctx = &prepared.bundle;
+    assert!(ctx.is_analytics_only);
+    assert!(ctx.used_saved_thermo);
+    assert_eq!(ctx.parameter_axes.len(), 1);
+    assert_eq!(ctx.parameter_axes[0].path, "simulation.targetVelocity");
+    assert!(ctx.sweep_summary.is_some());
+    assert_eq!(ctx.condition_diagnostics.len(), 2);
+    assert_eq!(ctx.sweep_rows.len(), 2);
+
+    let obs_names: Vec<&str> = ctx
+        .active_observables
+        .iter()
+        .map(|o| o.name.as_str())
+        .collect();
+    assert_eq!(
+        obs_names,
+        vec![
+            "potential_energy",
+            "temperature",
+            "pressure",
+            "kinetic_energy"
+        ]
+    );
+    let pe_metric = &ctx.sweep_rows[0].metrics["potential_energy"];
+    assert!((pe_metric.mean.unwrap() - (-39.95)).abs() < 1e-6);
+    assert!((pe_metric.sem.unwrap() - 0.05).abs() < 1e-6);
+    assert!(pe_metric.min_n_eff.is_some());
+
+    // Live thermo readbacks must not overwrite or append while analytics-only bundle is active.
+    let mut cache = crate::ui::analytics_tab::AnalyticsCache::new();
+    let initial_len = prepared.thermo_history.points().len();
+    cache.apply_analytics_bundle(prepared.thermo_history, prepared.bundle);
+    assert!(cache.is_analytics_only_bundle());
+    cache.push_thermo(ThermoPoint {
+        step: 99_999,
+        time: 999.0,
+        kinetic_energy: 1.0,
+        potential_energy: -1.0,
+        total_energy: 0.0,
+        temperature: 1.0,
+        msqv: 1.0,
+        pressure: 999.0,
+        per_species_msqv: vec![],
+        per_species_counts: vec![],
+    });
+    assert_eq!(cache.thermo_history.points().len(), initial_len);
+
+    // Switching to condition 1 returns condition 1's saved thermo series and warnings.
+    let res2 = prepare_bundle_run(
+        tmp.path(),
+        Some(BundleRunSelection {
+            condition_index: 1,
+            run_index: 0,
+        }),
+        64 * 1024 * 1024,
+        2048,
+        None,
+        ConfigMismatchPolicy::Error,
+    )
+    .expect("switch analytics-only condition");
+    let BundleLoadResult::AnalyticsOnly(prep2) = res2 else {
+        panic!("expected AnalyticsOnly result");
+    };
+    assert!((prep2.thermo_history.latest().unwrap().pressure - 35.5).abs() < 1e-4);
+    assert_eq!(prep2.bundle.condition_index, 1);
+    assert!(prep2.bundle.sweep_rows[1].metrics["potential_energy"].warning_count > 0);
+}
+
+#[test]
+fn analytics_only_bundle_with_run_files_only_loads_without_thermo_csv() {
+    let tmp = TempDir::new().unwrap();
+    build_sweep_bundle_opts(tmp.path(), false, false, true, true, true);
+
+    let res = prepare_bundle_run(
+        tmp.path(),
+        None,
+        64 * 1024 * 1024,
+        2048,
+        None,
+        ConfigMismatchPolicy::FallbackToSynthesized,
+    )
+    .expect("run_files-only bundle must load");
+
+    let BundleLoadResult::AnalyticsOnly(prepared) = res else {
+        panic!("expected AnalyticsOnly result");
+    };
+    assert!(prepared.bundle.is_analytics_only);
+    assert!(!prepared.bundle.used_saved_thermo);
+    assert!(prepared.thermo_history.is_empty());
+}
+
+#[test]
+fn empty_bundle_without_xyz_thermo_or_run_files_reports_clear_error() {
+    let tmp = TempDir::new().unwrap();
+    build_sweep_bundle_opts(tmp.path(), false, false, false, false, false);
 
     let err = prepare_bundle_run(
         tmp.path(),
@@ -274,8 +221,36 @@ fn bundle_missing_xyz_files_reports_clear_error() {
         ConfigMismatchPolicy::FallbackToSynthesized,
     )
     .err()
-    .expect("missing xyz_files must error");
-    assert!(err.contains("--out-xyz"), "unexpected error: {err}");
+    .expect("empty bundle must error");
+    assert!(
+        err.contains("xyz_files") && err.contains("thermo_files") && err.contains("run_files"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn sweep_summary_path_traversal_is_rejected() {
+    let tmp = TempDir::new().unwrap();
+    build_sweep_bundle(tmp.path(), false, true, true);
+
+    let mut manifest = read_manifest_v2(tmp.path()).unwrap();
+    manifest.artifacts.sweep_summary = Some("../outside.json".to_string());
+    write_manifest_json(tmp.path(), &manifest).unwrap();
+
+    let err = prepare_bundle_run(
+        tmp.path(),
+        None,
+        64 * 1024 * 1024,
+        2048,
+        None,
+        ConfigMismatchPolicy::FallbackToSynthesized,
+    )
+    .err()
+    .expect("sweep_summary path traversal must error");
+    assert!(
+        err.contains("traversal") || err.contains("outside"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -347,7 +322,7 @@ fn bundle_dispatches_lab_and_zao_study_kinds() {
 #[test]
 fn cli_resolve_gui_startup_accepts_bundle_flag_and_positional_dir() {
     let tmp = TempDir::new().unwrap();
-    build_sweep_bundle(tmp.path(), true, true, false);
+    build_sweep_bundle(tmp.path(), false, true, true);
     let dir_str = tmp.path().to_str().unwrap();
 
     let cli_flag = Cli::try_parse_from(["particle-hive-rs", "gui", "--bundle", dir_str]).unwrap();
@@ -425,47 +400,34 @@ fn research_bundle_resolves_condition_config_file_yaml() {
 }
 
 #[test]
-fn bundle_panel_renders_in_all_locales_without_overflow() {
-    use crate::ui::analytics_tab::bundle_panel::show_bundle_summary;
-    use crate::ui::analytics_tab::AnalyticsAction;
+fn startup_resolves_analytics_only_sweep_bundle_and_builds_state() {
+    use crate::cli::GuiArgs;
+    use crate::studio::startup::{build_startup_state, resolve_launch_payload};
     use crate::ui::i18n::UiLang;
 
     let tmp = TempDir::new().unwrap();
-    build_sweep_bundle(tmp.path(), true, true, true);
-    let BundleLoadResult::Trajectory(prepared) = prepare_bundle_run(
-        tmp.path(),
+    build_sweep_bundle(tmp.path(), false, true, true);
+    let resolved = resolve_launch_payload(
         None,
-        64 * 1024 * 1024,
-        2048,
         None,
-        ConfigMismatchPolicy::FallbackToSynthesized,
+        Some(tmp.path().to_path_buf()),
+        GuiArgs::default(),
     )
-    .expect("load sweep bundle") else {
-        panic!("expected Trajectory");
-    };
-    let bundle_ctx = prepared.bundle.expect("bundle context");
-    let egui_ctx = egui::Context::default();
-    let panel_width = 300.0;
-    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk, UiLang::Fr, UiLang::De] {
-        let mut action = AnalyticsAction::None;
-        let mut out = egui_ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(panel_width, 600.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                show_bundle_summary(ui, lang, &bundle_ctx, &mut action);
-                assert!(
-                    ui.min_rect().width() <= panel_width + 4.0,
-                    "bundle panel overflowed {panel_width}px in {lang:?}: {}",
-                    ui.min_rect().width()
-                );
-            },
-        );
-        out.textures_delta.clear();
-        assert!(matches!(action, AnalyticsAction::None));
-    }
+    .expect("resolve analytics-only startup bundle");
+    assert!(resolved.prepared.is_none());
+    let ab = resolved
+        .prepared_analytics_bundle
+        .as_ref()
+        .expect("analytics-only payload");
+    assert!(ab.bundle.is_analytics_only);
+    assert!(!ab.thermo_history.is_empty());
+
+    let state = build_startup_state(
+        resolved.loaded,
+        resolved.prepared.as_ref(),
+        resolved.prepared_analytics_bundle.as_ref(),
+        UiLang::En,
+    )
+    .expect("build startup state for analytics-only bundle");
+    assert_eq!(state.sim.seed, 1);
 }

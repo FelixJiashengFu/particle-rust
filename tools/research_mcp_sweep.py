@@ -6,6 +6,13 @@ from collections.abc import Callable
 from typing import Any
 
 import bundle_contract as _contract
+from research_mcp_pkg.io import QueryValidationError
+from research_mcp_pkg.query import (
+    CurveQuery,
+    paginate_curve_items,
+    project_row,
+    validate_columns_against_header,
+)
 from research_mcp_projections import (
     _req_num,
     _require,
@@ -95,6 +102,22 @@ def sweep_order_summary(
     }
 
 
+_SWEEP_ORDER_COLUMNS = ("time", "value", "metric")
+_SWEEP_SF_COLUMNS = ("q", "s")
+
+
+def _sweep_order_stream(
+    raw_hist: list[Any], metric_name: str
+) -> list[tuple[dict[str, Any], int | None, float | None, float | None]]:
+    items: list[tuple[dict[str, Any], int | None, float | None, float | None]] = []
+    for pt in raw_hist:
+        _require(isinstance(pt, list) and len(pt) == 2)
+        t_val = _req_num(pt[0])
+        v_val = _req_num(pt[1])
+        items.append(({"time": t_val, "value": v_val, "metric": metric_name}, None, float(t_val), None))
+    return items
+
+
 def sweep_order_curve(
     read_json: JsonReader,
     study: str,
@@ -103,8 +126,13 @@ def sweep_order_curve(
     seed: int,
     offset: int,
     limit: int,
+    query: CurveQuery | None = None,
 ) -> dict[str, Any]:
     """Build ``order_curve`` response for a native ``hive-study/2`` sweep seed."""
+    active = query or CurveQuery()
+    if active.min_step is not None or active.max_step is not None:
+        raise QueryValidationError("sweep order_curve does not include step; use min_time/max_time")
+    cols = validate_columns_against_header(active.columns, _SWEEP_ORDER_COLUMNS)
     cond_idx = cond["condition_index"]
     run_files = cond.get("run_files")
     _require(isinstance(run_files, list))
@@ -120,15 +148,11 @@ def sweep_order_curve(
     raw_hist = curves.get("order_history") if isinstance(curves, dict) else None
     if isinstance(raw_hist, list) and len(raw_hist) > 0:
         _require(len(raw_hist) <= MAX_CURVE_POINTS)
-        rows = []
-        for pt in raw_hist[offset : offset + limit]:
-            _require(isinstance(pt, list) and len(pt) == 2)
-            rows.append({"time": _req_num(pt[0]), "value": _req_num(pt[1]), "metric": metric_name})
-        last_pt = raw_hist[-1]
-        _require(isinstance(last_pt, list) and len(last_pt) == 2)
-        latest = (
-            oh["latest"] if oh is not None else {"time": _req_num(last_pt[0]), "value": _req_num(last_pt[1])}
-        )
+        items = _sweep_order_stream(raw_hist, metric_name)
+        page_rows, total_rows, matched_rows, next_offset = paginate_curve_items(items, active, offset, limit)
+        rows = [project_row(r, cols) for r in page_rows]
+        last_row = items[-1][0]
+        latest = oh["latest"] if oh is not None else {"time": last_row["time"], "value": last_row["value"]}
         return {
             "study": study,
             "study_kind": "sweep",
@@ -138,13 +162,15 @@ def sweep_order_curve(
             "dimensions": dimensions,
             "metric": metric_name,
             "curves_available": True,
-            "samples_recorded": len(raw_hist),
+            "samples_recorded": total_rows,
             "latest": latest,
             "stats": oh["stats"] if oh is not None else None,
             "offset": offset,
-            "total": len(raw_hist),
+            "total": total_rows,
+            "total_rows": total_rows,
+            "matched_rows": matched_rows,
             "rows": rows,
-            "next_offset": offset + limit if offset + limit < len(raw_hist) else None,
+            "next_offset": next_offset,
         }
 
     if oh is not None and (oh["samples_recorded"] > 0 or oh["latest"] is not None):
@@ -162,6 +188,8 @@ def sweep_order_curve(
             "stats": oh["stats"],
             "offset": offset,
             "total": 0,
+            "total_rows": 0,
+            "matched_rows": 0,
             "rows": [],
             "next_offset": None,
         }
@@ -174,9 +202,22 @@ def sweep_order_curve(
         "status": "unavailable",
         "reason": "order_artifacts_unavailable",
         "message": "This sweep run does not contain order_history data.",
+        "total_rows": 0,
+        "matched_rows": 0,
         "rows": [],
         "next_offset": None,
     }
+
+
+def _sweep_sf_stream(
+    q_arr: list[Any], s_arr: list[Any]
+) -> list[tuple[dict[str, Any], int | None, float | None, float | None]]:
+    items: list[tuple[dict[str, Any], int | None, float | None, float | None]] = []
+    for q_raw, s_raw in zip(q_arr, s_arr, strict=True):
+        q_val = _req_num(q_raw)
+        s_val = _req_num(s_raw)
+        items.append(({"q": q_val, "s": s_val}, None, None, float(q_val)))
+    return items
 
 
 def sweep_structure_factor(
@@ -187,8 +228,13 @@ def sweep_structure_factor(
     seed: int | None,
     offset: int,
     limit: int,
+    query: CurveQuery | None = None,
 ) -> dict[str, Any]:
     """Build ``structure_factor`` response for a native ``hive-study/2`` sweep seed."""
+    active = query or CurveQuery()
+    if active.min_step is not None or active.max_step is not None:
+        raise QueryValidationError("step filtering is only supported for lab modes.csv in structure_factor")
+    cols = validate_columns_against_header(active.columns, _SWEEP_SF_COLUMNS)
     cond_idx = cond["condition_index"]
     target_seed = seeds[0] if seed is None else seed
     _require(target_seed in seeds)
@@ -214,12 +260,11 @@ def sweep_structure_factor(
         )
         assert isinstance(q_arr, list) and isinstance(s_arr, list)
         if len(q_arr) > 0:
-            rows = [
-                {"q": _req_num(q_val), "s": _req_num(s_val)}
-                for q_val, s_val in zip(
-                    q_arr[offset : offset + limit], s_arr[offset : offset + limit], strict=True
-                )
-            ]
+            items = _sweep_sf_stream(q_arr, s_arr)
+            page_rows, total_rows, matched_rows, next_offset = paginate_curve_items(
+                items, active, offset, limit
+            )
+            rows = [project_row(r, cols) for r in page_rows]
             peak = (
                 sf_summary["peak"]
                 if sf_summary is not None
@@ -232,13 +277,15 @@ def sweep_structure_factor(
                 "condition": cond_idx,
                 "seed": target_seed,
                 "curves_available": True,
-                "q_points": len(q_arr),
+                "q_points": total_rows,
                 "peak": peak,
                 "pair_peaks": pair_peaks,
                 "offset": offset,
-                "total": len(q_arr),
+                "total": total_rows,
+                "total_rows": total_rows,
+                "matched_rows": matched_rows,
                 "rows": rows,
-                "next_offset": offset + limit if offset + limit < len(q_arr) else None,
+                "next_offset": next_offset,
             }
 
     if sf_summary is not None or stats_peak is not None:
@@ -254,6 +301,8 @@ def sweep_structure_factor(
             "pair_peaks": pair_peaks,
             "offset": offset,
             "total": 0,
+            "total_rows": 0,
+            "matched_rows": 0,
             "rows": [],
             "next_offset": None,
         }
@@ -266,6 +315,8 @@ def sweep_structure_factor(
         "status": "unavailable",
         "reason": "structure_factor_not_exported",
         "message": "This sweep run does not contain structure_factor data.",
+        "total_rows": 0,
+        "matched_rows": 0,
         "rows": [],
         "next_offset": None,
     }

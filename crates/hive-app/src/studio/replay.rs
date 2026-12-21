@@ -258,6 +258,10 @@ pub fn return_to_live(
 ) {
     let lang = state.chrome.lang;
     if AnalyticsController::is_live(state) {
+        if analytics.cache.is_analytics_only_bundle() {
+            analytics.cache.bundle = None;
+            analytics.cache.clear_thermo();
+        }
         state.sim.resume();
         return;
     }

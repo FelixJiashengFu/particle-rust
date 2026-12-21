@@ -4,7 +4,7 @@ use super::*;
 fn caption_covers_all_metrics_and_uncertainty_formats_estimates() {
     let labels: Vec<_> = Metric::ALL
         .iter()
-        .map(|&m| UiLang::En.tr(caption(m)))
+        .map(|&m| UiLang::En.tr(metric_caption(m)))
         .collect();
     assert_eq!(labels.len(), Metric::ALL.len());
     assert!(labels.iter().all(|s| !s.is_empty()));

@@ -7,7 +7,7 @@ use hive_analytics::{
     scattering::ReciprocalPlane,
 };
 
-fn caption(m: Metric) -> Msg {
+pub(super) fn metric_caption(m: Metric) -> Msg {
     match m {
         Metric::Coordination => Msg::LabCoord,
         Metric::MismatchPercent => Msg::LabMismatch,
@@ -156,11 +156,11 @@ impl Laboratory {
             _ => "XY",
         };
         let computing = self.is_trajectory_job_active();
-        let show_scrubber = !self.show_example && self.trajectory.is_multi_frame();
         self.structure_header(ui, l, m, axis, cond, active_seed);
-        let traj_action = if show_scrubber {
+        let traj_action = if !self.show_example && self.trajectory.is_multi_frame() {
             ui.add_space(6.);
-            self.trajectory.show_scrubber(ui, l, computing)
+            self.trajectory
+                .show_controls(ui, l, computing, &mut self.metric)
         } else {
             trajectory::TrajectoryAction::None
         };
@@ -402,10 +402,10 @@ impl Laboratory {
             );
             let r = ComboBox::from_id_salt("scan-metric")
                 .width(160.)
-                .selected_text(l.tr(caption(self.metric)))
+                .selected_text(l.tr(metric_caption(self.metric)))
                 .show_ui(ui, |ui| {
                     for m in Metric::ALL {
-                        ui.selectable_value(&mut self.metric, m, l.tr(caption(m)));
+                        ui.selectable_value(&mut self.metric, m, l.tr(metric_caption(m)));
                     }
                 })
                 .response;

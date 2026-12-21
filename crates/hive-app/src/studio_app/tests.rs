@@ -58,7 +58,9 @@ pub(super) fn write_test_trajectory(path: &Path, cfg: &hive_core::SimulationConf
 
 #[test]
 fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload() {
-    use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
+    use crate::studio::io_worker::{
+        DialogKind, DialogOutcome, LoadedStudioData, TrajectoryLoadOutcome,
+    };
     use crate::studio::sim_backend::mock::MockSimBackend;
     use hive_core::builtin_presets;
 
@@ -124,7 +126,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         .trajectory_tx
         .send(TrajectoryLoadOutcome {
             generation: gen_a,
-            result: Ok(prepared_a),
+            result: Ok(LoadedStudioData::Trajectory(Box::new(prepared_a))),
         })
         .unwrap();
     session
@@ -132,7 +134,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         .trajectory_tx
         .send(TrajectoryLoadOutcome {
             generation: gen_b,
-            result: Ok(prepared_b),
+            result: Ok(LoadedStudioData::Trajectory(Box::new(prepared_b))),
         })
         .unwrap();
 
@@ -188,7 +190,7 @@ fn poll_background_io_ignores_stale_trajectory_after_newer_load_or_yaml_reload()
         .trajectory_tx
         .send(TrajectoryLoadOutcome {
             generation: gen_c,
-            result: Ok(prepared_c),
+            result: Ok(LoadedStudioData::Trajectory(Box::new(prepared_c))),
         })
         .unwrap();
 

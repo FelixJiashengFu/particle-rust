@@ -176,6 +176,50 @@ class LabThermoTraceRoutingTests(unittest.TestCase):
             self.assertEqual(legacy["rows"][0]["step"], 341)
             self.assertAlmostEqual(legacy["rows"][0]["angle_rms_deg"], 5.0)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors and O_NOFOLLOW")
+    def test_mcp_thermo_curve_fails_closed_on_malformed_thermo_trace_rows(self) -> None:
+        from research_mcp import _directory, _thermo_curve
+
+        folder = _make_lab_fixture(self.root, "malformed-trace-lab", with_thermo_trace=True, n_trace=3)
+        trace_path = folder / "thermo_trace.csv"
+        header = "condition,value,seed,step,time,temperature,potential_per_site\n"
+        row0 = "0,4,17,316,0.316000,1.5000,-3.0000\n"
+        row1 = "0,4,17,332,0.332000,1.5100,-3.0200\n"
+        masked = "unavailable study, invalid bundle or unknown seed"
+        bad_rows = [
+            ("truncated", "0,4,17,316\n"),
+            ("blank", "\n"),
+            ("extra_col", "0,4,17,316,0.316000,1.5000,-3.0000,extra\n"),
+            ("empty_cond", ",4,17,316,0.316000,1.5000,-3.0000\n"),
+            ("neg_cond", "-1,4,17,316,0.316000,1.5000,-3.0000\n"),
+            ("non_ascii_cond", "١,4,17,316,0.316000,1.5000,-3.0000\n"),
+            ("long_cond", f"{'0' * 33},4,17,316,0.316000,1.5000,-3.0000\n"),
+            ("empty_seed", "0,4,,316,0.316000,1.5000,-3.0000\n"),
+            ("neg_seed", "0,4,-17,316,0.316000,1.5000,-3.0000\n"),
+            ("non_ascii_seed", "0,4,١٧,316,0.316000,1.5000,-3.0000\n"),
+            ("long_seed", f"0,4,{'1' * 33},316,0.316000,1.5000,-3.0000\n"),
+            ("bad_seed_non_matching_cond", "1,4,bad,316,0.316000,1.5000,-3.0000\n"),
+        ]
+
+        with _directory(self.root) as root_fd:
+            for label, bad_row in bad_rows:
+                trace_path.write_text(header + bad_row + row0, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, masked, msg=f"thermo_trace:{label}"):
+                    _thermo_curve(root_fd, "malformed-trace-lab", 17, 0, 10, condition=0)
+
+            trace_path.write_text(
+                header + row0 + row1 + "0,4,bad,348,0.348000,1.5200,-3.0400\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, masked):
+                _thermo_curve(root_fd, "malformed-trace-lab", 17, 0, 1, condition=0)
+
+            trace_path.write_text(header + row0 + row1, encoding="utf-8")
+            page1 = _thermo_curve(root_fd, "malformed-trace-lab", 17, 0, 1, condition=0)
+            self.assertEqual([r["step"] for r in page1["rows"]], [316])
+            self.assertEqual(page1["total_rows"], 2)
+            self.assertEqual(page1["matched_rows"], 2)
+            self.assertEqual(page1["next_offset"], 1)
+
     def test_diagnose_bundle_routes_thermo_columns_to_thermo_trace_and_structural_to_samples(self) -> None:
         modern = _make_lab_fixture(self.root, "modern-diag", with_thermo_trace=True, n_samples=8, n_trace=18)
         legacy = _make_lab_fixture(self.root, "legacy-diag", with_thermo_trace=False, n_samples=8)

@@ -174,81 +174,102 @@ impl Laboratory {
                 DialogResult::Cancelled(LabDialog::ExportStudy) => {
                     self.pending_study_export = None;
                 }
+                DialogResult::Cancelled(LabDialog::ExportObservables) => {
+                    self.pending_observable_export = None;
+                }
                 DialogResult::Cancelled(LabDialog::SaveYaml) => {
                     self.pending_yaml_save = None;
                 }
                 DialogResult::Cancelled(
                     LabDialog::OpenYaml | LabDialog::OpenTrajectory | LabDialog::OpenStudy,
                 ) => {}
-                DialogResult::Selected {
-                    key: LabDialog::ExportStudy,
-                    path,
-                } => {
-                    if self.job.is_some() {
-                        self.error = Some("A job is already active".to_owned());
-                        continue;
-                    }
-                    let Some((study, target)) = self.pending_study_export.as_ref() else {
-                        continue;
-                    };
-                    let study = Arc::clone(study);
-                    let target = *target;
-                    if self.spawn_worker_job(ctx, Work::Save, move |_| {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)?
-                            .as_millis();
-                        let dir = path.join(format!("Particle-Dance-lab-{now}"));
-                        super::super::export::write_study_with_target(&study, &dir, target)?;
-                        Ok(Output::Saved(Some(dir)))
-                    }) {
-                        self.pending_study_export = None;
-                    }
+                DialogResult::Selected { key, path } => {
+                    self.handle_selected_dialog(ctx, key, path);
                 }
-                DialogResult::Selected {
-                    key: LabDialog::SaveYaml,
-                    path,
-                } => {
-                    if self.job.is_some() {
-                        self.error = Some("A job is already active".to_owned());
-                        continue;
-                    }
-                    let Some(yaml) = self.pending_yaml_save.clone() else {
-                        continue;
-                    };
-                    if self.spawn_worker_job(ctx, Work::Save, move |_| {
-                        std::fs::write(&path, yaml)?;
-                        Ok(Output::Saved(Some(path)))
-                    }) {
-                        self.pending_yaml_save = None;
-                    }
+            }
+        }
+    }
+
+    fn handle_selected_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        key: LabDialog,
+        path: std::path::PathBuf,
+    ) {
+        match key {
+            LabDialog::ExportStudy => {
+                if self.job.is_some() {
+                    self.error = Some("A job is already active".to_owned());
+                    return;
                 }
-                DialogResult::Selected {
-                    key: LabDialog::OpenYaml,
-                    path,
-                } => {
-                    let seed = self.seed;
-                    let _ = self.spawn_worker_job(ctx, Work::Load, move |progress| {
-                        Ok(Output::LoadedYaml(load::load_yaml_file(
-                            &path, seed, progress,
-                        )?))
-                    });
+                let Some((study, target)) = self.pending_study_export.as_ref() else {
+                    return;
+                };
+                let study = Arc::clone(study);
+                let target = *target;
+                if self.spawn_worker_job(ctx, Work::Save, move |_| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis();
+                    let dir = path.join(format!("Particle-Dance-lab-{now}"));
+                    super::super::export::write_study_with_target(&study, &dir, target)?;
+                    Ok(Output::Saved(Some(dir)))
+                }) {
+                    self.pending_study_export = None;
                 }
-                DialogResult::Selected {
-                    key: LabDialog::OpenTrajectory,
-                    path,
-                } => {
-                    let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
-                        Ok(Output::LoadedTrajectory(load::load_trajectory_file(&path)?))
-                    });
+            }
+            LabDialog::ExportObservables => {
+                if self.job.is_some() {
+                    self.error = Some("A job is already active".to_owned());
+                    return;
                 }
-                DialogResult::Selected {
-                    key: LabDialog::OpenStudy,
-                    path,
-                } => {
-                    let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
-                        Ok(Output::LoadedStudy(load::load_study_path(&path)?))
-                    });
+                let Some(input) = self.pending_observable_export.take() else {
+                    return;
+                };
+                let spawned = self.spawn_worker_job(ctx, Work::Save, move |progress| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis();
+                    let dir = path.join(format!("Particle-Dance-observables-{now}"));
+                    super::super::export::write_trajectory_bundle(&input, &dir, progress)?;
+                    Ok(Output::Saved(Some(dir)))
+                });
+                if !spawned {
+                    self.error = Some("Failed to start observable export".to_owned());
                 }
+            }
+            LabDialog::SaveYaml => {
+                if self.job.is_some() {
+                    self.error = Some("A job is already active".to_owned());
+                    return;
+                }
+                let Some(yaml) = self.pending_yaml_save.clone() else {
+                    return;
+                };
+                if self.spawn_worker_job(ctx, Work::Save, move |_| {
+                    std::fs::write(&path, yaml)?;
+                    Ok(Output::Saved(Some(path)))
+                }) {
+                    self.pending_yaml_save = None;
+                }
+            }
+            LabDialog::OpenYaml => {
+                let seed = self.seed;
+                let _ = self.spawn_worker_job(ctx, Work::Load, move |progress| {
+                    Ok(Output::LoadedYaml(load::load_yaml_file(
+                        &path, seed, progress,
+                    )?))
+                });
+            }
+            LabDialog::OpenTrajectory => {
+                let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
+                    Ok(Output::LoadedTrajectory(load::load_trajectory_file(&path)?))
+                });
+            }
+            LabDialog::OpenStudy => {
+                let _ = self.spawn_worker_job(ctx, Work::Load, move |_| {
+                    Ok(Output::LoadedStudy(load::load_study_path(&path)?))
+                });
             }
         }
     }
@@ -289,6 +310,58 @@ impl Laboratory {
         self.obs_version = self.obs_version.wrapping_add(1);
     }
 
+    pub(super) fn build_observable_export_input(
+        &mut self,
+    ) -> Result<super::super::export::TrajectoryExportInput> {
+        let yaml = self.model_for_output()?.0;
+        let cfg = self.prepared()?;
+        if self.trajectory.is_active() {
+            let active_obs = self
+                .trajectory
+                .active_or_last_obs()
+                .context("No active trajectory observation")?;
+            return Ok(super::super::export::TrajectoryExportInput {
+                name: self.cfg.name.clone(),
+                yaml,
+                cfg,
+                plan: self.plan.clone(),
+                frames: self.trajectory.frames.clone(),
+                thermo_history: self.trajectory.thermo_history.clone(),
+                cached_readings: self.trajectory.summaries.clone(),
+                active_idx: self.trajectory.active_idx,
+                reference_idx: self.trajectory.reference_idx,
+                active_obs,
+                source_preset: self.id.clone(),
+                source_path: self.trajectory.source_path.clone(),
+            });
+        }
+        let obs = self.frame.as_ref().context("No active observation")?;
+        let active_obs = Arc::new(Observation {
+            map: obs.map.clone(),
+            plane: obs.plane.clone(),
+        });
+        let mut thermo_history = hive_analytics::ThermoHistory::new(1);
+        if let Some(snap) = self.live.as_deref() {
+            if snap.step == obs.map.step {
+                thermo_history.push(hive_analytics::compute_thermo(snap, &cfg, 0.0));
+            }
+        }
+        Ok(super::super::export::TrajectoryExportInput {
+            name: self.cfg.name.clone(),
+            yaml,
+            cfg,
+            plan: self.plan.clone(),
+            frames: Vec::new(),
+            thermo_history,
+            cached_readings: Vec::new(),
+            active_idx: 0,
+            reference_idx: None,
+            active_obs,
+            source_preset: self.id.clone(),
+            source_path: None,
+        })
+    }
+
     pub(super) fn apply_loaded_trajectory(&mut self, loaded: LoadedTrajectory) {
         let studio_fp = self.studio_fingerprint.clone();
         let pending = self.pending_studio_sync.take();
@@ -296,7 +369,13 @@ impl Laboratory {
         self.studio_fingerprint = studio_fp;
         self.pending_studio_sync = pending;
         self.plan = loaded.plan;
-        self.trajectory.load(loaded.frames, Arc::from(*loaded.obs));
+        self.trajectory.load(
+            loaded.frames,
+            loaded.thermo_history,
+            loaded.source_path,
+            Arc::from(*loaded.obs),
+            &self.cfg,
+        );
         self.captured = true;
         self.obs_version = self.obs_version.wrapping_add(1);
     }

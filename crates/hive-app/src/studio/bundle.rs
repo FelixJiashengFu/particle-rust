@@ -6,15 +6,16 @@
 //! `diagnostics.json`, and dispatches `StudyKind::Lab` / `StudyKind::Zao` bundles
 //! to their respective offline loaders.
 
+mod io;
+mod sweep_data;
 mod thermo_csv;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use anyhow::{bail, ensure, Context, Result};
-use hive_analytics::ConfigMismatchPolicy;
+use anyhow::{ensure, Context, Result};
+use hive_analytics::sweep::SweepManifest;
+use hive_analytics::{ConfigMismatchPolicy, ThermoHistory};
 use hive_core::{
     canonicalize_param_path, find_preset, parse_yaml_config, SimulationConfig, MAX_YAML_BYTES,
 };
@@ -22,10 +23,22 @@ use hive_core::{
 use crate::config_io::apply_param_mutation;
 use crate::studio::replay::{self, PreparedTrajectory};
 use crate::study_bundle::{
-    ConditionRef, DiagnosticsDocumentV2, ReplicaDiagnosticsV2, RunDiagnosticsV2, StudyKind,
-    StudyManifestV2, DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2, STUDY_SCHEMA_V2,
+    ConditionDiagnosticsV2, ConditionRef, ParameterAxisRef, StudyKind, StudyManifestV2,
+    STUDY_SCHEMA_V2,
 };
+#[cfg(test)]
+use crate::study_bundle::{ReplicaDiagnosticsV2, RunDiagnosticsV2};
 
+use self::io::read_text_bounded;
+pub use self::io::resolve_bundle_relative_path;
+
+use self::sweep_data::{
+    build_sweep_summary_rows, extract_active_diagnostics, read_all_diagnostics,
+    read_sweep_summary_bounded,
+};
+pub use self::sweep_data::{
+    ObservableDiagnosticSummary, SweepConditionMetric, SweepConditionSummaryRow,
+};
 use self::thermo_csv::parse_thermo_csv_bounded;
 
 /// Maximum allowed byte size of `manifest.json` (2 MiB).
@@ -42,16 +55,17 @@ pub struct BundleRunSelection {
     pub run_index: usize,
 }
 
-/// Metadata for a single runnable trajectory inside a condition.
+/// Metadata for a single runnable trajectory or analytics-only run inside a condition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleRunOption {
     pub run_index: usize,
     pub seed: u64,
-    pub xyz_file: String,
+    pub xyz_file: Option<String>,
     pub thermo_file: Option<String>,
+    pub run_file: Option<String>,
 }
 
-/// Metadata for a condition that has at least one trajectory in the bundle.
+/// Metadata for a condition that has at least one trajectory, thermo CSV, or run summary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BundleConditionOption {
     pub condition_index: usize,
@@ -59,22 +73,39 @@ pub struct BundleConditionOption {
     pub runs: Vec<BundleRunOption>,
 }
 
-/// Provenance, run-switcher catalog, and diagnostics attached to a loaded Studio bundle run.
+/// Provenance, run-switcher catalog, sweep overview, and diagnostics attached to a loaded Studio bundle run.
 #[derive(Debug, Clone)]
 pub struct BundleRunContext {
     pub bundle_dir: PathBuf,
     pub study_name: String,
     pub study_kind: StudyKind,
     pub backend: String,
+    pub is_analytics_only: bool,
     pub condition_index: usize,
     pub run_index: usize,
     pub seed: u64,
     pub params: BTreeMap<String, f64>,
+    pub parameter_axes: Vec<ParameterAxisRef>,
     pub conditions: Vec<BundleConditionOption>,
     pub diagnostics_column: Option<String>,
+    #[cfg(test)]
     pub run_diagnostics: Option<RunDiagnosticsV2>,
+    #[cfg(test)]
     pub replica_diagnostics: Option<ReplicaDiagnosticsV2>,
+    pub sweep_summary: Option<SweepManifest>,
+    pub condition_diagnostics: BTreeMap<usize, ConditionDiagnosticsV2>,
+    pub active_observables: Vec<ObservableDiagnosticSummary>,
+    pub sweep_observable_names: Vec<String>,
+    pub sweep_rows: Vec<SweepConditionSummaryRow>,
     pub used_saved_thermo: bool,
+}
+
+/// Hydrated analytics-only bundle payload ready to attach to `AnalyticsCache` without GPU upload.
+pub struct PreparedAnalyticsBundle {
+    pub bundle_dir: PathBuf,
+    pub config: Option<SimulationConfig>,
+    pub thermo_history: ThermoHistory,
+    pub bundle: Box<BundleRunContext>,
 }
 
 impl BundleRunContext {
@@ -98,6 +129,8 @@ impl BundleRunContext {
 pub enum BundleLoadResult {
     /// Studio-compatible Research or Sweep bundle run ready to commit to the GPU.
     Trajectory(Box<PreparedTrajectory>),
+    /// Trajectory-free Research or Sweep bundle ready to populate `AnalyticsCache`.
+    AnalyticsOnly(Box<PreparedAnalyticsBundle>),
     /// Materials Lab study bundle (`StudyKind::Lab`) to dispatch to Lab's offline loader.
     OpenLab(PathBuf),
     /// ZAO Workbench study bundle (`StudyKind::Zao`) to dispatch to ZAO's offline loader.
@@ -107,98 +140,6 @@ pub enum BundleLoadResult {
 /// Returns `true` when `path` is a directory containing a `manifest.json` file.
 pub fn is_study_bundle_dir(path: &Path) -> bool {
     path.is_dir() && path.join("manifest.json").is_file()
-}
-
-/// Safely resolves a relative manifest path inside `bundle_root`, rejecting absolute paths,
-/// parent traversal (`..`), and any symlink or target escaping `bundle_root`.
-pub fn resolve_bundle_relative_path(bundle_root: &Path, rel: &str) -> Result<PathBuf> {
-    ensure!(!rel.is_empty(), "Bundle manifest contains an empty path");
-    ensure!(
-        !rel.contains('\0'),
-        "Bundle manifest path contains NUL byte"
-    );
-    let rel_path = Path::new(rel);
-    ensure!(
-        !rel_path.is_absolute(),
-        "Bundle manifest path `{rel}` must be relative"
-    );
-
-    let canon_root = fs::canonicalize(bundle_root).with_context(|| {
-        format!(
-            "Cannot resolve bundle directory `{}`",
-            bundle_root.display()
-        )
-    })?;
-    let mut current = canon_root.clone();
-    let mut component_count = 0usize;
-    for comp in rel_path.components() {
-        match comp {
-            Component::Normal(part) => {
-                component_count += 1;
-                current.push(part);
-                let meta = fs::symlink_metadata(&current).with_context(|| {
-                    format!(
-                        "Bundle file `{rel}` not found in `{}`",
-                        bundle_root.display()
-                    )
-                })?;
-                ensure!(
-                    !meta.file_type().is_symlink(),
-                    "Bundle path `{rel}` must not traverse a symbolic link"
-                );
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                bail!("Bundle manifest path `{rel}` contains forbidden path traversal");
-            }
-        }
-    }
-    ensure!(
-        component_count > 0,
-        "Bundle manifest path `{rel}` does not name a file"
-    );
-    let canon_target = fs::canonicalize(&current)
-        .with_context(|| format!("Cannot resolve bundle file `{rel}`"))?;
-    ensure!(
-        canon_target.starts_with(&canon_root),
-        "Bundle path `{rel}` resolves outside the bundle directory"
-    );
-    let meta = fs::symlink_metadata(&canon_target)
-        .with_context(|| format!("Cannot inspect bundle file `{rel}`"))?;
-    ensure!(
-        !meta.file_type().is_symlink() && meta.is_file(),
-        "Bundle path `{rel}` must be a regular file"
-    );
-    Ok(canon_target)
-}
-
-fn read_text_bounded(path: &Path, max_bytes: u64, label: &str) -> Result<String> {
-    let meta = fs::symlink_metadata(path)
-        .with_context(|| format!("Cannot inspect {label} `{}`", path.display()))?;
-    ensure!(
-        !meta.file_type().is_symlink() && meta.is_file(),
-        "{label} `{}` must be a regular file",
-        path.display()
-    );
-    ensure!(
-        meta.len() <= max_bytes,
-        "{label} `{}` exceeds size limit ({max_bytes} bytes)",
-        path.display()
-    );
-    let file =
-        File::open(path).with_context(|| format!("Cannot open {label} `{}`", path.display()))?;
-    let mut buf = Vec::new();
-    let limit = max_bytes.saturating_add(1);
-    file.take(limit)
-        .read_to_end(&mut buf)
-        .with_context(|| format!("Cannot read {label} `{}`", path.display()))?;
-    ensure!(
-        buf.len() as u64 <= max_bytes,
-        "{label} `{}` exceeds size limit ({max_bytes} bytes)",
-        path.display()
-    );
-    String::from_utf8(buf)
-        .with_context(|| format!("{label} `{}` is not valid UTF-8", path.display()))
 }
 
 /// Parses and validates `manifest.json` from `bundle_root` as a `hive-study/2` document.
@@ -223,35 +164,44 @@ pub fn read_manifest_v2(bundle_root: &Path) -> Result<StudyManifestV2> {
 fn collect_runnable_conditions(manifest: &StudyManifestV2) -> Vec<BundleConditionOption> {
     let mut out = Vec::new();
     for cond in &manifest.conditions {
-        let Some(xyz_files) = cond.xyz_files.as_deref() else {
-            continue;
-        };
-        if xyz_files.is_empty() {
+        let xyz_files = cond.xyz_files.as_deref().unwrap_or(&[]);
+        let thermo_files = cond.thermo_files.as_deref().unwrap_or(&[]);
+        let run_files = cond.run_files.as_deref().unwrap_or(&[]);
+        let n_runs = xyz_files.len().max(thermo_files.len()).max(run_files.len());
+        if n_runs == 0 {
             continue;
         }
-        let thermo_files = cond.thermo_files.as_deref().unwrap_or(&[]);
-        let runs: Vec<BundleRunOption> = xyz_files
-            .iter()
-            .enumerate()
-            .map(|(run_index, xyz_file)| {
-                let seed = manifest
-                    .seeds
-                    .get(run_index)
-                    .copied()
-                    .unwrap_or(run_index as u64);
-                BundleRunOption {
-                    run_index,
-                    seed,
-                    xyz_file: xyz_file.clone(),
-                    thermo_file: thermo_files.get(run_index).cloned(),
-                }
-            })
-            .collect();
-        out.push(BundleConditionOption {
-            condition_index: cond.condition_index,
-            params: cond.params.clone(),
-            runs,
-        });
+        let mut runs = Vec::with_capacity(n_runs);
+        for run_index in 0..n_runs {
+            let xyz_file = xyz_files.get(run_index).filter(|s| !s.is_empty()).cloned();
+            let thermo_file = thermo_files
+                .get(run_index)
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let run_file = run_files.get(run_index).filter(|s| !s.is_empty()).cloned();
+            if xyz_file.is_none() && thermo_file.is_none() && run_file.is_none() {
+                continue;
+            }
+            let seed = manifest
+                .seeds
+                .get(run_index)
+                .copied()
+                .unwrap_or(run_index as u64);
+            runs.push(BundleRunOption {
+                run_index,
+                seed,
+                xyz_file,
+                thermo_file,
+                run_file,
+            });
+        }
+        if !runs.is_empty() {
+            out.push(BundleConditionOption {
+                condition_index: cond.condition_index,
+                params: cond.params.clone(),
+                runs,
+            });
+        }
     }
     out
 }
@@ -290,51 +240,61 @@ fn resolve_condition_config(
     Ok(base_cfg)
 }
 
-fn read_diagnostics_for_run(
+fn build_bundle_context(
     bundle_root: &Path,
-    manifest: &StudyManifestV2,
-    condition_index: usize,
-    run_index: usize,
-    seed: u64,
-    thermo_file: Option<&str>,
-) -> Result<(
-    Option<String>,
-    Option<RunDiagnosticsV2>,
-    Option<ReplicaDiagnosticsV2>,
-)> {
-    if manifest.diagnostics.status != "available" {
-        return Ok((None, None, None));
-    }
-    let diag_rel = manifest
-        .diagnostics
-        .file
-        .as_deref()
-        .or(manifest.artifacts.diagnostics.as_deref())
-        .unwrap_or(DIAGNOSTICS_FILENAME);
-    let diag_path = resolve_bundle_relative_path(bundle_root, diag_rel)?;
-    let text = read_text_bounded(&diag_path, MAX_DIAGNOSTICS_JSON_BYTES, "diagnostics.json")?;
-    let doc: DiagnosticsDocumentV2 = serde_json::from_str(&text)
-        .with_context(|| format!("Invalid JSON in `{}`", diag_path.display()))?;
-    ensure!(
-        doc.schema == DIAGNOSTICS_SCHEMA_V2,
-        "Unsupported diagnostics schema `{}` (expected `{DIAGNOSTICS_SCHEMA_V2}`)",
-        doc.schema
-    );
-    let cond_diag = doc
-        .conditions
-        .iter()
-        .find(|c| c.condition_index == condition_index);
-    let Some(cond_diag) = cond_diag else {
-        return Ok((Some(doc.column), None, None));
-    };
-    let run_diag = cond_diag
-        .runs
-        .iter()
-        .find(|r| r.seed == seed)
-        .or_else(|| thermo_file.and_then(|tf| cond_diag.runs.iter().find(|r| r.file == tf)))
-        .or_else(|| cond_diag.runs.get(run_index))
-        .cloned();
-    Ok((Some(doc.column), run_diag, cond_diag.replicas.clone()))
+    manifest: StudyManifestV2,
+    runnable: Vec<BundleConditionOption>,
+    cond_opt: &BundleConditionOption,
+    run_opt: &BundleRunOption,
+    is_analytics_only: bool,
+    used_saved_thermo: bool,
+) -> Result<Box<BundleRunContext>, String> {
+    let sweep_summary =
+        read_sweep_summary_bounded(bundle_root, &manifest).map_err(|e| format!("{e:#}"))?;
+    let diag_doc = read_all_diagnostics(bundle_root, &manifest).map_err(|e| format!("{e:#}"))?;
+    let (diagnostics_column, _run_diagnostics, _replica_diagnostics, active_observables) =
+        extract_active_diagnostics(
+            diag_doc.as_ref(),
+            cond_opt.condition_index,
+            run_opt.run_index,
+            run_opt.seed,
+            run_opt.thermo_file.as_deref(),
+        );
+    let (sweep_observable_names, sweep_rows) =
+        build_sweep_summary_rows(&runnable, sweep_summary.as_ref(), diag_doc.as_ref());
+    let condition_diagnostics = diag_doc
+        .map(|d| {
+            d.conditions
+                .into_iter()
+                .map(|c| (c.condition_index, c))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Box::new(BundleRunContext {
+        bundle_dir: bundle_root.to_path_buf(),
+        study_name: manifest.name,
+        study_kind: manifest.study_kind,
+        backend: manifest.backend,
+        is_analytics_only,
+        condition_index: cond_opt.condition_index,
+        run_index: run_opt.run_index,
+        seed: run_opt.seed,
+        params: cond_opt.params.clone(),
+        parameter_axes: manifest.parameter_axes,
+        conditions: runnable,
+        diagnostics_column,
+        #[cfg(test)]
+        run_diagnostics: _run_diagnostics,
+        #[cfg(test)]
+        replica_diagnostics: _replica_diagnostics,
+        sweep_summary,
+        condition_diagnostics,
+        active_observables,
+        sweep_observable_names,
+        sweep_rows,
+        used_saved_thermo,
+    }))
 }
 
 fn hydrate_saved_thermo(
@@ -362,6 +322,37 @@ fn hydrate_saved_thermo(
     Ok(true)
 }
 
+fn select_condition_and_run(
+    runnable: &[BundleConditionOption],
+    selection: Option<BundleRunSelection>,
+) -> Result<(BundleConditionOption, BundleRunOption), String> {
+    match selection {
+        Some(sel) => {
+            let cond = runnable
+                .iter()
+                .find(|c| c.condition_index == sel.condition_index)
+                .ok_or_else(|| {
+                    format!(
+                        "Condition {} has no runnable data in bundle",
+                        sel.condition_index
+                    )
+                })?;
+            let run = cond
+                .runs
+                .iter()
+                .find(|r| r.run_index == sel.run_index)
+                .ok_or_else(|| {
+                    format!(
+                        "Run {} not found in condition {}",
+                        sel.run_index, sel.condition_index
+                    )
+                })?;
+            Ok((cond.clone(), run.clone()))
+        }
+        None => Ok((runnable[0].clone(), runnable[0].runs[0].clone())),
+    }
+}
+
 /// Loads and validates a `hive-study/2` bundle directory off the UI thread, hydrating
 /// trajectory frames, automatic config resolution, saved virial thermo CSVs, and
 /// `diagnostics.json` verdicts.
@@ -383,36 +374,12 @@ pub fn prepare_bundle_run(
     let runnable = collect_runnable_conditions(&manifest);
     if runnable.is_empty() {
         return Err(
-            "Bundle contains no Extended XYZ trajectory files (`xyz_files`). Re-run `particle-hive-rs sweep --out-xyz` to include trajectories."
+            "Bundle contains no trajectory (`xyz_files`), thermodynamic (`thermo_files`), or run summary (`run_files`) files to open in Studio."
                 .to_string(),
         );
     }
 
-    let (cond_opt, run_opt) = match selection {
-        Some(sel) => {
-            let cond = runnable
-                .iter()
-                .find(|c| c.condition_index == sel.condition_index)
-                .ok_or_else(|| {
-                    format!(
-                        "Condition {} has no trajectory in bundle",
-                        sel.condition_index
-                    )
-                })?;
-            let run = cond
-                .runs
-                .iter()
-                .find(|r| r.run_index == sel.run_index)
-                .ok_or_else(|| {
-                    format!(
-                        "Run {} not found in condition {}",
-                        sel.run_index, sel.condition_index
-                    )
-                })?;
-            (cond, run)
-        }
-        None => (&runnable[0], &runnable[0].runs[0]),
-    };
+    let (cond_opt, run_opt) = select_condition_and_run(&runnable, selection)?;
 
     let cond_ref = manifest
         .conditions
@@ -425,54 +392,72 @@ pub fn prepare_bundle_run(
             )
         })?;
 
-    let xyz_path = resolve_bundle_relative_path(bundle_root, &run_opt.xyz_file)
-        .map_err(|e| format!("{e:#}"))?;
     let resolved_config =
         resolve_condition_config(bundle_root, &manifest, cond_ref, explicit_config)
             .map_err(|e| format!("{e:#}"))?;
 
-    let mut prepared = replay::prepare_trajectory_from_path(
-        &xyz_path,
-        max_bytes,
-        thermo_capacity,
-        resolved_config.as_ref(),
-        mismatch_policy,
-    )?;
+    if let Some(xyz_rel) = run_opt.xyz_file.as_deref() {
+        let xyz_path =
+            resolve_bundle_relative_path(bundle_root, xyz_rel).map_err(|e| format!("{e:#}"))?;
+        let mut prepared = replay::prepare_trajectory_from_path(
+            &xyz_path,
+            max_bytes,
+            thermo_capacity,
+            resolved_config.as_ref(),
+            mismatch_policy,
+        )?;
+        let used_saved_thermo = hydrate_saved_thermo(
+            bundle_root,
+            run_opt.thermo_file.as_deref(),
+            thermo_capacity,
+            &mut prepared,
+        )?;
+        prepared.bundle = Some(build_bundle_context(
+            bundle_root,
+            manifest,
+            runnable,
+            &cond_opt,
+            &run_opt,
+            false,
+            used_saved_thermo,
+        )?);
+        return Ok(BundleLoadResult::Trajectory(Box::new(prepared)));
+    }
 
-    let used_saved_thermo = hydrate_saved_thermo(
+    let (thermo_history, used_saved_thermo) = if let Some(rel) = run_opt.thermo_file.as_deref() {
+        let thermo_path =
+            resolve_bundle_relative_path(bundle_root, rel).map_err(|e| format!("{e:#}"))?;
+        let saved = parse_thermo_csv_bounded(&thermo_path, thermo_capacity)
+            .map_err(|e| format!("{e:#}"))?;
+        (saved, true)
+    } else if let Some(rel) = run_opt.run_file.as_deref() {
+        resolve_bundle_relative_path(bundle_root, rel).map_err(|e| format!("{e:#}"))?;
+        (ThermoHistory::new(thermo_capacity.max(1)), false)
+    } else {
+        return Err(format!(
+            "Run {} in condition {} has no trajectory, thermo CSV, or run summary file",
+            run_opt.run_index, cond_opt.condition_index
+        ));
+    };
+
+    let bundle = build_bundle_context(
         bundle_root,
-        run_opt.thermo_file.as_deref(),
-        thermo_capacity,
-        &mut prepared,
-    )?;
-
-    let (diagnostics_column, run_diagnostics, replica_diagnostics) = read_diagnostics_for_run(
-        bundle_root,
-        &manifest,
-        cond_opt.condition_index,
-        run_opt.run_index,
-        run_opt.seed,
-        run_opt.thermo_file.as_deref(),
-    )
-    .map_err(|e| format!("{e:#}"))?;
-
-    prepared.bundle = Some(Box::new(BundleRunContext {
-        bundle_dir: bundle_root.to_path_buf(),
-        study_name: manifest.name,
-        study_kind: manifest.study_kind,
-        backend: manifest.backend,
-        condition_index: cond_opt.condition_index,
-        run_index: run_opt.run_index,
-        seed: run_opt.seed,
-        params: cond_opt.params.clone(),
-        conditions: runnable,
-        diagnostics_column,
-        run_diagnostics,
-        replica_diagnostics,
+        manifest,
+        runnable,
+        &cond_opt,
+        &run_opt,
+        true,
         used_saved_thermo,
-    }));
+    )?;
 
-    Ok(BundleLoadResult::Trajectory(Box::new(prepared)))
+    Ok(BundleLoadResult::AnalyticsOnly(Box::new(
+        PreparedAnalyticsBundle {
+            bundle_dir: bundle_root.to_path_buf(),
+            config: resolved_config,
+            thermo_history,
+            bundle,
+        },
+    )))
 }
 
 #[cfg(test)]

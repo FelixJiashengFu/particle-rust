@@ -15,11 +15,13 @@ mod canvas;
 mod projection;
 use canvas::{accessible_plot_canvas, accessible_plot_canvas_with_ui};
 mod readout;
+mod trajectory_series;
 pub(super) use projection::{aspect, num, spot, MapProjection};
 use projection::{paint_response_series, step_cursor};
 pub(in crate::lab::view) use readout::{
     format_diffraction_readout, top_three_peaks, wavevector_metrics,
 };
+pub(super) use trajectory_series::{trajectory_series, TrajectoryPlotParams};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlotTheme {
