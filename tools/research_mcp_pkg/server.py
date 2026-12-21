@@ -106,11 +106,14 @@ def _register_summary_tools(mcp: Any, root: int, read_only: Any) -> None:
         study: str,
         tool: str | None = None,
         seed: int | None = None,
+        condition: int | None = None,
         offset: int = 0,
         limit: int = 20,
     ) -> dict[str, object]:
         """Read validated, paginated hive-qm/1 records attached to a study bundle. Limit 1..50."""
-        return qm_results_data(root, study, tool=tool, seed=seed, offset=offset, limit=limit)
+        return qm_results_data(
+            root, study, tool=tool, seed=seed, condition=condition, offset=offset, limit=limit
+        )
 
     @mcp.tool(annotations=read_only)
     def order_summary(study: str, condition: int | None = None) -> dict[str, object]:

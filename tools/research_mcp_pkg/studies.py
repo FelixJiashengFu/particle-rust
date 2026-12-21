@@ -19,7 +19,6 @@ from research_mcp_pkg.io import (
     LAB_SUMMARY_REQUIRED,
     MAX_CONDITIONS,
     MAX_CSV,
-    MAX_JSON,
     MAX_SEEDS,
     MAX_STUDY_JSON,
     METRIC_RE,
@@ -36,12 +35,11 @@ from research_mcp_pkg.io import (
     _validate_params,
 )
 from research_mcp_pkg.projections import (
-    _load_validated_qm_entries,
+    _linked_qm_results,
     _project_analytics_params,
     _project_caveats_summary,
     _project_openmm,
     _project_provenance_summary,
-    _project_qm_record,
     _project_seed_summary,
 )
 
@@ -246,38 +244,32 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
                 openmm = None
             else:
                 openmm = _project_openmm(_json(directory, openmm_name))
-            linked_qm = [
-                _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry)
-                for entry in _load_validated_qm_entries(directory, meta["seeds"])
-                if entry["seed"] == seed
-            ]
+            linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed)
             return dict(study=study, seed=seed, **summary, openmm=openmm, qm_results=linked_qm)
         cond = _resolve_condition(conditions, condition)
         cond_idx = cond["condition_index"]
+        linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed, cond_idx)
+        base = dict(
+            study=study,
+            study_kind=kind,
+            condition=cond_idx,
+            params=cond["params"],
+            seed=seed,
+            qm_results=linked_qm,
+        )
         if kind == "sweep":
             run_files = cond.get("run_files")
             _require(run_files is not None)
             assert run_files is not None
             rfile = run_files[meta["seeds"].index(seed)]
             summary = _project_seed_summary(_json(directory, rfile, MAX_STUDY_JSON), seed)
-            return dict(
-                study=study,
-                study_kind="sweep",
-                condition=cond_idx,
-                params=cond["params"],
-                seed=seed,
-                **summary,
-            )
+            return {**base, **summary}
         if kind == "lab":
             study_json = _json(directory, "study.json", MAX_STUDY_JSON)
             eq_info, frames_info = extract_lab_study_seed_info(study_json, cond_idx, seed)
             samples_count, metric_means = _read_lab_seed_means(directory, cond_idx, seed)
             return dict(
-                study=study,
-                study_kind="lab",
-                condition=cond_idx,
-                params=cond["params"],
-                seed=seed,
+                **base,
                 samples_count=samples_count,
                 equilibration=eq_info,
                 frames=frames_info,
