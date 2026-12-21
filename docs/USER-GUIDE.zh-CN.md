@@ -1,10 +1,14 @@
-# Particle/Dance v0.13.0 完整使用指南
+# Particle/Dance v0.14.0 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-dance`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-dance` 换为 `.\particle-dance.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 
 发行包同时提供 `particle-dance` 和旧命令 `particle-hive-rs`，两者运行同一版本。源码构建的二进制名仍为 `particle-hive-rs`，已有的 YAML、HIVE 轨迹、`HIVE_BIN` 和外观及布局设置继续可用。
+
+## 神经网络势模拟环己烷
+
+打开 **工作台 → 预设 → DeePMD · 环己烷**，或按 **Ctrl+Shift+D**（macOS 为 **⇧⌘D**）。切换到侧视并隐藏氢原子，观察椅式构象。调节初始动能温度，运行或逐步推进，导出 XYZ 和 CSV。也可以用 `./particle-dance deepmd --steps 1000 --temperature 300 --out chair-run` 在新目录中保存 500 fs 的轨迹。仅适用于孤立、中性环己烷的椅式附近振动。[模型范围与验证](deepmd-cyclohexane.md)。
 
 ## 能源实验室
 

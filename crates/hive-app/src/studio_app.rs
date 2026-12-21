@@ -222,14 +222,7 @@ impl StudioApp {
             );
         }
 
-        state.runtime.lab_open |= gui_args.lab;
-        if gui_args.deepmd {
-            state.runtime.deepmd_open = true;
-            state.runtime.deepmd_focus.on_open(&cc.egui_ctx);
-        }
-        let energy = workspaces::startup_energy(&gui_args, &mut state, &cc.egui_ctx);
-        let _ = (gui_args.zao || gui_args.zao_bundle.is_some())
-            .then(|| state.runtime.open_zao(&cc.egui_ctx));
+        let energy = workspaces::startup_panels(&gui_args, &mut state, &cc.egui_ctx);
         let mut io = IoWorker::new();
         io.attach_render_state(rs.clone());
         Ok(Self {

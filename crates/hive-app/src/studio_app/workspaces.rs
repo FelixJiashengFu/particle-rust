@@ -93,11 +93,19 @@ pub(super) fn ensure_laboratory<'a, B: SimulationBackend>(
         .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
-pub(super) fn startup_energy(
+pub(super) fn startup_panels(
     args: &super::GuiArgs,
     state: &mut crate::app_state::StudioState,
     ctx: &egui::Context,
 ) -> Option<crate::energy::Panel> {
+    state.runtime.lab_open |= args.lab;
+    if args.deepmd {
+        state.runtime.deepmd_open = true;
+        state.runtime.deepmd_focus.on_open(ctx);
+    }
+    if args.zao || args.zao_bundle.is_some() {
+        state.runtime.open_zao(ctx);
+    }
     let mode = args.energy?;
     state.runtime.energy_focus.on_open(ctx);
     state.runtime.energy_open = true;

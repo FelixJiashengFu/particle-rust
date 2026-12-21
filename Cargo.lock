@@ -1692,7 +1692,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive-analytics"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "hive-app"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "hive-gpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "hive-i18n-build"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",

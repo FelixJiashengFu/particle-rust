@@ -1,3 +1,6 @@
+mod commands;
+use commands::match_command_shortcut;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -363,25 +366,6 @@ pub fn process_global_inputs<B: SimulationBackend>(
         }
         match_navigation_shortcut(i, is_3d, active_tool, widget_focused, resize_target)
     })
-}
-
-/// Non-character and modifier-based command shortcuts that remain active in every mode.
-fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
-    let (cmd, shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
-    [
-        (cmd, Key::K, StudioAction::OpenPalette),
-        (cmd, Key::L, StudioAction::OpenLab),
-        (shift, Key::Z, StudioAction::OpenZao),
-        (shift, Key::E, StudioAction::OpenEnergy),
-        (shift, Key::D, StudioAction::OpenDeepmd),
-        (shift, Key::S, StudioAction::SaveStudioScreenshot),
-        (cmd, Key::S, StudioAction::SaveYaml),
-        (cmd, Key::O, StudioAction::OpenYaml),
-        (Modifiers::NONE, Key::F1, StudioAction::ToggleHelp),
-    ]
-    .into_iter()
-    .find_map(|(m, k, a)| i.consume_key(m, k).then_some(a))
-    .unwrap_or(StudioAction::None)
 }
 
 /// Arrow-key camera/reticle steps, roll, Enter brush actuation, and Alt-based panel resizing:
@@ -1638,6 +1622,10 @@ mod tests {
 
     #[test]
     fn command_shortcuts_remain_active_regardless_of_single_key_mode() {
+        assert!(matches!(
+            run_command_key(key_raw_input(Key::D, Modifiers::COMMAND | Modifiers::SHIFT)),
+            StudioAction::OpenDeepmd
+        ));
         assert_eq!(
             action_discriminant(run_command_key(key_raw_input(Key::L, Modifiers::COMMAND))),
             "OpenLab"

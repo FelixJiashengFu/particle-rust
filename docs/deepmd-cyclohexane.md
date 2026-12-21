@@ -4,12 +4,12 @@ This workspace uses physical units for an isolated, neutral cyclohexane chair. T
 
 ## Windows quick start
 
-Use the new executable built from this branch. The earlier v0.13.0 release does not have this command.
+Use Particle/Dance v0.14.0 or later. The release executable is named `particle-dance`.
 
 ```powershell
-.\particle-hive-rs.exe gui --fresh --lang zh --deepmd
-.\particle-hive-rs.exe deepmd --temperature 300 --steps 1000 --out example-new
-.\particle-hive-rs.exe deepmd --xyz chair.xyz
+.\particle-dance.exe gui --fresh --lang zh --deepmd
+.\particle-dance.exe deepmd --temperature 300 --steps 1000 --out example-new
+.\particle-dance.exe deepmd --xyz chair.xyz
 ```
 
 Open the workspace from Workbench → Presets or use Ctrl+Shift+D (⇧⌘D on macOS). Drag to rotate, scroll to zoom, switch off hydrogens for a side view, or display projected force arrows. The slider sets the initial kinetic energy by rescaling fixed velocities with 48 internal degrees of freedom. The temperature can fluctuate after initialization. Changing the initial value resets the run.
