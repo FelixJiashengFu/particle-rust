@@ -293,6 +293,97 @@ fn io_worker_backpressure_cadence_and_drain_on_stop() {
 }
 
 #[test]
+fn evaluate_capture_gate_reserves_worker_capacity_for_inflight_ring_slots() {
+    let mut state =
+        StudioState::from_yaml(builtin_presets()[0].yaml, None, None, 1, UiLang::En).unwrap();
+    let tmp_dir = tempfile::tempdir().expect("temp dir");
+    state.runtime.start_recording(RecordingState {
+        dir: tmp_dir.path().to_path_buf(),
+        every: 1,
+        frames_written: 0,
+        frame_counter: 0,
+        max_frames: 10,
+    });
+    state.sim.paused = false;
+
+    let (worker, gate) = PngEncodeWorker::spawn_paused(3).expect("spawn paused worker");
+    let job = PngEncodeJob {
+        path: tmp_dir.path().join("q0.png"),
+        width: 2,
+        height: 2,
+        pixels: [10u8, 20, 30, 255].repeat(4),
+    };
+    assert_eq!(worker.try_enqueue(job).unwrap(), EnqueueOutcome::Enqueued);
+    // Worker has 1 in flight of 3 -> 2 free slots; ring_inflight=2 requires 3 -> Skip.
+    assert!(matches!(
+        super::evaluate_capture_gate(&mut state, Some(&worker), [16, 16], 2, true),
+        super::CaptureGate::Skip
+    ));
+    assert_eq!(state.runtime.recording().unwrap().frame_counter, 0);
+    // With ring_inflight=1, reserving 1+1=2 fits in capacity 3 -> Capture.
+    assert!(matches!(
+        super::evaluate_capture_gate(&mut state, Some(&worker), [16, 16], 1, true),
+        super::CaptureGate::Capture
+    ));
+    assert_eq!(state.runtime.recording().unwrap().frame_counter, 1);
+
+    drop(gate);
+    let _ = worker.finish();
+}
+
+#[test]
+fn enqueue_completed_batch_counts_queue_full_drops_and_tail_jobs_respect_cap() {
+    let mut state =
+        StudioState::from_yaml(builtin_presets()[0].yaml, None, None, 1, UiLang::En).unwrap();
+    let tmp_dir = tempfile::tempdir().expect("temp dir");
+    state.runtime.start_recording(RecordingState {
+        dir: tmp_dir.path().to_path_buf(),
+        every: 1,
+        frames_written: 0,
+        frame_counter: 0,
+        max_frames: 5,
+    });
+
+    let (worker, gate) = PngEncodeWorker::spawn_paused(1).expect("spawn paused worker");
+    let frame = hive_gpu::CompletedFrame {
+        width: 2,
+        height: 2,
+        pixels: [40u8, 80, 120, 255].repeat(4),
+    };
+    let (mut enqueued, mut dropped) = (0u32, 0u32);
+    let outcome = super::enqueue_completed_batch(
+        &mut state,
+        Some(&worker),
+        &mut enqueued,
+        &mut dropped,
+        vec![frame.clone(), frame.clone(), frame.clone()],
+        None,
+    );
+    assert!(matches!(outcome, super::EnqueueBatchOutcome::Continue));
+    assert_eq!((enqueued, dropped), (1, 2));
+    assert_eq!(state.runtime.recording().unwrap().frames_written, 1);
+
+    // Tail job builder produces sequential frame names and stops at max_frames = 2.
+    let tail = super::build_tail_encode_jobs(
+        vec![frame.clone(), frame],
+        Some(tmp_dir.path()),
+        &mut enqueued,
+        2,
+    );
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].path, tmp_dir.path().join("frame_00001.png"));
+    assert_eq!(enqueued, 2);
+
+    drop(gate);
+    let summary = worker.finish_with_tail(tail);
+    assert_eq!(summary.error, None);
+    assert_eq!(summary.frames_written, 2);
+    assert!(tmp_dir.path().join("frame_00000.png").exists());
+    assert!(tmp_dir.path().join("frame_00001.png").exists());
+    assert!(!tmp_dir.path().join("frame_00002.png").exists());
+}
+
+#[test]
 #[ignore = "manual 1080p before/after latency benchmark"]
 fn benchmark_1080p_sync_vs_staging_ring() {
     let Some((device, queue, sim, mut gpu)) = headless_studio_gpu() else {

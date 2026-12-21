@@ -23,8 +23,8 @@ use crate::studio::bundle::BundleRunSelection;
 use crate::studio::export_worker::{ExportJob, ExportWorker};
 use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::recording_capture::{
-    clear_frame_ring, drain_ring_into_worker, enqueue_completed_batch, evaluate_capture_gate,
-    CaptureGate, EnqueueBatchOutcome,
+    build_tail_encode_jobs, clear_frame_ring, drain_frame_ring, enqueue_completed_batch,
+    evaluate_capture_gate, CaptureGate, EnqueueBatchOutcome,
 };
 use crate::studio::replay;
 use crate::studio::session::StudioSession;
@@ -97,6 +97,7 @@ pub struct TrajectoryLoadOutcome {
 struct DrainingRecording {
     worker: DrainingPngWorker,
     dir: Option<PathBuf>,
+    frames_dropped: u32,
     report_toast: bool,
 }
 
@@ -115,8 +116,11 @@ pub struct IoWorker {
     recording_worker: Option<PngEncodeWorker>,
     recording_dir: Option<PathBuf>,
     recording_frames_enqueued: u32,
+    recording_frames_dropped: u32,
     recording_max_frames: u32,
     render_state: Option<egui_wgpu::RenderState>,
+    #[cfg(test)]
+    test_ring_frames: Vec<hive_gpu::CompletedFrame>,
     recording_ctx: Option<egui::Context>,
     draining_recordings: Vec<DrainingRecording>,
     export_worker: ExportWorker,
@@ -150,8 +154,11 @@ impl IoWorker {
             recording_worker: None,
             recording_dir: None,
             recording_frames_enqueued: 0,
+            recording_frames_dropped: 0,
             recording_max_frames: 0,
             render_state: None,
+            #[cfg(test)]
+            test_ring_frames: Vec::new(),
             recording_ctx: None,
             draining_recordings: Vec::new(),
             export_worker: ExportWorker::new(),
@@ -340,6 +347,40 @@ impl IoWorker {
         !self.draining_recordings.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_recording_worker_for_test(&mut self, worker: PngEncodeWorker) {
+        self.recording_worker = Some(worker);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_recording_max_frames_for_test(&mut self, max_frames: u32) {
+        self.recording_max_frames = max_frames;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_test_ring_frame(&mut self, frame: hive_gpu::CompletedFrame) {
+        self.test_ring_frames.push(frame);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ring_len(&self) -> usize {
+        self.test_ring_frames.len()
+    }
+
+    fn drain_recording_ring(&mut self) -> Vec<hive_gpu::CompletedFrame> {
+        #[cfg(test)]
+        if !self.test_ring_frames.is_empty() {
+            return std::mem::take(&mut self.test_ring_frames);
+        }
+        drain_frame_ring(self.render_state.as_ref())
+    }
+
+    fn clear_recording_ring(&mut self) {
+        #[cfg(test)]
+        self.test_ring_frames.clear();
+        clear_frame_ring(self.render_state.as_ref());
+    }
+
     /// Opens a non-blocking native dialog on a background thread via the shared dialog runner.
     /// Prevents duplicate concurrent dialogs or overlapping background exports of the same kind.
     pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context, lang: UiLang) -> bool {
@@ -414,26 +455,29 @@ impl IoWorker {
             return;
         }
         let Some(worker) = self.recording_worker.take() else {
-            clear_frame_ring(self.render_state.as_ref());
+            self.clear_recording_ring();
             return;
         };
         let dir = self.recording_dir.take();
-        drain_ring_into_worker(
-            self.render_state.as_ref(),
-            &worker,
+        let drained = self.drain_recording_ring();
+        let tail_jobs = build_tail_encode_jobs(
+            drained,
             dir.as_deref(),
             &mut self.recording_frames_enqueued,
             self.recording_max_frames,
         );
+        let frames_dropped = self.recording_frames_dropped;
         self.recording_frames_enqueued = 0;
+        self.recording_frames_dropped = 0;
         self.recording_max_frames = 0;
         let wake = self
             .recording_ctx
             .take()
             .map(|ctx| Box::new(move || ctx.request_repaint()) as Box<dyn FnOnce() + Send>);
         self.draining_recordings.push(DrainingRecording {
-            worker: worker.begin_finish(wake),
+            worker: worker.begin_finish_with_tail(tail_jobs, wake),
             dir,
+            frames_dropped,
             report_toast: true,
         });
     }
@@ -449,8 +493,9 @@ impl IoWorker {
         runtime.stop_recording();
         self.recording_dir = None;
         self.recording_frames_enqueued = 0;
+        self.recording_frames_dropped = 0;
         self.recording_max_frames = 0;
-        clear_frame_ring(self.render_state.as_ref());
+        self.clear_recording_ring();
         let wake = self
             .recording_ctx
             .take()
@@ -459,6 +504,7 @@ impl IoWorker {
             self.draining_recordings.push(DrainingRecording {
                 worker: worker.begin_finish(wake),
                 dir: None,
+                frames_dropped: 0,
                 report_toast: false,
             });
         }
@@ -475,7 +521,12 @@ impl IoWorker {
         for mut draining in self.draining_recordings.drain(..) {
             if let Some(summary) = draining.worker.try_poll() {
                 if draining.report_toast {
-                    report_recording_summary(chrome, draining.dir, summary);
+                    report_recording_summary(
+                        chrome,
+                        draining.dir,
+                        summary,
+                        draining.frames_dropped,
+                    );
                 }
             } else {
                 remaining.push(draining);
@@ -520,11 +571,23 @@ impl IoWorker {
     /// Synchronously drains active/draining recording workers and all queued background exports
     /// before shutdown so written files are complete (`StudioApp::on_exit`).
     pub fn flush_for_exit(&mut self) {
-        self.recording_dir = None;
+        let dir = self.recording_dir.take();
         self.recording_ctx = None;
         if let Some(worker) = self.recording_worker.take() {
-            let _ = worker.finish();
+            let drained = self.drain_recording_ring();
+            let tail_jobs = build_tail_encode_jobs(
+                drained,
+                dir.as_deref(),
+                &mut self.recording_frames_enqueued,
+                self.recording_max_frames,
+            );
+            let _ = worker.finish_with_tail(tail_jobs);
+        } else {
+            self.clear_recording_ring();
         }
+        self.recording_frames_enqueued = 0;
+        self.recording_frames_dropped = 0;
+        self.recording_max_frames = 0;
         for draining in self.draining_recordings.drain(..) {
             let _ = draining.worker.wait();
         }
@@ -654,6 +717,7 @@ impl IoWorker {
             state,
             self.recording_worker.as_ref(),
             &mut self.recording_frames_enqueued,
+            &mut self.recording_frames_dropped,
             frames,
             capture_error,
         ) {
@@ -717,6 +781,7 @@ fn apply_recording_dir<B: SimulationBackend>(
             session.io.recording_worker = Some(worker);
             session.io.recording_dir = Some(path.clone());
             session.io.recording_frames_enqueued = 0;
+            session.io.recording_frames_dropped = 0;
             session.io.recording_max_frames = DEFAULT_MAX_RECORDING_FRAMES;
             session.io.recording_ctx = Some(ctx.clone());
             session.state.runtime.start_recording(RecordingState {
@@ -743,10 +808,26 @@ fn report_recording_summary(
     chrome: &mut UiChromeState,
     dir: Option<PathBuf>,
     summary: PngWorkerSummary,
+    frames_dropped: u32,
 ) {
     let lang = chrome.lang;
     if let Some(err) = summary.error.as_deref() {
         chrome.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
+        return;
+    }
+    let dest = dir.map(|d| d.display().to_string()).unwrap_or_default();
+    if frames_dropped > 0 {
+        chrome.notify(
+            format!(
+                "{} {} {} ({} dropped) → {}",
+                lang.tr(Msg::Recorded),
+                summary.frames_written,
+                lang.tr(Msg::Frames),
+                frames_dropped,
+                dest
+            ),
+            ToastKind::Error,
+        );
         return;
     }
     chrome.notify(
@@ -755,7 +836,7 @@ fn report_recording_summary(
             lang.tr(Msg::Recorded),
             summary.frames_written,
             lang.tr(Msg::Frames),
-            dir.map(|d| d.display().to_string()).unwrap_or_default()
+            dest
         ),
         ToastKind::Success,
     );
@@ -764,6 +845,7 @@ fn report_recording_summary(
 #[cfg(test)]
 mod tests {
     mod async_exports;
+    mod dialogs;
     mod selection;
     mod workspace_guard;
     use super::*;
@@ -874,138 +956,6 @@ mod tests {
             if !session.io.pending_exports.is_empty() || session.io.has_draining_recordings() {
                 std::thread::sleep(Duration::from_millis(2));
             }
-        }
-    }
-
-    #[test]
-    fn dialog_deduplication_and_outcome_handling() {
-        let preset = &builtin_presets()[0];
-        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
-        let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
-        let sim = MockSimBackend::new(snap.clone());
-        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
-        let mut session = make_session(state, sim, analytics);
-        let ctx = egui::Context::default();
-
-        // Duplicate dialog kind is rejected while active.
-        session.io.dialogs.mark_active(DialogKind::SaveYaml);
-        assert!(session.io.is_dialog_active(DialogKind::SaveYaml));
-        assert!(!session
-            .io
-            .open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
-
-        // Sending an outcome clears the active flag and dispatches the save asynchronously.
-        let _tmp_dir_1 = tempfile::tempdir().expect("create temp dir");
-        let tmp = _tmp_dir_1.path().join("hive_io_worker_save_test.yml");
-        session.io.dialogs.inject_result(DialogResult::Selected {
-            key: DialogKind::SaveYaml,
-            path: tmp.clone(),
-        });
-        let outcomes = session.io.poll_dialog_outcomes();
-        assert_eq!(outcomes.len(), 1);
-        assert!(!session.io.is_dialog_active(DialogKind::SaveYaml));
-
-        IoWorker::apply_dialog_outcome(
-            outcomes.into_iter().next().unwrap(),
-            &ctx,
-            &mut session,
-            |_, _, _, _| Ok(Vec::new()),
-        );
-        drain_exports_for_test(&mut session, &ctx);
-        assert!(tmp.exists());
-        assert_eq!(session.state.sim.active_file_path.as_ref(), Some(&tmp));
-
-        // Recording dir outcome starts recording and unpauses simulation.
-        session.state.sim.paused = true;
-        let _tmp_dir_2 = tempfile::tempdir().expect("create temp dir");
-        let rec_dir = _tmp_dir_2.path().to_path_buf();
-        IoWorker::apply_dialog_outcome(
-            DialogOutcome::Selected {
-                kind: DialogKind::PickRecordingDir,
-                path: rec_dir.clone(),
-            },
-            &ctx,
-            &mut session,
-            |_, _, _, _| Ok(Vec::new()),
-        );
-        assert!(!session.state.sim.paused);
-        assert_eq!(
-            session.state.runtime.recording().map(|r| &r.dir),
-            Some(&rec_dir)
-        );
-        assert!(session.io.stop_recording(&mut session.state));
-        assert!(!session.state.runtime.is_recording());
-        drain_exports_for_test(&mut session, &ctx);
-    }
-
-    #[test]
-    fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
-        let preset = &builtin_presets()[0];
-        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
-        let initial = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 0);
-        let current = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 10);
-        let sim = MockSimBackend::new(current.clone());
-        let mut analytics =
-            AnalyticsController::new(&state, initial.clone(), GpuStatsOut::default());
-        let mut stale_order = hive_analytics::compute_order_metrics(&initial, None);
-        stale_order.per_particle_psi6.fill(12345.0);
-        analytics.cache.set_order(stale_order, &initial);
-        let mut stale_clusters = hive_analytics::dbscan_clusters(&initial, &Default::default());
-        stale_clusters.assignments_by_orig_id.fill(12345);
-        analytics.cache.set_clusters(Some(stale_clusters));
-        let mut session = make_session(state, sim, analytics);
-        let ctx = egui::Context::default();
-        let _tmp_dir_3 = tempfile::tempdir().expect("create temp dir");
-        let path = _tmp_dir_3.path().join(format!(
-            "hive_xyz_annotation_test_{}.xyz",
-            std::process::id()
-        ));
-        IoWorker::apply_dialog_outcome(
-            DialogOutcome::Selected {
-                kind: DialogKind::ExportXyz,
-                path: path.clone(),
-            },
-            &ctx,
-            &mut session,
-            |_, _, _, _| Ok(Vec::new()),
-        );
-        assert_eq!(session.sim.readback_requests().0, 1);
-        assert!(session.io.has_pending_readback_exports());
-        let raw = raw_readback_from_snapshot(
-            &current,
-            session.sim.current_buffer_generation(),
-            GpuStatsOut::default(),
-        );
-        session.sim.enqueue_async_snapshot(raw);
-        drain_exports_for_test(&mut session, &ctx);
-
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("Step=10"));
-        assert!(text.contains("psi6:R:1"));
-        assert!(
-            !text.contains("12345"),
-            "stale annotations must not accompany current coordinates"
-        );
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn save_color_image_png_writes_valid_opaque_png() {
-        let pixels = vec![
-            egui::Color32::from_rgba_unmultiplied(200, 100, 50, 255),
-            egui::Color32::from_rgba_unmultiplied(10, 20, 30, 128),
-            egui::Color32::from_rgba_unmultiplied(0, 255, 255, 255),
-            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0),
-        ];
-        let img = egui::ColorImage::new([2, 2], pixels);
-        let _tmp_dir_4 = tempfile::tempdir().expect("create temp dir");
-        let tmp = _tmp_dir_4.path().join("hive_app_screenshot_unit_test.png");
-        save_color_image_png(&tmp, &img).expect("save png");
-
-        let decoded = image::open(&tmp).expect("read png").to_rgba8();
-        assert_eq!(decoded.dimensions(), (2, 2));
-        for p in decoded.pixels() {
-            assert_eq!(p[3], 255);
         }
     }
 }
