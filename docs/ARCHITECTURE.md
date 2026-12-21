@@ -14,7 +14,7 @@
 
 1. **`crates/hive-core`**（纯物理配置、势能真值与 CPU 参考求解器）
    - [config 模块](../crates/hive-core/src/config/mod.rs)：定义 `SimulationConfig`、`SimSettings`、3 种边界条件（`Periodic` / `SoftWall` / `Reflect`）、3 种积分器（`VelocityVerlet` / `Langevin` / `Minimize`）、4 种控温器（`None` / `Berendsen` / `Langevin` / `NoseHoover`）、`RuntimeOverrides`、多阶段退火 `AnnealStage`、化学反应 `ReactionDef`、动态成键规则 `BondRule`，以及将任意 `minGridSize` 自动缩放至 `MAX_GRID_CELLS = 262,144` 以内的 `effective_grid()`。
-   - [potentials.rs](../crates/hive-core/src/potentials.rs)：实现 9 种两体势、3 体 `StillingerWeber` 解析梯度及 5 种外力场，采用统一符号约定 $`F(r) = -\mathrm{d}V/\mathrm{d}r`$ （沿着 $`\mathbf{x}_i - \mathbf{x}_j`$ 为正表示排斥）。
+   - [potentials 模块](../crates/hive-core/src/potentials/mod.rs)：实现 9 种两体势、3 体 `StillingerWeber` 解析梯度及 5 种外力场，采用统一符号约定 $`F(r) = -\mathrm{d}V/\mathrm{d}r`$ （沿着 $`\mathbf{x}_i - \mathbf{x}_j`$ 为正表示排斥）。
    - [gpu_types.rs](../crates/hive-core/src/gpu_types.rs)：定义与 WGSL 逐字节对齐的 `#[repr(C)]` `Pod + Zeroable` GPU 数据结构。
    - [yaml_compat 模块](../crates/hive-core/src/yaml_compat/mod.rs)：支持上游 `0ffz/particle-hive` 的 YAML 配置格式，支持 `!param;min=...;max=...` 标签预处理提取、UTF-8 BOM 与多语言注释、两种 `interactions` 嵌套顺序、`coulomb` 别名及语义校验。
    - [presets.rs](../crates/hive-core/src/presets.rs)：内置 27 个开箱即用的物理与材料仿真预设。
@@ -31,7 +31,7 @@
 ### English Overview
 The workspace separates the simulation model, analytics, GPU compute and rendering, and desktop and CLI presentation into four crates:
 
-1. **`crates/hive-core`**: Pure-Rust simulation model (`config/`), implemented force and potential formulas (`potentials.rs`), shared GPU ABI types (`gpu_types.rs`), `0ffz/particle-hive`-compatible UTF-8-safe YAML parser (`yaml_compat/`), deterministic initializer (`init.rs`), 27 built-in presets (`presets.rs`), and the Rayon spatial-grid reference solver `CpuSimulation` (`cpu_sim/`).
+1. **`crates/hive-core`**: Pure-Rust simulation model (`config/`), implemented force and potential formulas (`potentials/`), shared GPU ABI types (`gpu_types.rs`), `0ffz/particle-hive`-compatible UTF-8-safe YAML parser (`yaml_compat/`), deterministic initializer (`init.rs`), 27 built-in presets (`presets.rs`), and the Rayon spatial-grid reference solver `CpuSimulation` (`cpu_sim/`).
 2. **`crates/hive-analytics`**: Statistical mechanics and structural post-processing (`thermo.rs`, `velocity.rs`, `rdf.rs`, `msd.rs`, `order/`, `clustering.rs`, `bonds.rs`, `export/`) backed by a dense+hash MIC spatial accelerator (`spatial/`).
 3. **`crates/hive-gpu`**: `wgpu 30` GPU simulation engine (`GpuSimulation`), multi-level Blelloch prefix sum (`PrefixSumPipeline`), 3D/2D camera & ray-sphere picking (`Camera3D`), and shared offscreen renderer (`SceneRenderer`).
 4. **`crates/hive-app`**: Binary `particle-hive-rs` exposing both the `eframe` + `egui` + `egui_plot` Scientific Studio GUI and 15 CLI `Command` subcommands (`gui`, `run`, `analyze`, `sweep`, `paired-sweep`, `trajectory`, `compare`, `bench`, `render`, `validate`, `lab`, `zao`, `crystal`, `presets`, `themes`).

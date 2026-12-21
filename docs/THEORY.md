@@ -51,7 +51,7 @@ The external-force terms are $m\mathbf g$, $q_{\rm eff}\mathbf E$, $q_{\rm eff}(
 
 外力包括重力 $`m\mathbf g`$、电场力 $`q_{\rm eff}\mathbf E`$、磁场力 $`q_{\rm eff}(\mathbf v\times\mathbf B)`$、绕 $`z`$ 轴的涡旋，以及谐势阱力 $`-k(\mathbf x-\mathbf c)`$。电场和磁场在 $`|q|>10^{-6}`$ 时用 $`q_{\rm eff}=q`$，否则用 $`q_{\rm eff}=1`$。重力、电场和谐势阱分别记录势能 $`-m\mathbf g\cdot\mathbf x`$、$`-q_{\rm eff}\mathbf E\cdot\mathbf x`$ 和 $`k\lVert\mathbf x-\mathbf c\rVert^2/2`$。涡旋在 $`xy`$ 平面施加切向和径向力，无对应的势能记录。
 
-Sources / 源码：[Rust potentials](../crates/hive-core/src/potentials.rs), [WGSL potentials](../crates/hive-gpu/src/shaders/forces_and_step.wgsl), [coordination kernel](../crates/hive-gpu/src/shaders/local_count.wgsl).
+Sources / 源码：[Rust potentials](../crates/hive-core/src/potentials/mod.rs), [WGSL potentials](../crates/hive-gpu/src/shaders/forces_and_step.wgsl), [coordination kernel](../crates/hive-gpu/src/shaders/local_count.wgsl).
 
 ### Stillinger–Weber / Stillinger–Weber 势
 
@@ -74,7 +74,7 @@ The other gradient exchanges the two arms. $\mathbf F_j=-\nabla_{\mathbf u}U_3$,
 
 对调两条臂即可得到另一梯度。$`\mathbf F_j=-\nabla_{\mathbf u}U_3`$，$`\mathbf F_k=-\nabla_{\mathbf v}U_3`$，$`\mathbf F_i=-(\mathbf F_j+\mathbf F_k)`$，因此限幅前的三粒子合力为零。每个粒子分得 $`U_3/3`$，维里贡献为 $`\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k`$。CPU 预计算各臂的项，GPU 缓存邻居，在高密度时回退到网格遍历。物种专用规则只使用三元组声明中的前两个名称打包到对称粒子对参数表。跨后端使用统一的角势时，请采用一套全局参数。目前不支持为任意混合物种三元组独立指定参数。
 
-Sources / 源码：[analytic SW gradient](../crates/hive-core/src/potentials.rs), [CPU SW accumulation](../crates/hive-core/src/cpu_sim/forces.rs), [GPU SW evaluation](../crates/hive-gpu/src/shaders/forces_and_step.wgsl), [rule packing](../crates/hive-core/src/config/gpu_pack.rs).
+Sources / 源码：[analytic SW gradient](../crates/hive-core/src/potentials/three_body.rs), [CPU SW accumulation](../crates/hive-core/src/cpu_sim/forces.rs), [GPU SW evaluation](../crates/hive-gpu/src/shaders/forces_and_step.wgsl), [rule packing](../crates/hive-core/src/config/gpu_pack/pair_table.rs).
 
 ## Integration, temperature control and reactions / 时间积分、温度控制与反应
 
