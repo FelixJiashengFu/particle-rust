@@ -1,0 +1,7 @@
+condition,site_id,reference_id,slab_ev,slab_h_ev,h2_ev,delta_zpe_ev,t_delta_s_ev,other_ev,uncertainty_ev
+Surface A,top,synthetic-298K,-100.0,-103.28,-6.0,0.04,-0.20,0.01,0.05
+Surface A,bridge,synthetic-298K,-100.0,-103.17,-6.0,0.03,-0.20,0.00,0.04
+Surface A,hollow,synthetic-298K,-100.0,-103.48,-6.0,0.05,-0.20,-0.01,0.07
+Surface B,top,synthetic-298K,-154.0,-157.02,-6.0,0.04,-0.20,0.00,0.07
+Surface B,bridge,synthetic-298K,-154.0,-157.20,-6.0,0.05,-0.20,-0.01,0.03
+Surface B,hollow,synthetic-298K,-154.0,-157.45,-6.0,0.03,-0.20,0.01,0.05

@@ -14,6 +14,9 @@ dependencies = [
     "scipy==1.18.1",
 ]
 
+[project.scripts]
+particle-energy = "energy_lab.cli:main"
+
 [project.optional-dependencies]
 qm = [
     # The 2.15.1 sdist lacks pyscf/lib/libxcfun.patch, and PyPI has no arm64 Mac wheel.
@@ -44,11 +47,12 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["_hive_report_locales", "research_mcp_pkg"]
+packages = ["_hive_report_locales", "research_mcp_pkg", "energy_lab"]
 package-dir = { "" = "tools", "_hive_report_locales" = "crates/hive-app/locales" }
 py-modules = [
     "bundle_contract",
     "bundle_staging",
+    "energy",
     "hive_xyz",
     "local_order",
     "molecular_qm",
@@ -81,6 +85,7 @@ py-modules = [
 ]
 
 [tool.setuptools.package-data]
+energy_lab = ["report.html"]
 _hive_report_locales = ["*.json", "*.css"]
 
 [tool.ruff]
@@ -98,6 +103,7 @@ known-first-party = [
     "_research_mcp_lab_fixtures",
     "bundle_contract",
     "bundle_staging",
+    "energy",
     "hive_xyz",
     "local_order",
     "molecular_qm",

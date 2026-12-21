@@ -192,6 +192,7 @@ jobs:
           source .venv/bin/activate
           python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
           PYTHONPATH=tests/python python -m unittest -v \
+            test_energy_transport \
             test_lab_cli \
             test_native_cli \
             test_native_scattering \

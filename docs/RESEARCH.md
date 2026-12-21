@@ -2,6 +2,8 @@
 
 [研究工具选型 · Ecosystem](RESEARCH-ECOSYSTEM.md) · [采样 · Sampling](SAMPLING.md) · [局部有序 · Local order](LOCAL-ORDER.md) · [散射 · Scattering](SCATTERING.md) · [MCP](RESEARCH-MCP.md)
 
+[Energy Lab · 制氢与电池研究](ENERGY.md) connects native charge transport with a fit-window diagnostic and provides separate analysis of electrolysis measurements, hydrogen adsorption calculations and battery cycling data.
+
 ## 三种子实验 · Run a study
 
 在解压目录或仓库根目录操作。仅用原生程序即可分析随包提供的轨迹。macOS 和 Linux 使用以下命令。源码构建请先运行 `cargo build --release --locked -p hive-app`，将下面的程序路径换成 `$PWD/target/release/particle-hive-rs`。
