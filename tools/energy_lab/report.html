@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Particle/Dance · Energy Lab</title>
+<style>
+:root{color-scheme:light;--ink:#182e35;--soft:#536b71;--line:#d8e2e3;--paper:#fff;--sea:#006d67}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f6;color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1160px,92%);margin:auto}
+header{background:#122f39;color:white}
+header>div,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header>div{padding:16px 0}
+header b{font-size:18px;letter-spacing:-.5px}
+header span{color:#99d8ca;font-size:13px;margin-left:14px}
+button,select{font:inherit;font-size:14px;padding:7px 13px;border:1px solid #b4c9ce;border-radius:6px;background:#fff;color:var(--ink);cursor:pointer;max-width:100%}
+header button{border-color:#547078;color:white;background:none}
+button:hover,select:hover{border-color:#12918d}
+h1,h2,p{margin:0}
+h1{font-size:clamp(28px,4vw,38px);letter-spacing:-.025em;line-height:1.24;margin:8px 0}
+h2{font-size:18px;letter-spacing:-.015em}
+.lead{padding:29px 0 19px}
+.lead p,.muted,footer{color:var(--soft);font-size:14px}
+.tag{font-size:12px;letter-spacing:.07em;font-weight:700;color:var(--sea);text-transform:uppercase}
+#source{overflow-wrap:anywhere;text-align:right;color:var(--soft);font-size:13px}
+.kind{background:#fff0d2;padding:4px 10px;border-radius:5px;color:#774407;margin-left:10px;letter-spacing:.01em}
+.panel,#metrics{background:var(--paper);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
+.panel{padding:20px 24px}
+#metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.measure{padding:18px 24px}
+.measure+.measure{border-left:1px solid var(--line)}
+.measure b{display:block;font-size:26px;letter-spacing:-.035em;overflow-wrap:anywhere}
+.measure small{font-size:13px;color:var(--soft)}
+#plot{position:relative;margin-top:8px}
+svg{width:100%;display:block;overflow:visible}
+svg text{font:12px "Segoe UI",system-ui,sans-serif;fill:#48616b}
+#legend{display:flex;gap:6px 16px;flex-wrap:wrap;font-size:13px;margin-top:10px}
+#legend span{display:flex;align-items:center;overflow-wrap:anywhere;max-width:100%}
+i{display:inline-block;width:16px;height:3px;margin-right:6px;flex:none}
+#cursor{position:absolute;pointer-events:none;padding:8px 12px;border-radius:6px;background:#122f39;color:#fff;font-size:13px;max-width:80%;overflow-wrap:anywhere;white-space:pre-line;max-height:235px;overflow:hidden}
+.scroll{overflow:auto;margin:12px -5px 0;max-height:440px}
+table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}
+th,td{padding:10px 12px;text-align:right;border-bottom:1px solid #e7ecec}
+th{position:sticky;top:0;font-size:12px;font-weight:600;background:#eff5f5;color:#435e66}
+th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#f4fafa}
+.panel p{font-size:14px;color:var(--soft);margin-top:9px}
+#notes{border-left:4px solid #c98b33;background:#fff9ef}
+#notes p{color:#734b12;overflow-wrap:anywhere}
+footer{padding:4px 3px 36px;font-size:13px;overflow-wrap:anywhere}
+code{font-size:12px}
+[hidden]{display:none!important}
+@media(max-width:700px){
+.panel{padding:15px 12px}
+#metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.measure{padding:12px}
+.measure:nth-child(odd){border-left:0}
+.measure b{font-size:21px}
+.measure:nth-child(n+3){border-top:1px solid var(--line)}
+#source{text-align:left}
+header span{margin-left:5px}
+}
+@media print{body{background:white}button,select{display:none}.panel{break-inside:avoid}.scroll{max-height:none}table{font-size:10px}th,td{padding:5px}}
+</style>
+<header><div><div><b>Particle/Dance</b><span>Energy Lab</span></div><button id="language"></button></div></header>
+<main>
+<section class="lead row"><div><div class="tag"><span id="mode"></span><span class="kind" id="synthetic"></span></div>
+<h1 id="title"></h1><p id="subtitle"></p></div><div id="source"></div></section>
+<div id="metrics"></div>
+<section class="panel">
+<div class="row"><h2 id="chartTitle"></h2><div class="row"><select id="condition"></select><select id="metric"></select></div></div>
+<div id="legend"></div><div id="plot"></div>
+<p id="caption"></p>
+</section>
+<section id="notes" class="panel"></section>
+<section class="panel"><h2 id="detailTitle"></h2><div class="scroll" id="details"></div><p id="detailNote"></p></section>
+<section id="aggregate" class="panel"><h2 id="groupTitle"></h2><div class="scroll" id="groups"></div><p id="groupNote"></p></section>
+<footer id="foot"></footer></main>
+<script id="data" type="application/json">__ENERGY_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), mode=D.mode;
+let zh = D.lang==="zh";
+const $ = id => document.getElementById(id);
+const tr = (en,cn)=> zh?cn:en;
+const put = (id,txt)=>$(id).textContent=txt;
+const num = n=>n==null?"—":typeof n!=="number"||Number.isSafeInteger(n)?String(n):Number(n.toPrecision(5)).toString();
+const colors=["#007c70","#b95521","#405ca6","#9e447a","#7a750b","#287795"];
+function element(name, text, parent) {
+  const el=document.createElement(name);
+  el.textContent=text;
+  parent.append(el);
+  return el;
+}
+const allRows = D.runs || D.cells || D.sites || D.fits;
+const isH=mode==="hydrogen", isB=mode==="battery", isT=mode==="transport", isSite=mode==="her";
+function table(id,rows,columns) {
+  const box=$(id);
+  box.replaceChildren();
+  const t=element("table","",box),head=t.createTHead().insertRow(),body=t.createTBody();
+  for (const [,en,cn] of columns) element("th",tr(en,cn),head);
+  for (const r of rows) {
+    const line=body.insertRow();
+    for (const [key] of columns) {
+      const v=r[key];
+      const words={estimated:"已估计",single_cell:"单电芯",unaligned_cycles:"周期未对齐",collective:"集体项",self:"自项",non_declining:"未衰减",poor_fit_or_backtest:"拟合或回测不佳",outside_horizon:"超出范围",already_observed:"已有观测",too_few_samples:"样本不足",projected:"已外推"};
+      const s=zh&&["km_status","projection_status","component"].includes(key)&&Object.hasOwn(words,v)?words[v]:typeof v==="boolean"?(v?tr("Yes","是"):tr("No","否")):num(v);
+      line.insertCell().textContent=s;
+    }
+  }
+}
+const label=["condition","Condition","条件"];
+function layout() {
+  if (isH) return {
+    title:tr("Water electrolysis","电解水制氢"), sub:tr("Stack DC input and recovered hydrogen","比较电堆直流输入与收集到的氢气"),
+    metrics:[["measured_h2_mmol","Collected H₂ · mmol","收集氢气 · mmol"],["ideal_h2_mmol","Ideal H₂ · mmol","理论氢气 · mmol"],["energy_wh","Energy · Wh","直流电能 · Wh"],["current_a","Current · A","电流 · A"],["stack_voltage_v","Stack voltage · V","电堆电压 · V"]],
+    x:"elapsed_s",xTitle:tr("Elapsed time · s","经过时间 · s"),
+    caption:tr("Ideal yield assumes all charge produces H₂. Gas readings are relative to the first reading. Missing measurements stay blank.","理论产量按全部电荷用于生成 H₂ 计算。实测气量已扣除初始读数，缺测值保留为空。"),
+    cols:[label,["run_id","Run","实验"],["duration_s","Time · s","时长 · s"],["charge_c","Q · C","电荷 · C"],["energy_wh","DC · Wh","直流 · Wh"],["ideal_h2_mmol","Ideal · mmol","理论 · mmol"],["measured_h2_mmol","Collected · mmol","收集 · mmol"],["faradaic_efficiency_pct","FE · %","法拉第效率 · %"],["measured_kwh_per_kg","Collected · kWh/kg","实测 · kWh/kg"],["ideal_kwh_per_kg","Ideal · kWh/kg","理论 · kWh/kg"]],
+    group:[label,["runs","Runs","实验数"],["measured_runs","Gas records","有气量记录"],["positive_yield_runs","Positive yield","正产量"],["flagged_runs","Flagged","有提示"],["mean_faradaic_efficiency_pct","Mean FE · %","平均 FE · %"],["sd_faradaic_efficiency_pct","SD · pp","标准差 · 百分点"],["mean_measured_kwh_per_kg","Mean kWh/kg","平均 kWh/kg"],["sd_measured_kwh_per_kg","SD · kWh/kg","标准差 · kWh/kg"]],
+    note:tr("Apparent Faradaic efficiency (FE) uses collected H₂. Gas losses, timing and calibration can affect it. DC energy excludes auxiliary equipment.","表观法拉第效率取决于收集量，可能受气体损失、计时和仪器校准影响。直流能耗不含辅助设备。"),
+    groupNote:tr("Runs carry equal weight. Sample SD is unavailable for one run. Specific energy requires positive measured yield. Flagged readings remain included.","各次实验等权，单次数据不报告样本标准差。单位能耗要求实测产量大于零。保留带提示的有效读数。")
+  };
+  if (isB) return {
+    title:tr("Battery cycle life","电池循环寿命"),sub:tr("Capacity fade and first threshold detection","容量衰减与首次达到阈值的循环"),
+    metrics:[["retention_pct","Retention · %","容量保持率 · %"],["discharge_ah","Discharge · Ah","放电容量 · Ah"],["ce_pct","Coulombic efficiency · %","库仑效率 · %"],["survival_pct","No detection yet · %","尚未触及阈值 · %"]],
+    x:"cycle",xTitle:tr("Cycle number","循环序号"),
+    caption:tr("Retention uses the first recorded discharge of each cell. The dashed line marks the chosen threshold. A later recovery does not erase a first detection.","保持率以每个电芯首次记录的放电容量为基准。虚线标出所设阈值，后续回升不改变首次达标记录。"),
+    cols:[label,["cell_id","Cell","电芯"],["reference_ah","Initial · Ah","基准 · Ah"],["last_cycle","Last cycle","末次循环"],["last_retention_pct","Final · %","末次保持率 · %"],["mean_ce_pct","Mean CE · %","平均库仑效率 · %"],["eol_cycle","First ≤ limit","首次达到阈值"],["interpolated_eol_cycle","Interpolated","区间内插值"],...(D.options.project?[["projected_eol_cycle","Scenario","外推情景"],["backtest_mae_pp","Holdout MAE · pp","回测 MAE · 百分点"],["projection_status","Fit status","拟合状态"]]:[])],
+    group:[label,["n_cells","Cells","电芯数"],["n_observed","Detected","已达到阈值"],["n_right_censored","Right-censored","右删失"],["km_median_detection_cycle","KM median cycle","KM 中位循环"],["km_status","KM status","KM 状态"]],
+    note:tr("A blank first detection means the cell was still above the limit at its last observation. Interpolation estimates a crossing within the sampled interval. Extrapolations are conditional scenarios.","首次达到阈值一栏为空，表示末次观测时仍高于阈值。插值用于估算采样区间内的交点，外推情景取决于拟合假设。"),
+    groupNote:tr("Kaplan–Meier (KM) estimates time to first detection on aligned schedules. A missing median can mean fewer than half had reached the limit. No extrapolations enter this estimate.","Kaplan–Meier（KM）按对齐的检查周期统计首次达到阈值的时间。中位数缺失可能是因为越线比例未达一半。计算不使用外推值。")
+  };
+  if(isSite) return {
+    title:tr("Hydrogen adsorption","析氢反应位点筛选"),sub:tr("One adsorbed H at 0 V vs RHE","单个 H 吸附，自由能以 0 V vs RHE 为参考"),
+    metrics:[["delta_g_ev","ΔG of adsorption · eV","吸附自由能 ΔG · eV"]],xTitle:tr("Adsorption site","吸附位点"),
+    caption:tr("Vertical bars show the supplied sensitivity bounds. Zero marks thermoneutral adsorption. These bounds have no assumed confidence level.","竖线表示输入的敏感性范围，零线表示热中性吸附。该范围没有预设的统计置信水平。"),
+    cols:[label,["site_id","Site","位点"],["delta_e_ev","ΔE · eV","ΔE · eV"],["delta_g_ev","ΔG · eV","ΔG · eV"],["lower_ev","Lower · eV","下界 · eV"],["upper_ev","Upper · eV","上界 · eV"],["plausible_closest","May be closest","可能最接近零"]],
+    group:[label,["sites","Sites","位点数"],["closest_site_id","Closest site","名义最接近零"],["closest_abs_delta_g_ev","Min |ΔG| · eV","最小 |ΔG| · eV"],["nominal_ties","Nominal ties","并列数"],["plausible_sites","Possible closest","候选位点数"],["spans_zero_sites","Spans zero","覆盖零点的位点数"]],
+    note:tr("Each site uses the same H₂ reference and explicit corrections. Near-zero ΔG alone does not establish reaction rates, stability or H₂ yield.","使用共同的 H₂ 参考能和显式修正项。仅凭 ΔG 接近零无法判断反应速率、稳定性或产氢量。"),
+    groupNote:tr("Candidate counts include any site that could be closest to zero within independent bounds for that surface.","候选数包括同一表面上在给定独立误差范围内可能最接近零的位点。")
+  };
+  return {
+    title:tr("Electrolyte transport","电解液电荷输运"),sub:tr("Collective and self displacement in model units","模型约化单位下的集体位移与自位移"),
+    metrics:[["msd","Charge MSD","电荷均方位移"],["sigma_lag","Finite-lag σ","有限时延 σ"]],x:"lag_time",xTitle:tr("Lag time · reduced","时延 · 约化单位"),
+    caption:tr("The dashed segments show linear fits of charge MSD inside the selected window. Overlapping origins are correlated.","虚线表示选定窗口内的电荷均方位移线性拟合。重叠时间原点之间存在相关性。"),
+    cols:[["component","Component","分量"],["n_lags","Lags","时延数"],["min_origins","Min origins","最少原点数"],["slope","Slope","斜率"],["r_squared","R²","R²"],["sigma","Reduced σ","约化 σ"],["sigma_trim_start","Trim first ¼","去前 ¼"],["sigma_trim_end","Trim last ¼","去后 ¼"],["sensitivity_pct","Sensitivity · %","敏感度 · %"]],
+    note:tr("Inspect sensitivity to the chosen time window. A short fit cannot establish bulk conductivity, SI units or battery lifetime.","请检查结果对拟合窗口的敏感度。短时拟合不足以确定宏观电导率、国际单位制数值或电池寿命。")
+  };
+}
+function summary(rows) {
+  const n=rows.length, count=D.conditions.length;
+  if (isB) {
+    if(n===1) return [["Initial · Ah","基准容量 · Ah",num(rows[0].reference_ah)],["Threshold","容量阈值",num(D.eol_pct)+"%"],["First ≤ limit","首次达到阈值",num(rows[0].eol_cycle)],["Final retention","末次保持率",num(rows[0].last_retention_pct)+"%"]];
+    const events=rows.filter(r=>r.status==="observed").length;
+    return [["Cells","电芯数",n],["Threshold","容量阈值",num(D.eol_pct)+"%"],["First detections","首次达到阈值",events],["Right-censored","未观测到越线",n-events]];
+  }
+  if (isH) return [
+    ["Runs","实验次数",n],["Cells in series","串联槽数",rows[0].cells],
+    ["With measured H₂","有实测气量",rows.filter(r=>r.measured_h2_mmol!=null).length],
+    ["With flags","带提示的实验",rows.filter(r=>r.flags.length).length]];
+  if (isT) return [
+    ["Fitted lag times","拟合时延数",rows[0].n_lags],["Charged particles","带电粒子数",D.charged_particles],
+    ["Collective σ","集体 σ",num(rows[0].sigma)],["Self σ","自项 σ",num(rows[1].sigma)]];
+  return [["Surfaces","表面数",count],["Sites","吸附位点",n],["Bounds include zero","范围包含零",rows.filter(s=>s.binding==="spans_zero").length],
+    ["Smallest |ΔG| · eV","最小 |ΔG| · eV",num(rows.reduce((v,r)=>Math.min(v,r.abs_delta_g_ev),Infinity))]];
+}
+function lineName(r) {
+  if(isT) return r.component==="self"?tr("Self","自项"):tr("Collective","集体项");
+  const id=r.cell_id??r.run_id??r.site_id;
+  return r.condition+(id==null?"":" · "+id);
+}
+function makePlot() {
+  const spec=layout(), index=Number($("metric").value), [key,en,cn]=spec.metrics[index];
+  const el=$("plot"), legend=$("legend");
+  el.replaceChildren(); legend.replaceChildren();
+  const survival=key==="survival_pct";
+  const source=survival?D.conditions:allRows;
+  const items=source.filter(r=>!$("condition").value||r.condition===$("condition").value);
+  const maxLines=isSite?24:32;
+  const series=items.slice(0,maxLines).map((r,i)=>({
+    event:r.eol_cycle, name:lineName(r), color:colors[i%colors.length],
+    points:isSite?[[i,r.delta_g_ev,r.lower_ev,r.upper_ev]]:r.series.filter(p=>!survival||p[key]!=null).map(p=>[p[spec.x],p[key],p.fitted_msd])
+  }));
+  const caption=survival?spec.groupNote:((isT&&key!=="msd")?spec.note:spec.caption);
+  put("caption",(items.length>maxLines?tr("Plot limited to first ","仅绘制前 ")+maxLines+tr(" traces. "," 条曲线。 "):"")+caption);
+  put("chartTitle",tr(en,cn));
+  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+  for(const s of series) {
+    const item=element("span","",legend);
+    element("i","",item).style.background=s.color;
+    item.append(s.name);
+    if(key==="retention_pct"&&s.event!=null) item.append(tr("  ·  First ≤ limit ","  ·  首次越线 ")+s.event);
+    for(const [x,y,a,b] of s.points) {
+      x0=Math.min(x0,x); x1=Math.max(x1,x);
+      if(y==null) continue;
+      y0=Math.min(y0,y);y1=Math.max(y1,y);
+      if(isSite||key==="msd") {y0=Math.min(y0,a??y);y1=Math.max(y1,b??a??y);}
+    }
+  }
+  if(y0===Infinity) {element("p",tr("No measured values for this selection.","当前选择没有可用数据。"),el);return;}
+  const ref=key==="retention_pct"?D.eol_pct:isSite?0:null;
+  if(ref!=null){y0=Math.min(y0,ref);y1=Math.max(y1,ref);}
+  const pad=(y1-y0)*.09||Math.abs(y1)*.05||1;
+  y0-=pad; y1+=pad;
+  if(isSite||x0===x1){x0-=.5;x1+=.5;}
+  const w=Math.max(260,el.clientWidth),h=w<580?270:310,l=w<580?63:82,r=w-18,b=h-45;
+  const X=x=>l+(r-l)*(x-x0)/(x1-x0),Y=y=>b-(b-16)*(y-y0)/(y1-y0);
+  function svg(tag,attrs,parent=el,s="") {
+    const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for(const k of Object.keys(attrs)) node.setAttribute(k,attrs[k]);
+    node.textContent=s; parent.append(node); return node;
+  }
+  const chart=svg("svg",{viewBox:"0 0 "+w+" "+h,role:"img","aria-label":tr(en,cn)+" / "+spec.xTitle});
+  const line=(xa,ya,xb,yb,color,style={})=>svg("line",{x1:xa,y1:ya,x2:xb,y2:yb,stroke:color,...style},chart);
+  const txt=(x,y,text,anchor="middle")=>svg("text",{x,y,"text-anchor":anchor},chart,text);
+  const tick=x=>Number(x.toPrecision(4)).toString();
+  for(let i=0;i<=4;i++){
+    const v=y0+i*(y1-y0)/4;
+    line(l,Y(v),r,Y(v),"#dbe6e7");txt(l-10,Y(v)+4,tick(v),"end");
+  }
+  if(isSite) {
+    series.forEach((s,i)=>txt(X(i),b+17,series.length*90<w?s.name.split(" · ").at(-1):i+1));
+  } else {
+    const k=Math.min(w<580?3:6,isB?x1-x0:Infinity);
+    for(let i=0;i<=k;i++) {
+      const v=x0+(x1-x0)*i/k, x=isB?Math.round(v):v;
+      txt(X(x),b+18,isB?x:tick(x),i===k?"end":i===0?"start":"middle");
+    }
+  }
+  txt((l+r)/2,h-1,spec.xTitle);
+  if(ref!=null)line(l,Y(ref),r,Y(ref),"#8a5143",{"stroke-dasharray":"4 4","stroke-width":1.5});
+  function draw(s,j,fit) {
+    let path="",prev=null;
+    for(const [idx,p] of s.points.entries()) {
+      const val=p[j];
+      if(val==null){prev=null;continue;}
+      const x=X(p[0]),y=Y(val);
+      if(isSite) {
+        line(x,Y(p[2]),x,Y(p[3]),s.color,{"stroke-width":2});
+        for (const a of [p[2],p[3]]) line(x-6,Y(a),x+6,Y(a),s.color);
+      }
+      if(prev==null)path+="M"+x+" "+y;
+      else if(survival)path+="H"+x+"V"+y;
+      else path+="L"+x+" "+y;
+      prev=val;
+      if(!fit&&(s.points.length<100||(s.points[idx-1]?.[j]==null&&s.points[idx+1]?.[j]==null)))svg("circle",{cx:x,cy:y,r:isSite?5:3,fill:s.color,stroke:"#fff"},chart);
+    }
+    svg("path",{d:path,fill:"none",stroke:s.color,"stroke-width":fit?1.7:2.3,"stroke-dasharray":fit?"5 4":"none"},chart);
+  }
+  for(const s of series) {
+    draw(s,1,false);
+    if(key==="retention_pct"&&s.event!=null){
+      const point=s.points.find(p=>p[0]===s.event),cx=X(s.event),cy=Y(point[1]);
+      svg("circle",{cx,cy,r:5,fill:"#a34627",stroke:"#fff","stroke-width":1.5},chart);
+    }
+    if(key==="msd")draw(s,2,true);
+  }
+  const cursor=element("div","",el);cursor.id="cursor";cursor.hidden=true;
+  const marker=line(l,15,l,b,"#6d8389",{"stroke-dasharray":"2 3",visibility:"hidden"});
+  chart.onpointermove=event=>{
+    const bounds=chart.getBoundingClientRect(),px=(event.clientX-bounds.left)*w/bounds.width;
+    let distance=Infinity, nearest;
+    for(const s of series) for(const p of s.points) {
+      const d=Math.abs(X(p[0])-px);
+      if(d<distance){distance=d;nearest=p[0];}
+    }
+    const lines=[isSite?"ΔG · eV":spec.xTitle+"   "+num(nearest)];
+    for(const s of series) {
+      const p=s.points.find(p=>p[0]===nearest);
+      if(p) lines.push(s.name+"    "+num(p[1])+(isSite?"  ["+num(p[2])+", "+num(p[3])+"]":""));
+    }
+    cursor.textContent=lines.slice(0,9).join("\n")+(lines.length>9?"\n…":"");
+    const x=X(nearest);
+    marker.setAttribute("x1",x);marker.setAttribute("x2",x);marker.setAttribute("visibility","visible");
+    cursor.hidden=false;cursor.style.top="10px";cursor.style.left=Math.max(0,Math.min(w-cursor.offsetWidth,x<w*.55?x+12:x-cursor.offsetWidth-12))+"px";
+  };
+  chart.onpointerleave=()=>{cursor.hidden=true;marker.setAttribute("visibility","hidden");};
+}
+function explain(s) {
+  if(!zh) return s;
+  const phrases=[
+    ["CE above 100%. Check charge/discharge pairing and integration.","库仑效率超过 100%。请检查充放电配对及积分。"],
+    ["capacity rose above threshold after first detection. Inspect the raw trace.","首次越线后容量曾回升至阈值以上，请检查原始曲线。"],
+    ["different observation schedules. Kaplan–Meier curve omitted.","检查周期未对齐，跳过 Kaplan–Meier 曲线。"],
+    ["replicate counts vary by cycle. Compare matching cells and visits.","各周期样本量不同，请按相同电芯和周期对比。"],
+    ["Linear projections assume unchanged fade. A later knee can invalidate them.","线性外推假设衰减速率保持不变，后期若出现拐点则可能失效。"],
+    ["No gas readings. Only ideal hydrogen and ideal specific energy are available.","缺少气量读数，仅可计算理论产量和理论单位电耗。"],
+    ["No net H2 collected. Measured specific energy is undefined.","未收集到净增氢气，实测单位电耗无定义。"],
+    ["Apparent Faradaic efficiency exceeds 100%. Check gas calibration, timing and cell count.","表观法拉第效率超过 100%，请核对气量标定、采样时间和串联电解槽数。"],
+    ["multiple sites can be closest to zero within the bounds.","在给定误差范围内，有多个位点的吸附自由能可能最接近零。"],
+    ["A zero sensitivity bound holds the site's descriptor fixed. Accuracy is unknown.","敏感性范围为零仅表示该项固定，精度未知。"],
+    ["Overlapping time origins and lag values are correlated. Compare independent seeds and box sizes.","重叠的时间原点和时延数据存在相关性。请比较不同独立种子和盒子尺寸。"],
+    ["Reduced-unit fits require a diffusive regime. They do not predict battery cycle life.","约化单位拟合要求体系进入扩散区间，无法直接预测电池循环寿命。"],
+    ["Fewer than ten time origins at the last selected lag.","最后一个选定时延的时间原点不足十个。"],
+    ["Requested stop exceeds the last available lag. Fit uses sampled lags only.","窗口上限超出数据范围，仅拟合已有时延。"],
+    ["a nonpositive slope prevents a stable positive transport estimate.","斜率非正，无法获得稳定的正输运估计。"],
+    ["weak or undefined linear fit. Inspect the selected lag range.","线性拟合较弱或无定义，请检查时延范围。"],
+    ["changing the window shifts the slope by more than 20%.","改变拟合窗口导致斜率变动超过 20%。"]
+  ];
+  for(const [en,cn] of phrases)if(s.endsWith(en))return s.slice(0,-en.length)+cn;
+  return s.replace(/CE is available for (\d+) of (\d+) observations\.$/,"共 $2 条记录，其中 $1 条可计算库仑效率。");
+}
+function render() {
+  const spec=layout(), condition=$("condition"), metric=$("metric"), prev=condition.value, mi=metric.value;
+  document.documentElement.lang=zh?"zh-CN":"en";
+  document.title="Particle/Dance · "+spec.title;
+  put("title",spec.title);put("subtitle",spec.sub);
+  put("language",zh?"English":"简体中文");
+  put("mode",mode==="her"?"HER · ΔG":mode+" / "+tr("Analysis","研究分析"));
+  $("synthetic").hidden=!D.synthetic;
+  put("synthetic",tr("Synthetic example","合成示例"));
+  put("source",D.source_name+"  ·  "+D.input_rows+tr(" rows"," 行"));
+  $("metrics").replaceChildren();
+  for(const [en,cn,value] of summary(allRows)) {
+    const m=element("div","",$("metrics"));m.className="measure";
+    element("small",tr(en,cn),m);element("b",value,m);
+  }
+  condition.replaceChildren(new Option(tr("All conditions","所有条件"),""));
+  for (const c of D.conditions) condition.add(new Option(c.condition,c.condition));
+  condition.value=prev;condition.hidden=D.conditions.length<2;
+  condition.setAttribute("aria-label",tr("Chart condition","图中条件"));
+  metric.replaceChildren();
+  spec.metrics.forEach((a,i)=>metric.add(new Option(tr(a[1],a[2]),String(i))));
+  metric.value=mi||String(isH&&!D.runs.some(r=>r.measured_h2_mmol!=null)?1:0);
+  metric.hidden=spec.metrics.length<=1;metric.setAttribute("aria-label",tr("Observable","观测量"));
+  put("detailTitle",isSite?tr("Site energies","位点自由能"):isB?tr("Individual cells","各电芯结果"):isH?tr("Individual runs","各次实验结果"):tr("Window sensitivity","窗口敏感性"));
+  put("detailNote",spec.note);
+  table("details",allRows,spec.cols);
+  $("aggregate").hidden=isT;
+  if(!isT) {
+    put("groupTitle",tr("By condition","条件汇总"));
+    put("groupNote",spec.groupNote);
+    table("groups",D.conditions,spec.group);
+  }
+  $("notes").hidden=!D.warnings.length;
+  $("notes").replaceChildren();
+  element("h2",tr("Data checks","数据检查"),$("notes"));
+  for(const warning of D.warnings)element("p",explain(warning),$("notes"));
+  put("foot",tr("Source SHA-256","源文件 SHA-256")+"  ");
+  element("code",D.source_sha256,$("foot"));
+  element("div",D.schema+"  ·  "+JSON.stringify(D.options)+"  ·  "+tr("Tables include all conditions. Values are rounded for display.","表格包含所有条件，显示值已舍入。"),$("foot"));
+  makePlot();
+}
+$("language").onclick=()=>{zh=!zh;render();};
+$("condition").onchange=makePlot;$("metric").onchange=makePlot;
+window.addEventListener("resize",makePlot);
+render();
+</script></html>

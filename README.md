@@ -2,6 +2,10 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download v0.12.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.1) · [User manual (PDF)](docs/Particle-Dance-User-Guide.pdf)
 
+## Energy Lab · available from source
+
+Compare electrolysis runs, screen hydrogen adsorption sites with external energies, and track capacity retention across battery cells. Fit charge transport from Particle/Dance trajectories in reduced units. Run `python tools/energy.py gui` with Python 3.12+ and Tk, or use the [CLI, CSV templates and interpretation guide](docs/ENERGY.md). The offline reports support English and Chinese.
+
 ## v0.12.1 · Selection and replay exports
 
 Export selected particles from Studio, keep replay statistics aligned with the displayed frame, and preserve non-contiguous particle IDs in cluster tables. [Release notes](docs/release-notes/v0.12.1.md)

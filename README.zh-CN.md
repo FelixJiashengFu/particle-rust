@@ -2,6 +2,10 @@
 
 [English](README.md) · **简体中文** · [下载 v0.12.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.12.1) · [使用手册 PDF](docs/Particle-Dance-User-Guide.pdf)
 
+## Energy Lab · 源码版制氢与电池研究
+
+用 Python 3.12+ 和 Tk 运行 `python tools/energy.py gui`，从 CSV 比较电解制氢效率、用外部计算能量筛选析氢位点、分析电池容量衰减，或对原生轨迹的电荷输运做窗口敏感性分析。支持中英文离线报告。[快速上手、数据模板与验证记录](docs/ENERGY.md)
+
 ## v0.12.1 · 选区与回放导出
 
 工作室支持按当前选区导出，回放统计截至画面所示帧。聚类表保留实际粒子编号，编号有间隔时也不会多出记录。[版本说明](docs/release-notes/v0.12.1.md)

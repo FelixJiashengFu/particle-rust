@@ -76,6 +76,8 @@ Use the first-shell counts and RDFs to examine local structure. Use a range of M
 
 可用近邻数和 RDF 比较局部结构。拟合扩散系数前，需比较多个 MSD 时延并延长采样，同时检查盒尺寸。此模型的屏蔽长度固定，溶剂采用各向同性珠粒。若要获得真实浓度、电导率、电压或容量，还需要物理标定及相应的电荷输运或电极模型。
 
+[Energy Lab · 输运拟合](energy-transport.md) fits the native CSV over explicit lag windows. Use [measured cycling records](energy-battery.md) for capacity and lifetime analyses.
+
 ## Charge displacement / 电荷位移
 
 Run `particle-hive-rs trajectory charge-transport` from the repository root on
