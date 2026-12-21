@@ -250,36 +250,32 @@ pub fn clear_frame_ring(render_state: Option<&egui_wgpu::RenderState>) {
     }
 }
 
-/// Drains in-flight ring slots into `worker`, preserving sequential `frame_00000.png` naming
-/// and respecting `max_frames`.
-pub fn drain_ring_into_worker(
-    render_state: Option<&egui_wgpu::RenderState>,
-    worker: &PngEncodeWorker,
+/// Builds sequential [`PngEncodeJob`] items from drained frames, preserving `frame_00000.png`
+/// naming and stopping at `max_frames` (when non-zero).
+pub fn build_tail_encode_jobs(
+    drained: Vec<CompletedFrame>,
     dir: Option<&Path>,
     frames_enqueued: &mut u32,
     max_frames: u32,
-) {
-    let drained = drain_frame_ring(render_state);
+) -> Vec<PngEncodeJob> {
     let Some(dir_ref) = dir else {
-        return;
+        return Vec::new();
     };
+    let mut jobs = Vec::with_capacity(drained.len());
     for frame in drained {
         if max_frames > 0 && *frames_enqueued >= max_frames {
             break;
         }
         let path = dir_ref.join(format!("frame_{:05}.png", *frames_enqueued));
-        if matches!(
-            worker.try_enqueue(PngEncodeJob {
-                path,
-                width: frame.width,
-                height: frame.height,
-                pixels: frame.pixels,
-            }),
-            Ok(EnqueueOutcome::Enqueued)
-        ) {
-            *frames_enqueued = frames_enqueued.saturating_add(1);
-        }
+        *frames_enqueued = frames_enqueued.saturating_add(1);
+        jobs.push(PngEncodeJob {
+            path,
+            width: frame.width,
+            height: frame.height,
+            pixels: frame.pixels,
+        });
     }
+    jobs
 }
 
 /// Result of checking whether a frame should be captured on the current tick.
@@ -289,7 +285,8 @@ pub enum CaptureGate {
     Abort(String),
 }
 
-/// Evaluates recording cadence, `max_frames`, `PngEncodeWorker::is_full`, and ring capacity.
+/// Evaluates recording cadence, `max_frames`, worker capacity for in-flight ring slots, and
+/// staging-ring availability.
 pub fn evaluate_capture_gate(
     state: &mut StudioState,
     worker: Option<&PngEncodeWorker>,
@@ -306,7 +303,7 @@ pub fn evaluate_capture_gate(
     if size[0] == 0 || size[1] == 0 || state.sim.paused || !ring_has_idle {
         return CaptureGate::Skip;
     }
-    if worker.is_some_and(PngEncodeWorker::is_full) {
+    if worker.is_some_and(|w| !w.has_capacity_for(ring_inflight.saturating_add(1))) {
         return CaptureGate::Skip;
     }
     let Some(rec) = state.runtime.recording_mut() else {
@@ -332,11 +329,13 @@ pub enum EnqueueBatchOutcome {
     Abort(String),
 }
 
-/// Enqueues completed frames into `worker`, updating `RecordingState::frames_written`.
+/// Enqueues completed frames into `worker`, updating `RecordingState::frames_written` and
+/// counting any frames dropped due to `EnqueueOutcome::QueueFull`.
 pub fn enqueue_completed_batch(
     state: &mut StudioState,
     worker: Option<&PngEncodeWorker>,
     frames_enqueued: &mut u32,
+    frames_dropped: &mut u32,
     frames: Vec<CompletedFrame>,
     capture_error: Option<String>,
 ) -> EnqueueBatchOutcome {
@@ -381,7 +380,9 @@ pub fn enqueue_completed_batch(
                     return EnqueueBatchOutcome::ReachedCap;
                 }
             }
-            Ok(EnqueueOutcome::QueueFull) => {}
+            Ok(EnqueueOutcome::QueueFull) => {
+                *frames_dropped = frames_dropped.saturating_add(1);
+            }
             Err(e) => return EnqueueBatchOutcome::Abort(format!("{e:#}")),
         }
     }
