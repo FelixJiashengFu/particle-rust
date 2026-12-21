@@ -209,6 +209,7 @@ fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace()
         (UiLang::En.tr(Msg::LabName), true, false),
         (UiLang::En.tr(Msg::ZaoOpen), false, true),
         (UiLang::En.tr(Msg::EnergyLab), false, false),
+        (UiLang::En.tr(Msg::DeepmdLab), false, false),
     ];
 
     for (button_label, expect_lab, expect_zao) in cases {
@@ -299,7 +300,11 @@ fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace()
         assert_eq!(session.state.runtime.zao_open, expect_zao);
         assert_eq!(
             session.state.runtime.energy_open,
-            !expect_zao && !expect_lab
+            button_label == UiLang::En.tr(Msg::EnergyLab)
+        );
+        assert_eq!(
+            session.state.runtime.deepmd_open,
+            button_label == UiLang::En.tr(Msg::DeepmdLab)
         );
         assert!(
             !session.state.runtime.is_recording(),

@@ -21,6 +21,8 @@ pub struct RuntimeStatusState {
     pub follow_selected: bool,
     pub help_open: bool,
     pub lab_open: bool,
+    pub deepmd_open: bool,
+    pub deepmd_focus: ModalFocusState,
     pub energy_open: bool,
     pub energy_focus: ModalFocusState,
     pub zao_open: bool,
@@ -33,7 +35,7 @@ pub struct RuntimeStatusState {
 
 impl RuntimeStatusState {
     pub fn workspace_open(&self) -> bool {
-        self.lab_open || self.zao_open || self.energy_open
+        self.lab_open || self.zao_open || self.energy_open || self.deepmd_open
     }
 
     pub fn has_gpu_fault(&self) -> bool {

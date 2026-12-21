@@ -40,6 +40,13 @@ impl<B: SimulationBackend> StudioSession<B> {
         ctx.request_repaint();
     }
 
+    pub fn open_deepmd(&mut self, ctx: &egui::Context) {
+        self.prepare_workspace();
+        self.state.runtime.deepmd_focus.on_open(ctx);
+        self.state.runtime.deepmd_open = true;
+        ctx.request_repaint();
+    }
+
     fn prepare_workspace(&mut self) {
         self.state.tool.clear_brush_actuation();
         self.io.stop_recording(&mut self.state);

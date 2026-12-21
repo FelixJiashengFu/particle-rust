@@ -1,2 +1,4 @@
 *.pdf binary
 *.ttf binary
+
+**/deepmd/cyclohexane.bin binary

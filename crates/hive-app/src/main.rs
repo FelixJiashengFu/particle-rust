@@ -6,6 +6,7 @@ mod app_state;
 mod choices;
 mod cli;
 mod config_io;
+mod deepmd;
 mod energy;
 mod experiment;
 mod export_helpers;
@@ -128,6 +129,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::PairedSweep(args)) => paired_sweep::run(args),
         Some(Command::Trajectory(args)) => trajectory::run(args),
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
+        Some(Command::Deepmd(cmd)) => deepmd::run(cmd),
         Some(Command::Energy(cmd)) => energy::run(cmd),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
