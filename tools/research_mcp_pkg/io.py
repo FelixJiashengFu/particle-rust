@@ -75,12 +75,26 @@ SIGNED_INT_RE = re.compile(r"-?[0-9]{1,20}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
 
+class QueryValidationError(ValueError):
+    """Fail-closed query parameter validation error safe to surface to MCP callers."""
+
+
 def _unavailable(study: str, kind: str, reason: str, message: str, **extra: Any) -> dict[str, Any]:
     return dict(study=study, study_kind=kind, status="unavailable", reason=reason, message=message, **extra)
 
 
 def _unavailable_curve(study: str, kind: str, reason: str, message: str, **extra: Any) -> dict[str, Any]:
-    return _unavailable(study, kind, reason, message, rows=[], next_offset=None, **extra)
+    return _unavailable(
+        study,
+        kind,
+        reason,
+        message,
+        total_rows=0,
+        matched_rows=0,
+        rows=[],
+        next_offset=None,
+        **extra,
+    )
 
 
 def _require(condition: Any) -> None:
@@ -153,6 +167,8 @@ def _bundle_context(root: int, study: str):
                 yield directory, meta, conditions
             else:
                 raise ValueError("unsupported manifest schema")
+    except QueryValidationError:
+        raise
     except (
         OSError,
         ValueError,

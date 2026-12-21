@@ -43,6 +43,7 @@ from research_mcp_pkg.projections import (
     _project_provenance_summary,
     _project_seed_summary,
 )
+from research_mcp_pkg.query import apply_condition_query, validate_condition_query
 from research_mcp_pkg.stats import _power_diagnostics, _project_power_diagnostics
 
 
@@ -161,8 +162,27 @@ def _lab_study_power(
     return _power_diagnostics(seed_count, tested)
 
 
-def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
+def study_conditions_data(
+    root: int,
+    study: str,
+    offset: int = 0,
+    limit: int = 20,
+    param_filters: dict[str, Any] | None = None,
+    equilibration_status: str | list[str] | None = None,
+    caveat_filter: dict[str, bool] | None = None,
+    observables: list[str] | None = None,
+    sort_by: str | None = None,
+    sort_order: str = "asc",
+) -> dict[str, Any]:
     _page(offset, limit)
+    query = validate_condition_query(
+        param_filters=param_filters,
+        equilibration_status=equilibration_status,
+        caveat_filter=caveat_filter,
+        observables=observables,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
         kind = meta["study_kind"]
         axes = meta.get("parameter_axes", [])
@@ -200,14 +220,14 @@ def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 2
         else:
             raise ValueError("unsupported study_kind")
 
-        page = all_conds[offset : offset + limit]
-        next_offset = offset + limit if offset + limit < len(all_conds) else None
+        page, matched, next_offset = apply_condition_query(all_conds, query, offset, limit)
         return dict(
             study=study,
             study_kind=kind,
             parameter_axes=axes,
             **extra,
             total_conditions=len(all_conds),
+            matched_conditions=matched,
             offset=offset,
             conditions=page,
             next_offset=next_offset,
