@@ -1,4 +1,3 @@
-use crate::compute::buffers::ParticleBuffers;
 use crate::compute::descriptors::{BindingSpec, ComputeStageDescriptor, SIM_UNIFORM_SIZE};
 
 pub const VERLET_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
@@ -39,20 +38,26 @@ pub(crate) fn build_integration_stage(device: &wgpu::Device) -> IntegrationStage
     }
 }
 
+pub(crate) struct VerletBgBuffers<'a> {
+    pub particles_a: &'a wgpu::Buffer,
+    pub aux_a: &'a wgpu::Buffer,
+    pub cluster_upload: &'a wgpu::Buffer,
+}
+
 pub(crate) fn create_verlet_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     dyn_ring: &wgpu::BindingResource<'_>,
-    particles: &ParticleBuffers,
+    buffers: VerletBgBuffers<'_>,
 ) -> wgpu::BindGroup {
     VERLET_STAGE.create_bind_group(
         device,
         layout,
         &[
             dyn_ring.clone(),
-            particles.particles_a.as_entire_binding(),
-            particles.aux_a.as_entire_binding(),
-            particles.cluster_upload.as_entire_binding(),
+            buffers.particles_a.as_entire_binding(),
+            buffers.aux_a.as_entire_binding(),
+            buffers.cluster_upload.as_entire_binding(),
         ],
     )
 }

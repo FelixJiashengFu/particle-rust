@@ -1,6 +1,5 @@
 use crate::compute::buffers::{
-    BondBuffers, GridBuffers, InteractionBuffers, ParticleBuffers, PickBuffers, StatsBuffers,
-    UniformBuffers,
+    BondBuffers, GridBuffers, InteractionBuffers, ParticleBuffers, PickBuffers, UniformBuffers,
 };
 use crate::compute::descriptors::{
     BindingSpec, ComputeStageDescriptor, PICK_PARAMS_SIZE, SIM_UNIFORM_SIZE, VIS_UNIFORM_SIZE,
@@ -196,27 +195,36 @@ pub(crate) fn build_pick_stage(device: &wgpu::Device) -> PickStage {
     }
 }
 
+pub(crate) struct ColorBgBuffers<'a> {
+    pub uniform_static: &'a wgpu::Buffer,
+    pub visual_uniforms: &'a wgpu::Buffer,
+    pub particles_a: &'a wgpu::Buffer,
+    pub aux_a: &'a wgpu::Buffer,
+    pub species: &'a wgpu::Buffer,
+    pub order_params: &'a wgpu::Buffer,
+    pub thermo_state: &'a wgpu::Buffer,
+    pub particle_colors: &'a wgpu::Buffer,
+    pub partial_minmax: &'a wgpu::Buffer,
+}
+
 pub(crate) fn create_color_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    uniforms: &UniformBuffers,
-    particles: &ParticleBuffers,
-    interactions: &InteractionBuffers,
-    stats: &StatsBuffers,
+    buffers: ColorBgBuffers<'_>,
 ) -> wgpu::BindGroup {
     COLOR_STAGE.create_bind_group(
         device,
         layout,
         &[
-            uniforms.uniform_static.as_entire_binding(),
-            uniforms.visual_uniforms.as_entire_binding(),
-            particles.particles_a.as_entire_binding(),
-            particles.aux_a.as_entire_binding(),
-            interactions.species.as_entire_binding(),
-            particles.order_params.as_entire_binding(),
-            stats.thermo_state.as_entire_binding(),
-            particles.particle_colors.as_entire_binding(),
-            stats.partial_minmax.as_entire_binding(),
+            buffers.uniform_static.as_entire_binding(),
+            buffers.visual_uniforms.as_entire_binding(),
+            buffers.particles_a.as_entire_binding(),
+            buffers.aux_a.as_entire_binding(),
+            buffers.species.as_entire_binding(),
+            buffers.order_params.as_entire_binding(),
+            buffers.thermo_state.as_entire_binding(),
+            buffers.particle_colors.as_entire_binding(),
+            buffers.partial_minmax.as_entire_binding(),
         ],
     )
 }
