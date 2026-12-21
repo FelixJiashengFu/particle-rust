@@ -86,6 +86,8 @@ pub enum Command {
     /// Analyze electrolysis, hydrogen adsorption, battery life or charge transport
     #[command(subcommand)]
     Energy(crate::energy::Command),
+    /// Evaluate the bundled local cyclohexane neural potential or run isolated NVE
+    Deepmd(crate::deepmd::Args),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline

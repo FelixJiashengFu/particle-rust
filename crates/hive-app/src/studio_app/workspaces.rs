@@ -7,7 +7,17 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         let state = &mut self.session.state;
         let lang = state.chrome.lang;
-        let (back, busy) = if state.runtime.energy_open {
+        let (back, busy) = if state.runtime.deepmd_open {
+            let panel = self
+                .deepmd
+                .get_or_insert_with(|| Box::new(crate::deepmd::Panel::new()));
+            let back = panel.show(ui, &mut state.chrome.lang, &mut state.runtime.deepmd_focus);
+            if back {
+                state.runtime.deepmd_open = false;
+                state.runtime.deepmd_focus.on_close(&ctx);
+            }
+            (back, panel.busy())
+        } else if state.runtime.energy_open {
             let panel = self.energy.get_or_insert_with(|| {
                 crate::energy::Panel::new(crate::energy::Mode::Hydrogen, None, &ctx)
             });

@@ -373,6 +373,7 @@ fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
         (cmd, Key::L, StudioAction::OpenLab),
         (shift, Key::Z, StudioAction::OpenZao),
         (shift, Key::E, StudioAction::OpenEnergy),
+        (shift, Key::D, StudioAction::OpenDeepmd),
         (shift, Key::S, StudioAction::SaveStudioScreenshot),
         (cmd, Key::S, StudioAction::SaveYaml),
         (cmd, Key::O, StudioAction::OpenYaml),
@@ -608,6 +609,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::OpenPalette
         | StudioAction::ToggleHelp
         | StudioAction::OpenLab
+        | StudioAction::OpenDeepmd
         | StudioAction::OpenEnergy
         | StudioAction::OpenZao
         | StudioAction::OpenAppearance
@@ -801,6 +803,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
         StudioAction::OpenLab => session.open_lab(ctx),
         StudioAction::OpenZao => session.open_zao(ctx),
         StudioAction::OpenEnergy => session.open_energy(ctx),
+        StudioAction::OpenDeepmd => session.open_deepmd(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);

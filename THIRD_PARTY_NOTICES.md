@@ -56,3 +56,7 @@ The optional Noto sans-serif and serif choices use regular, offline subsets of G
 The Latin and Ukrainian companion faces were instantiated at normal width and weight 400, then subset, from [Noto Sans](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosans) and [Noto Serif](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notoserif), copyright The Noto Project Authors. The modified faces use internal HIVE family names. [Latin and Cyrillic license](docs/licenses/NotoLatin-OFL.txt)
 
 [ZCOOL XiaoWei Regular](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/zcoolxiaowei), copyright 2018 The ZCOOL XiaoWei Project Authors, is included unmodified. Its SHA-256 is `a42b620140f493db42f741351dfbf343c0936d58588ee8004b8b2a218d997ff1`. [ZCOOL license](docs/licenses/ZCOOLXiaoWei-OFL.txt)
+
+## Local cyclohexane model
+
+Teacher · [DeepModeling Community DPA-3.2-5M](https://huggingface.co/deepmodelingcommunity/DPA-3.2-5M), OMol25 branch, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The fixed weights in `cyclohexane.bin` were adapted by distillation, DFT fitting and L-BFGS refinement. See [model notes](docs/deepmd-cyclohexane.md). The runtime is an independent Rust implementation.

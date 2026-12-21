@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct GuiArgs {
+    /// Open the offline cyclohexane neural molecular dynamics workspace
+    #[arg(long, conflicts_with_all=["energy","lab","zao","zao_bundle","bundle","file","ui_demo","config","preset"])]
+    pub deepmd: bool,
+
     /// Open Energy Lab in Studio (defaults to the hydrogen example)
     #[arg(long, value_enum, num_args=0..=1, default_missing_value="hydrogen",
           conflicts_with_all=["lab", "zao", "zao_bundle", "bundle", "file", "ui_demo"])]

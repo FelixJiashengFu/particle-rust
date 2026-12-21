@@ -6,6 +6,8 @@ Particle/Dance is a desktop application for **molecular dynamics and electrochem
 
 ![Four GPU simulations showing ionic order, a silicon network, colloidal domains and argon-like clusters](docs/phase-gallery/images/cover-en.webp)
 
+**Local neural dynamics in this source tree.** Open the cyclohexane workspace with `particle-hive-rs gui --deepmd` or use Ctrl+Shift+D. [Model limits, commands and held-out checks](docs/deepmd-cyclohexane.md).
+
 ## Start with a dataset
 
 Download and extract the [release for your computer](#download). Open **Workbench → Presets → Energy Lab** or press **Ctrl + Shift + E** (**⇧⌘E** on macOS). The four built-in examples work offline with no Python installation. A **Synthetic example** label identifies the demonstration data.
