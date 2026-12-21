@@ -210,11 +210,15 @@ class LabThermoTraceRoutingTests(unittest.TestCase):
             trace_path.write_text(
                 header + row0 + row1 + "0,4,bad,348,0.348000,1.5200,-3.0400\n", encoding="utf-8"
             )
+            with self.assertRaisesRegex(ValueError, masked):
+                _thermo_curve(root_fd, "malformed-trace-lab", 17, 0, 1, condition=0)
+
+            trace_path.write_text(header + row0 + row1, encoding="utf-8")
             page1 = _thermo_curve(root_fd, "malformed-trace-lab", 17, 0, 1, condition=0)
             self.assertEqual([r["step"] for r in page1["rows"]], [316])
+            self.assertEqual(page1["total_rows"], 2)
+            self.assertEqual(page1["matched_rows"], 2)
             self.assertEqual(page1["next_offset"], 1)
-            with self.assertRaisesRegex(ValueError, masked):
-                _thermo_curve(root_fd, "malformed-trace-lab", 17, 1, 1, condition=0)
 
     def test_diagnose_bundle_routes_thermo_columns_to_thermo_trace_and_structural_to_samples(self) -> None:
         modern = _make_lab_fixture(self.root, "modern-diag", with_thermo_trace=True, n_samples=8, n_trace=18)

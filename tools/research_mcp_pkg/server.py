@@ -31,9 +31,30 @@ def _register_discovery_tools(mcp: Any, root: int, read_only: Any) -> None:
         return sampling_diagnostics_data(root, study, column=column)
 
     @mcp.tool(annotations=read_only)
-    def study_conditions(study: str, offset: int = 0, limit: int = 20) -> dict[str, object]:
-        """Return paginated condition parameters, rigor metadata, power diagnostics, and observable summaries. Limit 1..50."""
-        return study_conditions_data(root, study, offset=offset, limit=limit)
+    def study_conditions(
+        study: str,
+        offset: int = 0,
+        limit: int = 20,
+        param_filters: dict[str, int | float | dict[str, int | float]] | None = None,
+        equilibration_status: str | list[str] | None = None,
+        caveat_filter: dict[str, bool] | None = None,
+        observables: list[str] | None = None,
+        sort_by: str | None = None,
+        sort_order: str = "asc",
+    ) -> dict[str, object]:
+        """Return paginated condition parameters, rigor metadata, power diagnostics, and observable summaries with optional filters, sorting, and observable projection. Limit 1..50."""
+        return study_conditions_data(
+            root,
+            study,
+            offset=offset,
+            limit=limit,
+            param_filters=param_filters,
+            equilibration_status=equilibration_status,
+            caveat_filter=caveat_filter,
+            observables=observables,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
 
     @mcp.tool(annotations=read_only)
     def paired_comparison(
@@ -68,9 +89,28 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         offset: int = 0,
         limit: int = 20,
         condition: int | None = None,
+        min_step: int | None = None,
+        max_step: int | None = None,
+        min_time: float | None = None,
+        max_time: float | None = None,
+        stride: int = 1,
+        columns: list[str] | None = None,
     ) -> dict[str, object]:
-        """Read thermodynamic time-series rows for research, sweep, or lab bundles, or unavailable status. Limit 1..50."""
-        return _thermo_curve(root, study, seed, offset, limit, condition=condition)
+        """Read thermodynamic time-series rows for research, sweep, or lab bundles with optional step/time windowing, striding, and column projection. Limit 1..50."""
+        return _thermo_curve(
+            root,
+            study,
+            seed,
+            offset,
+            limit,
+            condition=condition,
+            min_step=min_step,
+            max_step=max_step,
+            min_time=min_time,
+            max_time=max_time,
+            stride=stride,
+            columns=columns,
+        )
 
     @mcp.tool(annotations=read_only)
     def order_curve(
@@ -79,9 +119,28 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         offset: int = 0,
         limit: int = 20,
         condition: int | None = None,
+        min_step: int | None = None,
+        max_step: int | None = None,
+        min_time: float | None = None,
+        max_time: float | None = None,
+        stride: int = 1,
+        columns: list[str] | None = None,
     ) -> dict[str, object]:
-        """Read bond-order time series for research or sweep bundles, or unavailable status. Limit 1..50."""
-        return order_curve_data(root, study, seed, offset=offset, limit=limit, condition=condition)
+        """Read bond-order time series for research or sweep bundles with optional step/time windowing, striding, and column projection. Limit 1..50."""
+        return order_curve_data(
+            root,
+            study,
+            seed,
+            offset=offset,
+            limit=limit,
+            condition=condition,
+            min_step=min_step,
+            max_step=max_step,
+            min_time=min_time,
+            max_time=max_time,
+            stride=stride,
+            columns=columns,
+        )
 
     @mcp.tool(annotations=read_only)
     def structure_factor(
@@ -90,9 +149,28 @@ def _register_curve_tools(mcp: Any, root: int, read_only: Any) -> None:
         offset: int = 0,
         limit: int = 20,
         condition: int | None = None,
+        min_k: float | None = None,
+        max_k: float | None = None,
+        min_step: int | None = None,
+        max_step: int | None = None,
+        stride: int = 1,
+        columns: list[str] | None = None,
     ) -> dict[str, object]:
-        """Read S(k) for research or sweep bundles, modes.csv for lab bundles, or unavailable status. Limit 1..50."""
-        return structure_factor_data(root, study, seed=seed, offset=offset, limit=limit, condition=condition)
+        """Read S(k) for research or sweep bundles or modes.csv for lab bundles with optional wavevector/step windowing, striding, and column projection. Limit 1..50."""
+        return structure_factor_data(
+            root,
+            study,
+            seed=seed,
+            offset=offset,
+            limit=limit,
+            condition=condition,
+            min_k=min_k,
+            max_k=max_k,
+            min_step=min_step,
+            max_step=max_step,
+            stride=stride,
+            columns=columns,
+        )
 
 
 def _register_summary_tools(mcp: Any, root: int, read_only: Any) -> None:

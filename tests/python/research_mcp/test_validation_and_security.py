@@ -366,16 +366,21 @@ class ResearchMCPValidationSecurityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, masked, msg=f"samples:{label}"):
                     _thermo_curve(root_fd, "d-lab-rich", 17, 0, 10, condition=0)
 
-            # Pagination stops after offset + limit + 1 matching rows; later malformed row fails next page.
+            # Full-file row counting for total_rows/matched_rows scans trailing rows too, so a malformed
+            # trailing row fails closed immediately even on page 1.
             samples_path.write_text(
                 samples_hdr + valid_sample_0 + valid_sample_1 + "0,4,bad,30,0.3,10,10,8.0,-1.0\n",
                 encoding="utf-8",
             )
+            with self.assertRaisesRegex(ValueError, masked):
+                _thermo_curve(root_fd, "d-lab-rich", 17, 0, 1, condition=0)
+
+            samples_path.write_text(samples_hdr + valid_sample_0 + valid_sample_1, encoding="utf-8")
             page1 = _thermo_curve(root_fd, "d-lab-rich", 17, 0, 1, condition=0)
             self.assertEqual([r["step"] for r in page1["rows"]], [10])
+            self.assertEqual(page1["total_rows"], 2)
+            self.assertEqual(page1["matched_rows"], 2)
             self.assertEqual(page1["next_offset"], 1)
-            with self.assertRaisesRegex(ValueError, masked):
-                _thermo_curve(root_fd, "d-lab-rich", 17, 1, 1, condition=0)
 
             for label, bad_row in bad_mode_rows:
                 modes_path.write_text(modes_hdr + bad_row + valid_mode_0 + valid_mode_1, encoding="utf-8")
@@ -388,18 +393,22 @@ class ResearchMCPValidationSecurityTests(unittest.TestCase):
                         root_fd, "d-lab-rich", seed=None, offset=1, limit=10, condition=None
                     )
 
-            # Bounded pagination for modes.csv
+            # Full-file counting for modes.csv fails closed on trailing malformed rows even on page 1.
             modes_path.write_text(
                 modes_hdr + valid_mode_0 + valid_mode_1 + "0,bad,20,1,0,0,0.5,0.0,0.0,3.0\n",
                 encoding="utf-8",
             )
+            with self.assertRaisesRegex(ValueError, masked):
+                structure_factor_data(root_fd, "d-lab-rich", seed=None, offset=0, limit=1, condition=None)
+
+            modes_path.write_text(modes_hdr + valid_mode_0 + valid_mode_1, encoding="utf-8")
             mpage1 = structure_factor_data(
                 root_fd, "d-lab-rich", seed=None, offset=0, limit=1, condition=None
             )
             self.assertEqual(len(mpage1["rows"]), 1)
+            self.assertEqual(mpage1["total_rows"], 2)
+            self.assertEqual(mpage1["matched_rows"], 2)
             self.assertEqual(mpage1["next_offset"], 1)
-            with self.assertRaisesRegex(ValueError, masked):
-                structure_factor_data(root_fd, "d-lab-rich", seed=None, offset=1, limit=1, condition=None)
 
 
 if __name__ == "__main__":
