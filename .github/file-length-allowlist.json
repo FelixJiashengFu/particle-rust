@@ -46,12 +46,10 @@
     "crates/hive-app/src/ui/visuals_tab.rs": 1063,
     "crates/hive-app/tests/native_analytics_cli.rs": 586,
     "crates/hive-app/tests/sweep_trajectory_enrichment.rs": 690,
-    "crates/hive-core/src/config/gpu_pack.rs": 582,
     "crates/hive-core/src/config/reflection.rs": 809,
     "crates/hive-core/src/cpu_sim/forces.rs": 598,
-    "crates/hive-core/src/potentials.rs": 977,
     "crates/hive-core/src/yaml_compat/validation.rs": 787,
-    "crates/hive-core/tests/physics_and_yaml/potentials.rs": 725,
+    "crates/hive-core/tests/physics_and_yaml/potentials.rs": 722,
     "crates/hive-core/tests/physics_and_yaml/stillinger_weber.rs": 882,
     "crates/hive-gpu/src/compute/buffers.rs": 860,
     "crates/hive-gpu/src/compute/descriptors.rs": 674,
@@ -67,10 +65,10 @@
     "crates/hive-gpu/tests/gpu_parity_and_render/readback_and_reload.rs": 1017,
     "crates/hive-gpu/tests/wgsl_validation/descriptors_and_hygiene.rs": 857,
     "tests/python/test_molecular_qm.py": 803,
-    "tests/python/test_qm_envelope.py": 547,
+    "tests/python/test_qm_envelope.py": 531,
     "tests/python/test_research.py": 986,
     "tools/bundle_contract.py": 535,
-    "tools/research.py": 800,
+    "tools/research.py": 799,
     "tools/research_report.py": 558
   }
 }

@@ -21,6 +21,7 @@ from research_mcp_projections import (
 )
 
 __all__ = [
+    "_linked_qm_results",
     "_load_validated_qm_entries",
     "_project_analytics_params",
     "_project_caveats_summary",
@@ -42,7 +43,7 @@ from research_mcp_pkg.io import (
     SCHEMA_V1,
     SCHEMA_V2,
     SHA256_RE,
-    _bundle,
+    _bundle_context,
     _check_regular_fd,
     _json,
     _nonneg_int,
@@ -248,10 +249,11 @@ def _project_qm_input(raw_input: Any) -> dict[str, Any]:
     sha_val = raw_input.get("sha256")
     _require(sha_val is None or (isinstance(sha_val, str) and bool(SHA256_RE.fullmatch(sha_val))))
     projected["sha256"] = sha_val
-    for int_key in ("step", "seed"):
+    for int_key in ("step", "seed", "condition"):
         if int_key in raw_input and raw_input[int_key] is not None:
             val = raw_input[int_key]
-            _require(type(val) is int and 0 <= val < 2**64)
+            limit = 1_000_000 if int_key == "condition" else 2**64
+            _require(type(val) is int and 0 <= val < limit)
             projected[int_key] = val
     for list_key in ("steps", "ids"):
         if list_key in raw_input and raw_input[list_key] is not None:
@@ -312,22 +314,47 @@ def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[
     _require(isinstance(tool, str) and bool(QM_TOOL_RE.fullmatch(tool)) and tool == descriptor["tool"])
     script_sha = raw.get("script_sha256")
     _require(isinstance(script_sha, str) and bool(SHA256_RE.fullmatch(script_sha)))
+    qm_input = _project_qm_input(raw.get("input"))
+    _require(qm_input.get("condition") == descriptor["condition"])
     return {
         "file": descriptor["file"],
         "schema": QM_SCHEMA,
         "tool": tool,
         "label": descriptor["label"],
         "seed": descriptor["seed"],
+        "condition": descriptor["condition"],
         "script_sha256": script_sha,
-        "input": _project_qm_input(raw.get("input")),
+        "input": qm_input,
         "solver": _project_qm_solver(raw.get("solver")),
         "summary": _project_qm_summary(raw.get("summary")),
     }
 
 
-def _load_validated_qm_entries(directory: int, seeds: list[int]) -> list[dict[str, Any]]:
+def _load_validated_qm_entries(
+    directory: int, seeds: list[int], conditions: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     raw_manifest = _json(directory, "manifest.json")
-    return _validate_qm_results(raw_manifest.get("qm_results"), seeds, _check_regular_fd(directory))
+    valid_conditions = {c["condition_index"] for c in conditions} if conditions else {0}
+    return _validate_qm_results(
+        raw_manifest.get("qm_results"),
+        seeds,
+        _check_regular_fd(directory),
+        condition_indices=valid_conditions,
+    )
+
+
+def _linked_qm_results(
+    directory: int,
+    seeds: list[int],
+    conditions: list[dict[str, Any]],
+    seed: int,
+    cond_idx: int | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry)
+        for entry in _load_validated_qm_entries(directory, seeds, conditions)
+        if entry["seed"] == seed and (cond_idx is None or entry["condition"] == cond_idx)
+    ]
 
 
 def qm_results_data(
@@ -337,20 +364,28 @@ def qm_results_data(
     seed: int | None = None,
     offset: int = 0,
     limit: int = 20,
+    condition: int | None = None,
 ) -> dict[str, Any]:
     _page(offset, limit)
     if tool is not None and (not isinstance(tool, str) or not QM_TOOL_RE.fullmatch(tool)):
         raise ValueError("invalid QM tool name")
     if seed is not None and (type(seed) is not int or not 0 <= seed < 2**64):
         raise ValueError("invalid seed")
-    with _bundle(root, study) as (directory, meta):
+    if condition is not None and (type(condition) is not int or not 0 <= condition < 1_000_000):
+        raise ValueError("condition must be a nonnegative integer")
+    with _bundle_context(root, study) as (directory, meta, conditions):
         if seed is not None:
             _require(seed in meta["seeds"])
-        entries = _load_validated_qm_entries(directory, meta["seeds"])
+        if condition is not None:
+            valid_conditions = {c["condition_index"] for c in conditions} if conditions else {0}
+            _require(condition in valid_conditions)
+        entries = _load_validated_qm_entries(directory, meta["seeds"], conditions)
         filtered = [
             entry
             for entry in entries
-            if (tool is None or entry["tool"] == tool) and (seed is None or entry["seed"] == seed)
+            if (tool is None or entry["tool"] == tool)
+            and (seed is None or entry["seed"] == seed)
+            and (condition is None or entry["condition"] == condition)
         ]
         page_entries = filtered[offset : offset + limit]
         results = [

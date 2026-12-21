@@ -36,7 +36,7 @@
 
 | 参考项目与许可 | 采用的做法 |
 | --- | --- |
-| [LAMMPS](https://docs.lammps.org/stable/Intro_opensource.html) · GPL-2.0 | 依据 [lj/smooth/linear](https://docs.lammps.org/pair_lj_smooth_linear.html) 的移力定义，在 [Rust](../crates/hive-core/src/potentials.rs) 和 [WGSL](../crates/hive-gpu/src/shaders/forces_and_step.wgsl) 独立实现。检查截断处的势能和径向力均趋于零。没有链接 LAMMPS。 |
+| [LAMMPS](https://docs.lammps.org/stable/Intro_opensource.html) · GPL-2.0 | 依据 [lj/smooth/linear](https://docs.lammps.org/pair_lj_smooth_linear.html) 的移力定义，在 [Rust](../crates/hive-core/src/potentials/pairwise.rs) 和 [WGSL](../crates/hive-gpu/src/shaders/forces_and_step.wgsl) 独立实现。检查截断处的势能和径向力均趋于零。没有链接 LAMMPS。 |
 | [ArviZ](https://github.com/arviz-devs/arviz) · Apache-2.0 | 参考[秩归一化分裂 R̂](https://python.arviz.org/en/v0.22.0/api/generated/arviz.rhat.html)，在相同条件、独立种子的公共时间段比较位置与尺度。此处仅筛查副本分歧，接近 1 也不能确认达到平衡。 |
 
 ## 后续候选 · Evaluated, not integrated

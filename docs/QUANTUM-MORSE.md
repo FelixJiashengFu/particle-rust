@@ -1,7 +1,7 @@
 # From electronic energies to a Morse pair · 量子化学势能曲线拟合
 
 Use [quantum_morse.py](../tools/quantum_morse.py) to fit the
-[HIVE Morse convention](../crates/hive-core/src/potentials.rs) to electronic
+[HIVE Morse convention](../crates/hive-core/src/potentials/pairwise.rs) to electronic
 interaction energies. The tool outputs JSON and leaves simulation files untouched.
 Run from the repository root in a Python 3.12 virtual environment.
 

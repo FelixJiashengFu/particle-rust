@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import csv
-import math
-import statistics
 from typing import Any
 
-from research_mcp_lab import aggregate_lab_caveats
-from research_mcp_pkg.curves import _parse_optional_int
+from research_mcp_lab import (
+    aggregate_lab_caveats,
+    collapse_seed_means,
+    extract_lab_collapse_reasons,
+    lab_pair_caveats,
+    merge_lab_batch_caveats,
+)
+from research_mcp_pkg.curves import _parse_optional_float, _parse_optional_int
 from research_mcp_pkg.io import (
     LAB_META_COLS,
     MAX_CSV,
@@ -29,6 +33,7 @@ from research_mcp_pkg.stats import (
     _build_pairs,
     _paired_summary,
     _resolve_all_candidates,
+    _single_comparison_power,
     _validate_paired_inputs,
 )
 from research_mcp_pkg.studies import _parse_lab_summary_csv
@@ -93,12 +98,17 @@ def _lab_conditions_data(
     seeds: list[int],
     indices: list[int],
     metrics: list[str],
-) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
+) -> tuple[
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[str, Any],
+    dict[int, dict[str, str | None]],
+]:
     by_idx = {c["condition_index"]: c for c in manifest_conds}
     for idx in indices:
         _require(idx in by_idx)
     needed = set(indices)
-    per_cond: dict[int, dict[str, dict[int, list[float]]]] = {
+    per_cond: dict[int, dict[str, dict[int, list[float | None]]]] = {
         idx: {m: {s: [] for s in seeds} for m in metrics} for idx in needed
     }
     with _read(directory, "samples.csv", MAX_CSV) as src:
@@ -115,22 +125,15 @@ def _lab_conditions_data(
             _require(seed is not None and seed in seeds)
             assert cidx is not None and seed is not None
             for m in metrics:
-                raw_val = row[m]
-                _require(raw_val != "" and len(raw_val) <= 64)
-                val = float(raw_val)
-                _require(math.isfinite(val))
-                per_cond[cidx][m][seed].append(val)
+                per_cond[cidx][m][seed].append(_parse_optional_float(row[m]))
     result: dict[int, dict[str, Any]] = {}
     for idx in needed:
-        means: dict[str, dict[int, float]] = {}
-        for m in metrics:
-            lengths = {len(vals) for vals in per_cond[idx][m].values()}
-            _require(len(lengths) == 1 and next(iter(lengths)) > 0)
-            means[m] = {s: statistics.mean(vals) for s, vals in per_cond[idx][m].items()}
+        means = {m: collapse_seed_means(per_cond[idx][m]) for m in metrics}
         result[idx] = dict(params=by_idx[idx]["params"], values=means)
-    _, _, meta_by_cond = _parse_lab_summary_csv(directory, manifest_conds, len(seeds))
     study_json = _json(directory, "study.json", MAX_STUDY_JSON)
-    return result, meta_by_cond, study_json
+    collapse_reasons = extract_lab_collapse_reasons(study_json, sorted(needed))
+    _, _, meta_by_cond = _parse_lab_summary_csv(directory, manifest_conds, len(seeds), collapse_reasons)
+    return result, meta_by_cond, study_json, collapse_reasons
 
 
 def _load_paired_bundle_data(
@@ -142,7 +145,14 @@ def _load_paired_bundle_data(
     cand_list: list[int] | None,
     all_conditions: bool,
     metric_list: list[str],
-) -> tuple[list[int], dict[str, Any], dict[int, dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
+) -> tuple[
+    list[int],
+    dict[str, Any],
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[str, Any],
+    dict[int, dict[str, str | None]],
+]:
     if kind == "sweep":
         summary = _json(directory, "sweep_summary.json", MAX_STUDY_JSON)
         _require(_validate_seeds(summary.get("seeds")) == seeds)
@@ -161,7 +171,7 @@ def _load_paired_bundle_data(
         for idx in resolved:
             all_runs.extend(cand_data[idx]["runs"])
         overall_cav = _aggregate_sweep_caveats(all_runs)
-        return resolved, base_data, cand_data, pair_cav, overall_cav
+        return resolved, base_data, cand_data, pair_cav, overall_cav, {}
 
     if kind == "lab":
         resolved = (
@@ -170,14 +180,14 @@ def _load_paired_bundle_data(
             else cand_list
         )
         assert resolved is not None
-        all_data, meta_by_cond, study_json = _lab_conditions_data(
+        all_data, meta_by_cond, study_json, collapse_reasons = _lab_conditions_data(
             directory, manifest_conds, seeds, [baseline, *resolved], metric_list
         )
         base_data = all_data[baseline]
         cand_data = {idx: all_data[idx] for idx in resolved}
         pair_cav = {idx: aggregate_lab_caveats([baseline, idx], meta_by_cond, study_json) for idx in resolved}
         overall_cav = aggregate_lab_caveats([baseline, *resolved], meta_by_cond, study_json)
-        return resolved, base_data, cand_data, pair_cav, overall_cav
+        return resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons
 
     raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
 
@@ -211,7 +221,7 @@ def paired_comparison_data(
             )
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
-        resolved, base_data, cand_data, pair_cav, overall_cav = _load_paired_bundle_data(
+        resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons = _load_paired_bundle_data(
             directory, kind, seeds, manifest_conds, baseline, cand_list, all_conditions, metric_list
         )
         sorted_seeds = sorted(seeds)
@@ -220,6 +230,12 @@ def paired_comparison_data(
             cidx = resolved[0]
             m = metric_list[0]
             pairs = _build_pairs(sorted_seeds, base_data["values"][m], cand_data[cidx]["values"][m])
+            cav = (
+                lab_pair_caveats(pair_cav[cidx], pairs, baseline, cidx, m, collapse_reasons)
+                if kind == "lab"
+                else pair_cav[cidx]
+            )
+            summary = _paired_summary(pairs)
             return dict(
                 study=study,
                 study_kind=kind,
@@ -229,14 +245,20 @@ def paired_comparison_data(
                 candidate_condition=cidx,
                 baseline_params=base_data["params"],
                 candidate_params=cand_data[cidx]["params"],
-                summary=_paired_summary(pairs),
+                summary=summary,
+                power=_single_comparison_power(summary["n"], summary),
                 pairs=pairs,
-                caveats=pair_cav[cidx],
+                caveats=cav,
             )
         pending = []
         for cidx in resolved:
             for m in metric_list:
                 pairs = _build_pairs(sorted_seeds, base_data["values"][m], cand_data[cidx]["values"][m])
+                cav = (
+                    lab_pair_caveats(pair_cav[cidx], pairs, baseline, cidx, m, collapse_reasons)
+                    if kind == "lab"
+                    else pair_cav[cidx]
+                )
                 pending.append(
                     dict(
                         metric=m,
@@ -244,9 +266,10 @@ def paired_comparison_data(
                         candidate_params=cand_data[cidx]["params"],
                         summary=_paired_summary(pairs),
                         pairs=pairs,
-                        caveats=pair_cav[cidx],
+                        caveats=cav,
                     )
                 )
+        final_overall = merge_lab_batch_caveats(overall_cav, pending) if kind == "lab" else overall_cav
         return _build_batch_report(
             study,
             kind,
@@ -256,6 +279,7 @@ def paired_comparison_data(
             resolved,
             metric_list,
             pending,
-            overall_cav,
+            final_overall,
             p_adjust,
+            len(sorted_seeds),
         )

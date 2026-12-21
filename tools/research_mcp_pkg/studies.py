@@ -7,15 +7,19 @@ import os
 import statistics
 from typing import Any
 
-from research_mcp_lab import extract_lab_study_seed_info, parse_lab_summary_row
+from research_mcp_lab import (
+    extract_lab_collapse_reasons,
+    extract_lab_study_seed_info,
+    parse_lab_summary_row,
+)
 from research_mcp_pkg.curves import _parse_optional_float, _parse_optional_int
 from research_mcp_pkg.io import (
     COLUMN_RE,
     LAB_META_COLS,
     LAB_SUMMARY_REQUIRED,
+    LAB_WARNING_RE,
     MAX_CONDITIONS,
     MAX_CSV,
-    MAX_JSON,
     MAX_SEEDS,
     MAX_STUDY_JSON,
     METRIC_RE,
@@ -32,14 +36,14 @@ from research_mcp_pkg.io import (
     _validate_params,
 )
 from research_mcp_pkg.projections import (
-    _load_validated_qm_entries,
+    _linked_qm_results,
     _project_analytics_params,
     _project_caveats_summary,
     _project_openmm,
     _project_provenance_summary,
-    _project_qm_record,
     _project_seed_summary,
 )
+from research_mcp_pkg.stats import _power_diagnostics, _project_power_diagnostics
 
 
 def list_studies_data(root: int, offset: int = 0, limit: int = 10) -> dict[str, Any]:
@@ -106,7 +110,10 @@ def _parse_sweep_conditions(
 
 
 def _parse_lab_summary_csv(
-    directory: int, manifest_conds: list[dict[str, Any]], default_seeds: int
+    directory: int,
+    manifest_conds: list[dict[str, Any]],
+    default_seeds: int,
+    collapse_reasons: dict[int, dict[str, str | None]] | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[int, int], dict[int, dict[str, Any]]]:
     obs_by_cond: dict[int, dict[str, Any]] = {c["condition_index"]: {} for c in manifest_conds}
     seeds_by_cond = {c["condition_index"]: default_seeds for c in manifest_conds}
@@ -119,6 +126,7 @@ def _parse_lab_summary_csv(
         )
         for c in manifest_conds
     }
+    reasons_map = collapse_reasons or {}
     with _read(directory, "summary.csv", MAX_CSV) as src:
         reader = csv.DictReader(src)
         _require(reader.fieldnames is not None and LAB_SUMMARY_REQUIRED.issubset(reader.fieldnames))
@@ -132,7 +140,8 @@ def _parse_lab_summary_csv(
             _require(n_seeds is not None)
             assert n_seeds is not None
             seeds_by_cond[idx] = n_seeds
-            parsed = parse_lab_summary_row(row)
+            reason = reasons_map.get(idx, {}).get(metric_name)
+            parsed = parse_lab_summary_row(row, collapse_reason=reason)
             obs_by_cond[idx][metric_name] = parsed
             meta_by_cond[idx] = dict(
                 baseline_condition=parsed["baseline_condition"],
@@ -141,6 +150,15 @@ def _parse_lab_summary_csv(
                 equilibration_warnings=parsed["equilibration_warnings"],
             )
     return obs_by_cond, seeds_by_cond, meta_by_cond
+
+
+def _lab_study_power(
+    study_json: dict[str, Any], obs_by_cond: dict[int, dict[str, Any]], seed_count: int
+) -> dict[str, Any]:
+    if "power" in study_json:
+        return _project_power_diagnostics(study_json["power"], LAB_WARNING_RE, MAX_SEEDS)
+    tested = sum(1 for obs in obs_by_cond.values() for row in obs.values() if row["sign_test_p"] is not None)
+    return _power_diagnostics(seed_count, tested)
 
 
 def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
@@ -155,11 +173,20 @@ def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 2
             all_conds = []
         elif kind == "sweep":
             all_conds, prov_summary, analytics_params = _parse_sweep_conditions(directory)
-            extra = dict(provenance_summary=prov_summary, analytics_params=analytics_params)
-        elif kind == "lab":
-            obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
-                directory, manifest_conds, len(meta["seeds"])
+            extra = dict(
+                provenance_summary=prov_summary,
+                analytics_params=analytics_params,
+                power=_power_diagnostics(len(meta["seeds"]), 0),
             )
+        elif kind == "lab":
+            study_json = _json(directory, "study.json", MAX_STUDY_JSON)
+            collapse_reasons = extract_lab_collapse_reasons(
+                study_json, [c["condition_index"] for c in manifest_conds]
+            )
+            obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
+                directory, manifest_conds, len(meta["seeds"]), collapse_reasons
+            )
+            extra = dict(power=_lab_study_power(study_json, obs_by_cond, len(meta["seeds"])))
             all_conds = [
                 dict(
                     condition_index=c["condition_index"],
@@ -206,7 +233,10 @@ def _read_lab_seed_means(directory: int, cond_idx: int, seed: int) -> tuple[int,
                 val = _parse_optional_float(row[m])
                 if val is not None:
                     per_metric[m].append(val)
-    means = {m: (statistics.mean(vals) if vals else None) for m, vals in per_metric.items()}
+    means = {
+        m: (statistics.mean(vals) if sample_count > 0 and len(vals) == sample_count else None)
+        for m, vals in per_metric.items()
+    }
     return sample_count, means
 
 
@@ -230,38 +260,32 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
                 openmm = None
             else:
                 openmm = _project_openmm(_json(directory, openmm_name))
-            linked_qm = [
-                _project_qm_record(_json(directory, entry["file"], MAX_JSON), entry)
-                for entry in _load_validated_qm_entries(directory, meta["seeds"])
-                if entry["seed"] == seed
-            ]
+            linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed)
             return dict(study=study, seed=seed, **summary, openmm=openmm, qm_results=linked_qm)
         cond = _resolve_condition(conditions, condition)
         cond_idx = cond["condition_index"]
+        linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed, cond_idx)
+        base = dict(
+            study=study,
+            study_kind=kind,
+            condition=cond_idx,
+            params=cond["params"],
+            seed=seed,
+            qm_results=linked_qm,
+        )
         if kind == "sweep":
             run_files = cond.get("run_files")
             _require(run_files is not None)
             assert run_files is not None
             rfile = run_files[meta["seeds"].index(seed)]
             summary = _project_seed_summary(_json(directory, rfile, MAX_STUDY_JSON), seed)
-            return dict(
-                study=study,
-                study_kind="sweep",
-                condition=cond_idx,
-                params=cond["params"],
-                seed=seed,
-                **summary,
-            )
+            return {**base, **summary}
         if kind == "lab":
             study_json = _json(directory, "study.json", MAX_STUDY_JSON)
             eq_info, frames_info = extract_lab_study_seed_info(study_json, cond_idx, seed)
             samples_count, metric_means = _read_lab_seed_means(directory, cond_idx, seed)
             return dict(
-                study=study,
-                study_kind="lab",
-                condition=cond_idx,
-                params=cond["params"],
-                seed=seed,
+                **base,
                 samples_count=samples_count,
                 equilibration=eq_info,
                 frames=frames_info,

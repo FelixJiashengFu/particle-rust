@@ -93,13 +93,31 @@ def validate_seed_arg(seed: int | None) -> int | None:
     return seed
 
 
-def qm_artifact_filename(tool: str, *, seed: int | None = None, label: str | None = None) -> str:
+def validate_condition_arg(condition: int | None) -> int | None:
+    """Validate an optional study condition index."""
+    if condition is None:
+        return None
+    if type(condition) is not int or not 0 <= condition < 1_000_000:
+        raise ValueError("condition must be a nonnegative integer (< 1000000)")
+    return condition
+
+
+def qm_artifact_filename(
+    tool: str,
+    *,
+    seed: int | None = None,
+    condition: int | None = None,
+    label: str | None = None,
+) -> str:
     """Build a deterministic flat filename for a QM artifact attached to a study bundle."""
     if not isinstance(tool, str) or not TOOL_NAME_RE.fullmatch(tool):
         raise ValueError(f"invalid QM tool name: {tool!r}")
     validate_seed_arg(seed)
+    validate_condition_arg(condition)
     validate_label(label)
     parts: list[str] = []
+    if condition is not None:
+        parts.append(f"cond-{condition}")
     if seed is not None:
         parts.append(f"seed-{seed}")
     parts.append(f"qm-{tool}")
@@ -130,6 +148,12 @@ def add_output_arguments(cli: argparse.ArgumentParser) -> argparse.ArgumentParse
         type=int,
         default=None,
         help="optional study seed to link this QM result to (also RNG seed for qm_aimd)",
+    )
+    cli.add_argument(
+        "--condition",
+        type=int,
+        default=None,
+        help="optional study condition index to link this QM result to",
     )
     cli.add_argument(
         "--label",
@@ -201,6 +225,9 @@ def _build_input_block(
     seed = getattr(args, "seed", None)
     if seed is not None:
         info["seed"] = int(seed)
+    condition = validate_condition_arg(getattr(args, "condition", None))
+    if condition is not None:
+        info["condition"] = condition
     if study_schema is not None:
         info["study_schema"] = study_schema
     return info
@@ -290,20 +317,10 @@ def _frames_summary(frames_list: list[dict[str, Any]]) -> dict[str, Any]:
     if energies:
         summary["energy_ev"] = energies[0]
         summary["mean_energy_ev"] = float(sum(energies) / len(energies))
-    rmses = [
-        float(row["force_component_rmse_ev_per_angstrom"])
-        for row in frames_list
-        if "force_component_rmse_ev_per_angstrom" in row
-    ]
-    if rmses:
-        summary["force_component_rmse_ev_per_angstrom"] = max(rmses)
-    max_errs = [
-        float(row["max_force_error_ev_per_angstrom"])
-        for row in frames_list
-        if "max_force_error_ev_per_angstrom" in row
-    ]
-    if max_errs:
-        summary["max_force_error_ev_per_angstrom"] = max(max_errs)
+    for key in ("force_component_rmse_ev_per_angstrom", "max_force_error_ev_per_angstrom"):
+        vals = [float(row[key]) for row in frames_list if key in row]
+        if vals:
+            summary[key] = max(vals)
     return summary
 
 
@@ -440,6 +457,7 @@ def run_qm_cli(
     try:
         resolved_tool, resolved_script = _resolve_tool_and_script(compute, tool, script_path)
         seed = validate_seed_arg(getattr(parsed, "seed", None))
+        condition = validate_condition_arg(getattr(parsed, "condition", None))
         label = validate_label(getattr(parsed, "label", None))
         out_json = getattr(parsed, "out_json", None)
         study_dir = getattr(parsed, "study_dir", None)
@@ -449,10 +467,7 @@ def run_qm_cli(
             import research
 
             study_schema = research.preflight_qm_attachment(
-                study_dir,
-                resolved_tool,
-                seed=seed,
-                label=label,
+                study_dir, resolved_tool, seed=seed, condition=condition, label=label
             )
 
         with staged_outputs(
@@ -460,13 +475,7 @@ def run_qm_cli(
             message="choose a distinct fresh --out-json path",
         ) as stage:
             raw = compute(parsed)
-            envelope = build_envelope(
-                resolved_tool,
-                resolved_script,
-                parsed,
-                raw,
-                study_schema=study_schema,
-            )
+            envelope = build_envelope(resolved_tool, resolved_script, parsed, raw, study_schema=study_schema)
             if out_json is not None:
                 _write_staged_json(stage["out_json"], envelope)
                 stage.publish()
@@ -474,7 +483,7 @@ def run_qm_cli(
         if study_dir is not None:
             import research
 
-            research.attach_qm_result(study_dir, envelope, seed=seed, label=label)
+            research.attach_qm_result(study_dir, envelope, seed=seed, condition=condition, label=label)
 
         if out_json is None and study_dir is None:
             print(json.dumps(envelope, indent=2, allow_nan=False))
