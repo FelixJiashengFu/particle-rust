@@ -294,6 +294,23 @@ impl Laboratory {
         Ok((yaml, self.seed))
     }
 
+    pub(super) fn export_observables(&mut self, ui: &Ui) -> Result<()> {
+        if self.busy() {
+            return Ok(());
+        }
+        let input = self.build_observable_export_input()?;
+        if self.dialogs.open(
+            LabDialog::ExportObservables,
+            FileDialogSpec::pick_folder(),
+            ui.ctx(),
+        ) {
+            self.pending_observable_export = Some(Box::new(input));
+            self.error = None;
+            self.status.clear();
+        }
+        Ok(())
+    }
+
     pub(super) fn save(&mut self, ui: &Ui, study: Option<Arc<Study>>) -> Result<()> {
         if self.busy() {
             return Ok(());
@@ -320,6 +337,54 @@ impl Laboratory {
             }
         }
         Ok(())
+    }
+
+    fn structure_output_controls(&mut self, ui: &mut Ui, l: UiLang, dirty: bool) -> Action {
+        let mut action = Action::Stay;
+        ui.separator();
+        let can_export = self.trajectory.is_active() || self.frame.is_some();
+        let export_label = l.tr(Msg::LabExportObservables);
+        let export_resp = ui
+            .add_enabled_ui(can_export, |ui| {
+                ui.add_sized(
+                    vec2(ui.available_width(), 31.),
+                    egui::Button::new(RichText::new(export_label).size(13.).strong())
+                        .corner_radius(9.)
+                        .fill(accent_dim())
+                        .stroke(egui::Stroke::new(1., accent())),
+                )
+            })
+            .inner;
+        glass::a11y_name(&export_resp, export_label);
+        if export_resp.clicked() {
+            if let Err(e) = self.export_observables(ui) {
+                self.error = Some(e.to_string());
+            }
+        }
+        if wide(ui, l.tr(Msg::LabSaveYaml), false) {
+            if let Err(e) = self.save(ui, None) {
+                self.error = Some(e.to_string());
+            }
+        }
+        if ui
+            .add_enabled_ui(!dirty, |ui| wide(ui, l.tr(Msg::LabApply), false))
+            .inner
+        {
+            match self.model_for_output() {
+                Ok((y, seed)) => action = Action::Load(y, seed),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        let note = l.tr(if dirty {
+            Msg::LabDirty
+        } else {
+            Msg::LabRebuild
+        });
+        let resp = ui.small(note);
+        if dirty {
+            glass::a11y_live_region(&resp, false, note);
+        }
+        action
     }
 
     pub(super) fn controls(&mut self, ui: &mut Ui, l: UiLang, dirty: bool) -> Action {
@@ -367,29 +432,9 @@ impl Laboratory {
             .default_open(!self.scan)
             .show(ui, |ui| self.probe_controls(ui, l));
         if !self.scan {
-            ui.separator();
-            if wide(ui, l.tr(Msg::LabSaveYaml), false) {
-                if let Err(e) = self.save(ui, None) {
-                    self.error = Some(e.to_string());
-                }
-            }
-            if ui
-                .add_enabled_ui(!dirty, |ui| wide(ui, l.tr(Msg::LabApply), false))
-                .inner
-            {
-                match self.model_for_output() {
-                    Ok((y, seed)) => action = Action::Load(y, seed),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
-            let note = l.tr(if dirty {
-                Msg::LabDirty
-            } else {
-                Msg::LabRebuild
-            });
-            let resp = ui.small(note);
-            if dirty {
-                glass::a11y_live_region(&resp, false, note);
+            let out_action = self.structure_output_controls(ui, l, dirty);
+            if !matches!(out_action, Action::Stay) {
+                action = out_action;
             }
         }
         if ui.link(l.tr(Msg::LabReset)).clicked() {

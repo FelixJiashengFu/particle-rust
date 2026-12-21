@@ -57,6 +57,7 @@ enum Work {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LabDialog {
     ExportStudy,
+    ExportObservables,
     SaveYaml,
     OpenYaml,
     OpenTrajectory,
@@ -99,6 +100,7 @@ pub struct Laboratory {
     job: Option<(Work, Job)>,
     dialogs: AsyncDialogRunner<LabDialog>,
     pending_study_export: Option<(Arc<Study>, super::export::ExportTarget)>,
+    pending_observable_export: Option<Box<super::export::TrajectoryExportInput>>,
     pending_yaml_save: Option<String>,
     model_changed: bool,
     analysis_changed: bool,
@@ -164,6 +166,7 @@ impl Laboratory {
             job: None,
             dialogs: AsyncDialogRunner::new(),
             pending_study_export: None,
+            pending_observable_export: None,
             pending_yaml_save: None,
             model_changed: false,
             analysis_changed: false,
@@ -354,6 +357,7 @@ impl Laboratory {
         focus_initial: bool,
     ) -> Action {
         self.poll(*l);
+        self.poll_trajectory_summary(ui.ctx());
         self.poll_dialogs(ui.ctx());
         let busy = self.dialogs.has_active()
             || self
