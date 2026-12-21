@@ -376,10 +376,9 @@ def _validate_qm_target(
     condition: int | None = None,
     label: str | None = None,
 ) -> tuple[dict, str]:
-    from qm_envelope import qm_artifact_filename, validate_condition_arg
+    from qm_envelope import qm_artifact_filename
 
-    validate_condition_arg(condition)
-    directory = Path(directory)
+    filename = qm_artifact_filename(tool, seed=seed, condition=condition, label=label)
     verify(directory)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     schema = manifest.get("schema")
@@ -390,7 +389,6 @@ def _validate_qm_target(
     if seed is not None and seed not in seeds:
         raise ValueError(f"seed {seed} is not present in bundle seeds {seeds}")
     _validate_qm_condition(manifest, condition)
-    filename = qm_artifact_filename(tool, seed=seed, condition=condition, label=label)
     if not is_safe_flat_filename(filename):
         raise ValueError(f"unsafe QM artifact filename: {filename!r}")
     target = directory / filename
@@ -408,20 +406,22 @@ def preflight_qm_attachment(directory, tool, *, seed=None, condition=None, label
 
 def attach_qm_result(directory, envelope, *, seed=None, condition=None, label=None):
     """Attach a hive-qm/1 JSON artifact to a verified study bundle, refresh HTML, and reseal."""
-    from qm_envelope import QM_SCHEMA
+    from qm_envelope import QM_SCHEMA, validate_condition_arg
 
     if not isinstance(envelope, dict) or envelope.get("schema") != QM_SCHEMA:
         raise ValueError(f"expected a {QM_SCHEMA} envelope")
     if not isinstance(tool := envelope.get("tool"), str):
         raise ValueError("QM envelope missing tool name")
+    input_block = dict(envelope.get("input") or {})
+    embedded = validate_condition_arg(input_block.get("condition"))
+    if embedded is not None and condition is not None and embedded != condition:
+        raise ValueError("QM input condition conflicts with the requested condition")
+    condition = embedded if condition is None else condition
     directory = Path(directory)
     manifest, filename = _validate_qm_target(directory, tool, seed=seed, condition=condition, label=label)
-
-    record = dict(envelope)
-    input_block = dict(record.get("input") or {}, study_schema=manifest["schema"])
+    input_block["study_schema"] = manifest["schema"]
     input_block.update({k: v for k, v in (("seed", seed), ("condition", condition)) if v is not None})
-    record["input"] = input_block
-
+    record = dict(envelope, input=input_block)
     solver: dict = raw_s if isinstance(raw_s := record.get("solver"), dict) else {}
     summary: dict = raw_m if isinstance(raw_m := record.get("summary"), dict) else {}
 

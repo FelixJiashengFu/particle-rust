@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -21,7 +22,6 @@ from _bundle_fixtures import (  # noqa: E402
 )
 
 
-@unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors and O_NOFOLLOW")
 class ResearchMCPQMConditionScopingTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = TemporaryDirectory()
@@ -29,6 +29,53 @@ class ResearchMCPQMConditionScopingTests(unittest.TestCase):
         self.root = Path(folder.name) / "studies"
         self.root.mkdir()
 
+    def test_attachment_preserves_embedded_condition_and_rejects_conflicts(self) -> None:
+        import research
+
+        bundle = make_sealed_sweep_bundle(self.root, "embedded")
+        envelope = {
+            "schema": "hive-qm/1",
+            "tool": "molecular_qm",
+            "script_sha256": "a" * 64,
+            "input": {"condition": 0},
+            "solver": {"method": "hf"},
+            "summary": {"total_energy_eh": -5.0},
+        }
+        checksums = (bundle / "SHA256SUMS.txt").read_bytes()
+        with self.assertRaisesRegex(ValueError, "condition conflicts"):
+            research.attach_qm_result(bundle, envelope, condition=1)
+        for invalid in (False, -1, 99):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                research.attach_qm_result(bundle, {**envelope, "input": {"condition": invalid}})
+        self.assertEqual((bundle / "SHA256SUMS.txt").read_bytes(), checksums)
+        research.verify(bundle)
+        path = research.attach_qm_result(bundle, envelope)
+        self.assertEqual(path.name, "cond-0-qm-molecular_qm.json")
+        self.assertEqual(envelope["input"], {"condition": 0})
+        descriptor = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))["qm_results"][0]
+        self.assertEqual(descriptor["condition"], 0)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["input"]["condition"], 0)
+
+    def test_projection_refuses_inconsistent_condition(self) -> None:
+        from research_mcp_pkg.projections import _project_qm_record
+
+        descriptor = dict(tool="molecular_qm", file="qm.json", label=None, seed=None, condition=1)
+        record = dict(
+            schema="hive-qm/1",
+            tool="molecular_qm",
+            script_sha256="a" * 64,
+            solver={"method": "hf"},
+            summary={},
+            input={"condition": 1},
+        )
+        self.assertEqual(_project_qm_record(record, descriptor)["condition"], 1)
+        for bad_input in ({}, {"condition": 0}, {"condition": True}):
+            with self.subTest(bad_input=bad_input), self.assertRaises(ValueError):
+                _project_qm_record({**record, "input": bad_input}, descriptor)
+        with self.assertRaises(ValueError):
+            _project_qm_record(record, {**descriptor, "condition": None})
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX directory descriptors and O_NOFOLLOW")
     def test_qm_condition_scoping_in_seed_summary_and_qm_results(self) -> None:
         import research
         from research_mcp import _directory, qm_results_data, seed_summary_data
@@ -92,6 +139,9 @@ class ResearchMCPQMConditionScopingTests(unittest.TestCase):
 
                     all_qm = qm_results_data(root_fd, study_name)
                     self.assertEqual(all_qm["total"], 3)
+                    page = qm_results_data(root_fd, study_name, None, None, 1, 1)
+                    self.assertEqual(page["results"], all_qm["results"][1:2])
+                    self.assertEqual(page["next_offset"], 2)
                     c1_qm = qm_results_data(root_fd, study_name, condition=1)
                     self.assertEqual(c1_qm["total"], 2)
                     self.assertTrue(all(r["condition"] == 1 for r in c1_qm["results"]))
@@ -111,6 +161,7 @@ class ResearchMCPQMConditionScopingTests(unittest.TestCase):
 
                 mcp = server(root_fd)
                 qm_fn = mcp._tool_manager._tools["qm_results"].fn
+                self.assertEqual(qm_fn("qm-sweep", None, None, 1, 1)["next_offset"], 2)
                 self.assertEqual(qm_fn("qm-sweep", condition=1)["total"], 2)
                 self.assertEqual(qm_fn("qm-lab", seed=17, condition=1)["total"], 1)
 

@@ -314,6 +314,8 @@ def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[
     _require(isinstance(tool, str) and bool(QM_TOOL_RE.fullmatch(tool)) and tool == descriptor["tool"])
     script_sha = raw.get("script_sha256")
     _require(isinstance(script_sha, str) and bool(SHA256_RE.fullmatch(script_sha)))
+    qm_input = _project_qm_input(raw.get("input"))
+    _require(qm_input.get("condition") == descriptor["condition"])
     return {
         "file": descriptor["file"],
         "schema": QM_SCHEMA,
@@ -322,7 +324,7 @@ def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[
         "seed": descriptor["seed"],
         "condition": descriptor["condition"],
         "script_sha256": script_sha,
-        "input": _project_qm_input(raw.get("input")),
+        "input": qm_input,
         "solver": _project_qm_solver(raw.get("solver")),
         "summary": _project_qm_summary(raw.get("summary")),
     }
@@ -360,9 +362,9 @@ def qm_results_data(
     study: str,
     tool: str | None = None,
     seed: int | None = None,
-    condition: int | None = None,
     offset: int = 0,
     limit: int = 20,
+    condition: int | None = None,
 ) -> dict[str, Any]:
     _page(offset, limit)
     if tool is not None and (not isinstance(tool, str) or not QM_TOOL_RE.fullmatch(tool)):

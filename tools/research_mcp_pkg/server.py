@@ -106,9 +106,9 @@ def _register_summary_tools(mcp: Any, root: int, read_only: Any) -> None:
         study: str,
         tool: str | None = None,
         seed: int | None = None,
-        condition: int | None = None,
         offset: int = 0,
         limit: int = 20,
+        condition: int | None = None,
     ) -> dict[str, object]:
         """Read validated, paginated hive-qm/1 records attached to a study bundle. Limit 1..50."""
         return qm_results_data(
