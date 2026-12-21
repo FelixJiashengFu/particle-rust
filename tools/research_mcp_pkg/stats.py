@@ -185,21 +185,34 @@ def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _paired_summary(pairs: list[dict[str, Any]]) -> dict[str, Any]:
-    deltas = [row["delta"] for row in pairs]
+    deltas = [row["delta"] for row in pairs if row["delta"] is not None]
+    if len(deltas) < 2:
+        return dict(
+            n=len(deltas),
+            mean_delta=None,
+            median_delta=None,
+            sd_delta=None,
+            sem_delta=None,
+            positive=0,
+            negative=0,
+            ties=0,
+            sign_test_p=None,
+            p_underflow=False,
+        )
     positive = sum(d > 0 for d in deltas)
     negative = sum(d < 0 for d in deltas)
     deviation = statistics.stdev(deltas)
     _require(math.isfinite(deviation))
     p = _sign_test(positive, negative)
     return dict(
-        n=len(pairs),
+        n=len(deltas),
         mean_delta=statistics.mean(deltas),
         median_delta=statistics.median(deltas),
         sd_delta=deviation,
-        sem_delta=deviation / math.sqrt(len(pairs)),
+        sem_delta=deviation / math.sqrt(len(deltas)),
         positive=positive,
         negative=negative,
-        ties=len(pairs) - positive - negative,
+        ties=len(deltas) - positive - negative,
         sign_test_p=None if p == 0 else p,
         p_underflow=p == 0,
     )
@@ -267,12 +280,17 @@ def _resolve_all_candidates(all_indices: list[int], baseline: int) -> list[int]:
 
 
 def _build_pairs(
-    seeds: list[int], a_vals: dict[int, float], b_vals: dict[int, float]
+    seeds: list[int], a_vals: dict[int, float | None], b_vals: dict[int, float | None]
 ) -> list[dict[str, Any]]:
-    pairs = [
-        dict(seed=s, baseline=a_vals[s], candidate=b_vals[s], delta=b_vals[s] - a_vals[s]) for s in seeds
-    ]
-    _require(all(math.isfinite(row["delta"]) for row in pairs))
+    pairs: list[dict[str, Any]] = []
+    for s in seeds:
+        a, b = a_vals[s], b_vals[s]
+        if a is None or b is None:
+            pairs.append(dict(seed=s, baseline=a, candidate=b, delta=None, collapsed=True))
+        else:
+            delta = b - a
+            _require(math.isfinite(delta))
+            pairs.append(dict(seed=s, baseline=a, candidate=b, delta=delta))
     return pairs
 
 

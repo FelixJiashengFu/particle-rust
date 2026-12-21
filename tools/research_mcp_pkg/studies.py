@@ -7,7 +7,11 @@ import os
 import statistics
 from typing import Any
 
-from research_mcp_lab import extract_lab_study_seed_info, parse_lab_summary_row
+from research_mcp_lab import (
+    extract_lab_collapse_reasons,
+    extract_lab_study_seed_info,
+    parse_lab_summary_row,
+)
 from research_mcp_pkg.curves import _parse_optional_float, _parse_optional_int
 from research_mcp_pkg.io import (
     COLUMN_RE,
@@ -106,7 +110,10 @@ def _parse_sweep_conditions(
 
 
 def _parse_lab_summary_csv(
-    directory: int, manifest_conds: list[dict[str, Any]], default_seeds: int
+    directory: int,
+    manifest_conds: list[dict[str, Any]],
+    default_seeds: int,
+    collapse_reasons: dict[int, dict[str, str | None]] | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[int, int], dict[int, dict[str, Any]]]:
     obs_by_cond: dict[int, dict[str, Any]] = {c["condition_index"]: {} for c in manifest_conds}
     seeds_by_cond = {c["condition_index"]: default_seeds for c in manifest_conds}
@@ -119,6 +126,7 @@ def _parse_lab_summary_csv(
         )
         for c in manifest_conds
     }
+    reasons_map = collapse_reasons or {}
     with _read(directory, "summary.csv", MAX_CSV) as src:
         reader = csv.DictReader(src)
         _require(reader.fieldnames is not None and LAB_SUMMARY_REQUIRED.issubset(reader.fieldnames))
@@ -132,7 +140,8 @@ def _parse_lab_summary_csv(
             _require(n_seeds is not None)
             assert n_seeds is not None
             seeds_by_cond[idx] = n_seeds
-            parsed = parse_lab_summary_row(row)
+            reason = reasons_map.get(idx, {}).get(metric_name)
+            parsed = parse_lab_summary_row(row, collapse_reason=reason)
             obs_by_cond[idx][metric_name] = parsed
             meta_by_cond[idx] = dict(
                 baseline_condition=parsed["baseline_condition"],
@@ -157,8 +166,12 @@ def study_conditions_data(root: int, study: str, offset: int = 0, limit: int = 2
             all_conds, prov_summary, analytics_params = _parse_sweep_conditions(directory)
             extra = dict(provenance_summary=prov_summary, analytics_params=analytics_params)
         elif kind == "lab":
+            study_json = _json(directory, "study.json", MAX_STUDY_JSON)
+            collapse_reasons = extract_lab_collapse_reasons(
+                study_json, [c["condition_index"] for c in manifest_conds]
+            )
             obs_by_cond, seeds_by_cond, meta_by_cond = _parse_lab_summary_csv(
-                directory, manifest_conds, len(meta["seeds"])
+                directory, manifest_conds, len(meta["seeds"]), collapse_reasons
             )
             all_conds = [
                 dict(
@@ -206,7 +219,10 @@ def _read_lab_seed_means(directory: int, cond_idx: int, seed: int) -> tuple[int,
                 val = _parse_optional_float(row[m])
                 if val is not None:
                     per_metric[m].append(val)
-    means = {m: (statistics.mean(vals) if vals else None) for m, vals in per_metric.items()}
+    means = {
+        m: (statistics.mean(vals) if sample_count > 0 and len(vals) == sample_count else None)
+        for m, vals in per_metric.items()
+    }
     return sample_count, means
 
 

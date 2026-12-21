@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from typing import Any
 
 import bundle_contract as _contract
@@ -111,7 +112,46 @@ def validate_lab_warnings(raw: object) -> list[str]:
     return list(raw)
 
 
-def parse_lab_summary_row(row: dict[str, Any]) -> dict[str, Any]:
+def validate_collapse_reason(raw: object) -> str | None:
+    if raw is None:
+        return None
+    _require(isinstance(raw, str) and 1 <= len(raw) <= 256 and raw.isprintable())
+    assert isinstance(raw, str)
+    return raw
+
+
+def _extract_condition_collapse_reasons(cond: object) -> dict[str, str | None]:
+    _require(isinstance(cond, dict))
+    assert isinstance(cond, dict)
+    metrics_raw = cond.get("metrics")
+    if metrics_raw is None:
+        return {}
+    _require(isinstance(metrics_raw, dict))
+    assert isinstance(metrics_raw, dict)
+    out: dict[str, str | None] = {}
+    for metric_name, entry in metrics_raw.items():
+        _require(isinstance(metric_name, str) and bool(METRIC_RE.fullmatch(metric_name)))
+        _require(isinstance(entry, dict))
+        out[metric_name] = validate_collapse_reason(entry.get("collapse_reason"))
+    return out
+
+
+def extract_lab_collapse_reasons(
+    study_json: dict[str, Any], cond_indices: list[int]
+) -> dict[int, dict[str, str | None]]:
+    out: dict[int, dict[str, str | None]] = {idx: {} for idx in cond_indices}
+    raw_conds = study_json.get("conditions")
+    if raw_conds is None:
+        return out
+    _require(isinstance(raw_conds, list))
+    assert isinstance(raw_conds, list)
+    for idx in cond_indices:
+        if 0 <= idx < len(raw_conds):
+            out[idx] = _extract_condition_collapse_reasons(raw_conds[idx])
+    return out
+
+
+def parse_lab_summary_row(row: dict[str, Any], collapse_reason: str | None = None) -> dict[str, Any]:
     return dict(
         mean=parse_optional_float(row["mean"]),
         sem=parse_optional_float(row["sem"]),
@@ -129,6 +169,7 @@ def parse_lab_summary_row(row: dict[str, Any]) -> dict[str, Any]:
         equilibrated=parse_optional_bool(row.get("equilibrated")),
         equilibration_status=parse_optional_lab_status(row.get("equilibration_status")),
         equilibration_warnings=parse_optional_lab_warnings(row.get("equilibration_warnings")),
+        collapse_reason=collapse_reason,
     )
 
 
@@ -327,3 +368,53 @@ def extract_lab_study_seed_info(
     eq_out = _project_lab_condition_equilibration(eq_raw, seed) if isinstance(eq_raw, dict) else None
     frames_out = _project_lab_trial_frames(cond.get("trials"), seed)
     return eq_out, frames_out
+
+
+def collapse_seed_means(per_seed: dict[int, list[float | None]]) -> dict[int, float | None]:
+    lengths = {len(vals) for vals in per_seed.values()}
+    _require(len(lengths) == 1 and next(iter(lengths)) > 0)
+    means: dict[int, float | None] = {}
+    for seed, vals in per_seed.items():
+        valid = [v for v in vals if v is not None]
+        means[seed] = statistics.mean(valid) if len(valid) == len(vals) else None
+    return means
+
+
+def lab_pair_caveats(
+    base_cav: dict[str, Any],
+    pairs: list[dict[str, Any]],
+    baseline: int,
+    cidx: int,
+    metric: str,
+    collapse_reasons: dict[int, dict[str, str | None]],
+) -> dict[str, Any]:
+    excluded = [row["seed"] for row in pairs if row["delta"] is None]
+    b_reason = collapse_reasons.get(baseline, {}).get(metric)
+    c_reason = collapse_reasons.get(cidx, {}).get(metric)
+    if b_reason and c_reason and b_reason != c_reason:
+        reason: str | None = f"condition {baseline}: {b_reason}; condition {cidx}: {c_reason}"
+    else:
+        reason = c_reason or b_reason
+    return dict(
+        base_cav,
+        has_caveats=bool(base_cav["has_caveats"] or excluded or reason),
+        excluded_seeds=excluded,
+        collapse_reason=reason,
+    )
+
+
+def merge_lab_batch_caveats(overall_caveats: dict[str, Any], pending: list[dict[str, Any]]) -> dict[str, Any]:
+    excluded: set[int] = set()
+    reasons: set[str] = set()
+    for item in pending:
+        cav = item["caveats"]
+        excluded.update(cav.get("excluded_seeds", ()))
+        reason = cav.get("collapse_reason")
+        if reason is not None:
+            reasons.add(reason)
+    return dict(
+        overall_caveats,
+        has_caveats=bool(overall_caveats["has_caveats"] or excluded or reasons),
+        excluded_seeds=sorted(excluded),
+        collapse_reasons=sorted(reasons),
+    )
