@@ -277,6 +277,18 @@ jobs:
             exit 1
           fi
 
+      - name: Verify bundled DeePMD trajectory and exports
+        if: matrix.run_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          folder="$(mktemp -d)"
+          "$BIN" deepmd --temperature 300 --steps 40 --out "$folder/chair"
+          test -s "$folder/chair/cyclohexane.xyz"
+          test -s "$folder/chair/metadata.json"
+          test "$(wc -l < "$folder/chair/observables.csv")" -eq 42
+
       - name: Smoke-test Energy Lab in the shipping executable
         if: matrix.run_tests
         shell: bash

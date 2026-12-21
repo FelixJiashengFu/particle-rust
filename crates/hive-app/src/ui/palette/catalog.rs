@@ -71,6 +71,13 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         crate::energy::SHORTCUT,
         "energy lab hydrogen electrolysis adsorption HER battery life cycles transport csv 制氢 电解 吸附 电池寿命 离子输运",
     ));
+    out.push(entry(
+        StudioAction::OpenDeepmd,
+        lang.tr(Msg::DeepmdLab),
+        lang.tr(Msg::Action),
+        crate::deepmd::SHORTCUT,
+        "deepmd cyclohexane neural potential molecular dynamics NVE 环己烷 机器学习势 分子动力学",
+    ));
     push_preset_and_tool_entries(&cx, &mut out);
     push_brush_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);

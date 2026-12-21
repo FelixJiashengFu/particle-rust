@@ -1,10 +1,14 @@
-# Particle/Dance v0.13.0 user guide
+# Particle/Dance v0.14.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and saved layouts and themes continue to work.
+
+## Cyclohexane with a neural potential
+
+Open **Workbench → Presets → DeePMD · Cyclohexane** or press **Ctrl+Shift+D** (**⇧⌘D** on macOS). Start with a side view and hide hydrogen to see the chair. Set the initial kinetic temperature, then run or step the trajectory and export XYZ and CSV. Use `./particle-dance deepmd --steps 1000 --temperature 300 --out chair-run` for a 500 fs trajectory in a new directory. The embedded model is limited to vibrations near a neutral, isolated chair. [Model scope and tests](deepmd-cyclohexane.md).
 
 ## Energy Lab
 

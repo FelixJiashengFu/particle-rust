@@ -7,7 +7,17 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         let state = &mut self.session.state;
         let lang = state.chrome.lang;
-        let (back, busy) = if state.runtime.energy_open {
+        let (back, busy) = if state.runtime.deepmd_open {
+            let panel = self
+                .deepmd
+                .get_or_insert_with(|| Box::new(crate::deepmd::Panel::new()));
+            let back = panel.show(ui, &mut state.chrome.lang, &mut state.runtime.deepmd_focus);
+            if back {
+                state.runtime.deepmd_open = false;
+                state.runtime.deepmd_focus.on_close(&ctx);
+            }
+            (back, panel.busy())
+        } else if state.runtime.energy_open {
             let panel = self.energy.get_or_insert_with(|| {
                 crate::energy::Panel::new(crate::energy::Mode::Hydrogen, None, &ctx)
             });
@@ -83,11 +93,19 @@ pub(super) fn ensure_laboratory<'a, B: SimulationBackend>(
         .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
-pub(super) fn startup_energy(
+pub(super) fn startup_panels(
     args: &super::GuiArgs,
     state: &mut crate::app_state::StudioState,
     ctx: &egui::Context,
 ) -> Option<crate::energy::Panel> {
+    state.runtime.lab_open |= args.lab;
+    if args.deepmd {
+        state.runtime.deepmd_open = true;
+        state.runtime.deepmd_focus.on_open(ctx);
+    }
+    if args.zao || args.zao_bundle.is_some() {
+        state.runtime.open_zao(ctx);
+    }
     let mode = args.energy?;
     state.runtime.energy_focus.on_open(ctx);
     state.runtime.energy_open = true;

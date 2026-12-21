@@ -1,3 +1,6 @@
+mod commands;
+use commands::match_command_shortcut;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -365,24 +368,6 @@ pub fn process_global_inputs<B: SimulationBackend>(
     })
 }
 
-/// Non-character and modifier-based command shortcuts that remain active in every mode.
-fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
-    let (cmd, shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
-    [
-        (cmd, Key::K, StudioAction::OpenPalette),
-        (cmd, Key::L, StudioAction::OpenLab),
-        (shift, Key::Z, StudioAction::OpenZao),
-        (shift, Key::E, StudioAction::OpenEnergy),
-        (shift, Key::S, StudioAction::SaveStudioScreenshot),
-        (cmd, Key::S, StudioAction::SaveYaml),
-        (cmd, Key::O, StudioAction::OpenYaml),
-        (Modifiers::NONE, Key::F1, StudioAction::ToggleHelp),
-    ]
-    .into_iter()
-    .find_map(|(m, k, a)| i.consume_key(m, k).then_some(a))
-    .unwrap_or(StudioAction::None)
-}
-
 /// Arrow-key camera/reticle steps, roll, Enter brush actuation, and Alt-based panel resizing:
 /// not character keys, so they stay active in every single-key shortcut mode.
 fn match_navigation_shortcut(
@@ -608,6 +593,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::OpenPalette
         | StudioAction::ToggleHelp
         | StudioAction::OpenLab
+        | StudioAction::OpenDeepmd
         | StudioAction::OpenEnergy
         | StudioAction::OpenZao
         | StudioAction::OpenAppearance
@@ -801,6 +787,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
         StudioAction::OpenLab => session.open_lab(ctx),
         StudioAction::OpenZao => session.open_zao(ctx),
         StudioAction::OpenEnergy => session.open_energy(ctx),
+        StudioAction::OpenDeepmd => session.open_deepmd(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);
@@ -1635,6 +1622,10 @@ mod tests {
 
     #[test]
     fn command_shortcuts_remain_active_regardless_of_single_key_mode() {
+        assert!(matches!(
+            run_command_key(key_raw_input(Key::D, Modifiers::COMMAND | Modifiers::SHIFT)),
+            StudioAction::OpenDeepmd
+        ));
         assert_eq!(
             action_discriminant(run_command_key(key_raw_input(Key::L, Modifiers::COMMAND))),
             "OpenLab"

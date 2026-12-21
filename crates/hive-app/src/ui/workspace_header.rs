@@ -90,6 +90,11 @@ pub fn launchers(ui: &mut Ui, lang: UiLang) -> Option<crate::actions::StudioActi
             StudioAction::OpenEnergy,
         ),
         (
+            Msg::DeepmdLab,
+            crate::deepmd::SHORTCUT,
+            StudioAction::OpenDeepmd,
+        ),
+        (
             Msg::ZaoOpen,
             if cfg!(target_os = "macos") {
                 "⇧⌘ Z"
