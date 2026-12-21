@@ -1,6 +1,7 @@
 //! Retained trajectory frames, bounded LRU observation cache, cancellable background
 //! evaluation, and scrubber UI for inspecting multi-frame Extended XYZ trajectories.
 use super::{Laboratory, Work};
+use crate::lab::reading::Reading;
 use crate::lab::study::Observation;
 use crate::lab::worker::{self, Job};
 use crate::ui::{
@@ -9,9 +10,14 @@ use crate::ui::{
     theme::{accent, accent_dim, wash},
 };
 use egui::{Key, Modifiers, RichText, Slider, Stroke, Ui};
-use hive_core::ParticleSnapshot;
+use hive_analytics::ThermoHistory;
+use hive_core::{ParticleSnapshot, SimulationConfig};
 use std::collections::VecDeque;
 use std::sync::Arc;
+
+mod series_ui;
+mod summary;
+use summary::SummaryScanJob;
 
 pub(super) const TRAJECTORY_CACHE_CAPACITY: usize = 16;
 
@@ -78,6 +84,12 @@ impl TrajectoryCache {
 #[derive(Default)]
 pub(super) struct TrajectoryState {
     pub frames: Vec<Arc<ParticleSnapshot>>,
+    pub thermo_history: ThermoHistory,
+    pub source_path: Option<String>,
+    pub summaries: Vec<Option<Reading>>,
+    pub summary_done: usize,
+    pub summary_scan: Option<SummaryScanJob>,
+    pub summary_scan_gen: Option<u64>,
     pub active_idx: usize,
     pub reference_idx: Option<usize>,
     pub gen: u64,
@@ -87,8 +99,21 @@ pub(super) struct TrajectoryState {
 }
 
 impl TrajectoryState {
-    pub fn load(&mut self, frames: Vec<Arc<ParticleSnapshot>>, initial_obs: Arc<Observation>) {
+    pub fn load(
+        &mut self,
+        frames: Vec<Arc<ParticleSnapshot>>,
+        thermo_history: ThermoHistory,
+        source_path: Option<String>,
+        initial_obs: Arc<Observation>,
+        cfg: &SimulationConfig,
+    ) {
+        self.summary_scan = None;
+        self.summary_scan_gen = None;
         self.frames = frames;
+        self.thermo_history = thermo_history;
+        self.source_path = source_path;
+        self.summaries = vec![None; self.frames.len()];
+        self.summary_done = 0;
         self.active_idx = self.frames.len().saturating_sub(1);
         self.reference_idx = (self.frames.len() >= 2).then_some(0);
         self.gen = self.gen.wrapping_add(1);
@@ -97,6 +122,7 @@ impl TrajectoryState {
         if !self.frames.is_empty() {
             let key = self.active_key();
             self.cache.insert(key, Arc::clone(&initial_obs));
+            self.seed_summary_from_obs(self.active_idx, &initial_obs, cfg);
             self.last_obs = Some(initial_obs);
         } else {
             self.last_obs = None;
@@ -104,7 +130,13 @@ impl TrajectoryState {
     }
 
     pub fn clear(&mut self) {
+        self.summary_scan = None;
+        self.summary_scan_gen = None;
         self.frames.clear();
+        self.thermo_history.clear();
+        self.source_path = None;
+        self.summaries.clear();
+        self.summary_done = 0;
         self.active_idx = 0;
         self.reference_idx = None;
         self.gen = self.gen.wrapping_add(1);
@@ -114,8 +146,12 @@ impl TrajectoryState {
     }
 
     pub fn invalidate_cache(&mut self) {
+        self.summary_scan = None;
+        self.summary_scan_gen = None;
         self.gen = self.gen.wrapping_add(1);
         self.cache.clear();
+        self.summaries.fill(None);
+        self.summary_done = 0;
     }
 
     pub fn is_active(&self) -> bool {
@@ -186,6 +222,8 @@ impl Laboratory {
         }
         let obs = Arc::from(*observation);
         self.trajectory.cache.insert(key, Arc::clone(&obs));
+        self.trajectory
+            .seed_summary_from_obs(key.frame_idx, &obs, &self.cfg);
         if key == self.trajectory.active_key() {
             self.trajectory.last_obs = Some(obs);
             self.obs_version = self.obs_version.wrapping_add(1);
@@ -231,6 +269,7 @@ impl Laboratory {
         self.trajectory.reference_idx = Some(target);
         self.trajectory.invalidate_cache();
         self.ensure_active_trajectory_frame(ctx);
+        self.ensure_trajectory_summary_scan(ctx);
     }
 
     pub(super) fn invalidate_trajectory_and_recompute(&mut self, ctx: &egui::Context) {
@@ -240,6 +279,7 @@ impl Laboratory {
         self.trajectory.invalidate_cache();
         self.analysis_changed = false;
         self.ensure_active_trajectory_frame(ctx);
+        self.ensure_trajectory_summary_scan(ctx);
     }
 
     pub(super) fn ensure_active_trajectory_frame(&mut self, ctx: &egui::Context) {

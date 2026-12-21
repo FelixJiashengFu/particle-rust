@@ -10,7 +10,7 @@ use hive_analytics::{
     local::{LocalMap, MAX_LAB_PARTICLES},
     read_extended_xyz_frames_with_budget,
     scattering::ReciprocalPlane,
-    TrajectoryHydrationOptions, MAX_TRAJECTORY_BYTES,
+    ThermoHistory, TrajectoryHydrationOptions, MAX_TRAJECTORY_BYTES,
 };
 use hive_core::{
     ensure_valid_config, parse_yaml_config, ParticleSnapshot, SimulationConfig, MAX_YAML_BYTES,
@@ -36,6 +36,8 @@ pub struct LoadedTrajectory {
     pub cfg: Box<SimulationConfig>,
     pub plan: Plan,
     pub frames: Vec<Arc<ParticleSnapshot>>,
+    pub thermo_history: ThermoHistory,
+    pub source_path: Option<String>,
     pub obs: Box<Observation>,
 }
 
@@ -95,8 +97,6 @@ pub fn load_trajectory_file(path: &Path) -> Result<LoadedTrajectory> {
         parsed,
         &TrajectoryHydrationOptions {
             name: Some(name),
-            thermo_capacity: Some(16),
-            order_history_capacity: Some(16),
             ..Default::default()
         },
     )?;
@@ -125,6 +125,8 @@ pub fn load_trajectory_file(path: &Path) -> Result<LoadedTrajectory> {
         cfg: Box::new(hydrated.config),
         plan,
         frames: hydrated.frames,
+        thermo_history: hydrated.thermo_history,
+        source_path: Some(path.display().to_string()),
         obs: Box::new(obs),
     })
 }
@@ -351,6 +353,31 @@ mod tests {
         assert_eq!(single.frames.len(), 1);
         assert_eq!(single.frames[0].step, 0);
         assert!(single.obs.map.reference_step.is_none());
+    }
+
+    #[test]
+    fn trajectory_loader_retains_full_thermo_history_beyond_sixteen_frames() {
+        let cfg = parse_yaml_config(find_preset("21").unwrap().yaml).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 11);
+        let mut snaps = Vec::with_capacity(20);
+        for i in 0..20 {
+            if i > 0 {
+                sim.step(2);
+            }
+            snaps.push(sim.snapshot());
+        }
+        let refs: Vec<_> = snaps.iter().collect();
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["long.xyz", "long.xyz.gz"] {
+            let xyz_path = dir.path().join(name);
+            write_extended_xyz_trajectory(&xyz_path, &refs, &cfg).unwrap();
+            let loaded = load_trajectory_file(&xyz_path).unwrap();
+            assert_eq!(loaded.frames.len(), 20);
+            assert_eq!(loaded.thermo_history.points().len(), 20);
+            assert_eq!(loaded.thermo_history.points()[0].step, 0);
+            assert_eq!(loaded.thermo_history.points()[19].step, 38);
+            assert!(loaded.source_path.is_some());
+        }
     }
 
     #[test]

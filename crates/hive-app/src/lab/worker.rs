@@ -144,6 +144,40 @@ pub fn captured(
     )?)))
 }
 
+/// Computes a compact per-frame `Reading` (`ShellStats` + thermodynamic values)
+/// without retaining `LocalMap` or `ReciprocalPlane`.
+pub fn frame_reading(
+    frame: &ParticleSnapshot,
+    reference: Option<&ParticleSnapshot>,
+    probe: hive_analytics::local::Probe,
+    thermo: Option<&hive_analytics::ThermoPoint>,
+    cfg: &SimulationConfig,
+) -> Result<super::reading::Reading> {
+    let map = match reference {
+        Some(ref_snap) => hive_analytics::local::local_map(frame, Some(ref_snap), probe)
+            .or_else(|_| hive_analytics::local::local_map(frame, None, probe))?,
+        None => hive_analytics::local::local_map(frame, None, probe)?,
+    };
+    let (temperature, potential_energy) = match thermo {
+        Some(point) => (point.temperature as f64, point.potential_energy as f64),
+        None => {
+            let computed = hive_analytics::compute_thermo(frame, cfg, 0.0);
+            (
+                computed.temperature as f64,
+                computed.potential_energy as f64,
+            )
+        }
+    };
+    let n = frame.len().max(1) as f64;
+    Ok(super::reading::Reading {
+        step: frame.step,
+        time: frame.sim_time,
+        temperature,
+        potential_per_site: potential_energy / n,
+        shell: map.stats,
+    })
+}
+
 pub fn replay_observation(
     condition_yaml: &str,
     plan: &Plan,
