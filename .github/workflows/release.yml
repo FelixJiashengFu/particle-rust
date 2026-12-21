@@ -285,9 +285,10 @@ jobs:
           BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
           folder="$(mktemp -d)"
           for mode in hydrogen her battery transport; do
-            extra=()
-            if [ "$mode" = transport ]; then extra=(--start 1 --stop 4); fi
-            "$BIN" energy "$mode" "tools/examples/energy/$mode.csv" --out "$folder/$mode" "${extra[@]}"
+            # A nonempty argument list also works with nounset on macOS Bash 3.2.
+            args=(energy "$mode" "tools/examples/energy/$mode.csv" --out "$folder/$mode")
+            if [ "$mode" = transport ]; then args+=(--start 1 --stop 4); fi
+            "$BIN" "${args[@]}"
             for item in index.html results.json summary.csv conditions.csv SHA256SUMS.txt; do
               test -s "$folder/$mode/$item"
             done
