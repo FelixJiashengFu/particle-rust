@@ -8,7 +8,9 @@ use hive_core::builtin_presets;
 use super::super::*;
 use super::write_test_trajectory;
 use crate::app_state::{LeftTab, StudioState};
-use crate::studio::io_worker::{DialogKind, DialogOutcome, TrajectoryLoadOutcome};
+use crate::studio::io_worker::{
+    DialogKind, DialogOutcome, LoadedStudioData, TrajectoryLoadOutcome,
+};
 use crate::studio::sim_backend::mock::MockSimBackend;
 use crate::studio::SelectionCounts;
 use crate::ui::file_dialog::DialogResult;
@@ -97,7 +99,7 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
             .trajectory_tx
             .send(TrajectoryLoadOutcome {
                 generation: gen,
-                result: Ok(prepared),
+                result: Ok(LoadedStudioData::Trajectory(Box::new(prepared))),
             })
             .unwrap();
 

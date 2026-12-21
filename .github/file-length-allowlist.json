@@ -31,7 +31,7 @@
     "crates/hive-app/src/studio/panel_controller.rs": 1554,
     "crates/hive-app/src/studio/replay/tests.rs": 759,
     "crates/hive-app/src/studio/viewport_controller.rs": 1121,
-    "crates/hive-app/src/studio_app.rs": 595,
+    "crates/hive-app/src/studio_app.rs": 593,
     "crates/hive-app/src/trajectory/tests.rs": 1203,
     "crates/hive-app/src/ui/analytics_tab/tests/interactions_and_brush.rs": 574,
     "crates/hive-app/src/ui/analytics_tab/tests/layout_and_a11y.rs": 630,

@@ -93,23 +93,17 @@ impl StudioApp {
     ) -> Result<()> {
         let resolved =
             startup::resolve_launch_payload(loaded, startup_trajectory, startup_bundle, gui_args)?;
-        let startup::ResolvedStartup {
-            loaded,
-            prepared,
-            pending_lab_bundle,
-            gui_args,
-        } = resolved;
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 620.0])
-            .with_title(studio_window_title(gui_args.lang))
+            .with_title(studio_window_title(resolved.gui_args.lang))
             .with_app_id("particle-hive-rs")
             .with_drag_and_drop(true);
         if let Ok(icon) = load_app_icon() {
             viewport = viewport.with_icon(Arc::new(icon));
         }
 
-        let persist = !gui_args.fresh && gui_args.exit_after_frames.is_none();
+        let persist = !resolved.gui_args.fresh && resolved.gui_args.exit_after_frames.is_none();
         // eframe loads saved window geometry even when persist_window disables writes.
         // Keep fresh and automated runs on an empty settings file until the window closes.
         let isolated = (!persist)
@@ -133,7 +127,7 @@ impl StudioApp {
             "particle-hive-rs",
             native_options,
             Box::new(move |cc| {
-                let app = StudioApp::new(cc, loaded, prepared, pending_lab_bundle, gui_args)
+                let app = StudioApp::new(cc, resolved)
                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
                 Ok(Box::new(app))
             }),
@@ -144,10 +138,13 @@ impl StudioApp {
 
     fn new(
         cc: &eframe::CreationContext<'_>,
-        loaded: Option<LoadedConfig>,
-        prepared: Option<replay::PreparedTrajectory>,
-        pending_lab_bundle: Option<PathBuf>,
-        gui_args: GuiArgs,
+        startup::ResolvedStartup {
+            loaded,
+            prepared,
+            prepared_analytics_bundle: ab,
+            pending_lab_bundle,
+            gui_args,
+        }: startup::ResolvedStartup,
     ) -> Result<Self> {
         let rs = cc
             .wgpu_render_state
@@ -166,7 +163,7 @@ impl StudioApp {
             studio_window_title(lang).to_string(),
         ));
 
-        let mut state = startup::build_startup_state(loaded, prepared.as_ref(), lang)?;
+        let mut state = startup::build_startup_state(loaded, prepared.as_ref(), ab.as_ref(), lang)?;
         if !state.yaml_can_apply() {
             anyhow::bail!(invalid_config_message(&state));
         }
@@ -212,6 +209,7 @@ impl StudioApp {
             &mut camera,
             &mut analytics,
             prepared,
+            ab,
         );
         if gui_args.ui_demo == Some(UiDemo::Materials) {
             analytics.handle_analytics_action(

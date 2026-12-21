@@ -20,6 +20,12 @@ pub enum BundleWorkspaceDispatch {
     OpenZao(PathBuf),
 }
 
+/// Completed Studio payload returned by the background trajectory/bundle worker.
+pub enum LoadedStudioData {
+    Trajectory(Box<replay::PreparedTrajectory>),
+    AnalyticsBundle(Box<bundle::PreparedAnalyticsBundle>),
+}
+
 pub(super) enum TrajectoryLoadSource {
     File(PathBuf),
     Bundle {
@@ -77,7 +83,13 @@ pub(super) fn spawn_trajectory_worker(
                     Ok(BundleLoadResult::Trajectory(prepared)) => {
                         let _ = out_tx.send(TrajectoryLoadOutcome {
                             generation: req.generation,
-                            result: Ok(*prepared),
+                            result: Ok(LoadedStudioData::Trajectory(prepared)),
+                        });
+                    }
+                    Ok(BundleLoadResult::AnalyticsOnly(prepared)) => {
+                        let _ = out_tx.send(TrajectoryLoadOutcome {
+                            generation: req.generation,
+                            result: Ok(LoadedStudioData::AnalyticsBundle(prepared)),
                         });
                     }
                     Ok(BundleLoadResult::OpenLab(dir)) => {
