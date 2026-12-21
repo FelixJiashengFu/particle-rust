@@ -145,6 +145,7 @@ def _read_lab_samples_curve(
         )
         cols = validate_columns_against_header(active.columns, keys)
         cond_col, seed_col = keys.index("condition"), keys.index("seed")
+
         def _matches(rec: list[str]) -> bool:
             _require(len(rec) == len(keys))
             row_cond = parse_lab_key_int(rec[cond_col])
