@@ -10,9 +10,11 @@ use crate::app_state::StudioState;
 use crate::cli::GuiArgs;
 use crate::config_io::{load_config_source, LoadedConfig};
 use crate::history::DEFAULT_HISTORY_MAX_BYTES;
-use crate::studio::bundle::{self, BundleLoadResult};
+use crate::studio::bundle::{self, BundleLoadResult, PreparedAnalyticsBundle};
+use crate::studio::io_worker::LoadedStudioData;
 use crate::studio::replay::{self, PreparedTrajectory};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
+use crate::ui::toasts::ToastKind;
 
 const STARTUP_THERMO_CAPACITY: usize = 2048;
 
@@ -20,6 +22,7 @@ const STARTUP_THERMO_CAPACITY: usize = 2048;
 pub struct ResolvedStartup {
     pub loaded: Option<LoadedConfig>,
     pub prepared: Option<PreparedTrajectory>,
+    pub prepared_analytics_bundle: Option<PreparedAnalyticsBundle>,
     pub pending_lab_bundle: Option<PathBuf>,
     pub gui_args: GuiArgs,
 }
@@ -45,9 +48,22 @@ pub fn resolve_launch_payload(
             BundleLoadResult::Trajectory(prepared) => Ok(ResolvedStartup {
                 loaded,
                 prepared: Some(*prepared),
+                prepared_analytics_bundle: None,
                 pending_lab_bundle: None,
                 gui_args,
             }),
+            BundleLoadResult::AnalyticsOnly(prepared) => {
+                if loaded.is_none() && prepared.config.is_none() {
+                    loaded = Some(load_config_source(None, None, "01_morse_liquids")?);
+                }
+                Ok(ResolvedStartup {
+                    loaded,
+                    prepared: None,
+                    prepared_analytics_bundle: Some(*prepared),
+                    pending_lab_bundle: None,
+                    gui_args,
+                })
+            }
             BundleLoadResult::OpenLab(dir) => {
                 gui_args.lab = true;
                 if loaded.is_none() {
@@ -56,6 +72,7 @@ pub fn resolve_launch_payload(
                 Ok(ResolvedStartup {
                     loaded,
                     prepared: None,
+                    prepared_analytics_bundle: None,
                     pending_lab_bundle: Some(dir),
                     gui_args,
                 })
@@ -68,6 +85,7 @@ pub fn resolve_launch_payload(
                 Ok(ResolvedStartup {
                     loaded,
                     prepared: None,
+                    prepared_analytics_bundle: None,
                     pending_lab_bundle: None,
                     gui_args,
                 })
@@ -82,6 +100,7 @@ pub fn resolve_launch_payload(
     Ok(ResolvedStartup {
         loaded,
         prepared,
+        prepared_analytics_bundle: None,
         pending_lab_bundle: None,
         gui_args,
     })
@@ -103,14 +122,16 @@ pub fn prepare_startup_trajectory(
     .map_err(|err| anyhow::anyhow!(err))
 }
 
-/// Builds the initial `StudioState` from either a hydrated startup trajectory or a loaded YAML config.
+/// Builds the initial `StudioState` from a hydrated startup trajectory, analytics-only bundle,
+/// or loaded YAML config.
 pub fn build_startup_state(
     loaded: Option<LoadedConfig>,
     prepared: Option<&PreparedTrajectory>,
+    prepared_analytics: Option<&PreparedAnalyticsBundle>,
     lang: UiLang,
 ) -> Result<StudioState> {
-    match (prepared, loaded) {
-        (Some(p), _) => {
+    match (prepared, prepared_analytics, loaded) {
+        (Some(p), _, _) => {
             let seed = p.bundle.as_ref().map_or(42, |b| b.seed);
             let mut state = StudioState::from_config(
                 p.hydrated.config.clone(),
@@ -121,8 +142,16 @@ pub fn build_startup_state(
             state.sim.used_fallback_config = p.hydrated.used_fallback_config;
             Ok(state)
         }
-        (None, Some(l)) => StudioState::from_yaml(&l.yaml_text, l.preset_id, l.file_path, 42, lang),
-        (None, None) => anyhow::bail!("No startup configuration or trajectory provided"),
+        (None, Some(ab), _) if ab.config.is_some() => StudioState::from_config(
+            ab.config.clone().expect("checked above"),
+            Some(ab.bundle_dir.clone()),
+            ab.bundle.seed,
+            lang,
+        ),
+        (None, _, Some(l)) => {
+            StudioState::from_yaml(&l.yaml_text, l.preset_id, l.file_path, 42, lang)
+        }
+        (None, _, None) => anyhow::bail!("No startup configuration or trajectory provided"),
     }
 }
 
@@ -157,19 +186,43 @@ pub fn init_startup_gpu(
     }
 }
 
-/// Attaches a hydrated startup trajectory (or refreshes color mode for a normal YAML launch).
+/// Applies a trajectory-free study bundle to `AnalyticsCache` without disturbing the live 3D
+/// GPU viewport, pausing live simulation readback into `ThermoHistory`.
+pub(crate) fn apply_analytics_bundle(
+    state: &mut StudioState,
+    analytics: &mut crate::studio::analytics_controller::AnalyticsController,
+    prepared: PreparedAnalyticsBundle,
+) {
+    let lang = state.chrome.lang;
+    let study_name = prepared.bundle.study_name.clone();
+    analytics
+        .cache
+        .apply_analytics_bundle(prepared.thermo_history, prepared.bundle);
+    state.sim.pause();
+    state.notify(
+        format!("{}: {study_name}", lang.tr(Msg::BundleLoadedAnalyticsOnly)),
+        ToastKind::Success,
+    );
+}
+
+/// Attaches a hydrated startup trajectory or analytics-only bundle (or refreshes color mode for a
+/// normal YAML launch).
 pub fn finalize_startup_trajectory(
     state: &mut StudioState,
     sim: &dyn crate::studio::sim_backend::SimulationBackend,
     camera: &mut crate::studio::camera_controller::CameraController,
     analytics: &mut crate::studio::analytics_controller::AnalyticsController,
     prepared: Option<PreparedTrajectory>,
+    prepared_analytics: Option<PreparedAnalyticsBundle>,
 ) {
     if let Some(p) = prepared {
         analytics.cache.bundle = p.bundle;
         replay::attach_hydrated_trajectory(
             state, sim, camera, analytics, None, &p.path, p.hydrated,
         );
+    } else if let Some(ab) = prepared_analytics {
+        analytics.on_color_mode_changed(state, sim);
+        apply_analytics_bundle(state, analytics, ab);
     } else {
         analytics.on_color_mode_changed(state, sim);
     }
@@ -207,15 +260,18 @@ pub(crate) fn poll_background_io_with_backend<B: crate::studio::sim_backend::Sim
     crate::studio::io_worker::IoWorker::poll_dialog_and_export_io(session, ctx, render_rgba);
     for outcome in session.io.poll_trajectory_loads() {
         match outcome.result {
-            Ok(prepared) => {
+            Ok(LoadedStudioData::Trajectory(prepared)) => {
                 replay::commit_prepared_trajectory(
                     &mut session.state,
                     &session.sim,
                     &mut session.camera,
                     &mut session.analytics,
                     session.panels.layout.as_ref(),
-                    prepared,
+                    *prepared,
                 );
+            }
+            Ok(LoadedStudioData::AnalyticsBundle(prepared)) => {
+                apply_analytics_bundle(&mut session.state, &mut session.analytics, *prepared);
             }
             Err(detail) => {
                 replay::report_trajectory_load_failed(&mut session.state, &detail);

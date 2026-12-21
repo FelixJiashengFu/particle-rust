@@ -148,7 +148,7 @@ impl AnalyticsCache {
     /// Out-of-order or duplicate samples are ignored; explicit resets call `clear_thermo`
     /// or `clear_all`.
     pub fn push_thermo(&mut self, point: ThermoPoint) {
-        if !self.thermo_history.push_monotonic(point) {
+        if self.is_analytics_only_bundle() || !self.thermo_history.push_monotonic(point) {
             return;
         }
         if self.kinetic_only_pressure_through_step.is_some_and(|step| {
@@ -416,6 +416,28 @@ impl AnalyticsCache {
             }
         }
         frames
+    }
+
+    /// True when the active `AnalyticsCache` displays a trajectory-free study bundle.
+    pub fn is_analytics_only_bundle(&self) -> bool {
+        self.bundle.as_deref().is_some_and(|b| b.is_analytics_only)
+    }
+
+    /// Attaches a trajectory-free study bundle's saved thermodynamics and metadata without
+    /// touching 3D simulation frames.
+    pub fn apply_analytics_bundle(
+        &mut self,
+        thermo_history: ThermoHistory,
+        bundle: Box<crate::studio::bundle::BundleRunContext>,
+    ) {
+        self.thermo_history = thermo_history;
+        self.kinetic_only_pressure_through_step = None;
+        self.energy_reference = None;
+        self.active_sim_time = None;
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+        self.bundle = Some(bundle);
     }
 
     pub fn clear_all(&mut self) {

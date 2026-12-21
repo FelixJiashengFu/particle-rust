@@ -34,8 +34,8 @@ mod trajectory_worker;
 use dialogs::dialog_spec;
 pub use dialogs::save_color_image_png;
 pub(crate) use trajectory_worker::handle_dropped_paths;
-pub use trajectory_worker::BundleWorkspaceDispatch;
 use trajectory_worker::{spawn_trajectory_worker, TrajectoryLoadRequest, TrajectoryLoadSource};
+pub use trajectory_worker::{BundleWorkspaceDispatch, LoadedStudioData};
 
 use crate::ui::file_dialog::{AsyncDialogRunner, DialogResult};
 use crate::ui::i18n::{Msg, UiLang};
@@ -91,7 +91,7 @@ impl DialogOutcome {
 /// Completed background trajectory load tagged with the generation it was requested at.
 pub struct TrajectoryLoadOutcome {
     pub generation: u64,
-    pub result: std::result::Result<replay::PreparedTrajectory, String>,
+    pub result: std::result::Result<LoadedStudioData, String>,
 }
 
 struct DrainingRecording {
