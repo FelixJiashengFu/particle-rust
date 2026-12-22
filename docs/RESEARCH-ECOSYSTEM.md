@@ -1,5 +1,9 @@
 # Particle/Dance 科研工具选型 · Research ecosystem
 
+[二维自由能与代表构象 · 2D landscapes and representative frames](LANDSCAPE.md) · v0.16.0 · MDAnalysis + MDTraj
+
+用 [MDAnalysis](https://docs.mdanalysis.org/stable/documentation_pages/lib/distances.html) 读取坐标，再与 [MDTraj](https://mdtraj.readthedocs.io/en/latest/api/generated/mdtraj.compute_dihedrals.html) 的距离、角度与二面角计算逐帧比对。两者共享输入坐标。另用 [SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.softmax.html) 构造离散 Boltzmann 参考分布，检查二维网格、跨周期选区与多种子区间覆盖率。
+
 [伞形采样与自由能](UMBRELLA.md) · [局部与全局有序](LOCAL-ORDER.md) · [直接散射](SCATTERING.md) · [采样诊断](SAMPLING.md) · [分子计算](MOLECULAR-QM.md) · [周期紧束缚](PERIODIC-XTB.md)
 
 **English guide.** For [umbrella sampling](UMBRELLA.md), run native Rust WHAM on a window CSV. OpenMM generates two benchmarks, MDAnalysis checks periodic distances and PyMBAR independently reweights the same samples. The PLUMED interface reads COLVAR files without running PLUMED. The remaining tables cover six other integrations, six supporting libraries, two method references and eight candidates.

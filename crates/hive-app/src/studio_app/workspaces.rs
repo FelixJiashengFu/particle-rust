@@ -107,13 +107,18 @@ pub(super) fn ensure_laboratory<'a, B: SimulationBackend>(
         .expect("open_or_sync_from_studio initializes the laboratory")
 }
 
+pub(super) fn initial_umbrella(args: &super::GuiArgs) -> Option<Box<crate::umbrella::Panel>> {
+    args.landscape
+        .then(|| Box::new(crate::umbrella::Panel::landscape()))
+}
+
 pub(super) fn startup_panels(
     args: &super::GuiArgs,
     state: &mut crate::app_state::StudioState,
     ctx: &egui::Context,
 ) -> Option<crate::energy::Panel> {
     state.runtime.lab_open |= args.lab;
-    if args.umbrella {
+    if args.umbrella || args.landscape {
         state.runtime.open_umbrella(ctx);
     }
     if args.deepmd {

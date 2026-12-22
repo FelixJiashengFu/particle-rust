@@ -13,6 +13,7 @@ mod export_helpers;
 mod headless;
 mod history;
 mod lab;
+mod landscape;
 mod orchestration;
 mod paired_sweep;
 mod png_worker;
@@ -133,6 +134,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Deepmd(cmd)) => deepmd::run(cmd),
         Some(Command::Energy(cmd)) => energy::run(cmd),
         Some(Command::Umbrella(args)) => umbrella::run(args),
+        Some(Command::Landscape(args)) => landscape::run(*args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),

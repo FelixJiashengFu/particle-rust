@@ -1,5 +1,7 @@
 # 从伞形采样到自由能 · Umbrella sampling and free energy
 
+[二维自由能与代表构象 · 2D landscapes and representative frames](LANDSCAPE.md) · v0.16.0 · MDAnalysis + MDTraj
+
 **问题**　多个谐和约束窗口是否能重建同一温度、同一底层势能下的一维平衡自由能？先看相邻窗口的重叠和低采样区，再比较两种算法以及独立重复。普通无偏轨迹不能靠事后填写弹簧常数变成伞形采样数据。
 
 **Scope.** One nonperiodic collective variable (CV), a common temperature and Hamiltonian, and one static harmonic umbrella per window. The native Rust solver works offline without Python. Optional tools generate and validate examples or read external files. The normal GPU simulator does not apply these restraints. Periodic torsions, time-dependent bias, temperature exchange and multiple simultaneous biased CVs require other estimators.

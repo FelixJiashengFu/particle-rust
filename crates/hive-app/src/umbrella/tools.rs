@@ -1,5 +1,6 @@
 //! Optional local Python integrations. The native analysis path never starts an interpreter.
 mod form;
+mod landscape;
 mod results;
 mod runner;
 
@@ -17,6 +18,8 @@ use std::{
 };
 
 pub(super) enum Event {
+    Landscape(PathBuf),
+    SurfaceCheck(PathBuf),
     Csv(PathBuf),
     Thinned(PathBuf),
     Mbar(PathBuf),
@@ -26,6 +29,11 @@ pub(super) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Task {
     Check,
+    External,
+    Rotors,
+    SurfaceCheck,
+    Frames,
+    Coverage,
     Well,
     Pair,
     Plumed,
@@ -37,8 +45,26 @@ enum Task {
 }
 
 impl Task {
+    const ALL: [Self; 13] = [
+        Self::Well,
+        Self::Pair,
+        Self::Plumed,
+        Self::Distance,
+        Self::Mbar,
+        Self::Thin,
+        Self::Benchmark,
+        Self::Study,
+        Self::External,
+        Self::Rotors,
+        Self::SurfaceCheck,
+        Self::Frames,
+        Self::Coverage,
+    ];
     fn title(self, l: UiLang) -> &'static str {
         match self {
+            Self::External | Self::Rotors | Self::SurfaceCheck | Self::Frames | Self::Coverage => {
+                self.surface_title(l)
+            }
             Self::Check => tr(
                 l,
                 "Environment",
@@ -124,6 +150,8 @@ enum Picker {
     Manifest,
     Trajectory,
     Saved,
+    Pdb,
+    External,
 }
 
 #[derive(Clone)]
@@ -137,6 +165,7 @@ struct Simulation {
 
 #[derive(Clone)]
 struct Settings {
+    surface: landscape::Surface,
     task: Task,
     python: String,
     folder: String,
@@ -161,6 +190,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            surface: landscape::Surface::default(),
             task: Task::Well,
             python: std::env::var("HIVE_GUI_PYTHON").unwrap_or_default(),
             folder: String::new(),
@@ -207,6 +237,8 @@ impl Settings {
             Picker::Manifest => &mut self.manifest,
             Picker::Trajectory => &mut self.trajectory,
             Picker::Saved => &mut self.saved,
+            Picker::Pdb => &mut self.surface.pdb,
+            Picker::External => &mut self.surface.trajectory,
         }
     }
 }
@@ -221,6 +253,32 @@ pub(super) struct Tools {
 }
 
 impl Tools {
+    pub(super) fn is_landscape(&self) -> bool {
+        matches!(
+            self.options.task,
+            Task::External | Task::Rotors | Task::SurfaceCheck | Task::Frames | Task::Coverage
+        )
+    }
+
+    pub(super) fn set_landscape(&mut self, profile: Option<&Path>) {
+        self.options.surface.profile = profile.map(Path::to_path_buf);
+    }
+
+    pub(super) fn choose_trajectory(&mut self) {
+        self.options.task = Task::External;
+        self.error = None;
+    }
+
+    pub(super) fn choose_check(&mut self) {
+        self.options.task = Task::SurfaceCheck;
+        self.error = None;
+    }
+
+    pub(super) fn choose_frames(&mut self) {
+        self.options.task = Task::Frames;
+        self.error = None;
+    }
+
     pub(super) fn new() -> Self {
         Self {
             options: Settings::default(),
@@ -250,6 +308,11 @@ impl Tools {
         if let Some(job) = &self.job {
             match job.rx.try_recv() {
                 Ok(Ok(mut outcome)) => {
+                    if outcome.ok && outcome.task == Task::Rotors {
+                        if let Some(path) = &outcome.path {
+                            self.options.surface.use_generated(path);
+                        }
+                    }
                     self.pending = outcome.event.take();
                     self.last = Some(outcome);
                 }
@@ -285,6 +348,9 @@ impl Tools {
                 let spec = match key {
                     Picker::Saved | Picker::Folder => FileDialogSpec::pick_folder(),
                     Picker::Python => FileDialogSpec::pick_file(),
+                    Picker::Pdb => FileDialogSpec::pick_file().with_filter("PDB", &["pdb"]),
+                    Picker::External => FileDialogSpec::pick_file()
+                        .with_filter("XTC / TRR / DCD", &["xtc", "trr", "dcd"]),
                     Picker::Manifest => FileDialogSpec::pick_file().with_filter("JSON", &["json"]),
                     Picker::Trajectory => {
                         FileDialogSpec::pick_file().with_filter("XYZ", &["xyz", "gz"])
@@ -379,16 +445,7 @@ fn all_tool_forms_render_without_starting_python() {
     tools.options.python = "selected-interpreter".into();
     tools.options.reuse = true;
     for lang in UiLang::ALL {
-        for task in [
-            Task::Well,
-            Task::Pair,
-            Task::Plumed,
-            Task::Distance,
-            Task::Mbar,
-            Task::Thin,
-            Task::Benchmark,
-            Task::Study,
-        ] {
+        for task in Task::ALL {
             tools.options.task = task;
             for width in [400., 1060.] {
                 let input = egui::RawInput {

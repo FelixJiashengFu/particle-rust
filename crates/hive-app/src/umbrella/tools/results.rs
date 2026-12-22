@@ -106,12 +106,103 @@ fn study(ui: &mut Ui, l: UiLang, data: &Value, path: &Path) -> Option<Event> {
     event
 }
 
+fn surface_results(ui: &mut Ui, l: UiLang, out: &runner::Outcome, path: &Path) {
+    let data = &out.summary;
+    match out.task {
+        Task::Coverage => {
+            ui.strong(format!(
+                "{}   {}/{}  ·  {}",
+                tr(
+                    l,
+                    "Coverage across all seeds",
+                    "全部种子的覆盖率",
+                    "Couverture toutes graines",
+                    "Abdeckung über alle Läufe",
+                    "Покриття за всіма запусками"
+                ),
+                data["covered"],
+                data["seeds"],
+                number(&data["coverage"])
+            ));
+            ui.label(format!(
+                "Wilson 95%   [{} … {}]   ·   {} {}",
+                number(&data["wilson_95"][0]),
+                number(&data["wilson_95"][1]),
+                data["valid_intervals"],
+                tr(
+                    l,
+                    "valid intervals",
+                    "个有效区间",
+                    "intervalles valides",
+                    "gültige Intervalle",
+                    "дійсних інтервалів"
+                )
+            ));
+            ui.label(format!(
+                "ΔF / kBT  {}   ·   RMSE / kBT  {}   ·   TV ≤ {}    {}/{}",
+                number(&data["expected_delta_f_kbt"]),
+                number(&data["rmse_kbt"]),
+                number(&data["max_tv"]),
+                data["tv_passes"],
+                data["seeds"]
+            ));
+            path_row(ui, l, &path.with_file_name("seeds.csv"));
+            path_row(ui, l, &path.with_file_name("protocol.json"));
+        }
+        Task::External | Task::Rotors => {
+            ui.strong(format!(
+                "{}  {}",
+                data["frames"],
+                tr(l, "frames", "帧", "images", "Bilder", "кадрів")
+            ));
+            for axis in ["x", "y"] {
+                let a = &data[axis];
+                ui.label(format!(
+                    "{}   ·   max |Δ| {:.3e} {}",
+                    a["label"].as_str().unwrap_or(axis),
+                    a["max_abs_error"].as_f64().unwrap_or_default(),
+                    a["unit"].as_str().unwrap_or_default()
+                ));
+            }
+            if out.task == Task::Rotors {
+                path_row(ui, l, &path.with_file_name("rotors.pdb"));
+                path_row(ui, l, &path.with_file_name("rotors.xtc"));
+            }
+        }
+        Task::SurfaceCheck => {
+            ui.label(format!(
+                "TV {}   ·   max TV {}   ·   {} / {}",
+                number(&data["total_variation"]),
+                number(&data["max_tv"]),
+                data["supported_cells"],
+                data["total_cells"]
+            ));
+        }
+        Task::Frames => {
+            for (key, name) in [("a", "A.pdb"), ("b", "B.pdb")] {
+                let frame = &data["frames"][key];
+                ui.strong(format!(
+                    "{name}   ·   #{}    x {}    y {}",
+                    frame["frame"],
+                    number(&frame["x"]),
+                    number(&frame["y"])
+                ));
+                path_row(ui, l, &path.with_file_name(name));
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
 fn summary(ui: &mut Ui, l: UiLang, out: &runner::Outcome, path: &Path) -> Option<Event> {
     let data = &out.summary;
     if data.is_null() {
         return None;
     }
     match out.task {
+        Task::External | Task::Rotors | Task::SurfaceCheck | Task::Frames | Task::Coverage => {
+            surface_results(ui, l, out, path)
+        }
         Task::Distance => {
             ui.label(format!(
                 "{}  ·  {}   ·   Δt {} ps   ·   max |Δd| {:.3e} nm",
@@ -212,7 +303,7 @@ impl Tools {
                     job.stop();
                 }
             });
-            if job.task == Task::Study {
+            if matches!(job.task, Task::Study | Task::Coverage) {
                 ui.weak(tr(
                     l,
                     "Cancelling stops Python. An active native calculation may finish.",

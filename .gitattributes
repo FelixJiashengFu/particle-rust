@@ -2,5 +2,9 @@
 *.ttf binary
 tools/examples/umbrella/*.gz binary
 tools/examples/umbrella/*.json text eol=lf
+tools/examples/landscape/*.gz binary
+tools/examples/landscape/*.xtc binary
+tools/examples/landscape/*.pdb text eol=lf -whitespace
+tools/examples/landscape/*.json text eol=lf
 
 **/deepmd/cyclohexane.bin binary
