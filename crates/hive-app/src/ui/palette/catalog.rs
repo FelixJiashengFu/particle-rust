@@ -78,6 +78,16 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         crate::deepmd::SHORTCUT,
         "deepmd cyclohexane neural potential molecular dynamics NVE 环己烷 机器学习势 分子动力学",
     ));
+    let (title, translations) = cx.both(Msg::UmbrellaLab);
+    out.push(entry(
+        StudioAction::OpenUmbrella,
+        title,
+        lang.tr(Msg::Action),
+        crate::umbrella::SHORTCUT,
+        format!(
+            "WHAM umbrella sampling PMF MBAR PLUMED COLVAR OpenMM 伞形采样 平均力势 {translations}"
+        ),
+    ));
     push_preset_and_tool_entries(&cx, &mut out);
     push_brush_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);

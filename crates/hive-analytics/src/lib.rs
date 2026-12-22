@@ -30,6 +30,7 @@ pub(crate) mod test_support;
 pub mod thermo;
 pub mod trajectory;
 pub mod transport;
+pub mod umbrella;
 pub mod velocity;
 
 pub use audit::{

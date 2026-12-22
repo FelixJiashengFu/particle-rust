@@ -126,7 +126,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+          .venv/bin/python -m pip install -e ".[qm,research,dev,umbrella]"
 
       - name: Verify Python tools (lint, format, types, unit tests)
         env:
@@ -288,6 +288,20 @@ jobs:
           test -s "$folder/chair/cyclohexane.xyz"
           test -s "$folder/chair/metadata.json"
           test "$(wc -l < "$folder/chair/observables.csv")" -eq 42
+
+      - name: Verify free-energy analysis in the shipping executable
+        if: matrix.run_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          folder="$(mktemp -d)"
+          gzip -dc tools/examples/umbrella/well.csv.gz > "$folder/well.csv"
+          cp tools/examples/umbrella/well.csv.json "$folder/"
+          "$BIN" umbrella "$folder/well.csv" --unit nm --min -2 --max 2 --bins 80 --out "$folder/profile"
+          for item in index.html profile.json profile.csv overlap.csv SHA256SUMS.txt; do
+            test -s "$folder/profile/$item"
+          done
 
       - name: Smoke-test Energy Lab in the shipping executable
         if: matrix.run_tests

@@ -1,4 +1,6 @@
 *.pdf binary
 *.ttf binary
+tools/examples/umbrella/*.gz binary
+tools/examples/umbrella/*.json text eol=lf
 
 **/deepmd/cyclohexane.bin binary

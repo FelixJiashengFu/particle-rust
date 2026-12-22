@@ -1,8 +1,7 @@
 mod commands;
 use commands::match_command_shortcut;
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use egui::{Key, Modifiers, ViewportCommand};
 use hive_analytics::compute_thermo;
@@ -24,8 +23,7 @@ use crate::studio::viewport_controller::ViewportController;
 use crate::ui::analytics_tab::{AnalyticsAction, HEAVY_ANALYTICS_LIMIT};
 use crate::ui::i18n::{preset_text, studio_window_title, tool_label, Msg};
 use crate::ui::panels::PanelId;
-use crate::ui::themes::UiTone;
-use crate::ui::toasts::ToastKind;
+use crate::ui::{themes::UiTone, toasts::ToastKind};
 
 pub fn effective_overrides_for_gpu(state: &StudioState, step: u64) -> RuntimeOverrides {
     state.sim.effective_overrides_for_gpu(step)
@@ -594,6 +592,7 @@ pub fn apply_action<B: SimulationBackend>(
         | StudioAction::ToggleHelp
         | StudioAction::OpenLab
         | StudioAction::OpenDeepmd
+        | StudioAction::OpenUmbrella
         | StudioAction::OpenEnergy
         | StudioAction::OpenZao
         | StudioAction::OpenAppearance
@@ -788,6 +787,7 @@ fn apply_panel_layout_action<B: SimulationBackend>(
         StudioAction::OpenZao => session.open_zao(ctx),
         StudioAction::OpenEnergy => session.open_energy(ctx),
         StudioAction::OpenDeepmd => session.open_deepmd(ctx),
+        StudioAction::OpenUmbrella => session.open_umbrella(ctx),
         StudioAction::OpenAppearance => {
             let chrome = &mut session.state.chrome;
             let p = chrome.panels.get_mut(PanelId::Inspector);
@@ -1622,10 +1622,10 @@ mod tests {
 
     #[test]
     fn command_shortcuts_remain_active_regardless_of_single_key_mode() {
-        assert!(matches!(
-            run_command_key(key_raw_input(Key::D, Modifiers::COMMAND | Modifiers::SHIFT)),
-            StudioAction::OpenDeepmd
-        ));
+        let command_shift =
+            |key| run_command_key(key_raw_input(key, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(matches!(command_shift(Key::D), StudioAction::OpenDeepmd));
+        assert!(matches!(command_shift(Key::U), StudioAction::OpenUmbrella));
         assert_eq!(
             action_discriminant(run_command_key(key_raw_input(Key::L, Modifiers::COMMAND))),
             "OpenLab"

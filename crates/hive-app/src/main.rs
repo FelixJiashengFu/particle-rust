@@ -22,6 +22,7 @@ mod studio_app;
 mod study_bundle;
 mod trajectory;
 mod ui;
+mod umbrella;
 mod zao;
 
 use std::path::PathBuf;
@@ -131,6 +132,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
         Some(Command::Deepmd(cmd)) => deepmd::run(cmd),
         Some(Command::Energy(cmd)) => energy::run(cmd),
+        Some(Command::Umbrella(args)) => umbrella::run(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),

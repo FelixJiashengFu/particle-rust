@@ -1,4 +1,4 @@
-//! Shared top header bar for full-screen workspaces (Materials, Energy and ZAO).
+//! Shared top header bar and Workbench launchers for full-screen workspaces.
 
 use egui::{Align, Button, Layout, RichText, Role, Ui};
 
@@ -88,6 +88,11 @@ pub fn launchers(ui: &mut Ui, lang: UiLang) -> Option<crate::actions::StudioActi
             Msg::EnergyLab,
             crate::energy::SHORTCUT,
             StudioAction::OpenEnergy,
+        ),
+        (
+            Msg::UmbrellaLab,
+            crate::umbrella::SHORTCUT,
+            StudioAction::OpenUmbrella,
         ),
         (
             Msg::DeepmdLab,

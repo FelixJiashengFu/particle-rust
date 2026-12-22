@@ -10,6 +10,7 @@ pub(super) fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
         (shift, Key::Z, StudioAction::OpenZao),
         (shift, Key::E, StudioAction::OpenEnergy),
         (shift, Key::D, StudioAction::OpenDeepmd),
+        (shift, Key::U, StudioAction::OpenUmbrella),
         (shift, Key::S, StudioAction::SaveStudioScreenshot),
         (cmd, Key::S, StudioAction::SaveYaml),
         (cmd, Key::O, StudioAction::OpenYaml),

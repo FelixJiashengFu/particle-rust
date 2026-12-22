@@ -44,16 +44,22 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
     let yaml_path = tmp.path().join("deferred_open.yml");
     let traj_path = tmp.path().join("deferred_traj.xyz");
 
-    for (lab_open, zao_open) in [(true, false), (false, true), (false, false)] {
+    for (lab_open, zao_open, umbrella_open) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (false, false, true),
+    ] {
         let mut session = make_mock_session(0, 7);
         let alt_preset = &builtin_presets()[1];
         std::fs::write(&yaml_path, alt_preset.yaml).unwrap();
         write_test_trajectory(&traj_path, session.state.sim.effective_config(), 4);
 
-        // 1. OpenYaml dialog resolves while Lab or ZAO is open.
+        // 1. OpenYaml dialog resolves while the workspace is open.
         session.state.runtime.lab_open = lab_open;
         session.state.runtime.zao_open = zao_open;
-        session.state.runtime.energy_open = !lab_open && !zao_open;
+        session.state.runtime.umbrella_open = umbrella_open;
+        session.state.runtime.energy_open = !lab_open && !zao_open && !umbrella_open;
         session.io.inject_dialog_result(DialogResult::Selected {
             key: DialogKind::OpenYaml,
             path: yaml_path.clone(),
@@ -61,7 +67,7 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
 
         assert!(
             !poll_background_io_if_studio_active(&mut session, &ctx, |_, _, _, _| Ok(Vec::new())),
-            "background I/O must not poll while lab_open={lab_open}, zao_open={zao_open}"
+            "background I/O must not poll in an active workspace"
         );
         assert_eq!(session.state.runtime.lab_open, lab_open);
         assert_eq!(session.state.runtime.zao_open, zao_open);
@@ -71,6 +77,7 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
         session.state.runtime.lab_open = false;
         session.state.runtime.zao_open = false;
         session.state.runtime.energy_open = false;
+        session.state.runtime.umbrella_open = false;
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
@@ -81,7 +88,7 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
             Some(yaml_path.as_path())
         );
 
-        // 2. TrajectoryLoadOutcome resolves while Lab or ZAO is open.
+        // 2. TrajectoryLoadOutcome resolves while the workspace is open.
         let prepared = replay::prepare_trajectory_from_path(
             &traj_path,
             session.analytics.history.max_bytes(),
@@ -93,7 +100,8 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
         let gen = session.io.invalidate_trajectory_loads();
         session.state.runtime.lab_open = lab_open;
         session.state.runtime.zao_open = zao_open;
-        session.state.runtime.energy_open = !lab_open && !zao_open;
+        session.state.runtime.umbrella_open = umbrella_open;
+        session.state.runtime.energy_open = !lab_open && !zao_open && !umbrella_open;
         session
             .io
             .trajectory_tx
@@ -116,6 +124,7 @@ fn background_io_is_deferred_while_a_workspace_is_open_and_applies_on_studio_ret
         session.state.runtime.lab_open = false;
         session.state.runtime.zao_open = false;
         session.state.runtime.energy_open = false;
+        session.state.runtime.umbrella_open = false;
         assert!(poll_background_io_if_studio_active(
             &mut session,
             &ctx,
@@ -210,6 +219,7 @@ fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace()
         (UiLang::En.tr(Msg::ZaoOpen), false, true),
         (UiLang::En.tr(Msg::EnergyLab), false, false),
         (UiLang::En.tr(Msg::DeepmdLab), false, false),
+        (UiLang::En.tr(Msg::UmbrellaLab), false, false),
     ];
 
     for (button_label, expect_lab, expect_zao) in cases {
@@ -306,6 +316,10 @@ fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace()
             session.state.runtime.deepmd_open,
             button_label == UiLang::En.tr(Msg::DeepmdLab)
         );
+        assert_eq!(
+            session.state.runtime.umbrella_open,
+            button_label == UiLang::En.tr(Msg::UmbrellaLab)
+        );
         assert!(
             !session.state.runtime.is_recording(),
             "clicking `{button_label}` must stop active recording"
@@ -314,5 +328,48 @@ fn workbench_workspace_buttons_stop_active_recording_before_entering_workspace()
             !session.io.has_recording_worker(),
             "clicking `{button_label}` must finalize and drop PngEncodeWorker"
         );
+    }
+}
+
+#[test]
+fn umbrella_startup_and_palette_restore_studio_focus() {
+    use crate::actions::StudioAction;
+    use crate::ui::palette::{entries, help_rows, search};
+
+    let ctx = egui::Context::default();
+    let mut session = make_mock_session(0, 7);
+    let original = egui::Id::unique("studio_focus");
+    ctx.memory_mut(|m| m.request_focus(original));
+    let gui = GuiArgs {
+        umbrella: true,
+        ..Default::default()
+    };
+    assert!(workspaces::startup_panels(&gui, &mut session.state, &ctx).is_none());
+    assert!(session.state.runtime.workspace_open());
+    assert!(session.state.runtime.umbrella_focus.take_pending());
+    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("umbrella_content")));
+    session.state.runtime.close_umbrella(&ctx);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(original));
+    assert!(!session.state.runtime.workspace_open());
+
+    for lang in UiLang::ALL {
+        session.state.chrome.lang = lang;
+        let all = entries(&session.state);
+        let results = search(&all, "WHAM");
+        let command = results
+            .iter()
+            .find(|e| matches!(e.action, StudioAction::OpenUmbrella))
+            .expect("WHAM should find Free Energy in every Studio language");
+        assert_eq!(command.title, lang.tr(Msg::UmbrellaLab));
+        assert_eq!(command.keys, crate::umbrella::SHORTCUT);
+        let rows = help_rows(session.state.chrome.single_key_shortcuts, lang);
+        assert!(rows.iter().any(|(key, msg)| {
+            key == crate::umbrella::SHORTCUT && matches!(msg, Msg::UmbrellaLab)
+        }));
+        apply_action(&ctx, command.action, &mut session);
+        assert!(session.state.runtime.umbrella_open);
+        assert!(session.state.runtime.umbrella_focus.take_pending());
+        session.state.runtime.close_umbrella(&ctx);
+        assert!(!session.state.runtime.workspace_open());
     }
 }

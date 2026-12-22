@@ -4,6 +4,8 @@
 
 [Energy Lab · 制氢与电池研究](ENERGY.md) connects native charge transport with a fit-window diagnostic and provides separate analysis of electrolysis measurements, hydrogen adsorption calculations and battery cycling data.
 
+[伞形采样与自由能 · Umbrella sampling and free energy](UMBRELLA.md) combines native WHAM, block bootstrap, independent PyMBAR checks, OpenMM reference systems and PLUMED COLVAR import.
+
 ## 三种子实验 · Run a study
 
 在解压目录或仓库根目录操作。仅用原生程序即可分析随包提供的轨迹。macOS 和 Linux 使用以下命令。源码构建请先运行 `cargo build --release --locked -p hive-app`，将下面的程序路径换成 `$PWD/target/release/particle-hive-rs`。

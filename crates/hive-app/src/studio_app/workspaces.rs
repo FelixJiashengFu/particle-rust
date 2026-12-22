@@ -7,7 +7,21 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         let state = &mut self.session.state;
         let lang = state.chrome.lang;
-        let (back, busy) = if state.runtime.deepmd_open {
+        let (back, busy) = if state.runtime.umbrella_open {
+            let panel = self
+                .umbrella
+                .get_or_insert_with(|| Box::new(crate::umbrella::Panel::new()));
+            let back = panel.show(
+                ui,
+                &mut state.chrome.lang,
+                &mut state.runtime.umbrella_focus,
+            );
+            let busy = panel.busy();
+            if back && !busy {
+                state.runtime.close_umbrella(&ctx);
+            }
+            (back && !busy, busy)
+        } else if state.runtime.deepmd_open {
             let panel = self
                 .deepmd
                 .get_or_insert_with(|| Box::new(crate::deepmd::Panel::new()));
@@ -99,6 +113,9 @@ pub(super) fn startup_panels(
     ctx: &egui::Context,
 ) -> Option<crate::energy::Panel> {
     state.runtime.lab_open |= args.lab;
+    if args.umbrella {
+        state.runtime.open_umbrella(ctx);
+    }
     if args.deepmd {
         state.runtime.deepmd_open = true;
         state.runtime.deepmd_focus.on_open(ctx);

@@ -23,6 +23,8 @@ pub struct RuntimeStatusState {
     pub lab_open: bool,
     pub deepmd_open: bool,
     pub deepmd_focus: ModalFocusState,
+    pub umbrella_open: bool,
+    pub umbrella_focus: ModalFocusState,
     pub energy_open: bool,
     pub energy_focus: ModalFocusState,
     pub zao_open: bool,
@@ -35,7 +37,19 @@ pub struct RuntimeStatusState {
 
 impl RuntimeStatusState {
     pub fn workspace_open(&self) -> bool {
-        self.lab_open || self.zao_open || self.energy_open || self.deepmd_open
+        self.lab_open || self.zao_open || self.energy_open || self.deepmd_open || self.umbrella_open
+    }
+
+    pub fn open_umbrella(&mut self, ctx: &egui::Context) {
+        self.umbrella_focus.on_open(ctx);
+        self.umbrella_open = true;
+        ctx.request_repaint();
+    }
+
+    pub fn close_umbrella(&mut self, ctx: &egui::Context) {
+        self.umbrella_open = false;
+        self.umbrella_focus.on_close(ctx);
+        ctx.request_repaint();
     }
 
     pub fn has_gpu_fault(&self) -> bool {

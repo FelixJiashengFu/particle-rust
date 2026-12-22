@@ -27,6 +27,41 @@ fn parse_default_gui_no_args() {
     assert!(cli.command.is_none());
     assert!(cli.gui.file.is_none());
     assert!(cli.gui.preset.is_none());
+    assert!(!cli.gui.umbrella);
+}
+
+#[test]
+fn umbrella_gui_allows_qa_flags_and_rejects_ambiguous_startup() {
+    let root = Cli::try_parse_from(["particle-dance", "--umbrella"]).unwrap();
+    assert!(root.gui.umbrella);
+    let qa = "app gui --umbrella --lang zh --fresh --exit-after-frames 10 --screenshot lab.png";
+    let cli = Cli::try_parse_from(qa.split_ascii_whitespace()).unwrap();
+    let Some(Command::Gui(gui)) = cli.command else {
+        panic!("expected a Studio launch");
+    };
+    assert!(gui.umbrella && gui.fresh);
+    assert_eq!(gui.lang, UiLang::Zh);
+    for other in [
+        "--deepmd",
+        "--energy",
+        "--energy-csv input.csv",
+        "--lab",
+        "--zao",
+        "--zao-smiles O",
+        "--zao-port 8765",
+        "--zao-bundle data",
+        "--bundle data",
+        "config.yml",
+        "--ui-demo help",
+        "--config preset.yml",
+        "--preset water",
+    ] {
+        let args = format!("app gui --umbrella {other}");
+        assert!(
+            Cli::try_parse_from(args.split_ascii_whitespace()).is_err(),
+            "{args}"
+        );
+    }
 }
 
 #[test]

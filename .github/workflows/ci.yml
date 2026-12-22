@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+          .venv/bin/python -m pip install -e ".[qm,research,dev,umbrella]"
 
       - name: Lint, format check, type check, and run Python unit tests
         env:
@@ -157,7 +157,7 @@ jobs:
           cargo build --locked -p hive-app
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/hive-xdg"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-          for scenario in en-appearance fr-appearance de-appearance zh-appearance uk-appearance zh-materials zh-stats zh-lab-scan zh-zao en-hydrogen zh-battery; do
+          for scenario in en-appearance fr-appearance de-appearance zh-appearance uk-appearance zh-materials zh-stats zh-lab-scan zh-zao en-hydrogen zh-battery zh-umbrella; do
             lang="${scenario%%-*}"
             panel="${scenario#*-}"
             preset=18_oled_host_guest
@@ -165,10 +165,12 @@ jobs:
             demo=(--ui-demo "$panel")
             if [ "$panel" = zao ]; then demo=(--zao); fi
             if [[ "$panel" == hydrogen || "$panel" == battery ]]; then demo=(--energy "$panel"); fi
+            startup=(--preset "$preset" "${demo[@]}")
+            if [ "$panel" = umbrella ]; then startup=(--umbrella); fi
             png="$RUNNER_TEMP/studio-$scenario.png"
             log="$RUNNER_TEMP/studio-$scenario.log"
             timeout 120s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/particle-hive-rs gui \
-              --fresh --lang "$lang" --preset "$preset" "${demo[@]}" \
+              --fresh --lang "$lang" "${startup[@]}" \
               --exit-after-frames 8 --screenshot "$png" 2>&1 | tee "$log"
             grep -F "Saved GUI screenshot" "$log"
             test -s "$png"
@@ -179,7 +181,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[research]"
+          .venv/bin/python -m pip install -e ".[research,umbrella]"
 
       - name: Test research tools and compare the native CLI with Python
         env:
@@ -192,11 +194,13 @@ jobs:
           set -euo pipefail
           source .venv/bin/activate
           python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation, yaml"
+          HIVE_GUI_PYTHON="$PWD/.venv/bin/python" cargo test --locked -p hive-app umbrella::tools::runner::tests -- --test-threads=1
           PYTHONPATH=tests/python python -m unittest -v \
             test_energy_native \
             test_energy_transport \
             test_lab_cli \
             test_native_cli \
             test_native_scattering \
+            test_umbrella_native \
             test_research \
             test_sampling

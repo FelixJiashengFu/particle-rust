@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Particle/Dance · WHAM</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5ef;color:#152f36;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:0 32px 48px}header,.row,.title{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #c3ceca;padding:18px 0;font-weight:700;letter-spacing:.02em}.title{margin:32px 0 8px}
+small,.meta,footer,th{color:#4d666a}small{font:600 12px ui-monospace,monospace;letter-spacing:.06em}h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.04em;line-height:1.15;margin:8px 0}
+h2{font-size:19px;letter-spacing:-.02em;margin:0}button,select{font:inherit;background:white;border:1px solid #afbfbd;border-radius:5px;padding:6px 11px;color:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#107771}button[aria-pressed=true]{background:#163b41;color:#fff;border-color:#163b41}
+section{background:#fff;border:1px solid #d4dfdc;padding:21px 24px;margin:19px 0;border-radius:10px;break-inside:avoid}
+#chart{display:block;width:100%;margin:12px 0 0;touch-action:pan-y;cursor:crosshair}
+text{fill:#4a6267;font:12px system-ui}#slider{width:100%;accent-color:#007972}
+.read{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px 0;border-top:1px solid #dfe6e2;margin-top:10px}
+.read span{display:block;color:#476168;font-size:13px}.read strong{font-size:20px;font-weight:600;overflow-wrap:anywhere}
+#notes:empty{display:none}#notes{background:#ffedcf;border-left:3px solid #c36a24;padding:10px 20px;list-style:none}
+table{border-collapse:collapse;white-space:nowrap;width:100%;font-size:14px}td,th{text-align:right;padding:7px 12px;border-bottom:1px solid #e5ebe7}
+th:first-child,td:first-child{text-align:left;padding-left:0}th{font-weight:500}td:last-child{min-width:120px}
+meter{width:60%;margin-right:9px;accent-color:#077d73}tr:hover{background:#f3f8f7}summary{cursor:pointer;font-weight:600}
+.scroll{overflow:auto;max-height:420px;margin-top:8px}footer{overflow-wrap:anywhere;font-size:13px}p{margin:8px 0}.meta{font-size:14px}
+#source{font-weight:600;color:#056862}#mode{display:flex;gap:4px}label{font-size:14px}#delta{color:#006962;font-weight:600}
+@media(max-width:640px){main{padding:0 12px 24px}section{padding:14px 11px}.read{grid-template-columns:1fr 1fr}#mode{font-size:13px}.title{margin-top:20px}h2{font-size:17px}}
+@media print{button,input,#mode{display:none}.scroll{max-height:none}section{break-inside:auto}#chart{break-inside:avoid}body{background:white}}
+</style>
+<main>
+<header><div>Particle/Dance　<small>WHAM / 01</small></div><button id="language">中文</button></header>
+<div class="title"><div><small id="source"></small><h1 data-zh="自由能剖面">Free-energy profile</h1></div><div id="mode">
+<button id="energy" data-zh="自由能">Free energy</button><button id="prob" data-zh="概率质量">Probability mass</button></div></div>
+<div id="summary" class="meta"></div>
+<ul id="notes"></ul>
+<section>
+<div class="row"><h2 id="ylabel"></h2><span id="band" class="meta"></span></div>
+<svg id="chart" role="img" xmlns="http://www.w3.org/2000/svg"></svg>
+<input id="slider" type="range" min="0" step="1" aria-label="CV bin / 坐标区间">
+<div aria-live="polite" class="read">
+<div><span id="xlabel"></span><strong id="x"></strong></div>
+<div><span id="valueLabel"></span><strong id="value"></strong></div>
+<div><span data-zh="采样点 / 贡献窗口">Samples / windows</span><strong id="support"></strong></div>
+<div><span id="ciLabel"></span><strong id="ci"></strong></div>
+</div>
+<div class="row"><label><span data-zh="比较基准">Compare with</span> <select id="anchor"></select></label><span id="delta"></span></div>
+<p class="meta" data-zh="点击图中任一位置或用滑块查看分箱。下方柱高表示原始样本数，空白表示未采样。差值仅比较选定分箱的自由能。">Click the plot or move the slider to inspect a bin. Bars show raw sample counts. Gaps are unsampled. Differences compare only the selected bins.</p>
+<p id="bootstrap" class="meta"></p>
+</section>
+<section>
+<h2 data-zh="窗口与重叠度">Windows and overlap</h2>
+<p class="meta" data-zh="每一行与下一行的归一化直方图相交面积。低于 0.10 时提示检查。数值收敛不能证明已达到平衡。">Overlap is the shared histogram mass with the next window. Values below 0.10 flag a pair for review. Numerical convergence does not establish equilibrium.</p>
+<div class="scroll"><table><thead><tr><th data-zh="窗口">Window</th><th data-zh="中心">Center</th><th>κ</th><th data-zh="样本数">Samples</th><th data-zh="步幅">Stride</th><th>f / kBT</th><th data-zh="相邻重叠">Next overlap</th></tr></thead><tbody id="windows"></tbody></table></div>
+</section>
+<section><details><summary data-zh="查看全部分箱">Inspect every bin</summary>
+<div class="scroll"><table><thead><tr><th>CV</th><th data-zh="样本数">Samples</th><th data-zh="窗口数">Windows</th><th>P</th><th>F / kBT</th><th>95% / kBT</th></tr></thead><tbody id="bins"></tbody></table></div>
+</details></section>
+<footer><p id="method"></p><p data-zh="假定各窗口处于同一温度，除静态谐和偏置外势能相同。κ 的单位为 kBT / 坐标单位²。曲线保留坐标的几何因素。请另行检查平衡、时间相关性与独立副本。">Assumes one temperature and a shared potential apart from static harmonic restraints. κ uses kBT per squared CV unit. Geometry factors are retained. Check equilibration, autocorrelation and independent replicas.</p>
+<div id="digest"></div></footer>
+</main>
+<script type="application/json" id="data">__WHAM_DATA__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), d=JSON.parse($('data').textContent), b=d.bins, bs=d.bootstrap,
+unit=d.unit==='angstrom'?'Å':d.unit, n=b.length, svg=$('chart'), slider=$('slider'), anchor=$('anchor');
+const fmt=v=>v==null?'—':Number(v.toPrecision(5)).toString(), text=(id,v)=>$(id).textContent=v,
+idx0=bs?.reference_bin??b.findIndex(p=>p.free_energy_kbt===0), interval=i=>bs?.intervals[i], ci=i=>interval(i)?.lower_kbt==null?'—':
+fmt(interval(i).lower_kbt)+' … '+fmt(interval(i).upper_kbt);
+let zh=navigator.language.startsWith('zh'), energy=true, plotWidth=0;
+const tr=(en,cn)=>zh?cn:en;
+const labels=Array.from(document.querySelectorAll('[data-zh]'),e=>[e,e.textContent]);
+slider.max=n-1;slider.value=idx0;
+const warnings={
+weak_peak_support:['A minimum rests on fewer than 20 samples or just one window. Check tail weights before interpreting it.','最低点的样本少于 20 个或只来自一个窗口。请先检查尾部权重。'],
+low_adjacent_overlap:['Weak overlap between adjacent windows.','存在相邻窗口重叠度偏低的情况。'],
+internal_sampling_gap:['An internal region has no samples.','曲线内部存在未采样的区间。'],
+incomplete_bootstrap:['Some replicates failed or missed the reference bin.','部分重采样未能求解或缺少基准分箱。'],
+missing_intervals:['Some bins lack enough successful replicates for an interval.','部分分箱缺乏足够的有效重采样，未给出区间。'],
+probability_underflow:['Some occupied probabilities underflow to zero.','部分已采样分箱的概率数值下溢。']};
+function row(parent,values){
+ const r=$(parent).insertRow();for(const v of values)r.insertCell().textContent=v;return r;
+}
+d.windows.forEach((w,i)=>{
+ const o=d.adjacent_overlap[i]?.coefficient;
+ const r=row('windows',[w.label,fmt(w.center),fmt(w.kappa),w.count,d.sampling[i].stride,fmt(w.offset_kbt),fmt(o)]);
+ if(o!=null){const m=document.createElement('meter');m.value=o;m.min=0;m.max=1;r.lastChild.prepend(m)}
+});
+b.forEach((p,i)=>{if(p.count)anchor.add(new Option(fmt(p.center)+' '+unit,i))});anchor.value=idx0;
+document.querySelector('details').addEventListener('toggle',()=>{
+ if(!$('bins').childElementCount)b.forEach((p,i)=>row('bins',[fmt(p.center),p.count,p.contributing_windows,fmt(p.probability),fmt(p.free_energy_kbt),ci(i)]))
+});
+function mark(tag,attrs,content){
+ const node=document.createElementNS(svg.namespaceURI,tag);
+ for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+ if(content!=null)node.textContent=content;svg.append(node);return node;
+}
+function line(x1,y1,x2,y2,stroke){return mark('line',{x1,y1,x2,y2,stroke})}
+function label(x,y,str,align='middle'){mark('text',{x,y,'text-anchor':align},str)}
+const value=p=>p.count?(energy?p.free_energy_kbt:p.probability):null;
+const left=51;
+function draw(){
+ svg.replaceChildren();
+ const w=Math.max(280,svg.clientWidth),h=w<520?307:365, base=h-108, countBase=h-47, top=18;
+ plotWidth=w-left-19;const dx=plotWidth/n,X=i=>left+(i+.5)*dx;
+ svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('aria-label',$('ylabel').textContent);
+ let lo=0,hi=0,m=0;
+ b.forEach((p,i)=>{hi=Math.max(hi,value(p)||0,energy?interval(i)?.upper_kbt||0:0);
+ lo=Math.min(lo,energy?interval(i)?.lower_kbt||0:0);m=Math.max(m,p.count)});
+ if(hi===lo)hi=1;
+ const Y=v=>base-(base-top)*((v-lo)/(hi-lo));
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4;line(left,Y(v),left+plotWidth,Y(v),'#e1e7e5');label(left-7,Y(v)+4,Number(v.toPrecision(3)),'end')}
+ let path='',prev=false;
+ b.forEach((p,i)=>{
+  const x=X(i),v=value(p);
+  if(v==null){prev=false;return}
+  const a=interval(i);
+  if(energy && a?.lower_kbt!=null)mark('rect',{x:x-dx/2,y:Y(a.upper_kbt),width:dx,height:Y(a.lower_kbt)-Y(a.upper_kbt),fill:'#a4ddd2'});
+  path+=(prev?'L':'M')+x+' '+Y(v);prev=true;
+  if(dx>4||(!b[i-1]?.count&&!b[i+1]?.count))mark('circle',{cx:x,cy:Y(v),r:2.2,fill:'#00796f'});
+  const height=p.count/m*43;
+  mark('rect',{x:x-dx*.45,y:countBase-height,width:dx*.9,height,fill:p.contributing_windows===1?'#bd6b37':'#688d9c'});
+ });
+ mark('path',{d:path,fill:'none',stroke:'#00796f','stroke-width':2.2});
+ label(left-7,countBase-18,'N','end');line(left,countBase,left+plotWidth,countBase,'#95a9ad');
+ const ticks=w<520?4:8;
+ for(let i=0;i<=ticks;i++)label(left+plotWidth*i/ticks,countBase+17,fmt(d.min+(d.max-d.min)*i/ticks));
+ label(left+plotWidth/2,h-7,'CV / '+unit);
+ line(0,top,0,countBase,'#bd5520').id='cursor';inspect();
+}
+function inspect(){
+ const i=+slider.value,p=b[i],ref=b[+anchor.value],x=left+plotWidth*(i+.5)/n;
+ $('cursor').setAttribute('transform','translate('+x+',0)');
+ text('x',fmt(p.center));text('value',fmt(value(p)));text('support',p.count+' / '+p.contributing_windows);
+ text('ci',energy?ci(i):fmt(p.free_energy_kbt));
+ text('delta',p.count?'ΔF = '+fmt(p.free_energy_kbt-ref.free_energy_kbt)+' kBT':tr('Unsampled','未采样'));
+}
+function update(){
+ document.documentElement.lang=zh?'zh-CN':'en';labels.forEach(([e,en])=>e.textContent=tr(en,e.dataset.zh));
+ text('language',tr('中文','English'));$('energy').setAttribute('aria-pressed',energy);$('prob').setAttribute('aria-pressed',!energy);
+ const examples={'double-well':tr('Synthetic double well','双阱模型'),'lj-dimer':tr('Unconfined LJ pair','无外壁 LJ 双粒子'),'confined-lj-dimer':tr('Confined LJ pair','有外壁 LJ 双粒子')};
+ text('source',d.source?[d.source.generator,examples[d.source.model]||d.source.model,d.source.temperature_k+' K'].filter(Boolean).join('  /  '):tr('USER DATA','用户数据'));
+ text('summary',[d.windows.length+tr(' windows',' 个窗口'),b.reduce((a,p)=>a+p.count,0).toLocaleString()+tr(' samples',' 个样本'),b.filter(p=>p.count).length+' / '+n+tr(' bins occupied',' 个分箱有采样'),tr('Bin width ','箱宽 ')+fmt(d.bin_width)+' '+unit].join('　·　'));
+ text('ylabel',energy?'F / kBT':tr('Probability per bin','每箱概率'));text('valueLabel',$('ylabel').textContent);
+ text('xlabel','CV / '+unit);text('ciLabel',energy?tr('95% interval / kBT','95% 区间 / kBT'):'F / kBT');
+ text('band',tr('Orange bars · one contributing window','橙色柱 · 仅一个窗口贡献'));
+ text('bootstrap',bs?tr('95% pointwise block bootstrap intervals in mint. Block size ','浅绿色为逐箱分块重采样 95% 区间。块长 ')+bs.block_size+tr(' samples. Reference CV ',' 个采样点。固定基准 CV ')+fmt(b[bs.reference_bin].center)+' '+unit+' · '+bs.solved_with_reference+'/'+bs.requested+tr(' usable replicates.',' 个有效副本。'):tr('Bootstrap disabled.','未启用分块重采样。'));
+ if(bs)$('bootstrap').textContent+=tr(' Changing the comparison point only changes ΔF.','切换比较基准只改变 ΔF，不改变区间。');
+ $('notes').replaceChildren();for(const key of d.warnings){const li=document.createElement('li');li.textContent=tr(...warnings[key]);$('notes').append(li)}
+ text('method','WHAM · '+d.iterations+tr(' iterations · residual ',' 次迭代 · 残差 ')+d.residual.toExponential(2)+' · '+tr('tolerance ','容差 ')+d.tolerance.toExponential(1));
+ text('digest','CSV SHA-256 · '+d.sha256);draw();
+}
+$('language').onclick=()=>{zh=!zh;update()};$('energy').onclick=()=>{energy=true;update()};$('prob').onclick=()=>{energy=false;update()};
+slider.oninput=anchor.onchange=inspect;svg.onclick=e=>{const box=svg.getBoundingClientRect();slider.value=Math.floor(((e.clientX-box.left)*svg.viewBox.baseVal.width/box.width-left)/plotWidth*n);inspect()};
+window.addEventListener('resize',draw);update();
+</script>
+</html>

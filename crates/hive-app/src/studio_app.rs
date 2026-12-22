@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use egui::ViewportCommand;
@@ -14,10 +13,8 @@ use crate::history::PlaybackMode;
 use crate::studio::io_worker::{BundleWorkspaceDispatch, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
-use crate::studio::replay;
 use crate::studio::session::StudioSession;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
-use crate::studio::startup;
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::studio::{
     analytics_controller::AnalyticsController,
@@ -28,6 +25,7 @@ use crate::studio::{
         sync_overrides_to_gpu,
     },
 };
+use crate::studio::{replay, startup};
 use crate::ui::glass;
 #[cfg(test)]
 use crate::ui::i18n::UiLang;
@@ -66,6 +64,7 @@ pub struct StudioApp {
     zao: Option<crate::zao::view::Panel>,
     energy: Option<crate::energy::Panel>,
     deepmd: Option<Box<crate::deepmd::Panel>>,
+    umbrella: Option<Box<crate::umbrella::Panel>>,
     viewport: ViewportController,
     automation: AutomationController,
     /// The palette egui was last styled with (restyled only when the theme changes).
@@ -236,6 +235,7 @@ impl StudioApp {
             },
             energy,
             deepmd: None,
+            umbrella: None,
             laboratory: None,
             pending_lab_bundle,
             lab_focus: ModalFocusState::default(),
