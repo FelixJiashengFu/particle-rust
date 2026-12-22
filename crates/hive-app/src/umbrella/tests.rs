@@ -46,7 +46,8 @@ fn bootstrap_is_reproducible_and_never_interpolates_a_gap() {
     assert_eq!(data.grids[1].stride, 5);
     let w = &data.windows;
     let p = solve(w, options()).unwrap();
-    let estimate = |block| bootstrap::estimate(w, options(), &p, 50, block, 17);
+    let estimate =
+        |block| bootstrap::estimate(w, options(), &p, 50, block, 17, &AtomicBool::new(false));
     assert!(estimate(0).is_err());
     assert!(estimate(2).is_err());
     let stats = estimate(1).unwrap();
@@ -63,7 +64,16 @@ fn bootstrap_holds_the_original_reference_fixed() {
         w.samples = w.samples.repeat(8);
     }
     let p = solve(&data.windows, options()).unwrap();
-    let stats = bootstrap::estimate(&data.windows, options(), &p, 50, 3, 7).unwrap();
+    let stats = bootstrap::estimate(
+        &data.windows,
+        options(),
+        &p,
+        50,
+        3,
+        7,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     let anchor = &stats.intervals[stats.reference_bin];
     assert_eq!(anchor.valid, 50);
     let expected = p.bins[stats.reference_bin].free_energy_kbt.unwrap();

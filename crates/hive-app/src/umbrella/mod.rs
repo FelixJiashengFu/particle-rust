@@ -1,14 +1,45 @@
 //! Offline harmonic umbrella analysis, independent of the simulation backend.
 mod bootstrap;
 mod export;
+mod results;
+mod tools;
+mod view;
+pub use view::Panel;
 #[cfg(test)]
 mod tests;
 
 use std::{io::Read, path::PathBuf};
 
+use crate::ui::i18n::UiLang;
 use anyhow::{ensure, Context, Result};
-use hive_analytics::umbrella::{solve, Options, Window};
+#[cfg(test)]
+use hive_analytics::umbrella::solve;
+use hive_analytics::umbrella::{solve_interruptible, Options, Window};
 use serde::Serialize;
+use std::sync::atomic::AtomicBool;
+
+pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⇧⌘ U"
+} else {
+    "Ctrl+Shift+U"
+};
+
+fn tr(
+    l: UiLang,
+    en: &'static str,
+    zh: &'static str,
+    fr: &'static str,
+    de: &'static str,
+    uk: &'static str,
+) -> &'static str {
+    match l {
+        UiLang::En => en,
+        UiLang::Zh => zh,
+        UiLang::Fr => fr,
+        UiLang::De => de,
+        UiLang::Uk => uk,
+    }
+}
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -159,6 +190,10 @@ impl Input {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    compute(&args, &AtomicBool::new(false), true)
+}
+
+fn compute(args: &Args, cancel: &AtomicBool, verbose: bool) -> Result<()> {
     ensure!(
         args.out.symlink_metadata().is_err(),
         "output already exists"
@@ -171,13 +206,18 @@ pub fn run(args: Args) -> Result<()> {
         tolerance: args.tolerance,
         max_iterations: args.max_iterations,
     };
-    let profile = solve(&input.windows, opt)?;
+    let profile = solve_interruptible(&input.windows, opt, cancel)?;
     let intervals = args
         .bootstrap
         .zip(args.block_size)
-        .map(|(n, block)| bootstrap::estimate(&input.windows, opt, &profile, n, block, args.seed))
+        .map(|(n, block)| {
+            bootstrap::estimate(&input.windows, opt, &profile, n, block, args.seed, cancel)
+        })
         .transpose()?;
-    let warnings = export::write(&args, &input, &profile, intervals.as_ref())?;
+    let warnings = export::write(args, &input, &profile, intervals.as_ref())?;
+    if !verbose {
+        return Ok(());
+    }
     println!(
         "WHAM: {} windows, {} iterations, residual {:.3e}. Report: {}",
         profile.windows.len(),

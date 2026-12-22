@@ -1,11 +1,12 @@
 //! Per-window circular block resampling preserves short-range time correlations.
 //! All replicates are aligned at a single original bin on the reported F scale.
 use anyhow::{ensure, Context, Result};
-use hive_analytics::umbrella::{solve, Options, Profile, Window};
+use hive_analytics::umbrella::{solve_interruptible, Options, Profile, Window};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Serialize, Debug, PartialEq)]
 pub(super) struct Interval {
@@ -96,6 +97,7 @@ pub(super) fn estimate(
     requested: u32,
     block_size: usize,
     seed: u64,
+    cancel: &AtomicBool,
 ) -> Result<Bootstrap> {
     ensure!(
         block_size > 0 && windows.iter().all(|w| w.samples.len() / block_size >= 4),
@@ -113,8 +115,9 @@ pub(super) fn estimate(
     for batch in seeds.chunks(4) {
         let profiles: Vec<_> = batch
             .par_iter()
-            .map(|&seed| solve(&resample(windows, block_size, seed), opt))
+            .map(|&seed| solve_interruptible(&resample(windows, block_size, seed), opt, cancel))
             .collect();
+        ensure!(!cancel.load(Ordering::Relaxed), "Bootstrap cancelled");
         for draw in profiles.into_iter().flatten() {
             let Some(zero) = draw.bins[reference_bin].free_energy_kbt else {
                 continue;

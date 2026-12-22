@@ -1,14 +1,16 @@
 # Particle/Dance
 
-[English](README.md) · **简体中文** · [下载 v0.14.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.14.0) · [使用指南](docs/USER-GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md)
+[English](README.md) · **简体中文** · [下载 v0.15.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.15.0) · [使用指南](docs/USER-GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md)
 
 Particle/Dance 是一款在本机运行的**分子动力学与电化学研究软件**。你可以在 GPU 上模拟粒子运动、回放轨迹，也可以直接在工作室的**能源实验室（Energy Lab）**里分析电解水制氢、电池容量衰减和电荷输运。
 
 ![GPU 模拟的四种微观结构，包括离子有序排列、硅网络、胶体分相和类氩团簇](docs/phase-gallery/images/cover-zh.webp)
 
-**v0.14.0 新增神经网络势模拟**　在预设中选择 DeePMD · 环己烷，或按 Ctrl+Shift+D（macOS 为 ⇧⌘D）。可调初温、查看受力并导出轨迹。[命令、模型范围及独立测试](docs/deepmd-cyclohexane.md)。
+**v0.15.0 新增自由能工作区**　打开 **工作台 → 预设 → 自由能**，或按 **Ctrl+Shift+U**（macOS 为 **⇧⌘U**）。内置双势阱和受限 LJ 双粒子两组 OpenMM 采样数据。可直接拖入窗口 CSV，用 Rust WHAM 查看自由能、概率质量、窗口重叠与分块重采样区间。原生分析和导出可离线完成。
 
-**研究分支新增自由能分析**　从源码构建后，用原生 Rust WHAM [重建一维自由能剖面](docs/UMBRELLA.md)，在离线报告检查窗口重叠、样本数和分块重采样区间。可选用 OpenMM 生成算例、导入 PLUMED COLVAR、用 MDAnalysis 核对距离或用 PyMBAR 独立复算。此功能尚未包含在上方 v0.14.0 下载包里。
+![自由能工作区中的双势阱、样本直方图和窗口重叠度](docs/assets/umbrella-zh.png)
+
+“采样与验证”页可选用 OpenMM、PyMBAR、MDAnalysis，或导入 PLUMED COLVAR 文件。[安装与科学验证](docs/UMBRELLA.md) · [DeePMD 环己烷](docs/deepmd-cyclohexane.md)
 
 ## 从一份数据开始
 
@@ -59,12 +61,12 @@ B0005 的第一次放电容量为 1.85649 Ah。以该值的 80% 为阈值，电�
 
 | 平台 | 压缩包 | 启动入口 |
 | --- | --- | --- |
-| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-windows-x86_64.zip) | `particle-dance.exe` |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-macos-aarch64.tar.gz) | `Particle-Dance.app` |
-| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-macos-x86_64.tar.gz) | `Particle-Dance.app` |
-| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-linux-x86_64.tar.gz) | `./particle-dance` |
+| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-windows-x86_64.zip) | `particle-dance.exe` |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-macos-aarch64.tar.gz) | `Particle-Dance.app` |
+| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-macos-x86_64.tar.gz) | `Particle-Dance.app` |
+| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-linux-x86_64.tar.gz) | `./particle-dance` |
 
-运行前请核对 [SHA-256 校验值](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/SHA256SUMS.txt)。Windows 程序未签名，macOS 应用使用临时签名，未经 Apple 公证。图形界面需要兼容的显卡和驱动，精简版 Ubuntu 桌面可能还需安装 `libxkbcommon-x11-0`。
+运行前请核对 [SHA-256 校验值](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/SHA256SUMS.txt)。Windows 程序未签名，macOS 应用使用临时签名，未经 Apple 公证。图形界面需要兼容的显卡和驱动，精简版 Ubuntu 桌面可能还需安装 `libxkbcommon-x11-0`。
 
 ## 用命令行复现
 
@@ -78,7 +80,7 @@ B0005 的第一次放电容量为 1.85649 Ah。以该值的 80% 为阈值，电�
 ./particle-dance energy transport tools/examples/energy/transport.csv --start 1 --stop 4 --lang zh --out out/ions
 ```
 
-从源码构建请运行 `cargo build --release --locked -p hive-app`，生成的二进制为 `target/release/particle-hive-rs`。[构建依赖](docs/REFERENCE.zh-CN.md#build) · [Python 分析与报告校验](docs/ENERGY.md) · [新版说明](docs/release-notes/v0.14.0.md)
+从源码构建请运行 `cargo build --release --locked -p hive-app`，生成的二进制为 `target/release/particle-hive-rs`。[构建依赖](docs/REFERENCE.zh-CN.md#build) · [Python 分析与报告校验](docs/ENERGY.md) · [新版说明](docs/release-notes/v0.15.0.md)
 
 ## 更多模拟与分析工具
 

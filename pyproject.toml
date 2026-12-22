@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.14.0"
+version = "0.15.0"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle/Dance"
 readme = "README.md"
 license = { text = "MIT" }
@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 particle-energy = "energy_lab.cli:main"
+particle-umbrella-study = "umbrella_study:main"
 particle-windows = "umbrella_windows:main"
 particle-mbar = "umbrella_reference:main"
 particle-distance = "trajectory_distance:main"
@@ -95,6 +96,7 @@ py-modules = [
     "umbrella_benchmark",
     "umbrella_dimer",
     "umbrella_reference",
+    "umbrella_study",
     "umbrella_windows",
 ]
 
@@ -152,6 +154,7 @@ known-first-party = [
     "umbrella_benchmark",
     "umbrella_dimer",
     "umbrella_reference",
+    "umbrella_study",
     "umbrella_windows",
 ]
 

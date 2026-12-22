@@ -4,6 +4,42 @@
 
 **Scope.** One nonperiodic collective variable (CV), a common temperature and Hamiltonian, and one static harmonic umbrella per window. The native Rust solver works offline without Python. Optional tools generate and validate examples or read external files. The normal GPU simulator does not apply these restraints. Periodic torsions, time-dependent bias, temperature exchange and multiple simultaneous biased CVs require other estimators.
 
+## Studio · 自由能工作区
+
+Open **Workbench → Presets → Free Energy** or press **Ctrl+Shift+U** (**⇧⌘U** on macOS). Both samples are embedded, with the original OpenMM CSV and matching metadata. Studio reruns WHAM on opening each one. The small UI samples have 2,000 and 1,200 frames per window. The longer validation runs below are separate. Importing a CSV takes a private local snapshot. Export includes that snapshot, its metadata if present, checksums and any completed comparisons. A changed setting disables export until the displayed results match.
+
+在工作台的预设页打开 **自由能**。两个内置示例都不需要 Python。内置数据每个窗口分别有 2,000 和 1,200 个样本，下方的验证实验使用了更长的轨迹。表格中的弹簧常数以 kBT 为能量单位。输入数据没有配套 JSON 时，坐标默认标为约化单位，可切换。选择区间查看自由能差，检查每箱样本和窗口重叠后再导出。界面里的 95% 区间是逐箱区间，改变比较基准不会重新估计区间。
+
+### Optional tools · 可选科研工具
+
+In the extracted release folder or source root, use a dedicated Python 3.12 environment. The installation step needs internet access. Select that environment’s **python.exe** or **bin/python** in **Sampling & validation**, choose **Check environment** and select an output folder. `HIVE_GUI_PYTHON` can prefill the full interpreter path. Studio never installs packages automatically. It runs installed modules in isolated mode when requested. Each analysis uses a fresh folder with a log. Cancelling the Python driver during a study may leave its current native solve to finish.
+
+解压后在发行包根目录选择以下一套命令，安装一次即可。进入“采样与验证”，浏览选择对应的 Python 解释器，检查环境后指定输出目录。所有科研任务均可从下拉菜单启动。
+
+**Windows PowerShell**
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ".[umbrella]"
+```
+
+**macOS / Linux**
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install ".[umbrella]"
+```
+
+| Task | GUI result |
+| --- | --- |
+| OpenMM double well / confined LJ pair | Generate 13 windows, including the optional half timestep for the pair. Auto-load the generated CSV. |
+| PLUMED | Read a manifest and existing COLVAR files. Check units, time grid and optional bias column. |
+| MDAnalysis | Export the minimum-image distance and a validation record for two HIVE particle IDs. |
+| PyMBAR | Compare the current CSV and grid. Optional thresholds are evaluated over all occupied bins. Failed comparisons remain visible. |
+| Thinning | Estimate g, save thinned CSV and automatically rerun WHAM on that grid. Compare the thinned set separately. |
+| Analytic benchmark | Check a matching OpenMM example with its original metadata. This needs the native profile and matching source. |
+| Study | Run all four validation cases or one case, optionally using a previous study directory. Inspect each case and load its CSV. |
+
 ## 快速开始 · Run from a source checkout
 
 Use Python 3.12 in an activated virtual environment for the optional tools. The current branch adds the `umbrella` subcommand to the source binary. On Windows append `.exe` to the binary path. Choose new output paths for each run.
@@ -11,10 +47,10 @@ Use Python 3.12 in an activated virtual environment for the optional tools. The 
 ```sh
 cargo build --release --locked -p hive-app
 python -m pip install -e ".[umbrella]"
-python tools/examples/umbrella_study.py --binary target/release/particle-hive-rs --out study
+particle-umbrella-study --binary target/release/particle-hive-rs --out study
 ```
 
-Open `study/well/index.html` and `study/pair/index.html`. The [driver](../tools/examples/umbrella_study.py) also computes a second double-well seed and a matched-duration 1 fs pair simulation. Add `--case well` for one case, or `--saved study --out replay` in place of `--out study` to reuse the original CSVs and sidecars. `study.json` links the run to its executable and data via SHA-256. Inspect the individual reports even when the regression checks pass.
+Open `study/well/index.html` and `study/pair/index.html`. The [driver](../tools/umbrella_study.py) also computes a second double-well seed and a matched-duration 1 fs pair simulation. Add `--case well` for one case, or `--saved study --out replay` in place of `--out study` to reuse the original CSVs and sidecars. `study.json` links the run to its executable and data via SHA-256. Inspect the individual reports even when the regression checks pass.
 
 打开离线报告可以切换中英文、查看各箱样本数、比较两点的 ΔF。四组计算包含双阱的两个种子，以及双粒子的两种步长。想用自己的数据，只要准备下述五列 CSV，即可单独运行原生命令。Python 工具安装在可选的 `umbrella` 依赖组里。
 

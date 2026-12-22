@@ -80,6 +80,15 @@ pub struct Profile {
 /// other through shared occupied bins. Connectivity and numerical convergence
 /// alone do not establish adequate sampling.
 pub fn solve(windows: &[Window], options: Options) -> Result<Profile> {
+    solve_interruptible(windows, options, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Same estimator as [`solve`], with per-iteration cancellation for interactive jobs.
+pub fn solve_interruptible(
+    windows: &[Window],
+    options: Options,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Profile> {
     let mut profile = histogram::build(windows, options)?;
     let occupied: Vec<_> = profile.bins.iter_mut().filter(|b| b.count != 0).collect();
     let log_counts: Vec<_> = occupied.iter().map(|b| (b.count as f64).ln()).collect();
@@ -90,6 +99,10 @@ pub fn solve(windows: &[Window], options: Options) -> Result<Profile> {
     let mut log_p = vec![0.0; occupied.len()];
     let mut residual = f64::INFINITY;
     for iteration in 1..=options.max_iterations {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            "WHAM cancelled"
+        );
         update_distribution(&mut log_p, &log_counts, &states)?;
         residual = update_offsets(&mut states, &log_p)?;
         if residual <= options.tolerance {

@@ -5,6 +5,13 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct GuiArgs {
+    /// Open Free Energy in Studio for harmonic umbrella sampling and WHAM analysis
+    #[arg(long, conflicts_with_all = [
+        "deepmd", "energy", "energy_csv", "lab", "zao", "zao_bundle", "zao_smiles", "zao_port",
+        "bundle", "file", "ui_demo", "config", "preset"
+    ])]
+    pub umbrella: bool,
+
     /// Open the offline cyclohexane neural molecular dynamics workspace
     #[arg(long, conflicts_with_all=["energy","lab","zao","zao_bundle","bundle","file","ui_demo","config","preset"])]
     pub deepmd: bool,

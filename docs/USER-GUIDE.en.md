@@ -1,10 +1,21 @@
-# Particle/Dance v0.14.0 user guide
+# Particle/Dance v0.15.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and saved layouts and themes continue to work.
+
+## Free Energy
+
+Choose **Workbench → Presets → Free Energy**, press **Ctrl+Shift+U** (**⇧⌘U** on macOS), or run `./particle-dance gui --umbrella`. Native WHAM starts on the bundled double-well data.
+
+1. Select a sample or drop one window CSV. Check coordinate units, bounds and bin count. Optionally enable the 95% block bootstrap. Select **Run analysis**.
+2. Switch between free energy and probability mass. Click or drag to inspect a bin. Set the reference to compare ΔF. Check sample counts and overlap before interpreting the profile.
+3. Under **Sampling & validation**, select the interpreter with `.[umbrella]` installed, check the environment, choose an output folder and run a task. Generated windows load automatically. PyMBAR and analytic comparisons overlay the active profile.
+4. Select **Export report** and choose a parent folder. A new directory holds index.html, input windows, result tables, JSON and checksums. Rerun after changing settings before exporting.
+
+[Data contract, optional tools and limitations](UMBRELLA.md)
 
 ## Cyclohexane with a neural potential
 

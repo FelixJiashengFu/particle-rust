@@ -1,14 +1,16 @@
 # Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.14.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.14.0) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.15.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.15.0) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
 
 Particle/Dance is a desktop application for **molecular dynamics and electrochemistry**. Simulate particles on the GPU, inspect a trajectory, or open **Energy Lab** to analyze electrolysis measurements, adsorption energies and battery cycling records. Studio and its command-line tools run locally.
 
 ![Four GPU simulations showing ionic order, a silicon network, colloidal domains and argon-like clusters](docs/phase-gallery/images/cover-en.webp)
 
-**New in v0.14.0 · Cyclohexane.** Run `particle-dance gui --deepmd` or press Ctrl+Shift+D (⇧⌘D on macOS). [Model limits, commands and held-out checks](docs/deepmd-cyclohexane.md).
+**New in v0.15.0 · Free Energy.** Open **Workbench → Presets → Free Energy** or press **Ctrl+Shift+U** (⇧⌘U on macOS). Inspect two bundled OpenMM datasets or drop a window CSV. Native Rust WHAM reconstructs the free energy and probability mass, checks overlap and computes optional block-bootstrap intervals offline.
 
-**Research branch · Free energy.** [Reconstruct a 1D free-energy profile](docs/UMBRELLA.md) from harmonic umbrella windows with native Rust WHAM. Inspect sample support, overlap and block-bootstrap intervals in an offline report. Optional OpenMM examples, PLUMED COLVAR import, MDAnalysis distance checks and PyMBAR comparisons are available from source. Build this branch to use `umbrella`.
+![Free Energy workspace with a double well, sample counts and window overlap](docs/assets/umbrella-en.png)
+
+**Sampling & validation** connects optional OpenMM, PyMBAR and MDAnalysis tools and imports PLUMED COLVAR files. [Setup and scientific checks](docs/UMBRELLA.md) · [DeePMD cyclohexane](docs/deepmd-cyclohexane.md)
 
 ## Start with a dataset
 
@@ -57,12 +59,12 @@ A short-time slope depends on sampling, model charges and the fit window. It can
 
 | System | Archive | Launch |
 | --- | --- | --- |
-| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-windows-x86_64.zip) | `particle-dance.exe` |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-macos-aarch64.tar.gz) | `Particle-Dance.app` |
-| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-macos-x86_64.tar.gz) | `Particle-Dance.app` |
-| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/Particle-Dance-v0.14.0-linux-x86_64.tar.gz) | `./particle-dance` |
+| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-windows-x86_64.zip) | `particle-dance.exe` |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-macos-aarch64.tar.gz) | `Particle-Dance.app` |
+| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-macos-x86_64.tar.gz) | `Particle-Dance.app` |
+| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/Particle-Dance-v0.15.0-linux-x86_64.tar.gz) | `./particle-dance` |
 
-Check the [SHA-256 sums](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.14.0/SHA256SUMS.txt) before running. Windows binaries are unsigned. macOS apps are ad hoc signed and unnotarized. Studio needs a compatible graphics driver. Minimal Ubuntu desktops may also need `libxkbcommon-x11-0`.
+Check the [SHA-256 sums](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.15.0/SHA256SUMS.txt) before running. Windows binaries are unsigned. macOS apps are ad hoc signed and unnotarized. Studio needs a compatible graphics driver. Minimal Ubuntu desktops may also need `libxkbcommon-x11-0`.
 
 ## Reproducible runs
 
@@ -76,7 +78,7 @@ From the extracted directory, replace `./particle-dance` with `.\particle-dance.
 ./particle-dance energy transport tools/examples/energy/transport.csv --start 1 --stop 4 --out out/ions
 ```
 
-Building from source? Run `cargo build --release --locked -p hive-app` and use `target/release/particle-hive-rs`. [Build dependencies](docs/REFERENCE.en.md#build) · [Python tools and report verification](docs/ENERGY.md) · [Release notes](docs/release-notes/v0.14.0.md)
+Building from source? Run `cargo build --release --locked -p hive-app` and use `target/release/particle-hive-rs`. [Build dependencies](docs/REFERENCE.en.md#build) · [Python tools and report verification](docs/ENERGY.md) · [Release notes](docs/release-notes/v0.15.0.md)
 
 ## Explore the simulator
 

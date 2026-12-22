@@ -68,7 +68,7 @@ def run_case(name, out, binary, saved):
         "--out",
         str(dest),
     ]
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     profile = dest / "profile.json"
     reference = analyze(source, lo, hi, bins, native=profile, max_rmse=0.05, max_tv=0.02)
     analytic = benchmark(profile, Path(f"{source}.json"))
