@@ -1,6 +1,6 @@
 # Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.16.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.16.0) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.16.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.16.0) · [Bilingual PDF manual](https://github.com/FelixJiashengFu/particle-rust/releases/latest/download/Particle-Dance-User-Guide.pdf) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
 
 Particle/Dance is a desktop application for **molecular dynamics and electrochemistry**. Simulate particles on the GPU, inspect a trajectory, or open **Energy Lab** to analyze electrolysis measurements, adsorption energies and battery cycling records. Studio and its command-line tools run locally.
 

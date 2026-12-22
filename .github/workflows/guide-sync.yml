@@ -1,0 +1,53 @@
+name: Sync manual on main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manual:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/guide.yml
+    with:
+      ref: ${{ github.sha }}
+
+  sync:
+    needs: manual
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bilingual-guide
+          path: ${{ runner.temp }}/guide
+      - name: Commit only the three rendered guide files if main has not moved
+        env:
+          EXPECTED: ${{ needs.manual.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "A newer main revision owns the guide update."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/guide"
+          printf '%s  %s\n' "$EXPECTED" Particle-Dance-User-Guide.pdf | sha256sum --check
+          cd "$GITHUB_WORKSPACE"
+          for file in Particle-Dance-User-Guide.pdf USER-GUIDE.zh-CN.md USER-GUIDE.en.md; do
+            test -f "$RUNNER_TEMP/guide/$file"
+            test ! -L "docs/$file"
+            cp "$RUNNER_TEMP/guide/$file" "docs/$file"
+            git add -- "docs/$file"
+          done
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Sync bilingual user guide with ${GITHUB_SHA:0:8}"
+            git push origin HEAD:refs/heads/main
+          fi
