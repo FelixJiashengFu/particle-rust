@@ -398,7 +398,7 @@ fn all_tool_forms_render_without_starting_python() {
                     )),
                     ..Default::default()
                 };
-                let output = ctx.run_ui(input, |ui| {
+                let mut output = ctx.run_ui(input, |ui| {
                     tools.show(
                         ui,
                         lang,
@@ -407,6 +407,7 @@ fn all_tool_forms_render_without_starting_python() {
                         (-2., 2., 80),
                     );
                 });
+                output.textures_delta.clear();
                 assert!(!tools.busy());
                 assert!(tools.error.is_none());
                 assert!(!output.shapes.is_empty());

@@ -105,9 +105,10 @@ fn both_workspace_pages_render_in_all_languages() {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 assert!(!panel.show(ui, &mut lang, &mut focus));
             });
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
             assert!(output.platform_output.accesskit_update.is_some());
         }
