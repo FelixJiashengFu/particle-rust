@@ -8,6 +8,8 @@ Particle/Dance is a desktop application for **molecular dynamics and electrochem
 
 **New in v0.14.0 · Cyclohexane.** Run `particle-dance gui --deepmd` or press Ctrl+Shift+D (⇧⌘D on macOS). [Model limits, commands and held-out checks](docs/deepmd-cyclohexane.md).
 
+**Research branch · Free energy.** [Reconstruct a 1D free-energy profile](docs/UMBRELLA.md) from harmonic umbrella windows with native Rust WHAM. Inspect sample support, overlap and block-bootstrap intervals in an offline report. Optional OpenMM examples, PLUMED COLVAR import, MDAnalysis distance checks and PyMBAR comparisons are available from source. Build this branch to use `umbrella`.
+
 ## Start with a dataset
 
 Download and extract the [release for your computer](#download). Open **Workbench → Presets → Energy Lab** or press **Ctrl + Shift + E** (**⇧⌘E** on macOS). The four built-in examples work offline with no Python installation. A **Synthetic example** label identifies the demonstration data.

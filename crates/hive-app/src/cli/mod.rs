@@ -86,6 +86,8 @@ pub enum Command {
     /// Analyze electrolysis, hydrogen adsorption, battery life or charge transport
     #[command(subcommand)]
     Energy(crate::energy::Command),
+    /// Reconstruct a one-dimensional free-energy profile from harmonic umbrella windows (WHAM)
+    Umbrella(crate::umbrella::Args),
     /// Evaluate the bundled local cyclohexane neural potential or run isolated NVE
     Deepmd(crate::deepmd::Args),
     /// Benchmark GPU or CPU simulation throughput across particle counts

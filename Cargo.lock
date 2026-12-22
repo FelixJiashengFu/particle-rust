@@ -1726,6 +1726,8 @@ dependencies = [
  "libc",
  "log",
  "pollster 1.0.3",
+ "rand",
+ "rand_chacha",
  "rayon",
  "rfd",
  "serde",

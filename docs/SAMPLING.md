@@ -19,6 +19,8 @@ python tools/sampling.py seed-17.csv --column temperature --stop-step 4000
 
 **示例中的陷阱**　本机 CPU 短跑中，初始粒子重叠导致势能异常。种子 17 的自动检测保留 401 个点，估计有效样本数约 197。手动只看后 2000 步，201 个点仅相当于约 6 个独立样本，四副本 R̂ 仍约为 1.84。请检查初态、延长模拟并复测。该示例仅展示诊断方法。
 
+For several **biased** equilibrium windows, see [umbrella sampling and free energy](UMBRELLA.md). 不同偏置窗口不能当作同一条件下的独立副本来算 R̂。
+
 ## Read the JSON · 如何解读
 
 - `--start-step` and `--stop-step` are inclusive. Use the latter to exclude a short last interval. Separate cooling ramps and heating ramps from stationary holds. 自动检测仅在所选区间内进行。升降温期间不可将整段视作平稳采样，温控平台也需要单独检查。

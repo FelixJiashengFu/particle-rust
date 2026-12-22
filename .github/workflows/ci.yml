@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[qm,research,dev]"
+          .venv/bin/python -m pip install -e ".[qm,research,dev,umbrella]"
 
       - name: Lint, format check, type check, and run Python unit tests
         env:
@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[research]"
+          .venv/bin/python -m pip install -e ".[research,umbrella]"
 
       - name: Test research tools and compare the native CLI with Python
         env:
@@ -198,5 +198,6 @@ jobs:
             test_lab_cli \
             test_native_cli \
             test_native_scattering \
+            test_umbrella_native \
             test_research \
             test_sampling
