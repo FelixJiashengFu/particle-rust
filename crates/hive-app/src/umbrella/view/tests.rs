@@ -97,7 +97,7 @@ fn both_workspace_pages_render_in_all_languages() {
     idle(&mut panel, &ctx);
     for mut lang in UiLang::ALL {
         for (width, tools) in [(1100., false), (1100., true), (510., false), (510., true)] {
-            panel.advanced = tools;
+            panel.tab = if tools { Tab::Tools } else { Tab::Wham };
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

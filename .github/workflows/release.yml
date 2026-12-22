@@ -302,6 +302,10 @@ jobs:
           for item in index.html profile.json profile.csv overlap.csv SHA256SUMS.txt; do
             test -s "$folder/profile/$item"
           done
+          "$BIN" landscape --example --out "$folder/landscape" --bootstrap 50 --block-size 1
+          for item in index.html landscape.json cells.csv marginals.csv paired.csv paired.csv.json SHA256SUMS.txt; do
+            test -s "$folder/landscape/$item"
+          done
 
       - name: Smoke-test Energy Lab in the shipping executable
         if: matrix.run_tests

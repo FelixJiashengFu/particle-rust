@@ -20,7 +20,7 @@ const CHECK: &str = r#"import sys, importlib, importlib.metadata as md, logging
 logging.getLogger('pymbar').setLevel(logging.ERROR)
 print(sys.executable, sys.version.split()[0])
 failed = sys.version_info < (3, 12)
-for package in ('particle-hive-tools','openmm','MDAnalysis','pymbar','numpy','scipy'):
+for package in ('particle-hive-tools','openmm','MDAnalysis','mdtraj','pymbar','numpy','scipy'):
     try:
         print(package, md.version(package))
         if package != 'particle-hive-tools':
@@ -28,7 +28,7 @@ for package in ('particle-hive-tools','openmm','MDAnalysis','pymbar','numpy','sc
     except Exception as error:
         failed = True
         print(package, str(error))
-for module in ('umbrella_windows','umbrella_dimer','trajectory_distance','umbrella_reference','umbrella_benchmark','umbrella_study'):
+for module in ('umbrella_windows','umbrella_dimer','trajectory_distance','umbrella_reference','umbrella_benchmark','umbrella_study','landscape_cv','landscape_demo','landscape_frames','landscape_coverage'):
     try:
         importlib.import_module(module)
     except Exception as error:
@@ -140,7 +140,7 @@ fn interpreter(text: &str) -> Result<Command> {
     Ok(cmd)
 }
 
-fn source(path: &Path) -> Result<PathBuf> {
+pub(super) fn source(path: &Path) -> Result<PathBuf> {
     ensure!(path.is_file(), "Missing input file {}", path.display());
     Ok(std::path::absolute(path)?)
 }
@@ -172,6 +172,9 @@ impl Request {
         let s = &self.settings;
         let task = s.task;
         let target = match task {
+            Task::External | Task::Rotors | Task::SurfaceCheck | Task::Frames | Task::Coverage => {
+                return s.surface.command(task, cmd, dir).map(Some);
+            }
             Task::Check => {
                 cmd.args(["-c", CHECK]);
                 return Ok(None);
@@ -356,7 +359,12 @@ impl Outcome {
             return Ok(());
         }
         let data = match self.task {
-            Task::Well | Task::Pair | Task::Plumed | Task::Distance => sidecar(path),
+            Task::Well
+            | Task::Pair
+            | Task::Plumed
+            | Task::Distance
+            | Task::External
+            | Task::Rotors => sidecar(path),
             _ => path.clone(),
         };
         let file =
@@ -370,6 +378,40 @@ impl Outcome {
         self.summary = serde_json::from_slice(&raw)?;
         let report = &self.summary;
         self.event = match self.task {
+            Task::External | Task::Rotors if self.ok => {
+                ensure!(
+                    report["schema"] == "particle-landscape-input/1",
+                    "Unexpected 2D coordinate metadata"
+                );
+                Some(Event::Landscape(path.clone()))
+            }
+            Task::SurfaceCheck => {
+                ensure!(
+                    report["schema"] == "particle-landscape-benchmark/1",
+                    "Unexpected 2D benchmark report"
+                );
+                Some(Event::SurfaceCheck(path.clone()))
+            }
+            Task::Coverage => {
+                ensure!(
+                    report["schema"] == "particle-landscape-coverage/1",
+                    "Unexpected coverage report"
+                );
+                None
+            }
+            Task::Frames => {
+                ensure!(
+                    report["schema"] == "particle-landscape-frames/1",
+                    "Unexpected representative report"
+                );
+                ensure!(
+                    ["A.pdb", "B.pdb"]
+                        .iter()
+                        .all(|name| path.with_file_name(name).is_file()),
+                    "Missing representative PDB"
+                );
+                None
+            }
             Task::Well | Task::Pair | Task::Plumed if self.ok => Some(Event::Csv(path.clone())),
             Task::Thin if self.ok => Some(Event::Thinned(path.with_file_name("thinned.csv"))),
             Task::Mbar if has_profile && report["schema"] == "particle-umbrella-mbar/1" => {

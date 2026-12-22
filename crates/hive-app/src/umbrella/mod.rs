@@ -24,7 +24,7 @@ pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
     "Ctrl+Shift+U"
 };
 
-fn tr(
+pub(crate) fn tr(
     l: UiLang,
     en: &'static str,
     zh: &'static str,

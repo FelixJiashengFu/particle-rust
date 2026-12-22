@@ -47,19 +47,11 @@ impl Tools {
                 ));
                 let task = &mut self.options.task;
                 ComboBox::from_id_salt("umbrella-task")
+                    .height(380.)
                     .width(ui.available_width())
                     .selected_text(task.title(l))
                     .show_ui(ui, |ui| {
-                        for item in [
-                            Task::Well,
-                            Task::Pair,
-                            Task::Plumed,
-                            Task::Distance,
-                            Task::Mbar,
-                            Task::Thin,
-                            Task::Benchmark,
-                            Task::Study,
-                        ] {
+                        for item in Task::ALL {
                             ui.selectable_value(task, item, item.title(l));
                         }
                     });
@@ -75,6 +67,11 @@ impl Tools {
                         self.analysis(ui, l, input, profile, grid)
                     }
                     Task::Study => self.study(ui, l),
+                    Task::External
+                    | Task::Rotors
+                    | Task::SurfaceCheck
+                    | Task::Frames
+                    | Task::Coverage => self.surface_form(ui, l),
                     Task::Check => false,
                 };
                 ui.add_space(8.);

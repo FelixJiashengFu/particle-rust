@@ -1,0 +1,72 @@
+{
+  "schema": "particle-landscape-input/1",
+  "csv_sha256": "e928aee6abc1f3e29f32dd75b82f5259bf4b9401a18ed9d98dc89b0b185a378a",
+  "source": "coupled-rotor benchmark",
+  "topology": "rotors.pdb",
+  "topology_sha256": "dcbd5809953e6109e3e97f27ffc4d89f475f13e64eb5d70026368b637cc5b292",
+  "trajectory_sha256": "855a94f1d237826195126940a1c02dc9d91b8d1e2adc21d3d463bbc784dd08d5",
+  "atoms": 5,
+  "atom_order": "1-based PDB atom order. Verify correspondence with the trajectory.",
+  "x": {
+    "label": "Dihedral 1-2-3-4",
+    "kind": "dihedral",
+    "atoms": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "unit": "deg",
+    "periodic": true,
+    "max_abs_error": 1.0273585218101289e-05,
+    "tolerance": 0.03
+  },
+  "y": {
+    "label": "Dihedral 2-3-4-5",
+    "kind": "dihedral",
+    "atoms": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "unit": "deg",
+    "periodic": true,
+    "max_abs_error": 1.9732257499072148e-05,
+    "tolerance": 0.03
+  },
+  "frames": 36000,
+  "trajectory_frames": 36000,
+  "start": 0,
+  "stop": 36000,
+  "stride": 1,
+  "first_frame": 0,
+  "last_frame": 35999,
+  "frame_ps": 1.0,
+  "time_origin": "first independent draw",
+  "time_method": "time_ps is a synthetic index with spacing 1. No physical clock or kinetics.",
+  "pbc": false,
+  "weights": "uniform",
+  "mdanalysis_version": "2.10.0",
+  "mdtraj_version": "1.11.2",
+  "numpy_version": "2.5.5",
+  "time_kind": "index",
+  "benchmark": {
+    "model": "particle-coupled-rotor/1",
+    "energy_kbt_radians": "1.2*(1+cos(3*x))+0.9*(1+cos(3*y))+0.85*(1-cos(x-y))+0.4*(1+cos(x))+0.35*(1-sin(y))",
+    "seed": 1729,
+    "frames": 36000,
+    "sampling": "Independent categorical PCG64 draws on the discrete equilibrium grid.",
+    "axis_degrees": {
+      "first": -179.75,
+      "step": 0.5,
+      "states": 720
+    },
+    "bond_nm": 0.154,
+    "angle_deg": 112.0,
+    "max_xtc_error_deg": 8.920630733655344e-06,
+    "max_csv_error_deg": 1.8611078019148408e-05,
+    "scipy_version": "1.18.1",
+    "note": "Five synthetic sites. Carbon labels are placeholders for topology readers."
+  }
+}

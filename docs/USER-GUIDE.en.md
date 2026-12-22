@@ -1,10 +1,21 @@
-# Particle/Dance v0.15.0 user guide
+# Particle/Dance v0.16.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-dance` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-dance.exe` in place of `./particle-dance`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 Release archives provide both `particle-dance` and the original `particle-hive-rs` command. Source builds retain `particle-hive-rs`. Existing YAML, HIVE trajectories, `HIVE_BIN` and saved layouts and themes continue to work.
+
+## Two-coordinate landscapes
+
+Choose **Workbench → Presets → Free Energy → 2D landscape** or run `./particle-dance gui --landscape`. The initial synthetic example contains 36,000 independent five-site conformations. Frame numbers here have no physical clock.
+
+1. Select a cell to read its probability, weight ESS and relative free energy. Side plots show marginal probabilities. Grey cells have no positive weight.
+2. Enable A/B comparison and draw two disjoint regions. For a periodic seam enter reversed bin limits, e.g. 33 to 2. Run analysis after editing. Read integrated populations, ΔF and representative frame numbers. Optionally enable block resampling.
+3. Under **Sampling & validation**, import a trajectory, check the rotor model or recover A.pdb and B.pdb from matching files. Users upgrading from 0.15 need to refresh the optional `.[umbrella]` environment.
+4. **Export report** saves an input snapshot, cells, marginal probabilities, checksums and a bilingual interactive chart.
+
+[Data contract and 20-seed coverage study](LANDSCAPE.md)
 
 ## Free Energy
 

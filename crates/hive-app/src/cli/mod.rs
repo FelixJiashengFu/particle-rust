@@ -88,6 +88,8 @@ pub enum Command {
     Energy(crate::energy::Command),
     /// Reconstruct a one-dimensional free-energy profile from harmonic umbrella windows (WHAM)
     Umbrella(crate::umbrella::Args),
+    /// Explore two collective variables and compare equilibrium region populations
+    Landscape(Box<crate::landscape::Args>),
     /// Evaluate the bundled local cyclohexane neural potential or run isolated NVE
     Deepmd(crate::deepmd::Args),
     /// Benchmark GPU or CPU simulation throughput across particle counts

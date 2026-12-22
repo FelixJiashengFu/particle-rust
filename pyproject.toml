@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.15.0"
+version = "0.16.0"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle/Dance"
 readme = "README.md"
 license = { text = "MIT" }
@@ -20,6 +20,10 @@ particle-umbrella-study = "umbrella_study:main"
 particle-windows = "umbrella_windows:main"
 particle-mbar = "umbrella_reference:main"
 particle-distance = "trajectory_distance:main"
+particle-cv = "landscape_cv:main"
+particle-rotors = "landscape_demo:main"
+particle-frames = "landscape_frames:main"
+particle-coverage = "landscape_coverage:main"
 particle-umbrella-benchmark = "umbrella_benchmark:main"
 
 [project.optional-dependencies]
@@ -27,6 +31,7 @@ umbrella = [
     "openmm==8.6.1",
     "pymbar==4.0.3",
     "MDAnalysis==2.10.0",
+    "mdtraj==1.11.2",
 ]
 qm = [
     # The 2.15.1 sdist lacks pyscf/lib/libxcfun.patch, and PyPI has no arm64 Mac wheel.
@@ -65,6 +70,10 @@ py-modules = [
     "energy",
     "hive_xyz",
     "local_order",
+    "landscape_cv",
+    "landscape_coverage",
+    "landscape_demo",
+    "landscape_frames",
     "molecular_qm",
     "openmm_check",
     "periodic_xtb",
@@ -122,6 +131,10 @@ known-first-party = [
     "energy",
     "hive_xyz",
     "local_order",
+    "landscape_cv",
+    "landscape_coverage",
+    "landscape_demo",
+    "landscape_frames",
     "molecular_qm",
     "openmm_check",
     "periodic_xtb",

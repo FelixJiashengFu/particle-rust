@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Free-energy landscape · Particle/Dance</title>
+<style>
+:root{--ink:#142e3d;--muted:#536b75;--line:#d8e2e2;--sea:#006e6c;--wash:#f0f6f5;--paper:white}
+*{box-sizing:border-box}
+body{margin:0;background:var(--wash);color:var(--ink);font:15px/1.48 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#123242;color:white}
+nav,main{max-width:1192px;margin:auto;padding:0 28px}
+nav,.row,.modes,.legend,.note{display:flex;align-items:center;gap:12px}
+nav{min-height:57px;font-weight:650;letter-spacing:.02em}
+nav small{font-weight:400;color:#b1d0d3;margin-right:auto}
+button{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer;color:inherit;background:var(--paper)}
+button:hover{background:var(--wash)}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+button:focus-visible,canvas:focus-visible,summary:focus-visible{outline:3px solid #dd8614;outline-offset:3px}
+nav button{background:none;border-color:#73939b;margin-left:auto}
+nav button:hover{background:#204855}
+main{padding-block:27px 42px}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font-size:clamp(24px,3vw,34px);font-weight:630;line-height:1.25;letter-spacing:-.025em}
+h2{font-size:17px;font-weight:650}
+h3{font-size:14px}
+p,small,dt,.note{font-size:13px;color:var(--muted)}
+.row{justify-content:space-between;flex-wrap:wrap}
+.source{margin:6px 0 20px;overflow-wrap:anywhere}
+.stats,.main,.diagnostics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.stats{border-top:1px solid #b9cece;margin-bottom:20px}
+.stats div{padding:13px 0 0}
+.stats dd{font-size:24px;font-weight:620}
+.main{grid-template-columns:minmax(0,1fr) 322px;gap:18px;align-items:start}
+article,section,details{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:18px;min-width:0}
+aside{display:grid;gap:14px;min-width:0}
+.modes{gap:4px;flex-wrap:wrap}
+.modes button{padding:6px 10px}
+.axis{line-height:1.4;overflow-wrap:anywhere;margin-top:8px;color:var(--muted);font-size:13px}
+.axis b,.key{color:var(--sea);font-weight:700}
+.axis b:nth-of-type(2){margin-left:14px}
+#plot{position:relative;width:100%;max-width:685px;margin:8px auto}
+canvas{display:block;width:100%;aspect-ratio:1.23;touch-action:pan-y;cursor:crosshair}
+#cursor{position:absolute;pointer-events:none;outline:2px solid white;box-shadow:0 0 0 3.5px #102833}
+.legend{gap:8px;font-size:12px;color:var(--muted);margin:4px auto 12px;max-width:615px;flex-wrap:wrap}
+#gradient{height:10px;flex:1;min-width:44px;border-radius:2px}
+.gap{margin-left:6px;display:inline-block;width:13px;height:13px;border:1px solid #b8c7cc;background:repeating-linear-gradient(135deg,#ebeff1 0 3px,#bacbd1 3px 4px)}
+.note{gap:8px;align-items:flex-start;border-top:1px solid var(--line);padding-top:11px}
+.readout{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;margin-top:12px}
+.readout dd{font-size:17px;font-weight:600}
+#coord{font-size:17px;font-weight:600;margin:8px 0 2px;color:var(--sea)}
+#support{margin-top:10px}
+#support.caution{color:#86460c}
+.region{padding:13px 0 10px;border-bottom:1px solid var(--line)}
+.region strong{font-size:18px}
+.swatch{display:inline-block;width:22px;border-top:3px solid #95501b;margin-right:6px;vertical-align:middle}
+#regB .swatch{border-color:#544aab;border-top-style:dashed}
+.delta{padding-top:15px}
+.delta strong{font-size:25px;letter-spacing:-.01em}
+.delta p{margin-top:3px}
+.diag{margin-top:18px}
+.diagnostics{margin:14px 0;gap:12px}
+.diagnostics dd{font-weight:630;font-size:17px}
+ul{margin:12px 0;padding:10px 14px 10px 32px;color:#73450e;background:#fff5e0;border-radius:7px;font-size:14px}
+ul:empty{display:none}
+details{margin-top:14px}
+summary{font-weight:600;cursor:pointer}
+details p{margin:10px 0}
+code{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:920px){
+ .main{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr;align-items:start}
+ aside:has(#compare[hidden]){grid-template-columns:1fr}
+}
+@media(max-width:590px){
+ main,nav{padding-inline:14px}main{padding-top:18px}nav small{display:none}
+ .stats,.diagnostics{grid-template-columns:1fr 1fr}
+ aside{grid-template-columns:1fr}.stats dd{font-size:21px}article,section,details{padding:13px}
+ .modes button{padding-inline:8px}canvas{aspect-ratio:1}.legend{gap:5px}
+}
+@media print{
+ body{background:white;print-color-adjust:exact}nav button,.modes,.note,#cursor{display:none}
+ main{padding:12px}article,section{break-inside:avoid}.main{grid-template-columns:1fr 235px}
+ aside{grid-template-columns:1fr}article,section{padding:10px}
+}
+</style>
+</head>
+<body>
+<header><nav>
+<svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+<g fill="none" stroke="#7be1ca" stroke-width="1.5" transform="rotate(-34 17 17)">
+<ellipse cx="17" cy="17" rx="16" ry="8"/><ellipse cx="17" cy="17" rx="9" ry="4"/>
+</g><circle fill="#ffcf77" cx="24" cy="5" r="3"/><circle fill="#fff" cx="16" cy="18" r="2"/>
+</svg>
+Particle/Dance <small id="version"></small><button id="language">中文</button>
+</nav></header>
+<main>
+<h1 data-zh="二维自由能面">Free-energy landscape</h1>
+<p class="source" id="source"></p>
+<dl class="stats">
+<div><dt data-zh="观测数">Observations</dt><dd id="count"></dd></div>
+<div><dt data-zh="权重有效样本量">Kish weight ESS</dt><dd id="ess"></dd></div>
+<div><dt data-zh="有正权重的网格">Occupied cells</dt><dd id="occupied"></dd></div>
+<div><dt data-zh="前后半程总变差距离">Split total variation</dt><dd id="tv"></dd></div>
+</dl>
+<div class="main">
+<article>
+<div class="row">
+<h2 id="modeTitle"></h2>
+<div class="modes" role="group" aria-label="Cell quantity / 网格指标">
+<button data-key="free_energy_kbt" data-zh="自由能">Energy</button>
+<button data-key="probability" data-zh="概率">Probability</button>
+<button data-key="count" data-zh="计数">Count</button>
+<button data-key="kish_ess">ESS</button>
+</div></div>
+<div class="axis"><b>X</b> <span id="xAxis"></span><b>Y</b> <span id="yAxis"></span></div>
+<div id="plot"><canvas id="map" tabindex="0" role="application" aria-describedby="guide" aria-controls="inspect"></canvas><div id="cursor"></div></div>
+<div class="legend"><span id="low"></span><div id="gradient"></div><span id="high"></span><span class="gap"></span><span id="missing"></span></div>
+<p class="note" id="guide" data-zh="悬停、轻触或用方向键逐格查看。上方和右侧为边际概率，各自按最高值缩放。虚线表示周期边界。">Hover, tap or use arrow keys to inspect a cell. Marginal probability bars above and at right each scale to their own peak. Dashed edges mark periodic boundaries.</p>
+</article>
+<aside>
+<section id="inspect" aria-live="polite" aria-atomic="true">
+<div class="row"><h2 data-zh="选中网格">Cell inspector</h2><small id="index"></small></div>
+<div id="coord"></div>
+<p id="bounds"></p>
+<dl class="readout">
+<div><dt data-zh="自由能 (kBT)">Energy (kBT)</dt><dd id="energy"></dd></div>
+<div><dt data-zh="概率">Probability</dt><dd id="prob"></dd></div>
+<div><dt data-zh="原始计数">Raw count</dt><dd id="raw"></dd></div>
+<div><dt data-zh="权重有效样本量">Kish ESS</dt><dd id="kish"></dd></div>
+<div><dt data-zh="X 边际概率">X marginal</dt><dd id="px"></dd></div>
+<div><dt data-zh="Y 边际概率">Y marginal</dt><dd id="py"></dd></div>
+</dl>
+<p id="support"></p>
+</section>
+<section id="compare" hidden>
+<div class="row"><h2 data-zh="区域概率">Region populations</h2><button id="outline" data-zh="轮廓" aria-pressed="true">Outlines</button></div>
+<div class="region" id="regA"></div><div class="region" id="regB"></div>
+<div class="delta">
+<p>F(B) − F(A) · kBT</p>
+<strong id="delta"></strong>
+<p id="interval"></p><p id="draws"></p>
+</div>
+</section>
+</aside>
+</div>
+<section class="diag">
+<h2 data-zh="采样诊断">Sampling diagnostics</h2>
+<dl class="diagnostics">
+<div><dt data-zh="正权重观测数">Positive weights</dt><dd id="positive"></dd></div>
+<div><dt data-zh="最大单帧权重占比">Largest weight share</dt><dd id="largest"></dd></div>
+<div><dt data-zh="ESS 小于 5 的概率占比">Mass with ESS below 5</dt><dd id="sparse"></dd></div>
+<div><dt data-zh="连通区域数">Connected components</dt><dd id="components"></dd></div>
+</dl>
+<ul id="warnings"></ul>
+<p data-zh="Kish 有效样本量衡量权重是否集中，未校正时间相关性。前后半程比较取等长的首尾两段，奇数长度时跳过中间一帧。总变差距离范围为 0 到 1。即使两段分布一致，也不能证明已经达到平衡。">Kish ESS measures weight concentration and does not correct for time correlation. Total variation ranges from 0 to 1 and compares equal halves, dropping the middle row for odd lengths. Agreement alone cannot establish equilibrium.</p>
+</section>
+<details>
+<summary data-zh="计算方法与来源">Methods and provenance</summary>
+<p data-zh="每格概率为该格权重之和除以所有权重之和。相对自由能为 −ln(P/Pmax)，单位 kBT。等宽分箱，不做插值、平滑、伪计数或几何修正。每格有效样本量为 (Σw)²/Σw²。连通性只考虑共边的正权重网格，跨周期边界的相邻网格也计入。">Each probability is the bin weight divided by total weight. Relative free energy is −ln(P/Pmax) in kBT. Equal-width bins use no smoothing, interpolation, pseudocounts or geometric correction. Weight ESS is (Σw)²/Σw². Components connect positive-weight cells sharing an edge, including across periodic seams.</p>
+<p id="regionMethod" data-zh="A、B 为固定矩形区域，网格编号从 0 开始，含两端。反向区间跨过周期边界。代表帧为概率最大网格中最靠近中心的正权重帧，距离以格宽为单位。ΔF = −ln(PB/PA)。如启用重采样，对单条连续序列循环抽取连续区块，取第 2.5 和 97.5 百分位数。仅两区均有正权重的抽样有效。区块长度应覆盖相关时间。">A and B use fixed, inclusive zero-based bin ranges. Reversed ranges cross a periodic seam. A representative frame is the positive-weight observation nearest the most probable cell’s center in bin-width units. ΔF = −ln(PB/PA). Optional circular moving-block resampling of one continuous series uses the 2.5th and 97.5th percentiles. Only draws supporting both regions count. Choose a block length that covers the correlation time.</p>
+<p id="selection"></p>
+<code id="hash"></code>
+</details>
+</main>
+<script id="data" type="application/json">__LANDSCAPE_DATA__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), put=(id,v)=>{$(id).textContent=v};
+const report=JSON.parse($("data").textContent), s=report.surface, meta=report.metadata, r=report.regions;
+const map=$("map"), ctx=map.getContext("2d"), nx=s.x.bins, ny=s.y.bins;
+let zh=navigator.language.toLowerCase().startsWith("zh"), key="free_energy_kbt", outlines=true, box;
+let selected=s.cells.findIndex(c=>c.free_energy_kbt===0);
+const t=(en,cn)=>zh?cn:en;
+const num=(v,d=3)=>v==null?"—":Math.abs(v)>0&&(Math.abs(v)<10**(-d)||Math.abs(v)>1e6)?v.toExponential(2):String(+v.toFixed(d));
+const pct=v=>num(100*v,3)+"%";
+const int=v=>Number.isSafeInteger(v)?v.toLocaleString("en-US"):t("See source CSV","见原始 CSV");
+const width=a=>(a.max-a.min)/a.bins;
+const position=(a,i)=>a.min+width(a)*i;
+const unit=k=>({deg:"°",rad:" rad",nm:" nm",angstrom:" Å","1":""})[meta[k].unit];
+function axis(k){
+ const a=s[k], m=meta[k], label=zh?m.label.replace(/^Dihedral /,"二面角 "):m.label;
+ return label + (unit(k)?" ("+unit(k).trim()+")":"") + (a.periodic?t(" · periodic"," · 周期"):"");
+}
+const colors=["#22214f","#373b86","#315c9a","#247d9c","#159b99","#47b990","#99d680","#e4e374","#ffd36f"];
+const palette=Array.from({length:256},(_,k)=>{
+ const index=k/255*(colors.length-1), j=Math.min(colors.length-2,Math.floor(index)), f=index-j;
+ const channel=(i,c)=>parseInt(colors[i].slice(c,c+2),16);
+ return "rgb("+[1,3,5].map(c=>Math.round(channel(j,c)*(1-f)+channel(j+1,c)*f)).join(",")+")";
+});
+const within=(n,a,b)=>a<=b?n>=a&&n<=b:n>=a||n<=b;
+const inside=(i,j,z)=>within(i,z.x_start,z.x_end)&&within(j,z.y_start,z.y_end);
+function inspect(){
+ const i=selected%nx,j=Math.floor(selected/nx),c=s.cells[selected];
+ const group=r?(inside(i,j,r.a)?"A":inside(i,j,r.b)?"B":""):"";
+ put("index",(group?group+" · ":"")+"["+i+", "+j+"]");
+ put("coord","X "+num(position(s.x,i+.5))+unit("x")+"   ·   Y "+num(position(s.y,j+.5))+unit("y"));
+ const range=(a,n)=>"["+num(position(a,n))+", "+num(n+1===a.bins?a.max:position(a,n+1))+(n+1===a.bins&&!a.periodic?"]":")");
+ put("bounds",range(s.x,i)+" × "+range(s.y,j));
+ put("energy",num(c.free_energy_kbt));put("prob",pct(c.probability));put("raw",int(c.count));put("kish",num(c.kish_ess,2));
+ put("px",pct(s.marginal_x[i].probability));put("py",pct(s.marginal_y[j].probability));
+ put("support",c.count===0?t("No observations in this cell.","该格无观测。"):c.free_energy_kbt==null?t("All weights here are zero.","该格权重全为零。"):c.kish_ess<5?t("Limited support · ESS below 5","样本支持较弱 · ESS 小于 5"):t("Positive statistical weight","有正统计权重"));
+ $("support").className=c.kish_ess<5?"caution":"";
+ const {x,y,w,h}=box;
+ Object.assign($("cursor").style,{left:x+w*i/nx+"px",top:y+h*(ny-1-j)/ny+"px",width:w/nx+"px",height:h/ny+"px"});
+}
+function draw(){
+ const W=map.clientWidth,H=map.clientHeight,scale=Math.max(devicePixelRatio||1,nx/W*1.4,ny/H*1.4);
+ map.width=Math.round(W*scale);map.height=Math.round(H*scale);
+ ctx.setTransform(map.width/W,0,0,map.height/H,0,0);
+ const small=W<430, x=small?46:61,y=small?36:61,w=W-x-(small?35:62),h=H-y-28;
+ box={x,y,w,h};
+ const cX=i=>x+i*w/nx,cY=j=>y+h-j*h/ny;
+ const peak=s.cells.reduce((p,c)=>Math.max(p,c[key]??0),0);
+ const format=v=>key==="probability"?pct(v):num(v,2);
+ put("low",format(0));put("high",format(peak));
+ const ramp=key==="free_energy_kbt"?colors.slice().reverse():colors;
+ $("gradient").style.background=peak?"linear-gradient(90deg,"+ramp.join(",")+")":ramp[0];
+ put("missing",key==="count"?t("Empty","无记录"):t("No weight","无正权重"));
+ ctx.fillStyle="#ebeff1";ctx.fillRect(x,y,w,h);
+ ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();
+ ctx.strokeStyle="#bacbd1";ctx.lineWidth=1;ctx.beginPath();
+ for(let k=0;k<w+h;k+=6){ctx.moveTo(x+k,y);ctx.lineTo(x+k-h,y+h)}
+ ctx.stroke();ctx.restore();
+ // Round both edges to the same backing pixel. Never blend adjacent cells.
+ const px=map.width/W,py=map.height/H;
+ ctx.save();ctx.resetTransform();
+ s.cells.forEach((c,k)=>{
+   const v=c[key];
+   if(c.count===0||(key!=="count"&&c.free_energy_kbt==null))return;
+   const i=k%nx,j=Math.floor(k/nx);
+   const x0=Math.round(cX(i)*px),y0=Math.round(cY(j+1)*py);
+   const level=peak?Math.round(v/peak*255):0;
+   ctx.fillStyle=palette[key==="free_energy_kbt"?255-level:level];
+   ctx.fillRect(x0,y0,Math.round(cX(i+1)*px)-x0,Math.round(cY(j)*py)-y0);
+ });
+ ctx.restore();
+ ctx.fillStyle="#277e80";
+ const mx=Math.max(...s.marginal_x.map(c=>c.probability)),my=Math.max(...s.marginal_y.map(c=>c.probability));
+ s.marginal_x.forEach((c,i)=>ctx.fillRect(cX(i),y-5,w/nx*.93,-(y-9)*c.probability/mx));
+ s.marginal_y.forEach((c,j)=>ctx.fillRect(x+w+5,cY(j+1),(W-x-w-10)*c.probability/my,h/ny*.93));
+ ctx.font=(small?"10":"12")+"px system-ui";ctx.fillStyle="#435c69";
+ const steps=small?2:4;
+ for(let k=0;k<=steps;k++){
+   const u=k/steps,at=(a)=>num(k===steps?a.max:position(a,u*a.bins),3);
+   ctx.textAlign="center";ctx.fillText(at(s.x),x+w*u,y+h+18,Math.min(65,w/steps-5));
+   ctx.textAlign="right";ctx.fillText(at(s.y),x-6,y+h*(1-u)+4,x-9);
+ }
+ ctx.strokeStyle="#344c57";ctx.lineWidth=1;
+ for(const u of [0,1]){
+   ctx.setLineDash(s.x.periodic?[4,3]:[]);
+   ctx.beginPath();ctx.moveTo(x+w*u,y);ctx.lineTo(x+w*u,y+h);ctx.stroke();
+   ctx.setLineDash(s.y.periodic?[4,3]:[]);
+   ctx.beginPath();ctx.moveTo(x,y+h*u);ctx.lineTo(x+w,y+h*u);ctx.stroke();
+ }
+ if(r&&outlines){
+   const split=(a,b,n)=>a<=b?[[a,b+1]]:[[a,n],[0,b+1]];
+   for(const [tag,z] of [["A",r.a],["B",r.b]]){
+     const color=tag==="A"?"#95501b":"#544aab";
+     for(const [l,u] of split(z.x_start,z.x_end,nx))for(const [b,t] of split(z.y_start,z.y_end,ny)){
+       const rect=[cX(l),cY(t),cX(u)-cX(l),cY(b)-cY(t)];
+       ctx.setLineDash([]);ctx.strokeStyle="white";ctx.lineWidth=4;ctx.strokeRect(...rect);
+       ctx.setLineDash(tag==="A"?[]:[6,3]);ctx.strokeStyle=color;ctx.lineWidth=2;ctx.strokeRect(...rect);
+       if(rect[2]>22&&rect[3]>20){
+         ctx.fillStyle=color;ctx.fillRect(rect[0]+1,rect[1]+1,16,16);
+         ctx.fillStyle="white";ctx.textAlign="center";ctx.fillText(tag,rect[0]+9,rect[1]+13);
+       }
+     }
+   }
+ }
+ inspect();
+}
+function region(tag,id){
+ const node=$("reg"+tag), p=r.comparison[id], z=r[id], frame=r.frames?.[id];
+ node.replaceChildren();
+ const line=document.createElement("div");line.className="row";
+ const title=document.createElement("h3"),swatch=document.createElement("i");swatch.className="swatch";
+ title.append(swatch,t("Region ","区域 ")+tag);
+ const mass=document.createElement("strong");mass.textContent=pct(p.probability);
+ line.append(title,mass);node.append(line);
+ const text=v=>{const q=document.createElement("p");q.textContent=v;node.append(q)};
+ text("X "+z.x_start+" → "+z.x_end+"   ·   Y "+z.y_start+" → "+z.y_end);
+ text(t("Count ","计数 ")+int(p.count)+" · ESS "+num(p.kish_ess,2));
+ if(frame!=null)text(t("Representative frame ","代表帧 ")+int(frame));
+}
+function render(){
+ document.documentElement.lang=t("en","zh-CN");document.title=t("Free-energy landscape","二维自由能面")+" · Particle/Dance";
+ document.querySelectorAll("[data-zh]").forEach(node=>{node.dataset.en??=node.textContent;node.textContent=t(node.dataset.en,node.dataset.zh)});
+ put("language",t("中文","English"));put("version","v"+report.version+"  /  "+report.schema);
+ const src=typeof meta.source==="string"?meta.source:"CSV";
+ const demo=src==="coupled-rotor benchmark", indexed=meta.time_kind==="index"||demo;
+ put("source",(demo?t("Coupled rotors · synthetic benchmark","耦合转子 · 合成基准"):src)+"  ·  "+nx+" × "+ny+t(" bins"," 网格")+(indexed?t("  ·  Sample index, no physical time","  ·  样本索引，无物理时间"):""));
+ put("count",int(s.count));put("ess",num(s.kish_ess,1));put("occupied",int(s.occupied_cells)+" / "+int(s.cells.length));put("tv",num(s.split_tv,3));
+ put("xAxis",axis("x"));put("yAxis",axis("y"));
+ put("modeTitle",({free_energy_kbt:t("Relative energy · kBT","相对自由能 · kBT"),probability:t("Probability mass","概率质量"),count:t("Raw count","原始计数"),kish_ess:t("Kish weight ESS","权重有效样本量")})[key]);
+ map.setAttribute("aria-label",$("modeTitle").textContent+" · "+axis("x")+" × "+axis("y"));
+ document.querySelectorAll("[data-key]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.key===key));
+ $("compare").hidden=$("regionMethod").hidden=!r;
+ if(r){
+   region("A","a");region("B","b");
+   const {delta_f_kbt:f,interval:ci}=r.comparison;
+   put("delta",f==null?t("Undefined","无法估计"):num(f,4));
+   put("interval",!ci?t("No bootstrap requested","未启用重采样"):ci.lower_kbt==null?t("95% interval withheld","未报告 95% 区间"):"95% "+t("CI","置信区间")+" ["+num(ci.lower_kbt)+", "+num(ci.upper_kbt)+"]");
+   put("draws",!ci?"":ci.valid+" / "+ci.requested+t(" valid draws · block "," 次有效 · 区块长度 ")+r.bootstrap.block_size);
+ }
+ put("positive",int(s.positive_count));put("largest",pct(s.max_weight_fraction));put("sparse",pct(s.low_ess_mass));put("components",int(s.components));
+ const warnings={
+ disconnected_support:t("Gaps separate the occupied cells. Free-energy barriers across gaps are unresolved.","正权重网格间存在空隙，无法估计跨空隙的自由能垒。"),
+ sparse_mass:t("More than 5% of probability is in cells with weight ESS below five.","超过 5% 的概率位于权重有效样本量小于 5 的网格中。"),
+ split_disagreement:t("Split variation exceeds 0.2 or one half lacks support. Inspect time windows and grid sensitivity.","前后半程总变差距离超过 0.2，或某一半没有正权重。请检查时间窗及网格敏感性。"),
+ dominant_weight:t("A single observation carries more than 10% of the total weight.","单个观测占总权重的 10% 以上。"),
+ empty_region:t("One or both regions lack positive weight. No finite difference is available.","至少一个区域无正权重，无法计算有限的自由能差。"),
+ insufficient_blocks:t("Fewer than 90% of draws support both regions. The interval is omitted.","同时覆盖两个区域的有效抽样不足 90%，不报告置信区间。")};
+ $("warnings").replaceChildren();
+ for(const k of report.warnings){const li=document.createElement("li");li.textContent=warnings[k]||k;$("warnings").append(li)}
+ const u=report.selection;
+ put("selection",t("Frames ","帧范围 ")+int(u.first_frame)+" – "+int(u.last_frame)+t(" · stride "," · 步幅 ")+int(u.stride)+(indexed?"":" · "+num(u.first_time)+" – "+num(u.last_time)+" ps"));
+ put("hash","CSV SHA-256   "+report.sha256);
+ draw();
+}
+function point(e){
+ const rect=map.getBoundingClientRect(), u=(e.clientX-rect.left-box.x)/box.w, v=(e.clientY-rect.top-box.y)/box.h;
+ if(u<0||u>=1||v<0||v>=1)return;
+ selected=(ny-1-Math.floor(v*ny))*nx+Math.floor(u*nx);inspect();
+}
+map.addEventListener("pointermove",point);map.addEventListener("pointerdown",point);
+map.addEventListener("keydown",e=>{
+ const diff={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+ if(!diff)return;e.preventDefault();
+ const next=(i,a)=>a.periodic?(i+a.bins)%a.bins:Math.max(0,Math.min(i,a.bins-1));
+ selected=next(selected%nx+diff[0],s.x)+nx*next(Math.floor(selected/nx)+diff[1],s.y);inspect();
+});
+$("language").onclick=()=>{zh=!zh;render()};
+$("outline").onclick=()=>{outlines=!outlines;$("outline").setAttribute("aria-pressed",outlines);draw()};
+document.querySelectorAll("[data-key]").forEach(b=>b.onclick=()=>{key=b.dataset.key;render()});
+render();new ResizeObserver(draw).observe(map);
+</script>
+</body>
+</html>

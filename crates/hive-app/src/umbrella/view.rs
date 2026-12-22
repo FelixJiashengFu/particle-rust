@@ -1,6 +1,7 @@
 //! Studio's free-energy workspace. The native path never requires a Python installation.
 mod controls;
 mod study;
+mod tabs;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +19,7 @@ use crate::ui::{
     workspace_header::{show_workspace_header_with_focus, WorkspaceHeaderConfig},
 };
 use anyhow::Result;
-use egui::{Align, Button, Layout, RichText, Ui};
+use egui::{Align, Layout, Ui};
 use std::{
     path::PathBuf,
     sync::{
@@ -28,6 +29,7 @@ use std::{
     time::Duration,
 };
 use study::{Checks, Dataset, Settings, Source, Study};
+use tabs::Tab;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Picker {
@@ -54,7 +56,8 @@ pub struct Panel {
     checks: Checks,
     results: Results,
     tools: Tools,
-    advanced: bool,
+    tab: Tab,
+    surface: crate::landscape::Page,
     dialogs: AsyncDialogRunner<Picker>,
     worker: Option<Worker>,
     error: Option<String>,
@@ -72,6 +75,11 @@ impl Drop for Panel {
 }
 
 impl Panel {
+    pub fn landscape() -> Self {
+        let mut panel = Self::new();
+        panel.tab = Tab::Landscape;
+        panel
+    }
     pub fn new() -> Self {
         Self {
             data: None,
@@ -80,7 +88,8 @@ impl Panel {
             checks: Checks::default(),
             results: Results::new(),
             tools: Tools::new(),
-            advanced: false,
+            tab: Tab::Wham,
+            surface: crate::landscape::Page::default(),
             dialogs: AsyncDialogRunner::new(),
             worker: None,
             error: None,
@@ -90,7 +99,10 @@ impl Panel {
         }
     }
     pub fn busy(&self) -> bool {
-        self.worker.is_some() || self.dialogs.has_active() || self.tools.busy()
+        self.worker.is_some()
+            || self.dialogs.has_active()
+            || self.tools.busy()
+            || self.surface.busy()
     }
     fn current(&self) -> bool {
         self.study
@@ -127,7 +139,7 @@ impl Panel {
     }
     fn load(&mut self, ctx: &egui::Context, source: Source) {
         self.first = false;
-        self.advanced = false;
+        self.tab = Tab::Wham;
         self.spawn(ctx, false, move |_| {
             Ok(Outcome::Loaded(Arc::new(Dataset::load(source)?)))
         });
@@ -189,18 +201,28 @@ impl Panel {
     }
 
     fn poll(&mut self, ctx: &egui::Context, l: UiLang) {
-        if self.first {
+        if self.first && self.tab == Tab::Wham {
             self.load(ctx, Source::Well);
         }
+        self.surface.poll(ctx, self.tab == Tab::Landscape);
         self.poll_native(ctx, l);
         if let Some(event) = self.tools.poll(ctx) {
             match event {
+                Event::Landscape(path) => {
+                    self.tab = Tab::Landscape;
+                    self.surface.load(ctx, Some(path));
+                }
+                Event::SurfaceCheck(path) => {
+                    self.tab = Tab::Landscape;
+                    self.surface.attach(&path);
+                }
                 Event::Csv(path) => self.load(ctx, Source::File(path)),
                 Event::Thinned(path) => {
                     // Preserve the exact grid used by PyMBAR. The original
                     // sidecar remains tied to the unthinned input.
                     let settings = self.draft;
-                    self.advanced = false;
+                    self.tab = Tab::Wham;
+                    self.first = false;
                     self.spawn(ctx, false, move |_| {
                         let mut data = Dataset::load(Source::File(path))?;
                         data.settings = Settings {
@@ -219,7 +241,7 @@ impl Panel {
                             .err()
                             .map(|e| format!("{e:#}"));
                         self.saved = None;
-                        self.advanced = false;
+                        self.tab = Tab::Wham;
                     }
                 }
             }
@@ -237,7 +259,7 @@ impl Panel {
                 DialogResult::Cancelled(_) => {}
             }
         }
-        if !self.busy() && !self.advanced {
+        if !self.busy() && self.tab == Tab::Wham {
             let files = ctx.input(|i| i.raw.dropped_files.clone());
             match files.as_slice() {
                 [] => {}
@@ -263,53 +285,6 @@ impl Panel {
         }
     }
 
-    fn tabs(&mut self, ui: &mut Ui, l: UiLang) {
-        let busy = self.busy();
-        ui.horizontal_wrapped(|ui| {
-            let title = tr(
-                l,
-                "WHAM profiles",
-                "WHAM 自由能曲线",
-                "Profils WHAM",
-                "WHAM-Profile",
-                "Профілі WHAM",
-            );
-            let tools = tr(
-                l,
-                "Sampling & validation",
-                "采样与验证",
-                "Échantillonnage et validation",
-                "Sampling und Validierung",
-                "Вибірка та перевірка",
-            );
-            for (advanced, name) in [(false, title), (true, tools)] {
-                if ui
-                    .add_enabled(
-                        !busy,
-                        Button::selectable(advanced == self.advanced, RichText::new(name).strong())
-                            .min_size(egui::vec2(120., 33.)),
-                    )
-                    .clicked()
-                {
-                    self.advanced = advanced;
-                }
-            }
-            if let Some(task) = &self.worker {
-                ui.spinner();
-                if task.cancellable && ui.button(l.tr(Msg::LabStop)).clicked() {
-                    task.cancel.store(true, Ordering::Relaxed);
-                }
-            }
-            if !self.current() && self.study.is_some() {
-                ui.colored_label(theme::amber(), l.tr(Msg::EnergyPending));
-            }
-        });
-        if let Some(e) = &self.error {
-            ui.colored_label(theme::rose(), e);
-        }
-        ui.add_space(9.);
-    }
-
     fn chart(&mut self, ui: &mut Ui, l: UiLang) {
         if let Some(s) = &self.study {
             self.results.show(
@@ -332,7 +307,10 @@ impl Panel {
 
     fn body(&mut self, ui: &mut Ui, l: UiLang) {
         self.tabs(ui, l);
-        if self.advanced {
+        if self.tab == Tab::Landscape {
+            self.show_surface(ui, l);
+        } else if self.tab == Tab::Tools {
+            self.tools.set_landscape(self.surface.profile());
             egui::ScrollArea::vertical()
                 .id_salt("umbrella-tools")
                 .auto_shrink([false, false])
@@ -344,7 +322,9 @@ impl Panel {
                         .filter(|s| s.settings == self.draft)
                         .map(|s| s.path.as_path());
                     let s = self.draft;
-                    if let Some(data) = &self.data {
+                    if self.tools.is_landscape() {
+                        self.surface.tool_source(ui, l);
+                    } else if let Some(data) = self.data.as_ref() {
                         self.source_label(ui, l, &data.source);
                         ui.add_space(6.);
                     }

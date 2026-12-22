@@ -235,7 +235,7 @@ impl StudioApp {
             },
             energy,
             deepmd: None,
-            umbrella: None,
+            umbrella: workspaces::initial_umbrella(&gui_args),
             laboratory: None,
             pending_lab_bundle,
             lab_focus: ModalFocusState::default(),
