@@ -1,5 +1,7 @@
 *.pdf binary
 *.ttf binary
+docs/USER-GUIDE.*.md text eol=lf
+.github/manual/*.typ text eol=lf
 tools/examples/umbrella/*.gz binary
 tools/examples/umbrella/*.json text eol=lf
 tools/examples/landscape/*.gz binary

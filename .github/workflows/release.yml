@@ -142,9 +142,16 @@ jobs:
           mypy tools
           python -m unittest discover -s tests/python -v
 
+  manual:
+    needs: validate
+    uses: ./.github/workflows/guide.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+      tag: ${{ needs.validate.outputs.tag }}
+
   build:
     name: Build (${{ matrix.platform }})
-    needs: validate
+    needs: [validate, manual]
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ needs.validate.outputs.tag }}
@@ -337,6 +344,12 @@ jobs:
             test -s "$folder/study/$item"
           done
 
+      - name: Install the verified PDF and both matching sources into the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bilingual-guide
+          path: docs
+
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -478,7 +491,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [validate, verify, build]
+    needs: [validate, verify, manual, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -498,11 +511,24 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Download the guide built for this release tag
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bilingual-guide
+          path: release-guide
+
+      - name: Reject stale or missing manuals in any of the four archives
+        env:
+          EXPECTED: ${{ needs.manual.outputs.digest }}
+        run: |
+          python3 .github/manual/check_archives.py --tag "$TAG" --guide release-guide \
+            --archives release-assets --digest "$EXPECTED"
+
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
           set -euo pipefail
-          cp ../docs/Particle-Dance-User-Guide.pdf .
+          cp ../release-guide/Particle-Dance-User-Guide.pdf .
           sha256sum Particle-Dance-v* Particle-Dance-User-Guide.pdf > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -536,6 +562,11 @@ jobs:
 
           [English](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md) · [简体中文](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.zh-CN.md)
           EOF
+
+      - name: Link the matching bilingual user guide
+        shell: bash
+        run: |
+          printf '\n[中英文使用手册 · Bilingual PDF manual](https://github.com/%s/releases/download/%s/Particle-Dance-User-Guide.pdf)\n' "$GITHUB_REPOSITORY" "$TAG" >> release-notes.md
 
       - name: Create immutable GitHub Release
         shell: bash

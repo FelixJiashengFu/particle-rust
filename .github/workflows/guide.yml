@@ -1,0 +1,60 @@
+name: Bilingual guide
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: false
+        default: ''
+    outputs:
+      digest:
+        value: ${{ jobs.render.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render and inspect both language editions
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.pdf.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/manual/requirements.txt
+      - name: Install pinned typesetter and PDF checks
+        run: python -m pip install -r .github/manual/requirements.txt
+      - name: Generate from checked-out guides, fonts and version
+        id: pdf
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s .github/manual -p 'test_*.py' -v
+          args=(--out-dir "$RUNNER_TEMP/guide")
+          if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
+          python .github/manual/build.py "${args[@]}"
+          python .github/manual/build.py "${args[@]}" --verify-only
+          digest=$(sha256sum "$RUNNER_TEMP/guide/Particle-Dance-User-Guide.pdf" | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload the single shared render
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bilingual-guide
+          path: ${{ runner.temp }}/guide/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30

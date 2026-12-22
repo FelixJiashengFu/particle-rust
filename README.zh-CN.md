@@ -1,6 +1,6 @@
 # Particle/Dance
 
-[English](README.md) · **简体中文** · [下载 v0.16.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.16.0) · [使用指南](docs/USER-GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md)
+[English](README.md) · **简体中文** · [下载 v0.16.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.16.0) · [中英文双语 PDF 使用手册](https://github.com/FelixJiashengFu/particle-rust/releases/latest/download/Particle-Dance-User-Guide.pdf) · [使用指南](docs/USER-GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md)
 
 Particle/Dance 是一款在本机运行的**分子动力学与电化学研究软件**。你可以在 GPU 上模拟粒子运动、回放轨迹，也可以直接在工作室的**能源实验室（Energy Lab）**里分析电解水制氢、电池容量衰减和电荷输运。
 
