@@ -22,6 +22,21 @@ pub enum PairCutoff {
 }
 
 impl PairCutoff {
+    /// The longest cutoff in an entry, leaving out potentials that have none.
+    pub fn longest_finite(entry: &PairInteractionGpu) -> Option<f32> {
+        (0..u32::BITS)
+            .map(|bit| entry.meta[0] & (1 << bit))
+            .filter_map(|flag| {
+                let mut single = *entry;
+                single.meta[0] = flag;
+                match Self::from_entry(&single) {
+                    Self::Finite(cutoff) => Some(cutoff),
+                    Self::Empty | Self::Unbounded => None,
+                }
+            })
+            .reduce(f32::max)
+    }
+
     /// Classifies the pair-level cutoff range for a [`PairInteractionGpu`] entry.
     pub fn from_entry(entry: &PairInteractionGpu) -> Self {
         let flags = entry.meta[0];

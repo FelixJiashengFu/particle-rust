@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
+mod barostat;
 mod boundaries_and_grid;
 mod common;
 mod potentials;

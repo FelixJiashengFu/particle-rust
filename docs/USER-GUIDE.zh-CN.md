@@ -1,4 +1,4 @@
-# Particle/Dance v0.16.0 完整使用指南
+# Particle/Dance v0.17.0 完整使用指南
 
 [科研流程、独立复算与 AI 工具](RESEARCH.md)
 
@@ -648,6 +648,36 @@ particle-cv --topology fresh/rotors.pdb --trajectory fresh/rotors.xtc \
 
 默认输出逐帧 CSV，`--pairs` 输出逐物种对 CSV，`--format json` 含完整结果。`--start-step` 和 `--stop-step` 均含端点，`--every K` 从筛选后的第一帧起每隔 K 帧取一次样。`--out` 仅写新文件。
 
+## 恒压、黏度与扩散
+
+本章用于求流体在给定压强下的密度、压缩率和热容，以及剪切黏度和自扩散系数。方法、与文献数据的比较和适用范围见[流体指南](FLUIDS.md)。
+
+![工作室中的预设 31。左侧为控压器设置，右侧为运行中流体的密度曲线。](assets/fluid-zh.png)
+
+1. 载入预设 31，打开**参数**。第一个滑块为均方速率，等于温度的三倍，第二个滑块为压强。观察盒子边框，以及**分析**中的密度曲线。
+2. 自己的模型中选择**控压器 → 盒子缩放 (NPT 恒压)** 并填写**目标压强**。恒压要求周期边界、有效的控温器，以及每种相互作用都有有限截断。`validate` 会说明缺少的条件。
+3. **压缩率估计值**应接近真实值。约化单位下液体约 0.05–0.3，稀薄气体约为 1/P。该值与**控压时间常数**只改变盒子变化的快慢，不影响平均值。
+
+### 用 `fluid state` 求状态方程
+
+```sh
+./particle-dance fluid state --preset 31 --backend cpu \
+  --temperature 1.0 --pressure 0.9132 --seeds 1,2,3,4 \
+  --equilibrate 5000 --steps 20000 --out results/state
+```
+
+打开 `results/state/index.html`，可见密度、能量、焓、压缩率、热膨胀系数、热容，以及内压和动能温度两个检验项。`samples.csv` 保存全部样本，`final_seed1.xyz` 为第一次运行的末帧。先看警告再读数值。由涨落求得的量所需采样远长于密度。
+
+### 用 `fluid viscosity` 求黏度
+
+```sh
+./particle-dance fluid viscosity --preset 31 --backend cpu \
+  --temperature 1.0 --density 0.7 --seeds 1,2,3,4 \
+  --equilibrate 5000 --steps 20000 --window 3 --out results/viscosity
+```
+
+运行先控温平衡，再在固定盒子中恒能推进。报告里的累积积分应在窗口结束前早已变平。`viscosity.csv` 与 `displacement.csv` 保存曲线。自扩散系数逐物种列出，立方盒另给出外推到无限体系的数值。此短例的误差约 10%，正式结果请用默认的八个种子和 100,000 步。
+
 ## 统计与科学解释
 
 热力学图表包括动能、势能、总能量、温度、均方速度和压力。摘要记录分析参数、有效配置与来源信息。统计卡片显示样本数、均值、标准差／分块估计、漂移诊断，以及与系综有关的热容等指标。相邻步样本往往相关，样本多不等于独立信息多。
@@ -728,7 +758,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 
 每次只选择一个启动工作区。用 `gui --landscape`、`gui --umbrella` 或 `gui --deepmd` 启动时，不要同时传入工作室模型或文件。切换工作区时先返回工作室，再打开「工作台 → 预设」。进入工作区会结束当前 PNG 录制。
 
-自动退出模式按界面绘制帧计数，不保存偏好，可请求完整窗口 PNG。窗口捕获失败时，工作室可能只保存场景图，使用前应检查文件。供界面检查的隐藏参数 `--ui-demo` 支持 `palette`、`help`、`analytics`、`brush`、`inspect`、`appearance`、`stats`、`materials` 和 `lab-scan`。
+自动退出模式按界面绘制帧计数，不保存偏好，可请求完整窗口 PNG。窗口捕获失败时，工作室可能只保存场景图，使用前应检查文件。供界面检查的隐藏参数 `--ui-demo` 支持 `palette`、`help`、`analytics`、`brush`、`inspect`、`appearance`、`stats`、`materials`、`lab-scan` 和 `params`。
 
 ### `run [CONFIG_YML]` 无窗口模拟
 
@@ -738,6 +768,8 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 | --- | --- |
 | `--backend cpu\|gpu` | 数值模拟后端。 |
 | `--steps N`、`--seed N` | 积分步数与确定性随机种子。 |
+| `--start-from PATH` | 从保存的 Extended XYZ 帧开始。粒子、盒子、速度、展开坐标和步数取自文件，其余设置取自配置。由帧决定的量不能用 `--set` 修改。 |
+| `--start-frame INDEX\|last` | 选择该文件中的帧，默认为 `last`。 |
 | `--set PATH=VALUE` | 数值参数覆盖，可重复。 |
 | `--out-xyz PATH` | 最终 Extended XYZ 快照。配合 `--xyz-every K` 导出轨迹。 |
 | `--xyz-every K` | K 为正时保存初始帧、每 K 步及最后一帧。省略时只保存最后一帧。 |
@@ -769,6 +801,24 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 ```
 
 模拟时间由积分时间步长累积，不是现实中的运行秒数。XYZ 与热力学采样间隔独立。`--steps 0` 导出初始状态。单个状态不能给出有意义的扩散拟合或时间序列误差。
+
+### `fluid state` 与 `fluid viscosity`
+
+两者都接受 YAML 文件或 `--preset ID`，并写入 `--out` 指定的新目录，内容包括双语报告、数据表、JSON、完整配置、RO-Crate 元数据和校验和。
+
+| 选项 | 默认值与含义 |
+| --- | --- |
+| `--temperature T` | 温度。省略时取配置中的 `targetVelocity`/d。 |
+| `--seeds S1,S2,...` | `1,2,3,4,5,6,7,8`，每个种子独立运行一次。 |
+| `--equilibrate N`、`--steps N` | `20000` 与 `100000`，即每次运行的平衡步数和采样步数。`viscosity` 在采样前另加平衡步数的一半，用于测定平均能量。 |
+| `--backend gpu\|cpu`、`--set PATH=VALUE` | 与 `run` 相同。 |
+| `--pressure P` | 仅用于 `state`。设定压强，配置中没有 `targetPressure` 时必填。 |
+| `--density RHO` | 仅用于 `viscosity`。把盒子缩放到该数密度，恒压配置必填。 |
+| `--sample-every N` | 采样间隔步数，`state` 为 `20`，`viscosity` 为 `5`。 |
+| `--window TIME` | 仅用于 `viscosity`，默认 `5`。Green–Kubo 积分上限。 |
+| `--diffusion-window TIME` | 仅用于 `viscosity`。位移曲线的最长时间，默认为采样时间的十分之一。 |
+
+`particle-fluid-benchmark --binary ./particle-dance --out checks` 可重复与 NIST 参考数据的比较。其他检验请把名称写在选项之前：`response` 检验体积涨落，`openmm` 与 OpenMM 比较，`transport` 与文献黏度比较。
 
 ### `analyze TRAJECTORY_XYZ` 离线轨迹分析
 
@@ -974,7 +1024,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 - 默认 `--p-adjust holm` 控制族错误率。`--p-adjust bh` 采用 Benjamini–Hochberg 方法控制错误发现率。两种检验均报告校正结果。
 - 指定 `--fail-on-caveats` 后，程序先写出所选报告。若有显著漂移、非正则涨落、指标被省略、警告记录缺失或分析设置不一致，再返回失败状态。
 
-## 27 个内置预设
+## 28 个内置预设
 
 | ID | 用途 |
 | --- | --- |
@@ -1005,6 +1055,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 | [`28_diamond`](../presets/28_diamond.yml) | 测量四面体碳网键角及偏离四配位的比例。 |
 | [`29_fluorite`](../presets/29_fluorite.yml) | 切换中心物种，比较 Ca 的八配位和 F 的四配位。 |
 | [`30_nial_b2`](../presets/30_nial_b2.yml) | 比较镍子晶格和全部位点的倒空间截面。 |
+| [`31_constant_pressure_fluid`](../presets/31_constant_pressure_fluid.yml) | 拖动压强或温度，观察 Lennard-Jones 流体自动达到新的密度。 |
 
 在「预设 → 前沿材料」中选择 21–30，再打开「参数」调节滑块。也可以运行 `particle-dance gui --lang zh --preset 21`。这些模型通过 `simulation.initialCell` 定义晶格。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
 
@@ -1031,7 +1082,7 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 - `reactions` 指定反应物、产物、截断距离、概率和能垒。
 - `bond_rules` 指定显示的物种对、截断距离及圆柱样式、颜色和半径。
 
-边界选择 `periodic`、`softWall`、`reflect`。积分器为 `velocityVerlet`、`langevin`、`minimize`。恒温器为 `none`、`berendsen`、`langevin`、`noseHoover`。Minimize 用于能量弛豫，不能把最小化步数当作热运动时间解释扩散。
+边界选择 `periodic`、`softWall`、`reflect`。积分器为 `velocityVerlet`、`langevin`、`minimize`。恒温器为 `none`、`berendsen`、`langevin`、`noseHoover`。控压器为 `none`、`cellRescale`，相关参数有 `targetPressure`、`barostatTau`、`compressibility` 和 `barostatEvery`。Minimize 用于能量弛豫，不能把最小化步数当作热运动时间解释扩散。
 
 命令行数值覆盖使用规范的点分参数路径。
 

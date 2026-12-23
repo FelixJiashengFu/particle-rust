@@ -6,7 +6,7 @@ use glam::Vec3;
 
 use crate::config::BoundaryMode;
 use crate::gpu_types::{ParticleGpu, SpeciesGpu};
-use crate::potentials::{derive_rng_seed, rand_f32};
+use crate::potentials::{derive_rng_seed, rand_f32, step_rng_key};
 
 use super::spatial_grid::{min_image_vec, VisitOrder};
 use super::CpuSimulation;
@@ -29,16 +29,17 @@ impl CpuSimulation {
     pub(super) fn apply_reactions(&mut self) -> bool {
         let n = self.particles.len();
         // Reactions run at the end of step `step_idx` (matching GPU `uniforms.modes.z`).
-        let step_idx = self.step.saturating_sub(1) as u32;
-        let rng_seed = derive_rng_seed(self.seed);
+        let step = self.step.saturating_sub(1);
+        let step_idx = step as u32;
+        let rng_key = step_rng_key(derive_rng_seed(self.seed), step);
         let mut claimed = vec![false; n];
 
-        let pair_changed = self.apply_pair_reactions(&mut claimed, step_idx, rng_seed);
-        let conv_changed = self.apply_spontaneous_conversions(&claimed, step_idx, rng_seed);
+        let pair_changed = self.apply_pair_reactions(&mut claimed, step_idx, rng_key);
+        let conv_changed = self.apply_spontaneous_conversions(&claimed, step_idx, rng_key);
         pair_changed || conv_changed
     }
 
-    fn apply_pair_reactions(&mut self, claimed: &mut [bool], step_idx: u32, rng_seed: u32) -> bool {
+    fn apply_pair_reactions(&mut self, claimed: &mut [bool], step_idx: u32, rng_key: u32) -> bool {
         if self.reactions_gpu.is_empty() {
             return false;
         }
@@ -101,7 +102,7 @@ impl CpuSimulation {
                         p_i.meta[1]
                             ^ p_j.meta[1].wrapping_mul(1_664_525)
                             ^ step_idx.wrapping_mul(747_796_405)
-                            ^ rng_seed
+                            ^ rng_key
                             ^ salt,
                     );
                     if rxn.params[1] > 0.0 && u <= rxn.params[1] {
@@ -129,7 +130,7 @@ impl CpuSimulation {
         &mut self,
         claimed: &[bool],
         step_idx: u32,
-        rng_seed: u32,
+        rng_key: u32,
     ) -> bool {
         let species_gpu = &self.species_gpu;
         let particles = &mut self.particles;
@@ -147,7 +148,7 @@ impl CpuSimulation {
                     let u = rand_f32(
                         particles[i].meta[1]
                             ^ step_idx.wrapping_mul(2_654_435_761)
-                            ^ rng_seed
+                            ^ rng_key
                             ^ 0x6c07_8965,
                     );
                     if u <= chance {

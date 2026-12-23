@@ -23,6 +23,16 @@ impl Default for BoxSize {
     }
 }
 
+impl From<[f32; 3]> for BoxSize {
+    fn from([width, height, depth]: [f32; 3]) -> Self {
+        Self {
+            width,
+            height,
+            depth,
+        }
+    }
+}
+
 impl BoxSize {
     pub fn as_array(&self, is_3d: bool) -> [f32; 3] {
         [
@@ -37,6 +47,39 @@ impl BoxSize {
             self.width.max(1e-3) * self.height.max(1e-3) * self.depth.max(1e-3)
         } else {
             self.width.max(1e-3) * self.height.max(1e-3)
+        }
+    }
+
+    /// Double-precision volume (area in 2D) of the active edges.
+    pub fn volume_f64(&self, is_3d: bool) -> f64 {
+        let area = f64::from(self.width) * f64::from(self.height);
+        if is_3d {
+            area * f64::from(self.depth)
+        } else {
+            area
+        }
+    }
+
+    pub fn shortest_edge(&self, is_3d: bool) -> f32 {
+        let shortest = self.width.min(self.height);
+        if is_3d {
+            shortest.min(self.depth)
+        } else {
+            shortest
+        }
+    }
+
+    /// Scales every active edge; a 2D box keeps its unused depth.
+    #[must_use]
+    pub fn scaled(&self, factor: f32, is_3d: bool) -> Self {
+        Self {
+            width: self.width * factor,
+            height: self.height * factor,
+            depth: if is_3d {
+                self.depth * factor
+            } else {
+                self.depth
+            },
         }
     }
 }

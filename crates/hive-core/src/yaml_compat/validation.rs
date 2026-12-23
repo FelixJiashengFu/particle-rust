@@ -170,7 +170,7 @@ struct GridFiniteness {
 }
 
 /// Pushes a `ValidationLevel::Error` if `value` is NaN or infinite.
-fn check_finite(msgs: &mut Vec<ValidationMessage>, field: &str, value: f32) -> bool {
+pub(super) fn check_finite(msgs: &mut Vec<ValidationMessage>, field: &str, value: f32) -> bool {
     if !value.is_finite() {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
@@ -276,25 +276,21 @@ fn validate_simulation_scalars(
         });
     }
 
-    check_finite(msgs, "simulation.maxVelocity", cfg.simulation.max_velocity);
-    check_finite(msgs, "simulation.maxForce", cfg.simulation.max_force);
-    check_finite(
-        msgs,
-        "simulation.targetVelocity",
-        cfg.simulation.target_velocity,
-    );
-    check_finite(
-        msgs,
-        "simulation.targetVelocityStrength",
-        cfg.simulation.target_velocity_strength,
-    );
-    check_finite(
-        msgs,
-        "simulation.langevinGamma",
-        cfg.simulation.langevin_gamma,
-    );
-    check_finite(msgs, "simulation.wallSigma", cfg.simulation.wall_sigma);
-    check_finite(msgs, "simulation.wallEpsilon", cfg.simulation.wall_epsilon);
+    let s = &cfg.simulation;
+    for (field, value) in [
+        ("simulation.maxVelocity", s.max_velocity),
+        ("simulation.maxForce", s.max_force),
+        ("simulation.targetVelocity", s.target_velocity),
+        (
+            "simulation.targetVelocityStrength",
+            s.target_velocity_strength,
+        ),
+        ("simulation.langevinGamma", s.langevin_gamma),
+        ("simulation.wallSigma", s.wall_sigma),
+        ("simulation.wallEpsilon", s.wall_epsilon),
+    ] {
+        check_finite(msgs, field, value);
+    }
     if let Err(e) = cfg
         .simulation
         .lattice_side()
@@ -680,6 +676,7 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     validate_annealing_and_reactions(cfg, &names, &mut msgs);
     validate_bonds_and_live_params(cfg, &mut msgs);
     validate_grid_capacity(cfg, fin, &mut msgs);
+    super::barostat_validation::validate_barostat(cfg, &mut msgs);
 
     msgs
 }

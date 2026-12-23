@@ -2,14 +2,15 @@ use hive_core::{AuxParticleGpu, IntegratorMode, ParticleGpu, SimUniformsGpu, The
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
 
+use super::stress::StressRecorder;
 use super::GpuSimulation;
 
-struct StepPlan {
-    part_wg: u32,
-    p_bytes: u64,
-    a_bytes: u64,
-    need_local: bool,
-    sw_enabled: bool,
+pub(super) struct StepPlan {
+    pub(super) part_wg: u32,
+    pub(super) p_bytes: u64,
+    pub(super) a_bytes: u64,
+    pub(super) need_local: bool,
+    pub(super) sw_enabled: bool,
     need_thermostat: bool,
     need_thermostat_stats: bool,
     has_rxns: bool,
@@ -80,7 +81,7 @@ impl GpuSimulation {
         }
     }
 
-    fn prepare_step_plan(&self) -> StepPlan {
+    pub(super) fn prepare_step_plan(&self) -> StepPlan {
         let integrator = self.effective_config.simulation.integrator;
         let thermostat = self.effective_config.simulation.thermostat;
         let need_thermostat = integrator == IntegratorMode::VelocityVerlet
@@ -282,23 +283,50 @@ impl GpuSimulation {
 
     /// Advances the simulation by `passes` physics timesteps on the GPU.
     pub fn step(&mut self, passes: u32) {
+        if let Err(err) = self.advance(passes, None) {
+            // Only a recorder reads data back, and there is none here.
+            log::error!("GPU step failed: {err:#}");
+        }
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        passes: u32,
+        mut recorder: Option<&mut StressRecorder<'_>>,
+    ) -> anyhow::Result<()> {
         if passes == 0 {
-            return;
+            return Ok(());
         }
         let dt = self.effective_config.simulation.dt as f64;
         if self.particle_count == 0 {
             self.step_count = self.step_count.saturating_add(passes as u64);
             self.sim_time += dt * (passes as f64);
-            return;
+            return Ok(());
         }
 
         let plan = self.prepare_step_plan();
+        let barostat = self.active_barostat();
         let stride = self.buffers.uniform_stride;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
 
         let mut remaining = passes;
         while remaining > 0 {
-            let chunk = remaining.min(BATCH_UNIFORM_SLOTS as u32);
+            let mut chunk = remaining.min(BATCH_UNIFORM_SLOTS as u32);
+            // A volume move changes the uniforms of every later step, so the batch ends there.
+            let mut volume_move = None;
+            if let Some(active) = &barostat {
+                let until_due = active.barostat.steps_until_due(self.step_count);
+                if until_due <= u64::from(chunk) {
+                    chunk = until_due as u32;
+                    volume_move = Some(active);
+                }
+            }
+            // Statistics are reduced on the last step of the call and before a volume move.
+            let until_stats = if volume_move.is_some() {
+                chunk
+            } else {
+                remaining
+            };
             self.upload_step_chunk_uniforms(chunk);
 
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -306,13 +334,21 @@ impl GpuSimulation {
                 self.encode_pre_step_force_refresh(&mut encoder, &plan);
             }
             for i in 0..chunk {
+                let dyn_off = i * (stride as u32);
+                let step = self.step_count + i as u64;
                 self.encode_substep(
                     &mut encoder,
                     &plan,
-                    i * (stride as u32),
-                    self.step_count + i as u64,
-                    is_final_substep(remaining, chunk, i),
+                    dyn_off,
+                    step,
+                    is_final_substep(until_stats, chunk, i),
                 );
+                if let Some(recorder) = recorder.as_ref().filter(|r| r.is_due(step + 1)) {
+                    recorder.encode(&mut encoder, dyn_off, self.particle_count);
+                }
+            }
+            if let Some(recorder) = &recorder {
+                recorder.encode_copy(&mut encoder);
             }
 
             let last_off = ((chunk - 1) as u64) * stride;
@@ -325,13 +361,21 @@ impl GpuSimulation {
             );
 
             self.queue.submit(Some(encoder.finish()));
+            let first_step = self.step_count;
             self.step_count = self.step_count.saturating_add(chunk as u64);
             self.sim_time += dt * (chunk as f64);
             remaining -= chunk;
+            self.grid_dirty = false;
+            self.local_count_fresh = plan.need_local;
+            self.invalidate_visual_cache(false);
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.collect(self, first_step, chunk)?;
+            }
+            if let Some(active) = volume_move {
+                self.try_volume_move(&plan, active);
+            }
         }
 
-        self.grid_dirty = false;
-        self.local_count_fresh = plan.need_local;
-        self.invalidate_visual_cache(false);
+        Ok(())
     }
 }

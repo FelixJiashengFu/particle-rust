@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.16.0"
+version = "0.17.0"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle/Dance"
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,6 +25,7 @@ particle-rotors = "landscape_demo:main"
 particle-frames = "landscape_frames:main"
 particle-coverage = "landscape_coverage:main"
 particle-umbrella-benchmark = "umbrella_benchmark:main"
+particle-fluid-benchmark = "fluid_benchmark:main"
 
 [project.optional-dependencies]
 umbrella = [
@@ -68,6 +69,7 @@ py-modules = [
     "bundle_contract",
     "bundle_staging",
     "energy",
+    "fluid_benchmark",
     "hive_xyz",
     "local_order",
     "landscape_cv",
@@ -129,6 +131,7 @@ known-first-party = [
     "bundle_contract",
     "bundle_staging",
     "energy",
+    "fluid_benchmark",
     "hive_xyz",
     "local_order",
     "landscape_cv",

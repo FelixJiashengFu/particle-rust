@@ -17,6 +17,9 @@ pub enum Ensemble {
     Nve,
     /// A canonical thermostat (e.g. Langevin): from total-energy fluctuations.
     Nvt,
+    /// Constant pressure: energy fluctuations mix heat capacity and compressibility, so no
+    /// `C_V` follows from them. [`crate::fluid::response`] evaluates this ensemble.
+    Npt,
 }
 
 /// The thermodynamic statistics of a run.
@@ -30,6 +33,9 @@ pub struct ThermoSummary {
     pub ensemble: Ensemble,
     /// Heat capacity per particle `C_V / (N k_B)`, when the fluctuations allow one.
     pub cv_per_particle: Option<f64>,
+    /// Number density of a run at constant pressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<SeriesStats>,
 }
 
 /// Statistics of the thermodynamic history: the first `discard` share is treated as
@@ -65,9 +71,12 @@ pub fn thermo_summary(
                 let x = 2.0 * kinetic.std.powi(2) / (d * n * temp * temp);
                 (x < 0.98).then(|| 0.5 * d / (1.0 - x))
             }
+            Ensemble::Npt => None,
         }
     }
     .filter(|v| v.is_finite() && *v > 0.0);
+    let densities: Option<Vec<f64>> = points.iter().map(|p| p.density(n_particles)).collect();
+    let density = densities.and_then(|density| series_stats(&t, &density, discard));
     Some(ThermoSummary {
         temperature,
         kinetic,
@@ -76,6 +85,7 @@ pub fn thermo_summary(
         pressure,
         ensemble,
         cv_per_particle,
+        density,
     })
 }
 

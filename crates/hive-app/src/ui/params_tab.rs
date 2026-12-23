@@ -1,3 +1,6 @@
+mod pressure;
+mod soft_wall;
+
 use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
@@ -139,7 +142,7 @@ pub fn show_params_tab(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChr
             changed |= live_params_section(ui, sim, chrome);
             changed |= simulation_core_section(ui, sim, chrome);
             changed |= simulation_modes_section(ui, sim, chrome);
-            changed |= soft_wall_section(ui, sim, chrome);
+            changed |= soft_wall::soft_wall_section(ui, sim, chrome);
             changed |= force_field_section(ui, sim, chrome);
         });
 
@@ -496,47 +499,7 @@ fn simulation_modes_section(
                 .changed()
         },
     );
-    changed
-}
-
-fn soft_wall_section(ui: &mut Ui, sim: &mut SimConfigState, chrome: &mut UiChromeState) -> bool {
-    let eff = sim.effective_config().simulation.clone();
-    if eff.boundary != BoundaryMode::SoftWall {
-        return false;
-    }
-    let lang = chrome.lang;
-    let mut changed = false;
-    changed |= sim_field_row(
-        ui,
-        sim,
-        chrome,
-        (lang.tr(Msg::WallLengthScale), Some("σ")),
-        eff.wall_sigma,
-        |ov| &mut ov.wall_sigma,
-        |ui, v, label_id| {
-            ui.add(DragValue::new(v).speed(0.05).range(0.1..=50.0))
-                .labelled_by(label_id)
-                .changed()
-        },
-    );
-    changed |= sim_field_row(
-        ui,
-        sim,
-        chrome,
-        (lang.tr(Msg::WallEnergyScale), Some("ε")),
-        eff.wall_epsilon,
-        |ov| &mut ov.wall_epsilon,
-        |ui, v, label_id| {
-            ui.add(
-                DragValue::new(v)
-                    .speed(0.0001)
-                    .range(0.0..=10.0)
-                    .max_decimals(5),
-            )
-            .labelled_by(label_id)
-            .changed()
-        },
-    );
+    changed |= pressure::barostat_section(ui, sim, chrome);
     changed
 }
 

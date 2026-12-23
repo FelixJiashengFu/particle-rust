@@ -20,7 +20,7 @@ pub(crate) use budget::trajectory_reader;
 pub(crate) use header::parse_extxyz_header_kv;
 pub(crate) use lattice::parse_orthorhombic_lattice;
 
-use budget::ParsedBudget;
+use budget::{LineLimit, ParsedBudget};
 use header::{parse_frame_header, read_next_particle_count, SpeciesMetadataAcc};
 use reconcile::{backfill_species_metadata, reconcile_order_metrics, resolve_box_size};
 use rows::read_frame_particle_rows;
@@ -49,6 +49,20 @@ pub struct ExtendedXyzFrame {
     pub has_explicit_time: bool,
     /// Whether the frame supplied an explicit `unwrapped_pos` property column.
     pub has_unwrapped_positions: bool,
+    /// Whether the frame header gave the box. Otherwise it was guessed from the coordinates.
+    pub has_box: bool,
+    /// Whether the frame header said which directions are periodic. Otherwise walls are assumed.
+    pub has_boundary: bool,
+    /// Whether the header made only some of the active directions periodic, which no
+    /// [`BoundaryMode`] describes.
+    pub has_mixed_boundary: bool,
+}
+
+/// Bounds on the memory that a trajectory may take.
+struct Limits {
+    frames: usize,
+    particles: usize,
+    bytes: usize,
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
@@ -74,6 +88,16 @@ pub fn read_extended_xyz_frames_from_reader_with_budget<R: BufRead>(
         MAX_TRAJECTORY_TOTAL_PARTICLES,
         max_bytes,
     )
+}
+
+/// The start of untrusted text, short enough for an error message.
+fn shown(text: &str) -> String {
+    const LIMIT: usize = 80;
+    let mut short: String = text.chars().take(LIMIT).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
 }
 
 fn resolve_frame_sim_time(time_val: Option<f64>, step: u64, prev_time: Option<f64>) -> f64 {
@@ -147,24 +171,44 @@ fn build_extended_xyz_frame(
         order_complete: false,
         has_explicit_time: header.time_val.is_some(),
         has_unwrapped_positions: cols.has_unwrapped,
+        has_box: header.lattice.is_some(),
+        has_boundary: header.pbc_flags.is_some(),
+        has_mixed_boundary: header
+            .pbc_flags
+            .is_some_and(|[x, y, z]| x != y || (is_3d && z != x)),
     };
     reconcile_order_metrics(&mut frame, &header.kvs, cols.order_flags, line_no)?;
     Ok(frame)
 }
 
 fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
-    mut reader: R,
+    reader: R,
     max_frames: usize,
     max_total_particles: usize,
     max_bytes: usize,
 ) -> Result<Vec<ExtendedXyzFrame>> {
-    let mut frames: Vec<ExtendedXyzFrame> = Vec::new();
-    let mut total_particles = 0usize;
-    let mut budget = ParsedBudget {
-        frame_number: 0,
-        payload_bytes: 0,
-        max_bytes,
+    let limits = Limits {
+        frames: max_frames,
+        particles: max_total_particles,
+        bytes: max_bytes,
     };
+    parse_frames(reader, &limits, None).map(|(_, frames)| frames)
+}
+
+/// Parses a trajectory and returns the number of frames read with the frames kept.
+///
+/// `only` asks for a single frame, by index or the last one. Then no other frame stays in memory,
+/// the limits apply to each frame on its own, and the reading ends at the wanted index.
+fn parse_frames<R: BufRead>(
+    mut reader: R,
+    limits: &Limits,
+    only: Option<Option<usize>>,
+) -> Result<(usize, Vec<ExtendedXyzFrame>)> {
+    let mut frames: Vec<ExtendedXyzFrame> = Vec::new();
+    let mut count = 0usize;
+    let mut prev_time = None;
+    let mut total_particles = 0usize;
+    let mut budget = ParsedBudget::new(limits.bytes);
     let mut species_meta = SpeciesMetadataAcc::default();
     let mut line_buf = String::new();
     let mut line_no = 0usize;
@@ -172,11 +216,18 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
     while let Some(n_particles) =
         read_next_particle_count(&mut reader, &mut line_buf, &mut line_no)?
     {
-        if frames.len() >= max_frames {
+        if only.is_some() {
+            frames.clear();
+            total_particles = 0;
+            budget.release();
+        }
+        if frames.len() >= limits.frames {
             bail!(
-                "line {line_no}: trajectory frame count exceeds the maximum allowed ({max_frames})"
+                "line {line_no}: trajectory frame count exceeds the maximum allowed ({})",
+                limits.frames
             );
         }
+        let max_total_particles = limits.particles;
         let next_total_particles = total_particles.checked_add(n_particles).ok_or_else(|| {
             anyhow::anyhow!(
                 "line {line_no}: cumulative particle count overflows maximum allowed ({max_total_particles})"
@@ -189,7 +240,7 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
         }
         total_particles = next_total_particles;
 
-        let frame_no = frames.len() + 1;
+        let frame_no = count + 1;
         line_buf.clear();
         if reader.read_line(&mut line_buf)? == 0 {
             bail!(
@@ -210,16 +261,14 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
             &header.prop_specs,
             &mut species_meta,
         )?;
-        let prev_time = frames.last().map(|prev| prev.snapshot.sim_time);
-        let frame = build_extended_xyz_frame(
-            header,
-            cols,
-            frames.len(),
-            header_line_no,
-            prev_time,
-            line_no,
-        )?;
+        let frame =
+            build_extended_xyz_frame(header, cols, count, header_line_no, prev_time, line_no)?;
+        prev_time = Some(frame.snapshot.sim_time);
         frames.push(frame);
+        count += 1;
+        if only.flatten() == Some(count - 1) {
+            break;
+        }
     }
 
     if frames.is_empty() {
@@ -228,7 +277,7 @@ fn read_extended_xyz_frames_from_reader_with_limits<R: BufRead>(
 
     budget.check(&species_meta.species_names)?;
     backfill_species_metadata(&mut frames, species_meta);
-    Ok(frames)
+    Ok((count, frames))
 }
 
 /// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into `Vec<ParticleSnapshot>`.
@@ -259,6 +308,28 @@ pub fn read_extended_xyz_frames_with_budget(
 pub fn read_extended_xyz_frames(path: &Path) -> Result<Vec<ExtendedXyzFrame>> {
     let default_budget = usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX);
     read_extended_xyz_frames_with_budget(path, default_budget)
+}
+
+/// Reads up to the frame at `index`, or to the end of the file without one, and returns the number
+/// of frames read with the last of them. Only one frame is in memory at a time, so files beyond
+/// the limits of a whole trajectory can be read too.
+pub fn read_extended_xyz_frame(
+    path: &Path,
+    index: Option<usize>,
+) -> Result<(usize, ExtendedXyzFrame)> {
+    let (reader, _) = trajectory_reader(path, u64::MAX)?;
+    let reader = LineLimit::new(reader);
+    let limits = Limits {
+        frames: MAX_TRAJECTORY_FRAMES,
+        particles: MAX_TRAJECTORY_TOTAL_PARTICLES,
+        bytes: usize::try_from(MAX_TRAJECTORY_BYTES).unwrap_or(usize::MAX),
+    };
+    let (count, mut frames) = parse_frames(reader, &limits, Some(index))
+        .with_context(|| format!("failed to parse Extended XYZ file {}", path.display()))?;
+    let frame = frames
+        .pop()
+        .context("Extended XYZ file contains no frames")?;
+    Ok((count, frame))
 }
 
 /// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`.

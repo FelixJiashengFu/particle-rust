@@ -52,6 +52,21 @@ fn ensure_valid_config(cfg: &SimulationConfig, source_label: &str) -> Result<()>
     Ok(())
 }
 
+/// What the validator doubts about a configuration that it accepts.
+pub fn config_warnings(cfg: &SimulationConfig) -> impl Iterator<Item = String> {
+    validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Warning)
+        .map(|m| m.message)
+}
+
+/// Prints every doubt once.
+pub fn print_warnings(doubts: impl IntoIterator<Item = String>) {
+    for doubt in doubts.into_iter().collect::<BTreeSet<_>>() {
+        eprintln!("Warning: {doubt}");
+    }
+}
+
 /// Resolves a YAML configuration from an explicit file path, a preset query, or a default preset ID.
 pub fn load_config_source(
     file: Option<&Path>,

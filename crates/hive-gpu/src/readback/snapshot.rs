@@ -1,4 +1,4 @@
-use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu};
+use hive_core::{AuxParticleGpu, BoxSize, GpuStatsOut, ParticleGpu};
 
 use crate::readback::ring::AsyncReadbackRing;
 use crate::readback::RawSnapshotReadback;
@@ -14,12 +14,13 @@ pub(crate) struct SnapshotReadbackRequest<'a> {
     pub generation: u64,
     pub step: u64,
     pub sim_time: f64,
+    pub box_size: BoxSize,
 }
 
 /// Double-buffered reusable `MAP_READ | COPY_DST` staging ring for full snapshot readbacks.
 pub(crate) struct SnapshotReadbackRing {
     particle_cap: usize,
-    ring: AsyncReadbackRing<3, usize>,
+    ring: AsyncReadbackRing<3, (usize, BoxSize)>,
     pending_empty: Option<RawSnapshotReadback>,
 }
 
@@ -104,6 +105,7 @@ impl SnapshotReadbackRing {
                 buffer_generation: req.generation,
                 step: req.step,
                 sim_time: req.sim_time,
+                box_size: req.box_size,
                 stats: GpuStatsOut::default(),
                 particles: Vec::new(),
                 aux: Vec::new(),
@@ -122,7 +124,7 @@ impl SnapshotReadbackRing {
             req.generation,
             req.step,
             req.sim_time,
-            count,
+            (count, req.box_size),
             [p_bytes, a_bytes, s_bytes],
             |buffers| {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -154,7 +156,7 @@ impl SnapshotReadbackRing {
             device,
             current_generation,
             "snapshot",
-            |generation, step, sim_time, &count, buffers| {
+            |generation, step, sim_time, &(count, box_size), buffers| {
                 let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
                 let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
                 let p_view = buffers[0].slice(0..p_bytes).get_mapped_range().ok()?;
@@ -167,6 +169,7 @@ impl SnapshotReadbackRing {
                     buffer_generation: generation,
                     step,
                     sim_time,
+                    box_size,
                     stats,
                     particles,
                     aux,

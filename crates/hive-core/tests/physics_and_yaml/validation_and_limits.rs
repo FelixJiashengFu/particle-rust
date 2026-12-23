@@ -291,7 +291,10 @@ fn gpu_uniforms_and_species_pack_global_forces_without_dead_uniform_fields() {
 
     let uniforms = cfg.to_gpu_uniforms(42, 7);
     assert_eq!(uniforms.modes[2], 42);
-    assert_eq!(uniforms.modes[3], 7);
+    assert_eq!(
+        uniforms.modes[3],
+        hive_core::potentials::step_rng_key(7, 42)
+    );
     assert_eq!(uniforms.counts[1], 2);
 
     // Global individual forces are packed per-species in SpeciesGpu.

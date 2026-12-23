@@ -1,6 +1,6 @@
 //! Composed WGSL shader sources generated at build time by `crates/hive-gpu/build.rs`.
 //!
-//! All 19 compute, render, glass, and utility shaders (plus the shared physics header) are included from `OUT_DIR/shaders/` so
+//! All 20 compute, render, glass, and utility shaders (plus the shared physics header) are included from `OUT_DIR/shaders/` so
 //! runtime startup incurs zero parsing or string-composition overhead.
 
 pub const BACKGROUND: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/background.wgsl"));
@@ -27,6 +27,7 @@ pub const PREFIX_SUM: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/pre
 pub const REACTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/reactions.wgsl"));
 pub const REDUCE_STATS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/reduce_stats.wgsl"));
 pub const SPATIAL_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/spatial_hash.wgsl"));
+pub const STRESS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/stress.wgsl"));
 pub const SW_THREE_BODY: &str =
     include_str!(concat!(env!("OUT_DIR"), "/shaders/sw_three_body.wgsl"));
 pub const TRAILS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/trails.wgsl"));
@@ -52,6 +53,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("reactions.wgsl", REACTIONS),
     ("reduce_stats.wgsl", REDUCE_STATS),
     ("spatial_hash.wgsl", SPATIAL_HASH),
+    ("stress.wgsl", STRESS),
     ("sw_three_body.wgsl", SW_THREE_BODY),
     ("trail_update.wgsl", TRAIL_UPDATE),
     ("trails.wgsl", TRAILS),

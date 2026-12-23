@@ -24,6 +24,8 @@ struct ColumnLayout {
     pressure: usize,
     species_msqv: Vec<usize>,
     species_counts: Vec<usize>,
+    /// Present for runs at constant pressure.
+    volume: Option<usize>,
 }
 
 fn parse_header(line: &str) -> Result<ColumnLayout> {
@@ -62,6 +64,7 @@ fn parse_header(line: &str) -> Result<ColumnLayout> {
         pressure,
         species_msqv,
         species_counts,
+        volume: cols.iter().position(|&c| c == "volume"),
     })
 }
 
@@ -187,6 +190,11 @@ pub(crate) fn parse_thermo_csv_str(text: &str, min_capacity: usize) -> Result<Th
             pressure,
             per_species_msqv,
             per_species_counts,
+            volume: layout
+                .volume
+                .filter(|&idx| fields.get(idx).is_some_and(|v| !v.trim().is_empty()))
+                .map(|idx| parse_f64_field(&fields, idx, "volume", line_no))
+                .transpose()?,
         });
     }
     ensure!(!points.is_empty(), "thermo CSV contains no data rows");

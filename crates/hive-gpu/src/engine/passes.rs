@@ -42,6 +42,25 @@ impl GpuSimulation {
         }
     }
 
+    /// Lists the Stillinger-Weber neighbors of `particles_b`, if the potential is in use.
+    pub(super) fn encode_sw_bonds(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        dyn_offset: u32,
+        part_wg: u32,
+    ) {
+        let Some(sw) = self.buffers.sw.as_ref() else {
+            return;
+        };
+        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("sw_build_neighbors"),
+            timestamp_writes: None,
+        });
+        cpass.set_pipeline(&self.pipelines.sw_build_neighbors);
+        cpass.set_bind_group(0, &sw.bg_sw_build, &[dyn_offset]);
+        cpass.dispatch_workgroups(part_wg, 1, 1);
+    }
+
     pub(super) fn encode_sw_three_body(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -51,15 +70,7 @@ impl GpuSimulation {
         let Some(sw) = self.buffers.sw.as_ref() else {
             return;
         };
-        {
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sw_build_neighbors"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.pipelines.sw_build_neighbors);
-            cpass.set_bind_group(0, &sw.bg_sw_build, &[dyn_offset]);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-        }
+        self.encode_sw_bonds(encoder, dyn_offset, part_wg);
         {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sw_eval_three_body"),
@@ -172,10 +183,7 @@ impl GpuSimulation {
             return;
         }
         let u0 = self.build_step_uniforms(self.step_count);
-        self.queue
-            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u0));
-        self.queue
-            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u0));
+        self.write_uniforms(&u0);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_spatial_hash(&mut encoder, 0);

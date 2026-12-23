@@ -324,6 +324,13 @@ static PRESETS: &[PresetInfo] = &[
             metric: LabMetricDefault::DistanceSd,
         }),
     },
+    PresetInfo {
+        id: "31_constant_pressure_fluid",
+        name: "31 · Constant-Pressure Fluid (3D)",
+        summary: "Drag the pressure or temperature and watch a Lennard-Jones fluid find its new density",
+        yaml: include_str!("../../../presets/31_constant_pressure_fluid.yml"),
+        lab_defaults: None,
+    },
 ];
 
 pub fn builtin_presets() -> &'static [PresetInfo] {
@@ -426,6 +433,7 @@ mod tests {
             "28_diamond",
             "29_fluorite",
             "30_nial_b2",
+            "31_constant_pressure_fluid",
         ] {
             assert!(ids.contains(id), "new model {id} is missing");
         }

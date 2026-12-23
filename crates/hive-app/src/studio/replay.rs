@@ -268,6 +268,19 @@ pub fn return_to_live(
     let Some(snap) = analytics.history.current() else {
         return;
     };
+    // The box may be too small for a cutoff changed since the frame was taken. After a seek the
+    // configuration usually holds the box of the frame already.
+    let configured = state.sim.effective_config();
+    let size = snap
+        .live_box(configured)
+        .unwrap_or(configured.simulation.size);
+    if let Err(error) = hive_core::ensure_valid_config(&state.sim.config_in_box(size)) {
+        let error = error.to_string();
+        state
+            .chrome
+            .report_override_error(Msg::InvalidLiveParameter, &error);
+        return;
+    }
     // GPU first: verify the cursor frame is on the GPU (re-uploading if needed) and fetch the
     // simulation epoch before mutating history, analytics caches, or playback mode.
     let on_gpu = match sim.telemetry_counters() {

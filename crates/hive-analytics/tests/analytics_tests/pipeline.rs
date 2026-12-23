@@ -214,7 +214,6 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
 
     let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
     cfg.simulation.thermostat = ThermostatMode::Berendsen;
-
     // Build a synthetic history with a strong linear temperature drift
     let mut pts = Vec::new();
     for i in 0..40 {
@@ -230,6 +229,7 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
             pressure: 1.0,
             per_species_msqv: vec![2.0],
             per_species_counts: vec![100],
+            volume: None,
         });
     }
 

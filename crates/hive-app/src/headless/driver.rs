@@ -209,7 +209,7 @@ pub(crate) fn drive_headless_simulation(
                 sim.step_count(),
                 sim.sim_time(),
                 sim.particle_count(),
-                cfg,
+                sim.config(),
             ));
             #[cfg(test)]
             {
@@ -239,7 +239,7 @@ pub(crate) fn drive_headless_simulation(
                         opts.xyz_clusters,
                         last_xyz_step.is_some(),
                     )?;
-                    last_xyz_step = Some(done_steps);
+                    last_xyz_step = Some(snap.step);
                 }
             }
             if finished {

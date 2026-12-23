@@ -181,6 +181,7 @@ fn test_thermo_history_deduplication_and_backward_reset() {
         pressure: 0.0,
         per_species_msqv: vec![temp],
         per_species_counts: vec![1],
+        volume: None,
     };
 
     let mut hist = ThermoHistory::new(8);
@@ -562,7 +563,6 @@ fn msd_tracker_push_sample_rejects_points_before_origin_time_when_empty_after_re
     assert!(tracker.is_initialized());
     assert!(tracker.history().is_empty());
     assert_eq!(tracker.origin_time(), 5.0);
-
     // Pre-reset point (time < origin_time) must be rejected even when history is empty.
     tracker.push_sample(MsdPoint {
         time: 4.9,
@@ -575,7 +575,6 @@ fn msd_tracker_push_sample_rejects_points_before_origin_time_when_empty_after_re
         tracker.history().is_empty(),
         "push_sample must reject points with pt.time < origin_time() after reset"
     );
-
     // Point at or after origin_time is accepted.
     tracker.push_sample(MsdPoint {
         time: 5.5,
@@ -601,6 +600,7 @@ fn thermo_history_push_monotonic_ignores_out_of_order_without_clearing() {
         pressure: 0.0,
         per_species_msqv: vec![1.0],
         per_species_counts: vec![1],
+        volume: None,
     };
 
     let mut hist = ThermoHistory::new(8);

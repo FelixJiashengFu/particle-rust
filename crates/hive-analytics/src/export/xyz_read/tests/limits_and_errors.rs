@@ -34,6 +34,21 @@ Properties=species:S:1:pos:R:3
 A 1.0 NaN 3.0
 ";
     assert!(read_extended_xyz_from_reader(Cursor::new(bad_float)).is_err());
+
+    // Messages quote only the start of what they reject.
+    let long = "é".repeat(5_000);
+    for text in [
+        format!("{long}\nProperties=species:S:1:pos:R:3\nA 1 2 3\n"),
+        format!("1\nProperties={long}\nA 1 2 3\n"),
+        format!("1\nProperties={long}:R:0\nA 1 2 3\n"),
+        format!("1\nProperties=pos:R:{long}\nA 1 2 3\n"),
+        format!("1\nLattice=\"{long}\"\nA 1 2 3\n"),
+        format!("1\nProperties=species:S:1:pos:R:3\nA 1 {long} 3\n"),
+        format!("1\nProperties=species:S:1:pos:R:3:id:I:1\nA 1 2 3 {long}\n"),
+    ] {
+        let error = read_extended_xyz_from_reader(Cursor::new(text)).unwrap_err();
+        assert!(format!("{error:#}").len() < 500, "{error:#}");
+    }
 }
 
 #[test]
@@ -171,6 +186,48 @@ fn enforces_max_species_count_on_header_metadata() {
     let msg = format!("{err:#}");
     assert!(msg.contains("line 2"), "expected line 2 context: {msg}");
     assert!(msg.contains("SpeciesRadii"), "expected field name: {msg}");
+}
+
+#[test]
+fn one_frame_can_be_read_from_a_file_beyond_the_trajectory_limits() {
+    let frame = |k: usize| {
+        let species = if k < 3 { "A" } else { "B" };
+        format!("2\nProperties=species:S:1:pos:R:3 Step={k}\nA 0 0 {k}\n{species} 1 1 {k}\n")
+    };
+    let text: String = (0..5).map(frame).collect();
+    let limits = Limits {
+        frames: 1,
+        particles: 2,
+        bytes: 1024,
+    };
+    let read = |only| parse_frames(Cursor::new(&text), &limits, only);
+    assert!(read(None).is_err());
+    for (index, count, step) in [(None, 5, 4), (Some(1), 2, 1), (Some(9), 5, 4)] {
+        let (frames_read, frames) = read(Some(index)).unwrap();
+        assert_eq!((frames_read, frames.len()), (count, 1));
+        let snapshot = &frames[0].snapshot;
+        assert_eq!((snapshot.step, snapshot.sim_time), (step, step as f64));
+        assert_eq!(snapshot.types[1] as usize + 1, snapshot.species_names.len());
+        assert!(!frames[0].has_box);
+    }
+}
+
+#[test]
+fn an_endless_line_is_refused_before_it_fills_the_memory() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), vec![b'A'; 6 * 1024 * 1024]).unwrap();
+    let error = format!(
+        "{:#}",
+        read_extended_xyz_frame(file.path(), None).unwrap_err()
+    );
+    assert!(error.contains("line is longer"), "{:.200}", error);
+    // Many ordinary lines may add up to more.
+    let row = "A 0.123456 0.234567 0.345678\n".repeat(200_000);
+    let text = format!("200000\nProperties=species:S:1:pos:R:3\n{row}");
+    assert!(text.len() > 5 * 1024 * 1024);
+    std::fs::write(file.path(), text).unwrap();
+    let (count, frame) = read_extended_xyz_frame(file.path(), None).unwrap();
+    assert_eq!((count, frame.snapshot.len()), (1, 200_000));
 }
 
 #[test]

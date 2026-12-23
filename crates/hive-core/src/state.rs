@@ -1,6 +1,10 @@
+mod pack;
+
 use std::sync::Arc;
 
 use crate::config::BoundaryMode;
+
+pub use pack::pack_snapshot_particles;
 
 /// CPU-accessible snapshot of all particle data and metadata at a given step.
 #[derive(Debug, Clone)]

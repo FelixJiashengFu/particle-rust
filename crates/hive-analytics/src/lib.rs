@@ -9,6 +9,7 @@ pub mod contacts;
 mod deformation;
 pub mod dynamics;
 pub mod export;
+pub mod fluid;
 pub mod hydrate;
 pub mod landscape;
 pub mod local;
@@ -52,7 +53,7 @@ pub use comparison::{
 };
 pub use export::{
     estimate_extended_xyz_frame_bytes, format_csv_field, read_extended_xyz,
-    read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
+    read_extended_xyz_frame, read_extended_xyz_frames, read_extended_xyz_frames_from_reader,
     read_extended_xyz_frames_from_reader_with_budget, read_extended_xyz_frames_with_budget,
     read_extended_xyz_from_reader, to_finite_json_value, write_bonds_csv,
     write_bonds_csv_with_header, write_clusters_csv, write_clusters_csv_with_header,
@@ -92,8 +93,8 @@ pub use pipeline::{
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
     AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
     ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
-    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
-    DEFAULT_MAX_HEAVY_PARTICLES,
+    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, StartFrameProvenance,
+    ANALYTICS_SCHEMA_VERSION, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
 pub use replicates::{

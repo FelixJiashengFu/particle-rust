@@ -8,7 +8,9 @@ mod sync_staging;
 mod tests;
 
 use bytemuck::{Pod, Zeroable};
-use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot, SimulationConfig};
+use hive_core::{
+    AuxParticleGpu, BoxSize, GpuStatsOut, ParticleGpu, ParticleSnapshot, SimulationConfig,
+};
 
 pub use crate::frame_readback::{CompletedFrame, FrameReadbackRing};
 pub(crate) use inspect::{InspectReadbackRequest, InspectReadbackRing};
@@ -46,9 +48,24 @@ pub struct RawSnapshotReadback {
     pub buffer_generation: u64,
     pub step: u64,
     pub sim_time: f64,
+    /// The box when the copy was made. At constant pressure the live box moves on.
+    pub box_size: BoxSize,
     pub stats: GpuStatsOut,
     pub particles: Vec<ParticleGpu>,
     pub aux: Vec<AuxParticleGpu>,
+}
+
+impl RawSnapshotReadback {
+    /// The canonical snapshot, in the box that was live when the copy was made.
+    pub fn into_snapshot(self, cfg: &SimulationConfig) -> ParticleSnapshot {
+        let box_size = self.box_size.as_array(cfg.simulation.three_dimensions);
+        let snapshot =
+            build_particle_snapshot(self.particles, self.aux, cfg, self.step, self.sim_time);
+        ParticleSnapshot {
+            box_size,
+            ..snapshot
+        }
+    }
 }
 
 /// Single particle record returned by the targeted GPU inspection readback.

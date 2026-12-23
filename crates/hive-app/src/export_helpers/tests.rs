@@ -279,7 +279,6 @@ fn summary_json_applies_custom_window_fractions() {
     .expect("valid preset");
     let sim = CpuSimulation::new(&cfg, 42);
     let snap = sim.snapshot();
-
     let mut history = ThermoHistory::new(64);
     for i in 0..20 {
         history.push(ThermoPoint {
@@ -293,6 +292,7 @@ fn summary_json_applies_custom_window_fractions() {
             pressure: 0.5,
             per_species_msqv: vec![],
             per_species_counts: vec![],
+            volume: None,
         });
     }
 

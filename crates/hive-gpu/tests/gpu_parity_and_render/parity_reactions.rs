@@ -493,19 +493,13 @@ reactions:
 
 #[test]
 fn gpu_vs_cpu_parity_zero_probability_pair_reaction_never_fires() {
-    use hive_core::potentials::{derive_rng_seed, rand_f32};
+    use hive_core::potentials::{derive_rng_seed, rand_f32, step_rng_key};
     use hive_core::{AuxParticleGpu, ParticleGpu};
 
-    let mut inv_mult = 1u32;
-    for _ in 0..5 {
-        inv_mult = inv_mult.wrapping_mul(2u32.wrapping_sub(747_796_405u32.wrapping_mul(inv_mult)));
-    }
-    assert_eq!(747_796_405u32.wrapping_mul(inv_mult), 1);
-    let zero_hash_input = 0u32.wrapping_sub(2_891_336_453).wrapping_mul(inv_mult);
-    assert_eq!(rand_f32(zero_hash_input), 0.0);
-    let target_rng_seed = zero_hash_input ^ 1u32.wrapping_mul(1_664_525) ^ 747_796_405u32 ^ 1u32;
-    let seed = u64::from(target_rng_seed ^ 0x9e37_79b9);
-    assert_eq!(derive_rng_seed(seed), target_rng_seed);
+    // With this seed the draw for the particles 0 and 1 in the first step is exactly zero.
+    let seed = 3_010_377_164u64;
+    let key = step_rng_key(derive_rng_seed(seed), 0);
+    assert_eq!(rand_f32(1_664_525 ^ key ^ 2), 0.0);
 
     let cfg = ValidatedConfig::try_from(
         parse_yaml_config(

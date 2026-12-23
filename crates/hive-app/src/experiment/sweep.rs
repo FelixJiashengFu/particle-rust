@@ -261,26 +261,8 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
     let conditions = expand_cartesian_grid(&axes)?;
 
-    // Validate every condition's overridden configuration upfront before creating --out-dir or launching jobs.
-    let mut condition_overrides = Vec::with_capacity(conditions.len());
-    let mut max_particle_count = 0usize;
-    for (cond_idx, cond_params) in conditions.iter().enumerate() {
-        let mut applied = fixed_overrides.params.clone();
-        for (k, &v) in cond_params {
-            applied.insert(k.clone(), v);
-        }
-        let overrides = RuntimeOverrides {
-            params: applied.clone(),
-            ..Default::default()
-        };
-        let cfg = base_cfg.apply_overrides(&overrides);
-        ensure_valid_config(&cfg).with_context(|| {
-            let overrides_desc = format_overrides_for_error(&applied);
-            format!("Invalid configuration for sweep condition {cond_idx} ({overrides_desc})")
-        })?;
-        max_particle_count = max_particle_count.max(cfg.simulation.count as usize);
-        condition_overrides.push(applied);
-    }
+    let (condition_overrides, max_particle_count) =
+        validated_conditions(&base_cfg, &fixed_overrides, &conditions)?;
 
     let abs_out_dir = std::path::absolute(&args.out_dir)
         .with_context(|| format!("failed to resolve output dir {}", args.out_dir.display()))?;

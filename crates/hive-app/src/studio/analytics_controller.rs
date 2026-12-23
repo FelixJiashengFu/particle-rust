@@ -591,6 +591,7 @@ impl AnalyticsController {
             }
         };
         let current_epoch = polled.sim_epoch;
+        state.sim.follow_live_box(polled.box_size);
         self.ingest_async_readbacks(state, polled);
 
         if self.worker.is_none() {
@@ -678,7 +679,7 @@ impl AnalyticsController {
                         stats: raw.stats,
                         particles: raw.particles,
                         aux: raw.aux,
-                        config: state.sim.effective_config().clone(),
+                        config: state.sim.config_in_box(raw.box_size),
                         options: job_options,
                         extra_targets,
                     });
@@ -2013,7 +2014,6 @@ mod tests {
     fn spawn_reallocation_preserves_msd_continuity_diffusion_fit_and_csv() {
         use hive_core::{init_particles, AuxParticleGpu, ParticleGpu};
         use hive_gpu::{build_particle_snapshot, RawSnapshotReadback};
-
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
@@ -2033,7 +2033,6 @@ mod tests {
         let backend = MockSimBackend::new(snap0.clone());
         let mut ctrl = AnalyticsController::new(&state, snap0, GpuStatsOut::default());
         ctrl.attach_epoch(backend.sim_epoch().expect("sim_epoch"));
-
         let push_frame = |ctrl: &mut AnalyticsController,
                           state: &mut StudioState,
                           backend: &MockSimBackend,
@@ -2046,6 +2045,7 @@ mod tests {
                 buffer_generation: backend.current_buffer_generation(),
                 step,
                 sim_time,
+                box_size: state.sim.effective_config().simulation.size,
                 stats: GpuStatsOut::default(),
                 particles: particles.to_vec(),
                 aux: aux.to_vec(),

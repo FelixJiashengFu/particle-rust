@@ -339,7 +339,6 @@ fn test_exports_reject_non_finite_data() {
         !bad_xyz.exists(),
         "invalid XYZ export should fail before creating file"
     );
-
     let mut hist = ThermoHistory::new(8);
     hist.push(hive_analytics::ThermoPoint {
         step: 1,
@@ -352,6 +351,7 @@ fn test_exports_reject_non_finite_data() {
         pressure: 1.0,
         per_species_msqv: vec![1.0],
         per_species_counts: vec![1],
+        volume: None,
     });
     let bad_csv = dir.join("bad.csv");
     assert!(write_thermo_csv(&bad_csv, &hist, &[]).is_err());

@@ -22,6 +22,21 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 42)]
     pub seed: u64,
 
+    /// Start from a saved Extended XYZ frame: its particles, box, velocities and step replace the
+    /// configured start
+    #[arg(long, value_name = "XYZ")]
+    pub start_from: Option<PathBuf>,
+
+    /// Frame of the `--start-from` file: 0-based index or `last`
+    #[arg(
+        long,
+        value_name = "INDEX|last",
+        default_value_t = FrameSelector::Last,
+        value_parser = parse_frame_selector,
+        requires = "start_from"
+    )]
+    pub start_frame: FrameSelector,
+
     /// Export Extended XYZ trajectory/snapshot path
     #[arg(long, value_name = "PATH")]
     pub out_xyz: Option<PathBuf>,

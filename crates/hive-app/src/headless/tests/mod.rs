@@ -6,6 +6,7 @@ mod analyze_and_render;
 mod analyze_order_gating;
 mod cmd_run_exports;
 mod order_and_clusters;
+mod start_and_pressure;
 mod thermo_and_driver;
 
 pub(super) fn tiny_yaml_config() -> &'static str {
@@ -86,6 +87,8 @@ pub(super) fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> Ru
         steps,
         backend: BackendChoice::Cpu,
         seed: 42,
+        start_from: None,
+        start_frame: Default::default(),
         out_xyz: None,
         out_csv: None,
         out_json: Some(out_json),

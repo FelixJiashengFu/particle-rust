@@ -1,4 +1,4 @@
-# Particle/Dance v0.16.0 user guide
+# Particle/Dance v0.17.0 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
@@ -648,6 +648,36 @@ Open the report offline. Drag the slider or click the curve, switch metrics and 
 
 The default is a per-frame CSV. Use `--pairs` for pair CSV or `--format json` for all measurements. Both step bounds, `--start-step` and `--stop-step`, are inclusive. `--every K` samples from the first retained frame. `--out` creates a new file.
 
+## Constant pressure, viscosity and diffusion
+
+Use this chapter for the density a fluid takes at a given pressure, its compressibility and heat capacity, its shear viscosity and its self-diffusion. The method, a comparison with published data and the limits are in the [fluid guide](FLUIDS.md).
+
+![Preset 31 in Studio. Left, the barostat settings. Right, the density curve of the running fluid.](assets/fluid-en.png)
+
+1. Load preset 31 and open **Params**. The first slider sets the squared speed, three times the temperature. The second sets the pressure. Watch the box outline, and the density curve in **Analytics**.
+2. In your own model choose **Barostat → Cell rescaling (NPT)** and a **Target pressure**. Constant pressure needs periodic boundaries, an active thermostat and a finite cutoff for every interaction. `validate` explains what is missing.
+3. Set **Compressibility estimate** near the real value. A liquid has about 0.05–0.3 in reduced units, a dilute gas about 1/P. The estimate and **Barostat time** change the pace of the box, not the averages.
+
+### Equation of state with `fluid state`
+
+```sh
+./particle-dance fluid state --preset 31 --backend cpu \
+  --temperature 1.0 --pressure 0.9132 --seeds 1,2,3,4 \
+  --equilibrate 5000 --steps 20000 --out results/state
+```
+
+Open `results/state/index.html`. It lists density, energy, enthalpy, compressibility, thermal expansion, heat capacity and two checks, the internal pressure and the kinetic temperature. `samples.csv` holds every sample and `final_seed1.xyz` the last frame of the first run. Read the warnings before the numbers. Fluctuation quantities need much longer runs than the density.
+
+### Viscosity with `fluid viscosity`
+
+```sh
+./particle-dance fluid viscosity --preset 31 --backend cpu \
+  --temperature 1.0 --density 0.7 --seeds 1,2,3,4 \
+  --equilibrate 5000 --steps 20000 --window 3 --out results/viscosity
+```
+
+The runs equilibrate with a thermostat and continue at constant energy in a fixed box. In the report, the running integral must level off well before the end of the window. `viscosity.csv` and `displacement.csv` hold the curves. Self-diffusion is listed per species, and for cubic boxes also extrapolated to an infinite system. This short example has an error near 10%. Use the default eight seeds and 100,000 steps for a result.
+
 ## Statistics and interpretation
 
 Thermodynamic plots include kinetic/potential/total energy, temperature, mean squared velocity and pressure. The summary records analysis settings, effective configuration and provenance. Statistical cards include sample counts, means, standard deviations/block estimates, drift diagnostics and ensemble-dependent quantities such as heat capacity. Samples from nearby steps are correlated. Many samples do not automatically imply many independent observations.
@@ -727,7 +757,7 @@ Use a YAML model, Extended XYZ trajectory or study directory as `FILE`. For traj
 
 Choose one startup workspace. Use `gui --landscape`, `gui --umbrella` or `gui --deepmd` on their own, without a Studio model or file argument. To switch workspaces, return to Studio and open **Workbench → Presets**. Entering a workspace stops active PNG recording.
 
-Automated sessions count rendered frames, skip saving preferences and can request a full-window PNG. On a capture failure Studio may fall back to a scene-only PNG. Check the file before using it as an interface screenshot. The hidden `--ui-demo` option supports `palette`, `help`, `analytics`, `brush`, `inspect`, `appearance`, `stats`, `materials` and `lab-scan`.
+Automated sessions count rendered frames, skip saving preferences and can request a full-window PNG. On a capture failure Studio may fall back to a scene-only PNG. Check the file before using it as an interface screenshot. The hidden `--ui-demo` option supports `palette`, `help`, `analytics`, `brush`, `inspect`, `appearance`, `stats`, `materials`, `lab-scan` and `params`.
 
 ### `run [CONFIG_YML]`
 
@@ -737,6 +767,8 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 | --- | --- |
 | `--backend cpu\|gpu` | Simulation execution backend. |
 | `--steps N`, `--seed N` | Step count and deterministic random seed. |
+| `--start-from PATH` | Start from a saved Extended XYZ frame. Particles, box, velocities, unwrapped positions and step come from the file, everything else from the configuration. `--set` cannot change what the frame decides. |
+| `--start-frame INDEX\|last` | Frame of that file. The default is `last`. |
 | `--set PATH=VALUE` | Repeatable numeric parameter override. |
 | `--out-xyz PATH` | Final Extended XYZ snapshot, or trajectory with `--xyz-every K`. |
 | `--xyz-every K` | For positive K, write the initial frame, every K steps and the final frame. Omit for final only. |
@@ -768,6 +800,24 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 ```
 
 Simulation time is the accumulated integration timestep, not wall-clock time. XYZ cadence and thermodynamic cadence are independent. `--steps 0` exports the initial state. A single state cannot provide a meaningful diffusion fit or time-series uncertainty.
+
+### `fluid state` and `fluid viscosity`
+
+Both take a YAML file or `--preset ID` and write a new directory, given by `--out`, with a bilingual report, tables, JSON, the exact configuration, RO-Crate metadata and checksums.
+
+| Option | Default and meaning |
+| --- | --- |
+| `--temperature T` | Temperature. Without it, `targetVelocity`/d of the configuration. |
+| `--seeds S1,S2,...` | `1,2,3,4,5,6,7,8`. One independent run per seed. |
+| `--equilibrate N`, `--steps N` | `20000` and `100000`. Steps before sampling, and sampled steps, of each run. `viscosity` adds half as many steps before sampling to find the mean energy. |
+| `--backend gpu\|cpu`, `--set PATH=VALUE` | As in `run`. |
+| `--pressure P` | `state` only. Imposed pressure. Required if the configuration has no `targetPressure`. |
+| `--density RHO` | `viscosity` only. Scales the box to this number density. Required for a constant-pressure configuration. |
+| `--sample-every N` | Steps between samples, `20` for `state` and `5` for `viscosity`. |
+| `--window TIME` | `viscosity` only, `5`. Upper limit of the Green–Kubo integral. |
+| `--diffusion-window TIME` | `viscosity` only. Longest displacement time, by default a tenth of the sampled time. |
+
+`particle-fluid-benchmark --binary ./particle-dance --out checks` repeats the comparison with NIST reference data. To run other checks, name them before the options. `response` tests the volume fluctuations, `openmm` compares with OpenMM and `transport` with published viscosities.
 
 ### `analyze TRAJECTORY_XYZ`
 
@@ -973,7 +1023,7 @@ For trajectory metrics, first generate a sweep with `--out-xyz --xyz-every K`. T
 - `--p-adjust holm` is the default family-wise correction. `--p-adjust bh` selects Benjamini–Hochberg false discovery rate control. Adjusted results are provided for both tests.
 - `--fail-on-caveats` writes the requested reports, then returns a failure status for significant drift, noncanonical fluctuations, omitted observables, missing caveat records or mismatched analysis settings.
 
-## 27 built-in presets
+## 28 built-in presets
 
 | ID | Intended exploration |
 | --- | --- |
@@ -1004,6 +1054,7 @@ For trajectory metrics, first generate a sweep with `--out-xyz --xyz-every K`. T
 | [`28_diamond`](../presets/28_diamond.yml) | Measure tetrahedral carbon angles and track departures from fourfold coordination. |
 | [`29_fluorite`](../presets/29_fluorite.yml) | Compare the eight Ca–F and four F–Ca neighbors. |
 | [`30_nial_b2`](../presets/30_nial_b2.yml) | Compare the reciprocal section of Ni with the equal-weight projection of both sublattices. |
+| [`31_constant_pressure_fluid`](../presets/31_constant_pressure_fluid.yml) | Drag the pressure or the temperature and watch a Lennard-Jones fluid find its new density. |
 
 Choose **Presets → Advanced materials** for 21–30, then open **Params** to adjust the slider. Run `particle-dance gui --preset 21` to open graphene directly. These presets specify the lattice through `simulation.initialCell`. [Gallery, unit cells and comparisons](advanced-materials/README.md)
 
@@ -1030,7 +1081,7 @@ Start with a copy of a shipped preset. Validate it after editing these YAML sect
 - `reactions` specifies reactants, products, cutoff, probability and energy barrier.
 - `bond_rules` sets the visible pair names, cutoff, cylinder style, color and radius.
 
-Boundary choices are `periodic`, `softWall`, `reflect`. Integrators are `velocityVerlet`, `langevin`, `minimize`. Thermostats are `none`, `berendsen`, `langevin`, `noseHoover`. Minimize is energy relaxation rather than thermal real-time dynamics. Do not interpret minimized steps as a physical diffusion trajectory.
+Boundary choices are `periodic`, `softWall`, `reflect`. Integrators are `velocityVerlet`, `langevin`, `minimize`. Thermostats are `none`, `berendsen`, `langevin`, `noseHoover`. Barostats are `none` and `cellRescale`, with `targetPressure`, `barostatTau`, `compressibility` and `barostatEvery`. Minimize is energy relaxation rather than thermal real-time dynamics. Do not interpret minimized steps as a physical diffusion trajectory.
 
 Use canonical dotted parameter paths for numeric overrides.
 

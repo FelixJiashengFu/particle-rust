@@ -14,7 +14,7 @@ pub use pairwise::{
     tersoff_cutoff, tersoff_simple, tersoff_simple_with_b_ij, wca, yukawa, yukawa_v_shift,
     yukawa_with_shift, StillingerWeberTwoBodyParams, TersoffSimpleParams,
 };
-pub use rng::{derive_rng_seed, pcg_hash, rand_f32, rand_normal2, rand_normal3};
+pub use rng::{derive_rng_seed, pcg_hash, rand_f32, rand_normal2, rand_normal3, step_rng_key};
 pub use three_body::{
     stillinger_weber_three_body, stillinger_weber_three_body_precomputed,
     StillingerWeberThreeBodyParams, SwPrecomputedPair,

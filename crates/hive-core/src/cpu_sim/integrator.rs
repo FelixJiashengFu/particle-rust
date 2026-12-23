@@ -4,7 +4,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::config::{BoundaryMode, IntegratorMode, ThermostatMode};
-use crate::potentials::{derive_rng_seed, rand_normal3, SOFT_WALL_CLAMP_EPS};
+use crate::potentials::{derive_rng_seed, rand_normal3, step_rng_key, SOFT_WALL_CLAMP_EPS};
 
 use super::{clamp_vec3_finite, sanitize_vec3, CpuSimulation};
 
@@ -22,7 +22,7 @@ struct StepParams {
     target_kt: f32,
     c1: f32,
     step_idx: u32,
-    rng_seed: u32,
+    rng_key: u32,
     max_vel: f32,
     min_grid_size: f32,
 }
@@ -107,7 +107,7 @@ impl CpuSimulation {
             target_kt,
             c1: (-(gamma * dt).clamp(0.0, 40.0)).exp(),
             step_idx: self.step as u32,
-            rng_seed: derive_rng_seed(self.seed),
+            rng_key: step_rng_key(derive_rng_seed(self.seed), self.step),
             max_vel: cfg.simulation.max_velocity.max(1e-3),
             min_grid_size: cfg.simulation.min_grid_size,
         }
@@ -181,7 +181,7 @@ impl CpuSimulation {
                             .max(0.0)
                             .sqrt();
                         let noise = rand_normal3(
-                            part.meta[1] ^ p.step_idx.wrapping_mul(747_796_405) ^ p.rng_seed,
+                            part.meta[1] ^ p.step_idx.wrapping_mul(747_796_405) ^ p.rng_key,
                             p.is_3d,
                         );
                         vel = vel * p.c1 + noise * sigma_v;
@@ -318,7 +318,7 @@ impl CpuSimulation {
             let noise = rand_normal3(
                 p.meta[1]
                     ^ params.step_idx.wrapping_mul(747_796_405)
-                    ^ params.rng_seed
+                    ^ params.rng_key
                     ^ 0x517c_c1b7,
                 params.is_3d,
             );

@@ -199,6 +199,7 @@ jobs:
           PYTHONPATH=tests/python python -m unittest -v \
             test_energy_native \
             test_energy_transport \
+            test_fluid_benchmark \
             test_lab_cli \
             test_native_cli \
             test_native_scattering \

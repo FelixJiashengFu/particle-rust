@@ -27,8 +27,8 @@ fn every_wgsl_shader_parses_and_validates() {
 
     assert_eq!(
         disk_names.len(),
-        21,
-        "expected 21 shaders on disk (including trail_update.wgsl and trails.wgsl), found {}",
+        22,
+        "expected 22 shaders on disk (including trail_update.wgsl and trails.wgsl), found {}",
         disk_names.len()
     );
     assert_eq!(

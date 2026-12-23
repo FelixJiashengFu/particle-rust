@@ -13,6 +13,7 @@ fn point_at(step: u64, time: f64, temperature: f32) -> ThermoPoint {
         pressure: 0.5,
         per_species_msqv: Vec::new(),
         per_species_counts: Vec::new(),
+        volume: None,
     }
 }
 

@@ -88,9 +88,9 @@ Velocity Verlet uses a half-kick, drift, and half-kick with the force evaluated 
 \mathbf v_{n+1}=\mathbf v_{1/2}+\frac{\Delta t}{2m}\mathbf F_{n+1}.
 ```
 
-BAOAB splits the drift into two half-steps around an Ornstein–Uhlenbeck velocity update. The code uses $`c=e^{-\mathrm{clamp}(\gamma\Delta t,0,40)}`$ and $`T_*=\texttt{targetVelocity}/d`$. Independent standard normal components $`\boldsymbol\eta`$ are generated from the simulation seed, step and persistent particle ID using PCG hashing and Box–Muller. The minimizer instead moves by $`\mathbf F\Delta t/m`$, caps its length at $`\min(v_{\max}\Delta t,\texttt{minGridSize}/4)`$ (with a numerical floor on $`v_{\max}`$), and clears velocity. It is a capped descent step without a line search.
+BAOAB splits the drift into two half-steps around an Ornstein–Uhlenbeck velocity update. The code uses $`c=e^{-\mathrm{clamp}(\gamma\Delta t,0,40)}`$ and $`T_*=\texttt{targetVelocity}/d`$. Independent standard normal components $`\boldsymbol\eta`$ are generated from the simulation seed, step and persistent particle ID using PCG hashing and Box–Muller. Seed and step are first hashed into one key, so runs with neighboring seeds draw unrelated numbers. The minimizer instead moves by $`\mathbf F\Delta t/m`$, caps its length at $`\min(v_{\max}\Delta t,\texttt{minGridSize}/4)`$ (with a numerical floor on $`v_{\max}`$), and clears velocity. It is a capped descent step without a line search.
 
-BAOAB 在两个半步位置更新之间执行一次 Ornstein–Uhlenbeck 速度更新。代码使用 $`c=e^{-\mathrm{clamp}(\gamma\Delta t,0,40)}`$，$`T_*=\texttt{targetVelocity}/d`$。标准正态向量 $`\boldsymbol\eta`$ 由模拟种子、步数和粒子的持久 ID 经 PCG 哈希与 Box–Muller 生成。最小化模式以 $`\mathbf F\Delta t/m`$ 更新位置，位移模长上限为 $`\min(v_{\max}\Delta t,\texttt{minGridSize}/4)`$（$`v_{\max}`$ 有数值下限），并将速度置零。这个限幅下降步骤不做线搜索。
+BAOAB 在两个半步位置更新之间执行一次 Ornstein–Uhlenbeck 速度更新。代码使用 $`c=e^{-\mathrm{clamp}(\gamma\Delta t,0,40)}`$，$`T_*=\texttt{targetVelocity}/d`$。标准正态向量 $`\boldsymbol\eta`$ 由模拟种子、步数和粒子的持久 ID 经 PCG 哈希与 Box–Muller 生成。种子与步数先哈希成一个密钥，因此相邻种子的运行使用互不相关的随机数。最小化模式以 $`\mathbf F\Delta t/m`$ 更新位置，位移模长上限为 $`\min(v_{\max}\Delta t,\texttt{minGridSize}/4)`$（$`v_{\max}`$ 有数值下限），并将速度置零。这个限幅下降步骤不做线搜索。
 
 ```math
 \mathbf v\gets c\mathbf v + \sqrt{(1-c^2)T_*/m}\,\boldsymbol\eta.
@@ -109,6 +109,37 @@ Runtime force-field parameter edits refresh forces, energies and virial at the e
 实时力场参数修改后，引擎在原有位置重新计算力、势能和维里，使下一步的首次半步速度更新使用新力。仅修改控温目标或时间步长时，无需重复计算力。
 
 Sources / 源码：[CPU integration and reactions](../crates/hive-core/src/cpu_sim/integrator.rs), [GPU drift](../crates/hive-gpu/src/shaders/verlet_half.wgsl), [GPU kick](../crates/hive-gpu/src/shaders/forces_and_step.wgsl), [GPU thermostat](../crates/hive-gpu/src/shaders/reduce_stats.wgsl), [GPU reactions](../crates/hive-gpu/src/shaders/reactions.wgsl).
+
+## Constant pressure / 恒压
+
+With `simulation.barostat: cellRescale` the box volume fluctuates around the value that belongs to `targetPressure` $P_0$. Every `barostatEvery` steps the code proposes a new $`\lambda=\sqrt V`$ with the isotropic stochastic cell rescaling step of [Bernetti and Bussi (2020)](https://doi.org/10.1063/5.0020514). For $\lambda$ the noise amplitude is constant. With $\Delta$ the time between two moves, $\beta_T$ = `compressibility`, $\tau_p$ = `barostatTau`, and a standard normal number $\eta$,
+
+设置 `simulation.barostat: cellRescale` 后，盒子体积围绕 `targetPressure`（$P_0$）对应的数值涨落。每隔 `barostatEvery` 步，程序按 [Bernetti 与 Bussi（2020）](https://doi.org/10.1063/5.0020514)的各向同性随机盒缩放为 $`\lambda=\sqrt V`$ 提出新值，该变量的噪声幅度为常数。$\Delta$ 为两次移动的时间间隔，$\beta_T$ 即 `compressibility`，$\tau_p$ 即 `barostatTau`，$\eta$ 为标准正态随机数。
+
+```math
+\lambda'=\lambda+\underbrace{\frac{\beta_T\Delta}{2\tau_p}\,\lambda\left(P-P_0+\frac{T_*}{2V}\right)}_{D(\lambda)}
++\sqrt{\frac{\beta_T T_*\Delta}{2\tau_p}}\;\eta .
+```
+
+All lengths are multiplied by $`\mu=(\lambda'/\lambda)^{2/d}`$ and all velocities by $\mu^{-1}$, so scaled positions and scaled momenta stay fixed. Their volume factors $V^N$ and $V^{-N}$ cancel, and $`dV=2\lambda\,d\lambda`$ leaves the density $`\rho(\lambda)\propto\lambda\exp\{-[K+U+P_0\lambda^2]/T_*\}`$. The code recomputes the forces in the new box and accepts the move with probability
+
+所有长度乘以 $`\mu=(\lambda'/\lambda)^{2/d}`$，所有速度乘以 $\mu^{-1}$，约化坐标与约化动量保持不变。二者带来的体积因子 $V^N$ 与 $V^{-N}$ 相消，再由 $`dV=2\lambda\,d\lambda`$ 得到目标密度 $`\rho(\lambda)\propto\lambda\exp\{-[K+U+P_0\lambda^2]/T_*\}`$。程序在新盒子中重新计算力，并以下列概率接受移动。
+
+```math
+\min\left\{1,\;\frac{\lambda'}{\lambda}\exp\left[-\frac{\Delta K+\Delta U+P_0\Delta V}{T_*}
++\frac{(\lambda'-\lambda-D(\lambda))^2-(\lambda-\lambda'-D(\lambda'))^2}{2\sigma^2}\right]\right\},
+\qquad \sigma^2=\frac{\beta_T T_*\Delta}{2\tau_p}.
+```
+
+A refused move restores the previous state exactly. The sampled volume distribution therefore does not depend on $\beta_T$, $\tau_p$ or the interval. These settings only decide how fast the box moves. $`|D|`$ is limited to 2% of $\lambda$ in both directions of the test. A move is refused when an edge would no longer exceed twice the longest interaction range. Unwrapped coordinates keep integrating the velocities and are not rescaled, so an MSD from a constant-pressure run excludes the breathing of the box.
+
+移动被拒绝时恢复原状态，因此采样到的体积分布与 $\beta_T$、$\tau_p$ 和移动间隔无关，这些参数只决定盒子变化的快慢。正反两个方向都把 $`|D|`$ 限制在 $\lambda$ 的 2% 以内。若某条边不再大于最长作用距离的两倍，移动直接拒绝。展开坐标只累计速度的积分，不随盒子缩放，恒压运行的 MSD 不含盒子胀缩。
+
+The rule needs periodic boundaries, an active thermostat, a finite cutoff for every interaction, and forces that are the full gradient of the energy. The validator refuses walls, external forces other than a magnetic field, and `tersoffSimple`. Use Langevin dynamics. Berendsen and the simplified Nosé–Hoover coupling do not sample a canonical distribution here, and the validator warns about them.
+
+该方法要求周期边界、有效的控温器、每种相互作用都有有限截断，并且力是能量的完整梯度。校验会拒绝壁面、磁场以外的外力和 `tersoffSimple`。请使用 Langevin 动力学。此处的 Berendsen 与简化 Nosé–Hoover 不采样正则分布，校验会给出警告。
+
+Sources / 源码：[proposal and acceptance](../crates/hive-core/src/barostat.rs), [CPU move](../crates/hive-core/src/cpu_sim/barostat.rs), [GPU move](../crates/hive-gpu/src/engine/barostat.rs), [validation](../crates/hive-core/src/yaml_compat/barostat_validation.rs).
 
 ## Measurements / 测量与统计
 
@@ -138,6 +169,62 @@ The first expression follows from differentiating the canonical mean energy with
 第一个公式来自正则系综平均能量对温度的导数。第二个由微正则动能涨落关系得到，分母接近零时不报该值。导出会标记 Berendsen 控温、退火和最小化等配置。控温方式的名称本身无法证明系统达到平衡或满足系综假设。力和速度限幅、反应、驱动外场、初始条件与保留的采样窗口都影响结果的解释。
 
 Sources / 源码：[statistics and fits](../crates/hive-analytics/src/stats/mod.rs), [analysis and export classification](../crates/hive-analytics/src/pipeline/mod.rs), [CSV and extended XYZ I/O](../crates/hive-analytics/src/export/mod.rs).
+
+### Fluid response and transport / 流体响应与输运
+
+`fluid state` samples the constant-pressure ensemble. With the configurational enthalpy $`h=U+P_0V`$, fluctuations give the isothermal compressibility, the isobaric expansion coefficient and the heat capacity. The momenta are independent of the box, so their exact share $dN/2$ replaces the noisy kinetic energy.
+
+`fluid state` 在恒压系综中采样。以构型焓 $`h=U+P_0V`$ 的涨落计算等温压缩率、等压膨胀系数和等压热容。动量与盒子无关，其精确贡献 $dN/2$ 取代带噪声的动能。
+
+```math
+\kappa_T=\frac{\mathrm{Var}(V)}{T\langle V\rangle},\qquad
+\alpha_P=\frac{\mathrm{Cov}(V,h)}{T^2\langle V\rangle},\qquad
+\frac{C_P}{Nk_B}=\frac d2+\frac{\mathrm{Var}(h)}{NT^2}.
+```
+
+Values and errors come from a jackknife over blocks of all runs, which also removes the leading bias of the variances. The mean of $`(NT+W/d)/V`$ must reproduce $P_0$ and is reported as a check.
+
+数值与误差来自对所有运行数据块的刀切法，同时消除方差估计的一阶偏差。$`(NT+W/d)/V`$ 的平均值应等于 $P_0$，报告将其列为检验项。
+
+`fluid viscosity` records the pressure tensor. The sums run over pairs and over the two arms of each Stillinger–Weber triplet, and $\otimes$ stands for the symmetric part. The trace gives the scalar pressure.
+
+`fluid viscosity` 记录压强张量。求和包括粒子对以及每个 Stillinger–Weber 三元组的两条臂，$\otimes$ 取对称部分，迹给出标量压强。
+
+```math
+V\mathbf P=\sum_i m_i\mathbf v_i\otimes\mathbf v_i+\sum_{i<j}\mathbf r_{ij}\otimes\mathbf F_{ij}
++\sum_{\rm triplets}\left(\mathbf u\otimes\mathbf F_j+\mathbf v\otimes\mathbf F_k\right),
+\qquad P=\frac{\mathrm{tr}\,\mathbf P}{d}.
+```
+
+The shear viscosity follows from the Green–Kubo relation at constant energy,
+
+剪切黏度由恒能运行中的 Green–Kubo 关系得到。
+
+```math
+\eta=\frac{V}{T}\int_0^{t_w}\langle P_{xy}(0)P_{xy}(t)\rangle\,dt .
+```
+
+In an isotropic fluid each component of the traceless symmetric tensor gives the same integral ([Daivis and Evans, 1994](https://doi.org/10.1063/1.466970)). The code uses five orthonormal components in 3D and two in 2D. They are uncorrelated, so each component of each run counts as one estimate, and the spread gives the error. The integral always ends at the window $t_w$ (`--window`). Stopping where the curve seems to level off makes the limit depend on the noise. For a known correlation function with a slow tail, such rules gave values that were too low and errors that were too small. The report compares the two halves of the window instead.
+
+各向同性流体中，无迹对称张量的每个分量给出相同积分（[Daivis 与 Evans，1994](https://doi.org/10.1063/1.466970)）。程序在三维取五个正交归一分量，二维取两个。它们互不相关，因此每次运行的每个分量算作一个估计，由离散程度得到误差。积分始终到窗口 $t_w$（`--window`）为止。若在曲线看似变平处截断，上限会受噪声影响。用带慢尾的已知关联函数检验时，这类规则使结果偏低、误差偏小。报告改为比较窗口的前后两半。
+
+Every run starts from a Langevin equilibrium. The code then removes the motion of the center of mass and scales the velocities so that the total energy equals the mean energy of the thermostatted run. Otherwise the energy of a single frame would leave each run at its own temperature. $`T=2K/[d(N-1)]`$ in this stage.
+
+每次运行先用 Langevin 动力学达到平衡，再去除质心运动，并缩放速度使总能量等于控温阶段的平均能量。否则单帧能量的涨落会让各次运行停留在不同温度。这一阶段 $`T=2K/[d(N-1)]`$。
+
+Self-diffusion uses the slope of $`\langle\Delta x^2\rangle=2D_Lt`$ along each axis over the second half of the displacement window, averaged over time origins. The two halves of this part must agree, otherwise the particles still remember their velocity and the report warns. In a periodic cube of edge $L$, hydrodynamic images slow the particles, and [Yeh and Hummer (2004)](https://doi.org/10.1021/jp0477147) give the correction
+
+自扩散系数取各轴 $`\langle\Delta x^2\rangle=2D_Lt`$ 在位移窗口后半段的斜率，并对时间起点平均。这一段的前后两半应当一致，否则粒子仍保有初速度的记忆，报告会给出警告。在边长为 $L$ 的周期立方盒中，流体动力学镜像使粒子变慢，[Yeh 与 Hummer（2004）](https://doi.org/10.1021/jp0477147)给出修正。
+
+```math
+D_\infty=D_L+\frac{2.837297\,T}{6\pi\eta L}.
+```
+
+In 2D the stress correlation decays too slowly for the integral to converge, and the report says so. [Options, validation and limits](FLUIDS.md)
+
+二维中应力关联衰减过慢，积分不收敛，报告会注明。[选项、验证与限制](FLUIDS.md)
+
+Sources / 源码：[response functions](../crates/hive-analytics/src/fluid/response.rs), [viscosity](../crates/hive-analytics/src/fluid/viscosity.rs), [diffusion](../crates/hive-analytics/src/fluid/diffusion.rs), [CPU tensor](../crates/hive-core/src/cpu_sim/forces/stress.rs), [WGSL tensor](../crates/hive-gpu/src/shaders/stress.wgsl), [preparation](../crates/hive-app/src/fluid/viscosity.rs).
 
 ### Matched seeds in a parameter sweep / 同种子配对比较
 

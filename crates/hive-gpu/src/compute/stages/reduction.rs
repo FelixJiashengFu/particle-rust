@@ -13,6 +13,7 @@ pub const REDUCE_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
         "reduce_partials",
         "thermostat_compute_scale",
         "thermostat_apply",
+        "barostat_rescale",
     ],
     bindings: &[
         BindingSpec::uniform(0, "uniforms", true, SIM_UNIFORM_SIZE),
@@ -30,6 +31,7 @@ pub(crate) struct ReductionStage {
     pub reduce_partials: wgpu::ComputePipeline,
     pub thermostat_compute_scale: wgpu::ComputePipeline,
     pub thermostat_apply: wgpu::ComputePipeline,
+    pub barostat_rescale: wgpu::ComputePipeline,
 }
 
 pub(crate) fn build_reduction_stage(device: &wgpu::Device) -> ReductionStage {
@@ -64,6 +66,13 @@ pub(crate) fn build_reduction_stage(device: &wgpu::Device) -> ReductionStage {
             &pl,
             &module,
             "thermostat_apply",
+        ),
+        barostat_rescale: REDUCE_STAGE.make_pipeline(
+            device,
+            "barostat_rescale",
+            &pl,
+            &module,
+            "barostat_rescale",
         ),
     }
 }

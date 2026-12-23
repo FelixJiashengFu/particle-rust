@@ -2,7 +2,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hive_core::{OverrideUpdateError, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
+use hive_core::{
+    BoxSize, OverrideUpdateError, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
+};
 use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut, InspectedParticle, RawSnapshotReadback};
 
 use crate::app_state::StudioState;
@@ -140,6 +142,8 @@ pub struct AsyncReadbacks {
     pub particle: Option<InspectedParticle>,
     pub buffer_generation: u64,
     pub sim_epoch: u64,
+    /// The box of the engine now.
+    pub box_size: BoxSize,
 }
 
 /// Abstraction over the simulation engine used by studio controllers and unit tests.
@@ -361,6 +365,7 @@ impl SimulationBackend for GpuSimHandle {
             particle: sim.poll_particle_readback(),
             buffer_generation: sim.buffer_generation(),
             sim_epoch: sim.sim_epoch(),
+            box_size: sim.config().simulation.size,
         })
     }
 

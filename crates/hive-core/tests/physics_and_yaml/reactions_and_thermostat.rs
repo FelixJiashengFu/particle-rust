@@ -142,7 +142,9 @@ interactions:
     for p in builtin_presets() {
         let mut c = parse_yaml_config(p.yaml).unwrap();
         // Structured presets require an integer number of complete unit cells.
-        if c.simulation.initial_cell.is_none() {
+        if c.simulation.initial_lattice {
+            c.simulation.count = 64;
+        } else if c.simulation.initial_cell.is_none() {
             c.simulation.count = c.simulation.count.min(120);
         }
         let c = ValidatedConfig::try_from(c).unwrap();
@@ -371,24 +373,13 @@ reactions:
 
 #[test]
 fn zero_probability_pair_reaction_never_fires_even_when_rng_is_zero() {
-    use hive_core::potentials::{derive_rng_seed, rand_f32};
+    use hive_core::potentials::{derive_rng_seed, rand_f32, step_rng_key};
     use hive_core::{AuxParticleGpu, ParticleGpu};
 
-    // Invert pcg_hash(input) == 0:
-    // state = input * 747_796_405 + 2_891_336_453 == 0 (mod 2^32).
-    let mut inv_mult = 1u32;
-    for _ in 0..5 {
-        inv_mult = inv_mult.wrapping_mul(2u32.wrapping_sub(747_796_405u32.wrapping_mul(inv_mult)));
-    }
-    assert_eq!(747_796_405u32.wrapping_mul(inv_mult), 1);
-    let zero_hash_input = 0u32.wrapping_sub(2_891_336_453).wrapping_mul(inv_mult);
-    assert_eq!(rand_f32(zero_hash_input), 0.0);
-
-    // Choose seed so that on step_idx = 1 with orig_ids (0, 1) and salt = 1,
-    // the pair reaction RNG input equals `zero_hash_input` and `rand_f32` returns 0.0.
-    let target_rng_seed = zero_hash_input ^ 1u32.wrapping_mul(1_664_525) ^ 747_796_405u32 ^ 1u32;
-    let seed = u64::from(target_rng_seed ^ 0x9e37_79b9);
-    assert_eq!(derive_rng_seed(seed), target_rng_seed);
+    // With this seed the draw for the particles 0 and 1 in the first step is exactly zero.
+    let seed = 3_010_377_164u64;
+    let key = step_rng_key(derive_rng_seed(seed), 0);
+    assert_eq!(rand_f32(1_664_525 ^ key ^ 2), 0.0);
 
     let cfg = ValidatedConfig::try_from(
         parse_yaml_config(

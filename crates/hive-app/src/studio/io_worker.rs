@@ -875,7 +875,6 @@ mod tests {
             help_focus: ModalFocusState::default(),
         }
     }
-
     pub(super) fn raw_readback_from_snapshot(
         snap: &ParticleSnapshot,
         buffer_generation: u64,
@@ -928,6 +927,7 @@ mod tests {
             buffer_generation,
             step: snap.step,
             sim_time: snap.sim_time,
+            box_size: snap.box_size.into(),
             stats,
             particles,
             aux,

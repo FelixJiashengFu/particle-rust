@@ -1,5 +1,7 @@
 # Particle/Dance 科研工具选型 · Research ecosystem
 
+[恒压模拟与流体性质 · Constant pressure, viscosity and diffusion](FLUIDS.md) · v0.17.0 · NIST + OpenMM
+
 [二维自由能与代表构象 · 2D landscapes and representative frames](LANDSCAPE.md) · v0.16.0 · MDAnalysis + MDTraj
 
 用 [MDAnalysis](https://docs.mdanalysis.org/stable/documentation_pages/lib/distances.html) 读取坐标，再与 [MDTraj](https://mdtraj.readthedocs.io/en/latest/api/generated/mdtraj.compute_dihedrals.html) 的距离、角度与二面角计算逐帧比对。两者共享输入坐标。另用 [SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.softmax.html) 构造离散 Boltzmann 参考分布，检查二维网格、跨周期选区与多种子区间覆盖率。
@@ -18,7 +20,7 @@
 
 | 上游与许可 | Particle/Dance 里的用法 | 关键检查 |
 | --- | --- | --- |
-| [OpenMM](https://docs.openmm.org/latest/userguide/library/01_introduction.html#license) · Reference 与公共 API 为 MIT，CUDA、HIP 和 OpenCL 为 LGPL | 在 Reference 平台用 `particle-windows openmm` 采样[双势阱](../tools/umbrella_windows.py)，用 `particle-windows dimer` 采样[受限 LJ 二聚体](../tools/umbrella_dimer.py)。也可[复算移力 LJ 能量和力](../tools/openmm_check.py)。 | 用[分箱积分](../tools/umbrella_benchmark.py)核对两种模型。二聚体的径向自由能保留共同外壁和三维球壳因子，不能据此推断标准结合自由能。 |
+| [OpenMM](https://docs.openmm.org/latest/userguide/library/01_introduction.html#license) · Reference 与公共 API 为 MIT，CUDA、HIP 和 OpenCL 为 LGPL | 在 Reference 平台用 `particle-windows openmm` 采样[双势阱](../tools/umbrella_windows.py)，用 `particle-windows dimer` 采样[受限 LJ 二聚体](../tools/umbrella_dimer.py)。也可[复算移力 LJ 能量和力](../tools/openmm_check.py)，或用其 Monte Carlo 控压器[核对恒压密度与能量](../tools/fluid_benchmark.py)。 | 用[分箱积分](../tools/umbrella_benchmark.py)核对两种模型。二聚体的径向自由能保留共同外壁和三维球壳因子，不能据此推断标准结合自由能。 |
 | [MDAnalysis 2.10.0](https://pypi.org/project/MDAnalysis/2.10.0/) · 发行包 LGPL-3.0-or-later | [`particle-distance`](../tools/trajectory_distance.py) 按粒子 ID 提取距离，用 [`calc_bonds`](https://docs.mdanalysis.org/2.10.0/documentation_pages/lib/distances.html#MDAnalysis.lib.distances.calc_bonds) 逐帧核对最小镜像，导出时间和距离。 | 明确指定长度和时间换算。离线提取距离无法给已有轨迹施加偏置。 |
 | [PyMBAR](https://github.com/choderalab/pymbar/blob/4.0.3/LICENSE) · MIT | [`particle-mbar`](../tools/umbrella_reference.py) 用[未分箱的 MBAR](https://pymbar.readthedocs.io/en/stable/mbar.html) 求样本权重，再按 WHAM 的网格汇总。[采样诊断](SAMPLING.md)另用[时间序列模块](https://pymbar.readthedocs.io/en/stable/timeseries.html)估计统计低效因子。 | 抽稀后用同一份 CSV 重跑两种方法。核对窗口重叠和每箱有效样本数，两种方法一致仍不足以证明平衡。 |
 | [PLUMED 2.10](https://github.com/plumed/plumed2/blob/v2.10/COPYING.LESSER) · 上游 LGPL-3.0 | [`particle-windows plumed`](../tools/umbrella_windows.py) 依据 JSON 清单导入 [PRINT](https://www.plumed.org/doc-v2.10/user-doc/html/_p_r_i_n_t.html) 写出的 COLVAR 文件，不调用 PLUMED 运行时。 | 核对时间步、坐标和能量单位。可指定偏置能列，逐行复核单一 [RESTRAINT](https://www.plumed.org/doc-v2.10/user-doc/html/_r_e_s_t_r_a_i_n_t.html) 的谐和项。 |

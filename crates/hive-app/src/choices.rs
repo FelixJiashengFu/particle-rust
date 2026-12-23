@@ -140,6 +140,7 @@ impl LayoutChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum UiDemo {
     LabScan,
+    Params,
     Palette,
     Help,
     Analytics,

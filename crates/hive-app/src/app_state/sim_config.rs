@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use hive_core::barostat::updated_live_config;
 use hive_core::{
-    AnnealStage, RuntimeOverrides, SimSettingsOverrides, SimulationConfig, MAX_PARTICLE_COUNT,
-    MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
+    AnnealStage, BoxSize, RuntimeOverrides, SimSettingsOverrides, SimulationConfig,
+    MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 
 use crate::app_state::chrome::UiChromeState;
@@ -158,22 +159,44 @@ impl SimConfigState {
         self.accepted_overrides = self.overrides.clone();
     }
 
-    /// Recomputes `effective_config` from `base_config` + `overrides`.
+    /// Recomputes `effective_config` from `base_config` + `overrides`, in the live box.
     pub fn recompute_effective(&mut self) {
-        self.effective_config = self.base_config.apply_overrides(&self.overrides);
+        let current = self.overrides.clone();
+        self.replace_overrides(current);
+    }
+
+    /// Switches to `next`. The box keeps its live size unless `next` asks for another one.
+    fn replace_overrides(&mut self, next: RuntimeOverrides) {
+        self.effective_config = self.config_with(&next);
+        self.overrides = next;
+    }
+
+    fn config_with(&self, next: &RuntimeOverrides) -> SimulationConfig {
+        let live = self.effective_config.simulation.size;
+        updated_live_config(&self.base_config, &self.overrides, next, live)
+    }
+
+    /// The effective configuration in the box of an earlier readback.
+    pub fn config_in_box(&self, size: BoxSize) -> SimulationConfig {
+        let mut config = self.effective_config.clone();
+        config.simulation.size = size;
+        config
+    }
+
+    /// Follows the box of the engine, which moves at constant pressure and with replayed frames.
+    pub fn follow_live_box(&mut self, size: BoxSize) {
+        self.effective_config.simulation.size = size;
     }
 
     /// Resets all runtime parameter overrides back to YAML defaults.
     pub fn reset_all_overrides(&mut self) {
-        self.overrides.clear();
         // Keep the accepted snapshot until the engine confirms this reset.
-        self.recompute_effective();
+        self.replace_overrides(RuntimeOverrides::default());
     }
 
     /// Rolls `overrides` and `effective_config` back to the last engine-accepted snapshot.
     pub fn rollback_overrides(&mut self) {
-        self.overrides = self.accepted_overrides.clone();
-        self.recompute_effective();
+        self.replace_overrides(self.accepted_overrides.clone());
     }
 
     /// Checks whether a given `!param` or force path currently has an override.
@@ -194,7 +217,7 @@ impl SimConfigState {
     /// Validates `next` against `base_config` via `hive_core::ensure_valid_config`, updating
     /// `overrides` and `effective_config` only on success.
     pub fn try_commit_overrides(&mut self, next: RuntimeOverrides) -> Result<(), String> {
-        let effective = self.base_config.apply_overrides(&next);
+        let effective = self.config_with(&next);
         if let Err(error) = hive_core::ensure_valid_config(&effective) {
             log::warn!("Invalid live parameter change: {error}");
             return Err(error.to_string());
@@ -236,7 +259,7 @@ impl SimConfigState {
             return false;
         }
         let mut next = self.overrides.clone();
-        next.params.insert(path.to_string(), value);
+        next.set_param(path, value);
         self.commit_overrides_or_report(next, chrome)
     }
 
@@ -254,7 +277,7 @@ impl SimConfigState {
         chrome: &mut UiChromeState,
     ) -> bool {
         let mut next = self.overrides.clone();
-        edit(&mut next.sim);
+        next.edit_sim(edit);
         if next == self.overrides {
             return false;
         }
@@ -311,8 +334,9 @@ impl SimConfigState {
 
     #[cfg(test)]
     pub fn insert_param_override_for_test(&mut self, path: impl Into<String>, value: f32) {
-        self.overrides.params.insert(path.into(), value);
-        self.recompute_effective();
+        let mut next = self.overrides.clone();
+        next.params.insert(path.into(), value);
+        self.replace_overrides(next);
     }
 
     #[cfg(test)]
@@ -370,6 +394,32 @@ particles:
         sim.rollback_overrides();
         assert_eq!(sim.overrides(), sim.accepted_overrides());
         assert!((sim.effective_config().simulation.dt - 0.005).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_live_box_outlasts_every_change_except_a_new_size() {
+        let cfg = parse_yaml_config(builtin_presets()[0].yaml).unwrap();
+        let configured = cfg.simulation.size;
+        let live = configured.scaled(0.93, cfg.simulation.three_dimensions);
+        let mut sim = SimConfigState::from_config(cfg, None, None, 1).unwrap();
+        let mut chrome = UiChromeState::new(UiLang::En);
+        let size = |sim: &SimConfigState| sim.effective_config().simulation.size;
+        sim.follow_live_box(live);
+        assert!(sim.update_sim_overrides(|s| s.dt = Some(0.003), &mut chrome));
+        assert_eq!(size(&sim), live);
+        sim.recompute_effective();
+        sim.rollback_overrides();
+        assert_eq!(size(&sim), live);
+        assert_eq!(sim.base_config().simulation.size, configured);
+
+        let wider = configured.width * 1.1;
+        assert!(sim.set_param_override("simulation.size.width", wider, &mut chrome));
+        assert_eq!(
+            (size(&sim).width, size(&sim).height),
+            (wider, configured.height)
+        );
+        sim.reset_all_overrides();
+        assert_eq!(size(&sim), configured);
     }
 
     #[test]

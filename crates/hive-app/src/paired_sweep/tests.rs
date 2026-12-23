@@ -285,6 +285,7 @@ fn caveats_aggregation_and_fail_on_caveats_writes_all_outputs() {
                 potential: true,
                 total: false,
                 pressure: false,
+                density: false,
             }),
             omitted_reason: Some("short window".into()),
             omitted_observables: vec!["heat_capacity".into()],

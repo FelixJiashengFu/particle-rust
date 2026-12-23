@@ -6,8 +6,8 @@ mod sw_buffers;
 use bytemuck::{Pod, Zeroable};
 use hive_core::{SimUniformsGpu, MAX_GRID_CELLS};
 
-pub(crate) use buffers::PreparedBufferTransition;
 pub use buffers::{GpuBufferAllocDesc, GpuBuffers};
+pub(crate) use buffers::{PreparedBufferTransition, SwTransition};
 /// Upper bound on dense `orig_id`-indexed overlay GPU buffers (`cluster_upload`, `order_params`).
 /// Matches `hive_analytics::spatial::MAX_DENSE_ORIG_ID_LEN`.
 pub const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
@@ -25,6 +25,7 @@ pub use stages::integration::VERLET_STAGE;
 pub use stages::reactions::REACTIONS_STAGE;
 pub use stages::reduction::REDUCE_STAGE;
 pub use stages::spatial_hash::SPATIAL_HASH_STAGE;
+pub use stages::stress::{STRESS_PAIR_STAGE, STRESS_REDUCE_STAGE, STRESS_THREE_BODY_STAGE};
 pub use stages::visualization::{BONDS_STAGE, COLOR_STAGE, PICK_STAGE};
 pub use sw_buffers::SwBuffers;
 
@@ -56,6 +57,7 @@ pub struct ComputePipelines {
     pub reduce_partials: wgpu::ComputePipeline,
     pub thermostat_compute_scale: wgpu::ComputePipeline,
     pub thermostat_apply: wgpu::ComputePipeline,
+    pub barostat_rescale: wgpu::ComputePipeline,
     pub zero_claims: wgpu::ComputePipeline,
     pub apply_pair_reactions: wgpu::ComputePipeline,
     pub apply_convert_to: wgpu::ComputePipeline,
@@ -110,6 +112,7 @@ impl ComputePipelines {
             reduce_partials: reduction.reduce_partials,
             thermostat_compute_scale: reduction.thermostat_compute_scale,
             thermostat_apply: reduction.thermostat_apply,
+            barostat_rescale: reduction.barostat_rescale,
             zero_claims: reactions.zero_claims,
             apply_pair_reactions: reactions.apply_pair_reactions,
             apply_convert_to: reactions.apply_convert_to,

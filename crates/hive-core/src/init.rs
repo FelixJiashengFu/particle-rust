@@ -7,6 +7,7 @@ use rand_distr::StandardNormal;
 
 use crate::config::{SimulationConfig, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
+use crate::state::ParticleSnapshot;
 
 /// A placed particle's position and radius.
 type PlacedSite = ([f32; 3], f32);
@@ -276,6 +277,27 @@ fn assign_maxwell_boltzmann_velocities(
             }
         }
     }
+}
+
+/// Draws Maxwell–Boltzmann velocities without net momentum for a frame that has none.
+pub fn draw_thermal_velocities(snapshot: &mut ParticleSnapshot, temperature: f32, seed: u64) {
+    let mut particles: Vec<ParticleGpu> = snapshot
+        .types
+        .iter()
+        .map(|&t| {
+            let mass = snapshot.species_masses.get(t as usize).copied();
+            ParticleGpu {
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0 / mass.unwrap_or(1.0).max(1e-4)],
+                ..Default::default()
+            }
+        })
+        .collect();
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    assign_maxwell_boltzmann_velocities(&mut particles, temperature, snapshot.is_3d, &mut rng);
+    snapshot.velocities = particles
+        .iter()
+        .map(|p| [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]])
+        .collect();
 }
 
 /// Initializes particles deterministically from `config` and `seed`, enforcing particle/species

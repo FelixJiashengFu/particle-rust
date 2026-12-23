@@ -55,6 +55,7 @@ pub(super) fn write_sample_thermo_csv(
             pressure: 5.5 + virial_pressure_offset,
             per_species_msqv: vec![2.46],
             per_species_counts: vec![f.len()],
+            volume: None,
         });
     }
     write_thermo_csv_with_header(path, &hist, &["A".to_string()], Some("test provenance"))

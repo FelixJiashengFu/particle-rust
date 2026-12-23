@@ -38,8 +38,8 @@ use crate::study_bundle::{
 };
 
 use crate::config_io::{
-    parse_and_validate_set_overrides, parse_finite_f32, validate_and_canonicalize_path,
-    validate_unique_seeds,
+    config_warnings, parse_and_validate_set_overrides, parse_finite_f32, print_warnings,
+    validate_and_canonicalize_path, validate_unique_seeds,
 };
 use hive_analytics::{
     compare_ensembles, extract_blocked_thermo_sems, extract_numeric_observables,

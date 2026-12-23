@@ -3,6 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::bonds::BondRule;
+use super::modes::{
+    is_default_barostat_every, is_default_barostat_tau, is_default_compressibility,
+    is_default_pressure, BarostatMode, IntegratorMode, ThermostatMode, DEFAULT_BAROSTAT_EVERY,
+    DEFAULT_BAROSTAT_TAU, DEFAULT_COMPRESSIBILITY,
+};
 use super::reflection::{normalize_ident, LiveParamSpec};
 use super::spatial::{BoundaryMode, BoxSize};
 
@@ -11,80 +16,6 @@ fn default_true() -> bool {
 }
 fn default_anneal_strength() -> f32 {
     3.0
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IntegratorMode {
-    #[default]
-    #[serde(
-        alias = "velocity_verlet",
-        alias = "velocityVerlet",
-        alias = "VelocityVerlet",
-        alias = "verlet"
-    )]
-    VelocityVerlet,
-    #[serde(alias = "langevin", alias = "Langevin", alias = "baoab")]
-    Langevin,
-    #[serde(alias = "minimize", alias = "Minimize", alias = "steepest_descent")]
-    Minimize,
-}
-
-impl IntegratorMode {
-    pub fn to_u32(self) -> u32 {
-        match self {
-            Self::VelocityVerlet => 0,
-            Self::Langevin => 1,
-            Self::Minimize => 2,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::VelocityVerlet => "Velocity Verlet",
-            Self::Langevin => "Langevin (BAOAB)",
-            Self::Minimize => "Energy Minimize",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ThermostatMode {
-    #[serde(alias = "none", alias = "None", alias = "nve")]
-    None,
-    #[default]
-    #[serde(alias = "berendsen", alias = "Berendsen")]
-    Berendsen,
-    #[serde(alias = "langevin", alias = "Langevin")]
-    Langevin,
-    #[serde(
-        alias = "nose_hoover",
-        alias = "noseHoover",
-        alias = "NoseHoover",
-        alias = "nh"
-    )]
-    NoseHoover,
-}
-
-impl ThermostatMode {
-    pub fn to_u32(self) -> u32 {
-        match self {
-            Self::None => 0,
-            Self::Berendsen => 1,
-            Self::Langevin => 2,
-            Self::NoseHoover => 3,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "None (NVE)",
-            Self::Berendsen => "Berendsen",
-            Self::Langevin => "Langevin",
-            Self::NoseHoover => "Nose-Hoover",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +46,25 @@ pub struct SimSettings {
     pub thermostat: ThermostatMode,
     #[serde(alias = "langevinGamma")]
     pub langevin_gamma: f32,
+    /// Constant-pressure control. Defaults are left out of saved files, so fixed-volume
+    /// configurations serialize as they did before barostats existed.
+    #[serde(skip_serializing_if = "BarostatMode::is_none")]
+    pub barostat: BarostatMode,
+    /// Pressure imposed by the barostat, in reduced units.
+    #[serde(alias = "targetPressure", skip_serializing_if = "is_default_pressure")]
+    pub target_pressure: f32,
+    /// Volume relaxation time when `compressibility` matches the fluid.
+    #[serde(alias = "barostatTau", skip_serializing_if = "is_default_barostat_tau")]
+    pub barostat_tau: f32,
+    /// Estimated isothermal compressibility. It sets the pace of volume moves, not their result.
+    #[serde(skip_serializing_if = "is_default_compressibility")]
+    pub compressibility: f32,
+    /// Steps between volume moves.
+    #[serde(
+        alias = "barostatEvery",
+        skip_serializing_if = "is_default_barostat_every"
+    )]
+    pub barostat_every: u32,
     #[serde(alias = "wallSigma")]
     pub wall_sigma: f32,
     #[serde(alias = "wallEpsilon")]
@@ -170,6 +120,11 @@ impl Default for SimSettings {
             integrator: IntegratorMode::default(),
             thermostat: ThermostatMode::default(),
             langevin_gamma: 1.0,
+            barostat: BarostatMode::default(),
+            target_pressure: 0.0,
+            barostat_tau: DEFAULT_BAROSTAT_TAU,
+            compressibility: DEFAULT_COMPRESSIBILITY,
+            barostat_every: DEFAULT_BAROSTAT_EVERY,
             wall_sigma: 5.0,
             wall_epsilon: 0.0001,
             init_temperature: None,

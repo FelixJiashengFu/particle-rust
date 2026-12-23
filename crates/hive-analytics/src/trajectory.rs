@@ -348,7 +348,7 @@ impl Trajectory {
                 ensure!(step > s && time > t, "non-increasing step or time");
                 ensure!(
                     dim == trajectory.dimensions && cell == trajectory.cell,
-                    "cell changed"
+                    "the box changes between frames, as at constant pressure; this analysis needs a fixed box"
                 );
             }
             let columns = Columns::parse(field("Properties")?, fields)?;

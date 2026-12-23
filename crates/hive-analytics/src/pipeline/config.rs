@@ -7,17 +7,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bonds::BondAnalysis;
+use crate::caveats::DriftSignificance;
 use crate::clustering::{default_cluster_radius, ClusterResult};
 use crate::materials::{MaterialMorphology, MaterialsOptions};
 use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
 use crate::order::OrderMetrics;
 use crate::rdf::RdfResult;
-use crate::stats::{DensityProfile, Ensemble, SeriesStats, StructureFactor, ThermoSummary};
+use crate::stats::{DensityProfile, Ensemble, StructureFactor};
 use crate::thermo::ThermoHistory;
 use crate::velocity::VelocityHistogram;
 
 pub use super::manifest::{BundleManifest, ManifestFileEntry};
+use super::start_frame::StartFrameProvenance;
 
 /// Current schema version for `summary.json` and `manifest.json`.
 pub const ANALYTICS_SCHEMA_VERSION: &str = "2.0.0";
@@ -278,6 +280,9 @@ pub struct RunProvenance {
     /// Active filter/slab/brush subset provenance when exported with "Active selection" scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionProvenance>,
+    /// Present when the run continued from a saved frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_frame: Option<StartFrameProvenance>,
     pub schema_version: String,
     pub app_version: String,
     pub seed: u64,
@@ -298,6 +303,7 @@ impl RunProvenance {
         Self {
             kinetic_only_pressure_through_step: None,
             selection: None,
+            start_frame: None,
             schema_version: ANALYTICS_SCHEMA_VERSION.to_string(),
             app_version: init.app_version,
             seed: init.seed,
@@ -351,36 +357,6 @@ impl RunProvenance {
     }
 }
 
-/// Per-observable drift significance flags (`|drift| > 3 * drift_err`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DriftSignificance {
-    pub temperature: bool,
-    pub kinetic: bool,
-    pub potential: bool,
-    pub total: bool,
-    pub pressure: bool,
-}
-
-impl DriftSignificance {
-    pub fn from_thermo_summary(sum: &ThermoSummary) -> Self {
-        Self {
-            temperature: is_drift_significant(&sum.temperature),
-            kinetic: is_drift_significant(&sum.kinetic),
-            potential: is_drift_significant(&sum.potential),
-            total: is_drift_significant(&sum.total),
-            pressure: is_drift_significant(&sum.pressure),
-        }
-    }
-}
-
-/// Returns true when the linear drift exceeds three standard errors (`|drift| > 3 * drift_err`).
-pub fn is_drift_significant(st: &SeriesStats) -> bool {
-    st.drift.is_finite()
-        && st
-            .drift_err
-            .is_some_and(|err| err.is_finite() && st.drift.abs() > 3.0 * err)
-}
-
 /// Structured statistical and computational caveats included in exports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportCaveats {
@@ -411,7 +387,12 @@ pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) 
             },
             IntegratorMode::Minimize => false,
         };
-    (Ensemble::Nvt, canonical)
+    let ensemble = if sim.barostat.is_none() {
+        Ensemble::Nvt
+    } else {
+        Ensemble::Npt
+    };
+    (ensemble, canonical)
 }
 
 /// Explains why energy fluctuations are non-canonical, or `None` when canonical.
