@@ -108,6 +108,9 @@ fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
         let (title, summary) = preset_text(lang, preset.id, preset.name, preset.summary);
         text.push_str(&format!(" {title} {summary}"));
     }
+    if preset.id == "31_constant_pressure_fluid" {
+        text.push_str(" NPT barostat equation of state density 恒压 控压 物态方程 баростат");
+    }
     match force_summary {
         "stillinger_weber" => text.push_str(" SW Stillinger-Weber"),
         "lennardJones" => text.push_str(" LJ Lennard-Jones"),

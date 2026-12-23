@@ -1,12 +1,13 @@
+use hive_core::barostat::updated_live_config;
 use hive_core::{
-    try_init_particles, OverrideUpdateError, PairInteractionGpu, ParticleSnapshot, ReactionRuleGpu,
-    RuntimeOverrides, SimulationConfig, SpeciesGpu, SwTripletGpu, ValidatedConfig,
+    pack_snapshot_particles, try_init_particles, BarostatCounts, OverrideUpdateError,
+    PairInteractionGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimulationConfig,
+    SpeciesGpu, SwTripletGpu, ValidatedConfig,
 };
 
 use crate::compute::PreparedBufferTransition;
 use crate::types::BrushState;
 
-use super::lifecycle::pack_snapshot_particles;
 use super::GpuSimulation;
 
 struct PreparedOverrideTables {
@@ -21,7 +22,13 @@ impl GpuSimulation {
         &self,
         overrides: &RuntimeOverrides,
     ) -> Result<PreparedOverrideTables, OverrideUpdateError> {
-        let effective = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+        let requested = updated_live_config(
+            &self.base_config,
+            &self.overrides,
+            overrides,
+            self.effective_config.simulation.size,
+        );
+        let effective = ValidatedConfig::try_new(requested)
             .map_err(|err| {
                 log::warn!(
                     "Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides: {err}"
@@ -238,6 +245,7 @@ impl GpuSimulation {
             .any(|p| p.def.convert_to.is_some());
         self.step_count = 0;
         self.sim_time = 0.0;
+        self.volume_moves.counts = BarostatCounts::default();
         self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
         self.grid_dirty = true;
         self.forces_dirty = true;
@@ -256,6 +264,20 @@ impl GpuSimulation {
         Ok(())
     }
 
+    /// Continues from `snapshot`: its particles, box, step and time, with forces evaluated anew.
+    /// The random numbers are those that a run started with `seed` would use from this step on.
+    pub fn restart_from_snapshot(
+        &mut self,
+        config: &SimulationConfig,
+        snapshot: &ParticleSnapshot,
+        seed: u64,
+    ) -> anyhow::Result<()> {
+        self.reload_config_with_snapshot(config, &RuntimeOverrides::default(), snapshot)?;
+        self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
+        self.initialize_forces();
+        Ok(())
+    }
+
     /// Atomically reloads `config` (with `overrides`) and uploads `snapshot` as the initial state.
     /// On failure, the previous simulation state, overrides, buffers, and GPU uniforms remain unchanged.
     pub fn reload_config_with_snapshot(
@@ -264,11 +286,14 @@ impl GpuSimulation {
         overrides: &RuntimeOverrides,
         snapshot: &ParticleSnapshot,
     ) -> anyhow::Result<()> {
-        let (next_overrides, effective_config) = Self::resolve_reload_overrides(
+        let (next_overrides, mut effective_config) = Self::resolve_reload_overrides(
             config,
             overrides,
             "GpuSimulation::reload_config_with_snapshot",
         )?;
+        if let Some(size) = snapshot.live_box(&effective_config) {
+            effective_config.simulation.size = size;
+        }
         let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;
@@ -303,7 +328,8 @@ impl GpuSimulation {
             .any(|p| p.def.convert_to.is_some());
         self.step_count = snapshot.step;
         self.sim_time = snapshot.sim_time;
-        self.rng_seed = (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9;
+        self.volume_moves.counts = BarostatCounts::default();
+        self.rng_seed = hive_core::potentials::derive_rng_seed(snapshot.step);
         self.grid_dirty = true;
         self.forces_dirty = true;
         self.local_count_fresh = false;

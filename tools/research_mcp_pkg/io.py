@@ -58,9 +58,12 @@ THERMO = (
     "temperature",
     "msqv",
     "pressure",
+    "volume",
 )
 ORDER_OBSERVABLES = ("mean_abs_psi6", "global_psi6", "mean_q6", "global_q6")
 DRIFT_FIELDS = ("temperature", "kinetic", "potential", "total", "pressure")
+# Runs at constant pressure add the density. It is written only when it drifts.
+DRIFT_FLAGS = (*DRIFT_FIELDS, "density")
 SERIES_STATS_FIELDS = ("n", "mean", "std", "sem", "inefficiency", "drift", "drift_err", "span", "min", "max")
 LAB_META_COLS = frozenset({"condition", "value", "seed", "step", "time", "centers", "fitted"})
 LAB_MODES = ("condition", "seed", "step", "h", "k", "l", "kx", "ky", "kz", "s_k")

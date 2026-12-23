@@ -460,6 +460,7 @@ impl SimulationBackend for MockSimBackend {
             particle: None,
             buffer_generation: g.buffer_generation,
             sim_epoch: g.sim_epoch,
+            box_size: g.snapshot.box_size.into(),
         })
     }
 

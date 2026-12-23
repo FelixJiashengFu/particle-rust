@@ -155,10 +155,7 @@ impl GpuSimulation {
             return;
         }
         let u = self.build_step_uniforms(self.step_count);
-        self.queue
-            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
-        self.queue
-            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
+        self.write_uniforms(&u);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_refresh_grid_if_dirty(&mut encoder);
@@ -256,6 +253,7 @@ impl GpuSimulation {
                 generation: self.buffer_generation,
                 step: self.step_count,
                 sim_time: self.sim_time,
+                box_size: self.effective_config.simulation.size,
             },
         )
     }

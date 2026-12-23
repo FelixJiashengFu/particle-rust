@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use egui::ViewportCommand;
 
-use crate::app_state::{InteractiveTool, RightTab, StudioState};
+use crate::app_state::{InteractiveTool, LeftTab, RightTab, StudioState};
 use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::studio::io_worker::save_color_image_png;
@@ -39,6 +39,10 @@ pub fn apply_startup_overrides(
     }
     match gui_args.ui_demo {
         Some(UiDemo::LabScan) => runtime.lab_open = true,
+        Some(UiDemo::Params) => {
+            chrome.left_tab = LeftTab::LiveParams;
+            chrome.right_tab = RightTab::Analytics;
+        }
         Some(UiDemo::Palette) => palette.open(ctx),
         Some(UiDemo::Help) => {
             runtime.help_open = true;

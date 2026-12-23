@@ -86,6 +86,9 @@ pub enum Command {
     /// Analyze electrolysis, hydrogen adsorption, battery life or charge transport
     #[command(subcommand)]
     Energy(crate::energy::Command),
+    /// Measure bulk properties of a fluid: equation of state, viscosity and diffusion
+    #[command(subcommand)]
+    Fluid(crate::fluid::Command),
     /// Reconstruct a one-dimensional free-energy profile from harmonic umbrella windows (WHAM)
     Umbrella(crate::umbrella::Args),
     /// Explore two collective variables and compare equilibrium region populations

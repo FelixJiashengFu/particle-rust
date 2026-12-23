@@ -1,8 +1,10 @@
+mod barostat;
 mod config;
 mod lifecycle;
 mod passes;
 mod readback_ops;
 mod step;
+mod stress;
 #[cfg(test)]
 mod tests;
 mod visual_cache;
@@ -14,16 +16,17 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use hive_core::{
-    try_init_particles, AuxParticleGpu, ParticleGpu, ParticleSnapshot, RuntimeOverrides,
-    SimUniformsGpu, SimulationConfig,
+    pack_snapshot_particles, try_init_particles, AuxParticleGpu, BoxSize, ParticleGpu,
+    ParticleSnapshot, RuntimeOverrides, SimUniformsGpu, SimulationConfig,
 };
 use pollster::block_on;
 
+use crate::compute::stages::stress::StressPipelines;
 use crate::compute::{ComputePipelines, GpuBufferAllocDesc, GpuBuffers, BATCH_UNIFORM_SLOTS};
 use crate::readback::{InspectReadbackRing, SnapshotReadbackRing, SyncSnapshotStaging};
 use crate::types::BrushState;
 
-use lifecycle::pack_snapshot_particles;
+use barostat::VolumeMoves;
 use visual_cache::VisualCacheState;
 #[cfg(test)]
 pub use visual_cache::VisualPassStats;
@@ -83,6 +86,8 @@ pub struct GpuSimulation {
     pub(super) grid_dirty: bool,
     pub(super) forces_dirty: bool,
     pub(super) local_count_fresh: bool,
+    volume_moves: VolumeMoves,
+    stress_pipelines: Option<StressPipelines>,
     visual_cache: VisualCacheState,
     #[cfg(test)]
     visual_pass_stats: VisualPassStats,
@@ -93,6 +98,8 @@ pub struct GpuSimulation {
 struct InitialPackedState {
     particles: Vec<ParticleGpu>,
     aux: Vec<AuxParticleGpu>,
+    /// The box when it differs from the configured one.
+    live_box: Option<BoxSize>,
     min_particle_cap: usize,
     next_orig_id: u32,
     step_count: u64,
@@ -129,6 +136,7 @@ impl GpuSimulation {
             InitialPackedState {
                 particles: init.particles,
                 aux: init.aux,
+                live_box: None,
                 min_particle_cap,
                 next_orig_id: particle_count,
                 step_count: 0,
@@ -156,11 +164,12 @@ impl GpuSimulation {
             InitialPackedState {
                 particles,
                 aux,
+                live_box: snapshot.live_box(config),
                 min_particle_cap: 0,
                 next_orig_id,
                 step_count: snapshot.step,
                 sim_time: snapshot.sim_time,
-                rng_seed: (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9,
+                rng_seed: hive_core::potentials::derive_rng_seed(snapshot.step),
             },
         )?;
         sim.refresh_snapshot_stats();
@@ -174,7 +183,10 @@ impl GpuSimulation {
         state: InitialPackedState,
     ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device)?;
-        let effective_config = config.clone();
+        let mut effective_config = config.clone();
+        if let Some(size) = state.live_box {
+            effective_config.simulation.size = size;
+        }
         let particle_count = state.particles.len() as u32;
         let initial_cap = state.particles.len().max(state.min_particle_cap);
         let (_, grid_cells) = effective_config.effective_grid();
@@ -231,6 +243,8 @@ impl GpuSimulation {
             grid_dirty: true,
             forces_dirty: true,
             local_count_fresh: false,
+            volume_moves: VolumeMoves::default(),
+            stress_pipelines: None,
             visual_cache: VisualCacheState::default(),
             #[cfg(test)]
             visual_pass_stats: VisualPassStats::default(),
@@ -406,6 +420,14 @@ impl GpuSimulation {
             self.brush.strength,
         ];
         u
+    }
+
+    /// Writes the uniforms of the passes outside a step batch, which all read slot zero.
+    pub(super) fn write_uniforms(&self, uniforms: &SimUniformsGpu) {
+        for buffer in [&self.buffers.uniform_static, &self.buffers.uniform_ring] {
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::bytes_of(uniforms));
+        }
     }
 
     pub fn set_brush(&mut self, brush: BrushState) {

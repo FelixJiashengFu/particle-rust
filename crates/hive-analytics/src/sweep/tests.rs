@@ -312,6 +312,7 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
             potential: false,
             total: false,
             pressure: false,
+            density: false,
         }),
         omitted_reason: Some("too many particles".to_string()),
         omitted_observables: vec!["rdf".to_string()],

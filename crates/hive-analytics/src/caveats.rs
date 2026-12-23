@@ -4,6 +4,55 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::ExportCaveats;
+use crate::stats::{SeriesStats, ThermoSummary};
+
+/// Per-observable drift significance flags (`|drift| > 3 * drift_err`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriftSignificance {
+    pub temperature: bool,
+    pub kinetic: bool,
+    pub potential: bool,
+    pub total: bool,
+    pub pressure: bool,
+    /// Runs at constant pressure only, so it is written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub density: bool,
+}
+
+impl DriftSignificance {
+    pub fn from_thermo_summary(sum: &ThermoSummary) -> Self {
+        Self {
+            temperature: is_drift_significant(&sum.temperature),
+            kinetic: is_drift_significant(&sum.kinetic),
+            potential: is_drift_significant(&sum.potential),
+            total: is_drift_significant(&sum.total),
+            pressure: is_drift_significant(&sum.pressure),
+            density: sum.density.as_ref().is_some_and(is_drift_significant),
+        }
+    }
+
+    /// Names of the drifting series, in a fixed order.
+    pub fn flagged(&self) -> impl Iterator<Item = &'static str> {
+        [
+            ("temperature", self.temperature),
+            ("kinetic", self.kinetic),
+            ("potential", self.potential),
+            ("total", self.total),
+            ("pressure", self.pressure),
+            ("density", self.density),
+        ]
+        .into_iter()
+        .filter_map(|(name, drifts)| drifts.then_some(name))
+    }
+}
+
+/// Returns true when the linear drift exceeds three standard errors (`|drift| > 3 * drift_err`).
+pub fn is_drift_significant(st: &SeriesStats) -> bool {
+    st.drift.is_finite()
+        && st
+            .drift_err
+            .is_some_and(|err| err.is_finite() && st.drift.abs() > 3.0 * err)
+}
 
 /// Per-observable counts of runs exhibiting significant thermodynamic drift.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,16 +62,23 @@ pub struct DriftCounts {
     pub potential: usize,
     pub total: usize,
     pub pressure: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub density: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl DriftCounts {
-    /// Returns how many of the five tracked thermodynamic series have at least one drifting run.
+    /// Returns how many of the tracked thermodynamic series have at least one drifting run.
     pub fn series_with_drift(&self) -> usize {
         usize::from(self.temperature > 0)
             + usize::from(self.kinetic > 0)
             + usize::from(self.potential > 0)
             + usize::from(self.total > 0)
             + usize::from(self.pressure > 0)
+            + usize::from(self.density > 0)
     }
 }
 
@@ -86,7 +142,10 @@ pub fn summarize_caveats<'a>(
             if d.pressure {
                 drift_counts.pressure += 1;
             }
-            if d.temperature || d.kinetic || d.potential || d.total || d.pressure {
+            if d.density {
+                drift_counts.density += 1;
+            }
+            if d.flagged().next().is_some() {
                 runs_with_drift += 1;
             }
         }
@@ -139,6 +198,7 @@ mod tests {
                 potential: true,
                 total: false,
                 pressure: false,
+                density: false,
             }),
             omitted_reason: Some("particle count exceeded threshold".to_string()),
             omitted_observables: vec!["rdf".to_string(), "sq".to_string()],
@@ -152,6 +212,7 @@ mod tests {
                 potential: false,
                 total: false,
                 pressure: false,
+                density: false,
             }),
             omitted_reason: None,
             omitted_observables: Vec::new(),

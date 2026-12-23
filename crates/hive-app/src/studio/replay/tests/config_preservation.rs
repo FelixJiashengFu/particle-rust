@@ -205,3 +205,32 @@ Host 3.0 5.0 0.0 1
         state.chrome.toasts
     );
 }
+
+#[test]
+fn a_frame_in_a_box_too_small_for_the_cutoffs_is_not_resumed() {
+    let (_, sim, mut analytics) = setup();
+    let fluid = hive_core::find_preset("31_constant_pressure_fluid").unwrap();
+    let mut state = StudioState::from_yaml(fluid.yaml, None, None, 7, UiLang::En).unwrap();
+    for (step, edge) in [(50, 8.0), (100, 4.5), (150, 9.0)] {
+        let mut snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 12, step);
+        snap.box_size = [edge; 3];
+        analytics.history.push(Arc::new(snap));
+    }
+    sim.step(150).unwrap();
+
+    seek_to_frame(&mut state, &sim, &mut analytics, 2);
+    // Before the next frame of the interface, and after it, when the configuration has followed.
+    for _ in 0..2 {
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode(), PlaybackMode::Replay);
+        assert_eq!(analytics.history.len(), 4, "no frame is dropped");
+        let frame = analytics.history.current().unwrap();
+        if let Some(size) = frame.live_box(state.sim.effective_config()) {
+            state.sim.follow_live_box(size);
+        }
+    }
+
+    seek_to_frame(&mut state, &sim, &mut analytics, 1);
+    return_to_live(&mut state, &sim, &mut analytics);
+    assert_eq!(state.sim.playback_mode(), PlaybackMode::Live);
+}

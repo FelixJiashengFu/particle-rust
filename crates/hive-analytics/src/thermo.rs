@@ -20,6 +20,19 @@ pub struct ThermoPoint {
     pub per_species_msqv: Vec<f32>,
     #[serde(default)]
     pub per_species_counts: Vec<usize>,
+    /// Box volume (area in 2D), recorded for runs at constant pressure only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+}
+
+impl ThermoPoint {
+    /// Number density, for runs at constant pressure only. The count belongs to the sample, since
+    /// particles can be added later; `particles` stands in where it was not recorded.
+    pub fn density(&self, particles: usize) -> Option<f64> {
+        let recorded: usize = self.per_species_counts.iter().sum();
+        let count = if recorded > 0 { recorded } else { particles };
+        self.volume.map(|volume| count as f64 / volume)
+    }
 }
 
 /// Bounded buffer of thermodynamic time-series samples.
@@ -248,7 +261,12 @@ pub fn compute_thermo(
         pressure,
         per_species_msqv,
         per_species_counts: sp_counts,
+        volume: recorded_volume(config, vol),
     }
+}
+
+fn recorded_volume(config: &SimulationConfig, volume: f64) -> Option<f64> {
+    (!config.simulation.barostat.is_none()).then_some(volume)
 }
 
 /// Computes an instantaneous [`ThermoPoint`] directly from `snapshot` using kinetic-only pressure
@@ -341,6 +359,7 @@ pub fn compute_thermo_from_stats(
             Vec::new()
         },
         per_species_msqv,
+        volume: recorded_volume(config, vol),
     }
 }
 

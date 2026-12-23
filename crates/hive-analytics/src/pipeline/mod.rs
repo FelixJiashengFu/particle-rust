@@ -7,19 +7,22 @@ mod guard;
 mod heavy;
 mod manifest;
 mod markdown;
+mod start_frame;
 mod summary;
 mod summary_types;
 
+pub use crate::caveats::{is_drift_significant, DriftSignificance};
 pub use bundle::AnalyticsExportBundle;
 pub use compute::AnalyticsExportPipeline;
 pub use config::{
-    ensemble_of, is_drift_significant, non_canonical_reason, AnalyticsExportConfig,
-    AnalyticsExportInput, AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance,
-    ExportCaveats, ManifestFileEntry, PlotBrushProvenance, RunProvenance, RunProvenanceInit,
-    ScalarFilterProvenance, SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
+    ensemble_of, non_canonical_reason, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsParams, BundleManifest, CachedObservables, ExportCaveats, ManifestFileEntry,
+    PlotBrushProvenance, RunProvenance, RunProvenanceInit, ScalarFilterProvenance,
+    SelectionProvenance, SlabSliceProvenance, ANALYTICS_SCHEMA_VERSION,
     DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use markdown::format_thermo_markdown_table;
+pub use start_frame::StartFrameProvenance;
 
 pub(super) fn reconcile_order_history(
     input_history: Option<&[[f64; 2]]>,

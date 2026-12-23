@@ -337,6 +337,7 @@ Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{
 ```
 
   - **Langevin**：在 Verlet 步末施加 OU 速度控温更新。
+- **恒压**（`barostat: cellRescale`）：每隔 `barostatEvery` 步，对 $\sqrt V$ 作随机盒缩放提议（[Bernetti 与 Bussi，2020](https://doi.org/10.1063/5.0020514)），再由 Metropolis–Hastings 判据决定是否接受，因此无论移动幅度大小，体积分布都是等温等压系综的分布。要求周期边界、有效的控温器和有限截断。[推导](THEORY.md#constant-pressure--恒压) · [指南](FLUIDS.md)
 
 粒子对反应的能垒与相对运动动能比较。令约化质量 $\mu=(1/m_i+1/m_j)^{-1}$，则 $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$。回归测试令质量分别为 2 和 8 的粒子在反应范围内以相对速率 2 运动。能垒为 2 时能反应，能垒为 4 时物种保持原样，与 $K_{\rm rel}=3.2$ 一致。[CPU 回归测试](../crates/hive-core/tests/physics_and_yaml/reactions_and_thermostat.rs)
 
@@ -374,6 +375,14 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
+```
+
+- **流体的体相性质**（[fluid](../crates/hive-analytics/src/fluid/mod.rs)）：`fluid state` 由恒压涨落求压缩率、膨胀系数和热容。`fluid viscosity` 在恒能运行中积分压强张量的自关联函数，并测量带 Yeh–Hummer 尺寸修正的自扩散系数。[公式](THEORY.md#fluid-response-and-transport--流体响应与输运)
+
+```math
+\kappa_T=\frac{\mathrm{Var}(V)}{T\langle V\rangle},\qquad
+\frac{C_P}{Nk_B}=\frac d2+\frac{\mathrm{Var}(U+P_0V)}{NT^2},\qquad
+\eta=\frac{V}{T}\int_0^{t_w}\langle P_{xy}(0)P_{xy}(t)\rangle\,dt
 ```
 
 - **由 MSD 斜率求扩散系数**。跳过初始弹道段后，在长时间线性区间拟合 $\mathrm{MSD} = 2dDt$，并报告拟合优度 $R^2$。由 $\mathrm{MSD} \propto t^\alpha$ 得到反常指数 $\alpha$。弹道运动约为 2，正常扩散约为 1，小于 1 时提示次扩散。
@@ -508,6 +517,13 @@ particle-hive-rs render --preset 07_ionic_nacl_crystal --steps 1500 --theme star
 # 列出 30 款主题
 particle-hive-rs themes
 
+# 恒压下的密度、压缩率和热容；黏度与自扩散
+particle-hive-rs fluid state --preset 31 --pressure 0.9132 --out out/state
+particle-hive-rs fluid viscosity --preset 31 --density 0.7 --out out/viscosity
+
+# 从保存的末帧继续
+particle-hive-rs run model.yml --steps 50000 --start-from out/state/final_seed1.xyz --out-dir out/longer
+
 # 运行 GPU vs CPU 性能基准测试
 particle-hive-rs bench --counts 1000,10000,50000,100000 --steps 300 --backend gpu
 particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
@@ -517,7 +533,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 <a name="presets"></a>
 
-## 27 个内置科学预设
+## 28 个内置科学预设
 
 | ID | 维度 | 默认 $`N`$ | 物理机制与亮点 |
 | --- | :---: | ---: | --- |
@@ -548,6 +564,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [28_diamond](../presets/28_diamond.yml) | 3D | 512 | 测量四面体碳网键角及偏离四配位的比例。 |
 | [29_fluorite](../presets/29_fluorite.yml) | 3D | 324 | 切换中心物种，比较 Ca 的八配位和 F 的四配位。 |
 | [30_nial_b2](../presets/30_nial_b2.yml) | 3D | 432 | 比较镍子晶格和全部位点的倒空间截面。 |
+| [31_constant_pressure_fluid](../presets/31_constant_pressure_fluid.yml) | 3D | 1,000 | 拖动压强或温度，观察 Lennard-Jones 流体自动达到新的密度。 |
 
 ---
 
@@ -573,6 +590,8 @@ simulation:
   boundary: periodic         # periodic | softWall | reflect
   integrator: velocityVerlet # velocityVerlet | langevin | minimize
   thermostat: berendsen      # none | berendsen | langevin | noseHoover
+  barostat: none             # none | cellRescale（恒压，见 FLUIDS.md）
+  # targetPressure: 0.5      # 与 cellRescale 同用，另有 barostatTau、compressibility、barostatEvery
   size: { width: 80, height: 80, depth: 80 }
 
 particles:
@@ -629,7 +648,7 @@ bond_rules:
 
 ## 材料实验室
 
-在「预设」打开 **材料实验室**，或按 **⌘ L / Ctrl L**。在实空间点选两个位点测距离，三个测夹角。切换物种观察倒空间峰，再用相同种子比较参数。内置 **27 个预设**，其中 **21–30** 为前沿材料。
+在「预设」打开 **材料实验室**，或按 **⌘ L / Ctrl L**。在实空间点选两个位点测距离，三个测夹角。切换物种观察倒空间峰，再用相同种子比较参数。内置 **28 个预设**，其中 **21–30** 为前沿材料。
 
 ![MoS₂ 空位样品的近邻与倒空间截面](lab/zh-22-vac-nebula.webp)
 

@@ -170,14 +170,12 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
     let run_dir = tmp_root.join("run_bundle");
     let sweep_dir = tmp_root.join("sweep_out");
     let cmp_json = tmp_root.join("cmp.json");
-
     let analysis = AnalysisWindowArgs {
         thermo_every: Some(2),
         order_every: None,
         equilibration_discard: 0.25,
         msd_fit_skip: 0.35,
     };
-
     cmd_run(RunArgs {
         source: crate::cli::ConfigSourceArgs {
             config: None,
@@ -186,6 +184,8 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
         steps: 40,
         backend: BackendChoice::Cpu,
         seed: 42,
+        start_from: None,
+        start_frame: Default::default(),
         out_xyz: None,
         out_csv: None,
         out_json: None,

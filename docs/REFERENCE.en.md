@@ -337,6 +337,7 @@ Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{
 ```
 
   - **Langevin**: Applies the OU velocity update at the end of each Verlet step.
+- **Constant pressure** (`barostat: cellRescale`): Every `barostatEvery` steps a stochastic cell rescaling proposal ([Bernetti and Bussi, 2020](https://doi.org/10.1063/5.0020514)) for $\sqrt V$ is accepted or refused with a Metropolis–Hastings test, so the volume distribution is that of the isothermal–isobaric ensemble for any move size. Needs periodic boundaries, an active thermostat and finite cutoffs. [Derivation](THEORY.md#constant-pressure--恒压) · [Guide](FLUIDS.md)
 
 Pair reactions with an energy barrier compare it with the energy of relative motion. Writing $\mu=(1/m_i+1/m_j)^{-1}$ gives $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$. A regression test places a pair of masses 2 and 8 in range with relative speed 2. The pair reacts at barrier 2 and remains unchanged at barrier 4, consistent with $K_{\rm rel}=3.2$. [CPU regression test](../crates/hive-core/tests/physics_and_yaml/reactions_and_thermostat.rs)
 
@@ -374,6 +375,14 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
+```
+
+- **Bulk properties of a fluid** ([fluid](../crates/hive-analytics/src/fluid/mod.rs)): `fluid state` derives the compressibility, expansion coefficient and heat capacity from fluctuations at constant pressure. `fluid viscosity` integrates the autocorrelation of the pressure tensor at constant energy and measures self-diffusion with the Yeh–Hummer size correction. [Equations](THEORY.md#fluid-response-and-transport--流体响应与输运)
+
+```math
+\kappa_T=\frac{\mathrm{Var}(V)}{T\langle V\rangle},\qquad
+\frac{C_P}{Nk_B}=\frac d2+\frac{\mathrm{Var}(U+P_0V)}{NT^2},\qquad
+\eta=\frac{V}{T}\int_0^{t_w}\langle P_{xy}(0)P_{xy}(t)\rangle\,dt
 ```
 
 - **Diffusion from the MSD slope.** Fit $\mathrm{MSD} = 2dDt$ in a long-time linear interval after the initial ballistic regime and inspect the reported $R^2$. The exponent $\alpha$ in $\mathrm{MSD} \propto t^\alpha$ is about 2 for ballistic motion and 1 for normal diffusion. Values below 1 suggest subdiffusion.
@@ -509,6 +518,13 @@ particle-hive-rs render --preset 07_ionic_nacl_crystal --steps 1500 --theme star
 # List the 30 themes
 particle-hive-rs themes
 
+# Density, compressibility and heat capacity at constant pressure; viscosity and diffusion
+particle-hive-rs fluid state --preset 31 --pressure 0.9132 --out out/state
+particle-hive-rs fluid viscosity --preset 31 --density 0.7 --out out/viscosity
+
+# Continue from the last saved frame
+particle-hive-rs run model.yml --steps 50000 --start-from out/state/final_seed1.xyz --out-dir out/longer
+
 # Run GPU vs CPU benchmarks
 particle-hive-rs bench --counts 1000,10000,50000,100000 --steps 300 --backend gpu
 particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
@@ -518,7 +534,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 <a name="presets"></a>
 
-## 27 Built-in Presets
+## 28 Built-in Presets
 
 | ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
@@ -549,6 +565,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [28_diamond](../presets/28_diamond.yml) | 3D | 512 | Measure tetrahedral carbon angles and track departures from fourfold coordination. |
 | [29_fluorite](../presets/29_fluorite.yml) | 3D | 324 | Compare the eight Ca–F and four F–Ca neighbors. |
 | [30_nial_b2](../presets/30_nial_b2.yml) | 3D | 432 | Compare the reciprocal section of Ni with the equal-weight projection of both sublattices. |
+| [31_constant_pressure_fluid](../presets/31_constant_pressure_fluid.yml) | 3D | 1,000 | Drag the pressure or the temperature and watch a Lennard-Jones fluid find its new density. |
 
 ---
 
@@ -573,6 +590,8 @@ simulation:
   boundary: periodic         # periodic | softWall | reflect
   integrator: velocityVerlet # velocityVerlet | langevin | minimize
   thermostat: berendsen      # none | berendsen | langevin | noseHoover
+  barostat: none             # none | cellRescale (constant pressure, see FLUIDS.md)
+  # targetPressure: 0.5      # with cellRescale, also barostatTau, compressibility, barostatEvery
   size: { width: 80, height: 80, depth: 80 }
 
 particles:
@@ -629,7 +648,7 @@ Compare contact enrichment and same-species domains in **Analytics → Material 
 
 ## Materials lab
 
-Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **27 presets**, including **10 advanced materials** numbered **21–30**.
+Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **28 presets**, including **10 advanced materials** numbered **21–30**.
 
 ![Structure probe for a boron nitride monolayer](lab/en-27-lab-rice_paper.webp)
 

@@ -43,6 +43,7 @@ pub fn shared_terms(locale_const: &str) -> &'static [&'static str] {
         "FR" => &[
             "action",
             "auto",
+            "barostat",
             "berendsen",
             "brush_max",
             "brush_min",
@@ -91,6 +92,7 @@ pub fn shared_terms(locale_const: &str) -> &'static [&'static str] {
             "zoom_plus",
         ],
         "DE" => &[
+            "barostat",
             "berendsen",
             "cluster",
             "cluster_radius",

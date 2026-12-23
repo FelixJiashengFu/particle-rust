@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use hive_core::{
     ensure_valid_config, BoxSize, ParticleDef, ParticleSnapshot, SimSettings, SimulationConfig,
     SpeciesSpec, ThermostatMode,
 };
 
-use crate::export::ExtendedXyzFrame;
+use crate::export::{configured_species, ExtendedXyzFrame};
 use crate::mixing::MixingFrame;
 use crate::msd::MsdTracker;
 use crate::order::{OrderCutoffCache, OrderMetrics};
@@ -235,7 +235,7 @@ pub fn align_frames_to_config(
 ) -> Result<()> {
     ensure!(
         !cfg.particles.is_empty(),
-        "Config species mismatch: `--config` defines no particle species"
+        "Config species mismatch: the configuration defines no particle species"
     );
     let names: Arc<[String]> = cfg.particles.iter().map(|s| s.name.clone()).collect();
     let masses: Arc<[f32]> = cfg.particles.iter().map(|s| s.def.mass).collect();
@@ -252,12 +252,12 @@ pub fn align_frames_to_config(
             current_remap.clear();
             for idx in 0..snapshot.species_names.len().max(1) {
                 let sp_name = snapshot.species_names.get(idx).map_or("A", String::as_str);
-                let Some(cfg_idx) = names.iter().position(|name| name == sp_name) else {
-                    bail!(
-                        "Config species mismatch at step {}: trajectory species `{sp_name}` is not defined in `--config` (configured species: {})",
-                        snapshot.step, names.join(", ")
-                    );
-                };
+                let cfg_idx = configured_species(&names, sp_name).map_err(|problem| {
+                    anyhow!(
+                        "Config species mismatch at step {}: {problem}",
+                        snapshot.step
+                    )
+                })?;
                 current_remap.push(cfg_idx as u32);
             }
             previous = Some(Arc::clone(&snapshot.species_names));

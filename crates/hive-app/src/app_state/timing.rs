@@ -87,7 +87,7 @@ impl TimingState {
                         .max(1);
                     if next != current {
                         let mut candidate = sim.overrides().clone();
-                        candidate.sim.passes_per_frame = Some(next);
+                        candidate.edit_sim(|sim| sim.passes_per_frame = Some(next));
                         passes_changed = sim.try_commit_overrides(candidate).is_ok();
                     }
                 } else if self.fps_smoothed > self.target_fps * 1.12
@@ -96,7 +96,7 @@ impl TimingState {
                     let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
                         let mut candidate = sim.overrides().clone();
-                        candidate.sim.passes_per_frame = Some(next);
+                        candidate.edit_sim(|sim| sim.passes_per_frame = Some(next));
                         passes_changed = sim.try_commit_overrides(candidate).is_ok();
                     }
                 }

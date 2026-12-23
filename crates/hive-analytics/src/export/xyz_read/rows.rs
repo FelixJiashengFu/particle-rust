@@ -92,9 +92,12 @@ fn apply_property_spec<'a>(
         }
         PropKind::Id => {
             let tok = next_tok()?;
-            row.oid = tok
-                .parse::<u32>()
-                .with_context(|| format!("line {line_no}: invalid particle id `{tok}`"))?;
+            row.oid = tok.parse::<u32>().with_context(|| {
+                format!(
+                    "line {line_no}: invalid particle id `{}`",
+                    super::shown(tok)
+                )
+            })?;
         }
         PropKind::PotentialEnergy => row.pe = parse_f32_finite(next_tok()?, "pe", line_no)?,
         PropKind::UnwrappedPos => {
@@ -109,9 +112,9 @@ fn apply_property_spec<'a>(
         }
         PropKind::ClusterId => {
             let tok = next_tok()?;
-            let raw_cid = tok
-                .parse::<i32>()
-                .with_context(|| format!("line {line_no}: invalid cluster_id `{tok}`"))?;
+            let raw_cid = tok.parse::<i32>().with_context(|| {
+                format!("line {line_no}: invalid cluster_id `{}`", super::shown(tok))
+            })?;
             row.cluster_id = if raw_cid < 0 {
                 u32::MAX
             } else {
@@ -308,6 +311,7 @@ pub(super) fn read_frame_particle_rows<R: BufRead>(
         order_flags.has_q6,
     )?;
     budget.frame_number += 1;
+    budget.kept_frames += 1;
     let frame_number = budget.frame_number;
     budget.payload_bytes = budget.payload_bytes.saturating_add(frame_bytes);
     budget.check(&species_meta.species_names)?;

@@ -142,7 +142,7 @@ pub struct SimUniformsGpu {
     pub grid_cells: [u32; 4],
     /// `[particle_count, species_count, is_3d (0/1), boundary_mode (0=Periodic,1=SoftWall,2=Reflect)]`
     pub counts: [u32; 4],
-    /// `[integrator_mode (0=Verlet,1=Langevin,2=Minimize), thermostat_mode (0=None,1=Berendsen,2=Langevin,3=NoseHoover), step_index, rng_seed]`
+    /// `[integrator_mode (0=Verlet,1=Langevin,2=Minimize), thermostat_mode (0=None,1=Berendsen,2=Langevin,3=NoseHoover), step_index, step_rng_key]`
     pub modes: [u32; 4],
     /// `[brush_mode (0=Off,1=Attract,2=Repel,3=Vortex,4=Heat,5=Freeze), sw_enabled (0/1), local_count_needed (0/1), reaction_count]`
     pub flags: [u32; 4],
@@ -150,7 +150,7 @@ pub struct SimUniformsGpu {
     pub box_size: [f32; 4],
     /// `[dt, max_velocity, max_force, langevin_gamma]`
     pub step_params: [f32; 4],
-    /// `[target_v2, target_strength, minimize_grid_displacement_cap, reserved]`
+    /// `[target_v2, target_strength, minimize_grid_displacement_cap, barostat_length_factor]`
     pub thermo_params: [f32; 4],
     /// `[wall_sigma, wall_epsilon, cutoff_r, cutoff_d]`
     pub wall_cutoff: [f32; 4],

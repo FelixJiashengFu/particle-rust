@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::bonds::split_pair_name;
-use super::schema::{ForceKind, IntegratorMode, SimulationConfig, ThermostatMode};
+use super::modes::{BarostatMode, IntegratorMode, ThermostatMode};
+use super::schema::{ForceKind, SimulationConfig};
+use super::sim_field::{parse_sim_field, parse_size_axis, SimField};
 use super::spatial::BoundaryMode;
 use super::MAX_PASSES_PER_FRAME;
 
@@ -28,6 +30,11 @@ pub struct SimSettingsOverrides {
     pub integrator: Option<IntegratorMode>,
     pub thermostat: Option<ThermostatMode>,
     pub langevin_gamma: Option<f32>,
+    pub barostat: Option<BarostatMode>,
+    pub target_pressure: Option<f32>,
+    pub barostat_tau: Option<f32>,
+    pub compressibility: Option<f32>,
+    pub barostat_every: Option<u32>,
     pub wall_sigma: Option<f32>,
     pub wall_epsilon: Option<f32>,
     pub cutoff_r: Option<f32>,
@@ -50,6 +57,11 @@ impl SimSettingsOverrides {
             + usize::from(self.integrator.is_some())
             + usize::from(self.thermostat.is_some())
             + usize::from(self.langevin_gamma.is_some())
+            + usize::from(self.barostat.is_some())
+            + usize::from(self.target_pressure.is_some())
+            + usize::from(self.barostat_tau.is_some())
+            + usize::from(self.compressibility.is_some())
+            + usize::from(self.barostat_every.is_some())
             + usize::from(self.wall_sigma.is_some())
             + usize::from(self.wall_epsilon.is_some())
             + usize::from(self.cutoff_r.is_some())
@@ -72,51 +84,6 @@ impl RuntimeOverrides {
         self.sim = SimSettingsOverrides::default();
         self.params.clear();
     }
-
-    fn sim_field_param_value(&self, target: SimField) -> Option<f32> {
-        // Iterate in reverse to match `apply_overrides`, where later entries in `BTreeMap` win.
-        self.params.iter().rev().find_map(|(path, &val)| {
-            let mut parts = path.split('.');
-            match (parts.next(), parts.next(), parts.next()) {
-                (Some("simulation"), Some(field), None)
-                    if parse_sim_field(field) == Some(target) =>
-                {
-                    Some(val)
-                }
-                _ => None,
-            }
-        })
-    }
-}
-
-fn parse_sim_field(name: &str) -> Option<SimField> {
-    match normalize_ident(name).as_str() {
-        "count" => Some(SimField::Count),
-        "inittemperature" => Some(SimField::InitTemperature),
-        "dt" => Some(SimField::Dt),
-        "maxvelocity" => Some(SimField::MaxVelocity),
-        "maxforce" => Some(SimField::MaxForce),
-        "targetvelocity" => Some(SimField::TargetVelocity),
-        "targetvelocitystrength" => Some(SimField::TargetVelocityStrength),
-        "langevingamma" => Some(SimField::LangevinGamma),
-        "wallsigma" => Some(SimField::WallSigma),
-        "wallepsilon" => Some(SimField::WallEpsilon),
-        "cutoffr" => Some(SimField::CutoffR),
-        "cutoffd" => Some(SimField::CutoffD),
-        "mingridsize" => Some(SimField::MinGridSize),
-        "passesperframe" => Some(SimField::PassesPerFrame),
-        "conversionrate" => Some(SimField::ConversionRate),
-        _ => None,
-    }
-}
-
-fn parse_size_axis(name: &str) -> Option<SimField> {
-    match normalize_ident(name).as_str() {
-        "x" | "width" => Some(SimField::SizeX),
-        "y" | "height" => Some(SimField::SizeY),
-        "z" | "depth" => Some(SimField::SizeZ),
-        _ => None,
-    }
 }
 
 fn parse_particle_field(name: &str) -> Option<ParticleField> {
@@ -126,80 +93,6 @@ fn parse_particle_field(name: &str) -> Option<ParticleField> {
         "charge" => Some(ParticleField::Charge),
         "distribution" => Some(ParticleField::Distribution),
         _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SimField {
-    Count,
-    InitTemperature,
-    SizeX,
-    SizeY,
-    SizeZ,
-    Dt,
-    MaxVelocity,
-    MaxForce,
-    TargetVelocity,
-    TargetVelocityStrength,
-    LangevinGamma,
-    WallSigma,
-    WallEpsilon,
-    CutoffR,
-    CutoffD,
-    MinGridSize,
-    PassesPerFrame,
-    ConversionRate,
-}
-
-impl SimField {
-    pub(crate) fn canonical_path(self) -> &'static str {
-        match self {
-            Self::Count => "simulation.count",
-            Self::InitTemperature => "simulation.initTemperature",
-            Self::SizeX => "simulation.size.width",
-            Self::SizeY => "simulation.size.height",
-            Self::SizeZ => "simulation.size.depth",
-            Self::Dt => "simulation.dT",
-            Self::MaxVelocity => "simulation.maxVelocity",
-            Self::MaxForce => "simulation.maxForce",
-            Self::TargetVelocity => "simulation.targetVelocity",
-            Self::TargetVelocityStrength => "simulation.targetVelocityStrength",
-            Self::LangevinGamma => "simulation.langevinGamma",
-            Self::WallSigma => "simulation.wallSigma",
-            Self::WallEpsilon => "simulation.wallEpsilon",
-            Self::CutoffR => "simulation.cutoffR",
-            Self::CutoffD => "simulation.cutoffD",
-            Self::MinGridSize => "simulation.minGridSize",
-            Self::PassesPerFrame => "simulation.passesPerFrame",
-            Self::ConversionRate => "simulation.conversionRate",
-        }
-    }
-
-    pub(crate) fn yaml_leaf_key(self) -> &'static str {
-        match self {
-            Self::Count => "count",
-            Self::InitTemperature => "initTemperature",
-            Self::SizeX => "width",
-            Self::SizeY => "height",
-            Self::SizeZ => "depth",
-            Self::Dt => "dT",
-            Self::MaxVelocity => "maxVelocity",
-            Self::MaxForce => "maxForce",
-            Self::TargetVelocity => "targetVelocity",
-            Self::TargetVelocityStrength => "targetVelocityStrength",
-            Self::LangevinGamma => "langevinGamma",
-            Self::WallSigma => "wallSigma",
-            Self::WallEpsilon => "wallEpsilon",
-            Self::CutoffR => "cutoffR",
-            Self::CutoffD => "cutoffD",
-            Self::MinGridSize => "minGridSize",
-            Self::PassesPerFrame => "passesPerFrame",
-            Self::ConversionRate => "conversionRate",
-        }
-    }
-
-    pub(crate) fn is_size_axis(self) -> bool {
-        matches!(self, Self::SizeX | Self::SizeY | Self::SizeZ)
     }
 }
 
@@ -392,6 +285,21 @@ impl SimulationConfig {
         if let Some(v) = o.langevin_gamma {
             s.langevin_gamma = v;
         }
+        if let Some(v) = o.barostat {
+            s.barostat = v;
+        }
+        if let Some(v) = o.target_pressure {
+            s.target_pressure = v;
+        }
+        if let Some(v) = o.barostat_tau {
+            s.barostat_tau = v;
+        }
+        if let Some(v) = o.compressibility {
+            s.compressibility = v;
+        }
+        if let Some(v) = o.barostat_every {
+            s.barostat_every = v;
+        }
         if let Some(v) = o.wall_sigma {
             s.wall_sigma = v;
         }
@@ -421,13 +329,7 @@ impl SimulationConfig {
         step: u64,
         overrides: &RuntimeOverrides,
     ) -> (f32, f32) {
-        let override_v2 = overrides
-            .sim_field_param_value(SimField::TargetVelocity)
-            .or(overrides.sim.target_velocity);
-        let override_strength = overrides
-            .sim_field_param_value(SimField::TargetVelocityStrength)
-            .or(overrides.sim.target_velocity_strength);
-
+        let (override_v2, override_strength) = overrides.thermostat_targets();
         let anneal = self.anneal_target_at_step(step);
         let target_v2 = override_v2
             .or_else(|| anneal.map(|(v2, _, _, _)| v2))
@@ -524,38 +426,7 @@ impl SimulationConfig {
             return false;
         };
         match target {
-            ParamTarget::Simulation(field) => match field {
-                SimField::Count => self.simulation.count = value.max(0.0).round() as u32,
-                SimField::InitTemperature => {
-                    self.simulation.init_temperature = Some(value.max(0.0))
-                }
-                SimField::SizeX => self.simulation.size.width = value,
-                SimField::SizeY => self.simulation.size.height = value,
-                SimField::SizeZ => self.simulation.size.depth = value,
-                SimField::Dt => self.simulation.dt = value,
-                SimField::MaxVelocity => self.simulation.max_velocity = value,
-                SimField::MaxForce => self.simulation.max_force = value,
-                SimField::TargetVelocity => self.simulation.target_velocity = value,
-                SimField::TargetVelocityStrength => {
-                    self.simulation.target_velocity_strength = value
-                }
-                SimField::LangevinGamma => self.simulation.langevin_gamma = value,
-                SimField::WallSigma => self.simulation.wall_sigma = value,
-                SimField::WallEpsilon => self.simulation.wall_epsilon = value,
-                SimField::CutoffR => self.simulation.cutoff_r = value,
-                SimField::CutoffD => self.simulation.cutoff_d = value,
-                SimField::MinGridSize => self.simulation.min_grid_size = value,
-                SimField::PassesPerFrame => {
-                    let cur = self.simulation.passes_per_frame;
-                    let clamped = if value.is_nan() {
-                        cur
-                    } else {
-                        value.clamp(1.0, MAX_PASSES_PER_FRAME as f32) as u32
-                    };
-                    self.simulation.passes_per_frame = clamped.clamp(1, MAX_PASSES_PER_FRAME);
-                }
-                SimField::ConversionRate => self.simulation.conversion_rate = value.max(0.0) as u32,
-            },
+            ParamTarget::Simulation(field) => self.simulation.set_field(field, value),
             ParamTarget::Particle { index, field } => {
                 let sp = &mut self.particles[index];
                 match field {
@@ -580,27 +451,7 @@ impl SimulationConfig {
 
     pub fn get_param_by_path(&self, path: &str) -> Option<f32> {
         match self.resolve_param_path(path)? {
-            ParamTarget::Simulation(SimField::InitTemperature) => self.simulation.init_temperature,
-            ParamTarget::Simulation(field) => Some(match field {
-                SimField::Count => self.simulation.count as f32,
-                SimField::InitTemperature => return None,
-                SimField::SizeX => self.simulation.size.width,
-                SimField::SizeY => self.simulation.size.height,
-                SimField::SizeZ => self.simulation.size.depth,
-                SimField::Dt => self.simulation.dt,
-                SimField::MaxVelocity => self.simulation.max_velocity,
-                SimField::MaxForce => self.simulation.max_force,
-                SimField::TargetVelocity => self.simulation.target_velocity,
-                SimField::TargetVelocityStrength => self.simulation.target_velocity_strength,
-                SimField::LangevinGamma => self.simulation.langevin_gamma,
-                SimField::WallSigma => self.simulation.wall_sigma,
-                SimField::WallEpsilon => self.simulation.wall_epsilon,
-                SimField::CutoffR => self.simulation.cutoff_r,
-                SimField::CutoffD => self.simulation.cutoff_d,
-                SimField::MinGridSize => self.simulation.min_grid_size,
-                SimField::PassesPerFrame => self.simulation.passes_per_frame as f32,
-                SimField::ConversionRate => self.simulation.conversion_rate as f32,
-            }),
+            ParamTarget::Simulation(field) => self.simulation.field(field),
             ParamTarget::Particle { index, field } => {
                 let sp = &self.particles[index];
                 Some(match field {

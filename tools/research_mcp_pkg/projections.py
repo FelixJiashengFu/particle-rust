@@ -36,6 +36,7 @@ __all__ = [
 ]
 from research_mcp_pkg.io import (
     DRIFT_FIELDS,
+    DRIFT_FLAGS,
     MAX_JSON,
     QM_KEY_RE,
     QM_SCHEMA,
@@ -62,7 +63,7 @@ def _project_run_caveats(cav_raw: Any) -> dict[str, Any]:
     drift = None
     if drift_raw is not None:
         _require(isinstance(drift_raw, dict))
-        drift = {k: drift_raw[k] for k in DRIFT_FIELDS}
+        drift = {k: drift_raw[k] for k in DRIFT_FLAGS if k in DRIFT_FIELDS or k in drift_raw}
         _require(all(type(v) is bool for v in drift.values()))
     omitted_raw = cav_raw.get("omitted_observables", [])
     _require(isinstance(omitted_raw, list) and len(omitted_raw) <= 32)
@@ -108,7 +109,7 @@ def _project_caveats_summary(raw: Any) -> dict[str, Any] | None:
     _require(type(raw["canonical_fluctuations"]) is bool and type(raw["any_drift_significant"]) is bool)
     counts_raw = raw["drift_significant_counts"]
     _require(isinstance(counts_raw, dict))
-    counts = {k: _nonneg_int(counts_raw[k]) for k in DRIFT_FIELDS}
+    counts = {k: _nonneg_int(counts_raw[k]) for k in DRIFT_FLAGS if k in DRIFT_FIELDS or k in counts_raw}
     nc_reasons = raw.get("non_canonical_reasons", [])
     _require(isinstance(nc_reasons, list) and len(nc_reasons) <= 32)
     omitted_obs = raw.get("omitted_observables", [])
@@ -168,6 +169,8 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
             cv = ts_raw.get("cv_per_particle")
             _require(cv is None or _numeric(cv))
             thermo_stats = {k: _project_series_stats(ts_raw[k]) for k in DRIFT_FIELDS}
+            if ts_raw.get("density") is not None:
+                thermo_stats["density"] = _project_series_stats(ts_raw["density"])
             thermo_stats["ensemble"] = _short_str(ts_raw["ensemble"], 32)
             thermo_stats["cv_per_particle"] = cv
         statistics_out = dict(

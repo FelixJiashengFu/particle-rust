@@ -30,7 +30,7 @@ pub(crate) fn parse_orthorhombic_lattice(
         .map(str::parse::<f64>)
         .collect::<std::result::Result<Vec<_>, _>>()
         .with_context(|| {
-            format!("frame {frame_no}, line {line_no}: invalid Lattice values `{raw}` ({ORTHORHOMBIC_HINT})")
+            format!("frame {frame_no}, line {line_no}: invalid Lattice values `{}` ({ORTHORHOMBIC_HINT})", super::shown(raw))
         })?;
 
     if nums.len() != 9 {

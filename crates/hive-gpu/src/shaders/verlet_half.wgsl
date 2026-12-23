@@ -69,7 +69,7 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     let boundary = uniforms.counts.w;
     let integrator = uniforms.modes.x; // 0=Verlet, 1=Langevin, 2=Minimize
     let step_idx = uniforms.modes.z;
-    let rng_seed = uniforms.modes.w;
+    let rng_key = uniforms.modes.w;
 
     let dt = uniforms.step_params.x;
     let v_max = uniforms.step_params.y;
@@ -114,7 +114,7 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sigma_v = sqrt(max((1.0 - c1 * c1) * kT * inv_mass, 0.0));
 
         let orig_id = p.p_meta.y;
-        let mix0 = pcg_hash(orig_id ^ (step_idx * 747796405u) ^ rng_seed);
+        let mix0 = pcg_hash(orig_id ^ (step_idx * 747796405u) ^ rng_key);
         let mix1 = pcg_hash(mix0 ^ 0x9e3779b9u);
         let mix2 = pcg_hash(mix1 ^ 0x85ebca6bu);
         let mix3 = pcg_hash(mix2 ^ 0xc2b2ae35u);

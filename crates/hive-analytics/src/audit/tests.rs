@@ -55,6 +55,7 @@ fn clean_caveats() -> ExportCaveats {
             potential: false,
             total: false,
             pressure: false,
+            density: false,
         }),
         omitted_reason: None,
         omitted_observables: Vec::new(),

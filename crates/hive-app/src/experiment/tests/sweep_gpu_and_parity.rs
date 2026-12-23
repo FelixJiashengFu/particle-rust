@@ -246,14 +246,12 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
     fs::create_dir_all(&tmp_root).unwrap();
     let run_json = tmp_root.join("run_summary.json");
     let sweep_dir = tmp_root.join("sweep_out");
-
     let analysis = AnalysisWindowArgs {
         thermo_every: Some(2),
         order_every: Some(4),
         equilibration_discard: 0.25,
         msd_fit_skip: 0.35,
     };
-
     cmd_run(RunArgs {
         xyz_include_analytics: Default::default(),
         analytics: Default::default(),
@@ -264,6 +262,8 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         steps: 64,
         backend: BackendChoice::Cpu,
         seed: 42,
+        start_from: None,
+        start_frame: Default::default(),
         out_xyz: None,
         out_csv: None,
         out_json: Some(run_json.clone()),

@@ -1,3 +1,4 @@
+mod barostat;
 mod forces;
 mod integrator;
 mod reactions;
@@ -5,15 +6,17 @@ mod spatial_grid;
 
 use glam::Vec3;
 
+use crate::barostat::updated_live_config;
 use crate::config::{RuntimeOverrides, SimulationConfig};
 use crate::gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SpeciesGpu,
     SwTripletGpu,
 };
 use crate::init::{init_particles, try_init_particles};
-use crate::state::ParticleSnapshot;
+use crate::state::{pack_snapshot_particles, ParticleSnapshot};
 use crate::yaml_compat::{OverrideUpdateError, ValidatedConfig};
 
+use self::barostat::VolumeMoves;
 use self::forces::{CpuPairCache, ForceChunkScratch};
 use self::spatial_grid::SpatialGrid;
 
@@ -39,6 +42,7 @@ pub struct CpuSimulation {
     seed: u64,
     nose_hoover_xi: f32,
     last_virial: f32,
+    volume_moves: VolumeMoves,
 }
 
 #[forbid(unsafe_code)]
@@ -61,6 +65,25 @@ impl CpuSimulation {
         seed: u64,
     ) -> Self {
         Self::try_from_particles(config, particles, aux, seed).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Continues from `snapshot`: its particles, box, step and time, with forces evaluated anew.
+    /// The random numbers are those that a run started with `seed` would use from this step on.
+    pub fn from_snapshot(
+        config: &SimulationConfig,
+        snapshot: &ParticleSnapshot,
+        seed: u64,
+    ) -> anyhow::Result<Self> {
+        let (particles, aux, _) = pack_snapshot_particles(config, snapshot);
+        let mut live = config.clone();
+        if let Some(size) = snapshot.live_box(config) {
+            live.simulation.size = size;
+        }
+        let mut sim = Self::try_from_particles(&live, particles, aux, seed)?;
+        sim.base_config = config.clone();
+        sim.step = snapshot.step;
+        sim.sim_time = snapshot.sim_time;
+        Ok(sim)
     }
 
     fn try_from_particles(
@@ -90,11 +113,13 @@ impl CpuSimulation {
             seed,
             nose_hoover_xi: 0.0,
             last_virial: 0.0,
+            volume_moves: VolumeMoves::default(),
         };
         sim.initialize_forces();
         Ok(sim)
     }
 
+    /// The configuration in effect. Its box is the live one, also while a barostat moves it.
     pub fn config(&self) -> &SimulationConfig {
         &self.effective_config
     }
@@ -122,7 +147,13 @@ impl CpuSimulation {
         if self.overrides == *overrides {
             return Ok(());
         }
-        let effective = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+        let requested = updated_live_config(
+            &self.base_config,
+            &self.overrides,
+            overrides,
+            self.effective_config.simulation.size,
+        );
+        let effective = ValidatedConfig::try_new(requested)
             .map_err(|err| {
                 log::warn!(
                     "Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides: {err}"
@@ -195,6 +226,7 @@ impl CpuSimulation {
         self.sim_time = 0.0;
         self.nose_hoover_xi = 0.0;
         self.last_virial = 0.0;
+        self.volume_moves = VolumeMoves::default();
         if self.effective_config.requires_local_count()
             && !self.effective_config.has_stillinger_weber()
         {
@@ -219,16 +251,21 @@ impl CpuSimulation {
     }
 
     pub fn step(&mut self, passes: u32) {
-        if self.particles.is_empty() {
-            for _ in 0..passes {
+        self.advance(passes, |_| {});
+    }
+
+    /// Advances `passes` steps and calls `sample` after each, before a volume move that is due.
+    fn advance(&mut self, passes: u32, mut sample: impl FnMut(&Self)) {
+        for _ in 0..passes {
+            if self.particles.is_empty() {
                 self.step = self.step.saturating_add(1);
                 self.sim_time += self.effective_config.simulation.dt as f64;
+                sample(self);
+            } else {
+                self.single_step();
+                sample(self);
+                self.apply_barostat();
             }
-            return;
-        }
-
-        for _ in 0..passes {
-            self.single_step();
         }
     }
 

@@ -81,6 +81,8 @@ fn statistics_cv_row(
     let ens = lang.tr(match ensemble {
         Ensemble::Nve => Msg::FluctuationsNve,
         Ensemble::Nvt => Msg::FluctuationsNvt,
+        // Energy fluctuations at constant pressure do not give C_V.
+        Ensemble::Npt => return,
     });
     let cv = sum
         .cv_per_particle
@@ -202,7 +204,7 @@ fn statistics_samples_and_copy(
 }
 
 pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
-    let rows: [(&str, &str, &SeriesStats); 5] = [
+    let mut rows: Vec<(&str, &str, &SeriesStats)> = vec![
         (lang.tr(Msg::Temp), "T", &sum.temperature),
         (lang.tr(Msg::Kinetic), "K", &sum.kinetic),
         (lang.tr(Msg::Potential), "U", &sum.potential),
@@ -213,6 +215,9 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
         ),
         (lang.tr(Msg::Press), "P", &sum.pressure),
     ];
+    if let Some(density) = &sum.density {
+        rows.push((lang.tr(Msg::Density), "ρ", density));
+    }
     if ui.available_width() < 340.0 {
         for (i, (name, symbol, st)) in rows.into_iter().enumerate() {
             if i > 0 {

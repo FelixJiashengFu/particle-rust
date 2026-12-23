@@ -1,5 +1,7 @@
 # 可复现的粒子模拟 · Reproducible particle simulations
 
+[恒压模拟与流体性质 · Constant pressure, viscosity and diffusion](FLUIDS.md) · v0.17.0 · NIST + OpenMM
+
 [二维自由能与代表构象 · 2D landscapes and representative frames](LANDSCAPE.md) · v0.16.0 · MDAnalysis + MDTraj
 
 [研究工具选型 · Ecosystem](RESEARCH-ECOSYSTEM.md) · [采样 · Sampling](SAMPLING.md) · [局部有序 · Local order](LOCAL-ORDER.md) · [散射 · Scattering](SCATTERING.md) · [MCP](RESEARCH-MCP.md)

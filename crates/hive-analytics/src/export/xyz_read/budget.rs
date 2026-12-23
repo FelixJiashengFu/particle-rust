@@ -77,15 +77,33 @@ pub fn estimate_extended_xyz_frame_bytes(frame: &ExtendedXyzFrame) -> usize {
 }
 
 pub(super) struct ParsedBudget {
+    /// Frames read so far, for messages.
     pub(super) frame_number: usize,
+    /// Frames in memory.
+    pub(super) kept_frames: usize,
     pub(super) payload_bytes: usize,
     pub(super) max_bytes: usize,
 }
 
 impl ParsedBudget {
+    pub(super) fn new(max_bytes: usize) -> Self {
+        Self {
+            frame_number: 0,
+            kept_frames: 0,
+            payload_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// Accounts for dropping all frames read so far.
+    pub(super) fn release(&mut self) {
+        self.kept_frames = 0;
+        self.payload_bytes = 0;
+    }
+
     pub(super) fn check(&self, names: &[String]) -> Result<()> {
         let projected = self.payload_bytes.saturating_add(
-            self.frame_number
+            self.kept_frames
                 .saturating_mul(estimate_species_metadata_bytes(names)),
         );
         if projected > self.max_bytes {
@@ -131,6 +149,56 @@ impl<R: Read> Read for CappedReader<R> {
             ));
         }
         Ok(n)
+    }
+}
+
+/// Longest line of a trajectory. The header of a frame with the most species stays far below.
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Refuses endless lines, which would fill the memory where the whole stream has no limit.
+pub(super) struct LineLimit<R> {
+    inner: R,
+    line_bytes: usize,
+}
+
+impl<R> LineLimit<R> {
+    pub(super) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            line_bytes: 0,
+        }
+    }
+}
+
+impl<R: BufRead> Read for LineLimit<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.fill_buf()?.read(buf)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl<R: BufRead> BufRead for LineLimit<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.line_bytes > MAX_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("a line is longer than {MAX_LINE_BYTES} bytes"),
+            ));
+        }
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        // The buffer is still filled, so this reads nothing.
+        if let Ok(buffer) = self.inner.fill_buf() {
+            let used = &buffer[..amount.min(buffer.len())];
+            self.line_bytes = match used.iter().rposition(|&byte| byte == b'\n') {
+                Some(end) => used.len() - end - 1,
+                None => self.line_bytes + used.len(),
+            };
+        }
+        self.inner.consume(amount);
     }
 }
 

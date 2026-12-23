@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from research_mcp_pkg.io import DRIFT_FIELDS, MAX_CONDITIONS, METRIC_RE, _require
+from research_mcp_pkg.io import DRIFT_FIELDS, DRIFT_FLAGS, MAX_CONDITIONS, METRIC_RE, _require
 
 try:
     import research_stats as _stats
@@ -45,9 +45,9 @@ def _summarize_caveats(caveats_list: list[dict[str, Any] | None]) -> dict[str, A
         drift = cav["drift_significant"]
         if drift is not None:
             any_d = False
-            for k in DRIFT_FIELDS:
-                if drift[k]:
-                    drift_counts[k] += 1
+            for k in DRIFT_FLAGS:
+                if drift.get(k):
+                    drift_counts[k] = drift_counts.get(k, 0) + 1
                     any_d = True
             if any_d:
                 runs_with_drift += 1
@@ -91,9 +91,9 @@ def _run_caveat_reasons(
         reasons.append(f"non_canonical_fluctuations: {reason}" if reason else "non_canonical_fluctuations")
     drift = cav["drift_significant"]
     if drift is not None:
-        flagged = [k for k in DRIFT_FIELDS if drift[k]]
+        flagged = [k for k in DRIFT_FLAGS if drift.get(k)]
         for k in flagged:
-            drift_by_obs[k].add(seed)
+            drift_by_obs.setdefault(k, set()).add(seed)
         if flagged:
             sets["drift"].add(seed)
             reasons.append(f"drift_significant: {', '.join(flagged)}")

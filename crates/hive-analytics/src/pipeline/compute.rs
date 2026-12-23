@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::caveats::DriftSignificance;
 use crate::export::to_finite_json_value;
 use crate::msd::MsdPoint;
 use crate::stats::{
@@ -13,8 +14,8 @@ use crate::velocity::{compute_velocity_histogram, VelocityHistogram};
 
 use super::bundle::AnalyticsExportBundle;
 use super::config::{
-    ensemble_of, non_canonical_reason, AnalyticsExportInput, AnalyticsParams, DriftSignificance,
-    ExportCaveats, RunProvenance, ANALYTICS_SCHEMA_VERSION,
+    ensemble_of, non_canonical_reason, AnalyticsExportInput, AnalyticsParams, ExportCaveats,
+    RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use super::guard::append_subset_omissions;
 use super::heavy::compute_heavy_observables;

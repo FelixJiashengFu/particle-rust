@@ -89,21 +89,15 @@ fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
         steps: 40,
         backend: BackendChoice::Cpu,
         seed: 42,
-        out_xyz: None,
-        out_csv: None,
         out_json: Some(json_path.clone()),
         out_speeds: Some(speeds_path.clone()),
         out_rdf: Some(rdf_path.clone()),
-        out_msd: None,
-        out_clusters: None,
         out_sq: Some(sq_path.clone()),
         out_density: Some(density_path.clone()),
         out_dir: Some(bundle_dir.clone()),
         include_curves: false,
-        render_png: None,
         width: 320,
         height: 240,
-        xyz_every: None,
         xyz_include_analytics: false,
         set: Vec::new(),
         analysis: crate::cli::AnalysisWindowArgs {
@@ -112,8 +106,7 @@ fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         },
-        out_materials: None,
-        out_mixing: None,
+        ..super::cpu_run_args(Default::default(), 0, Default::default())
     })
     .expect("cmd_run with bundle and standalone exports should succeed");
     let summary: serde_json::Value =
@@ -196,26 +189,17 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
         backend: BackendChoice::Cpu,
         seed: 42,
         out_xyz: Some(xyz_path.clone()),
-        out_csv: None,
         out_json: Some(json_path.clone()),
-        out_speeds: None,
-        out_rdf: None,
-        out_msd: None,
         out_clusters: Some(clusters_path.clone()),
-        out_sq: None,
-        out_density: None,
-        out_materials: None,
-        out_mixing: None,
         out_dir: Some(bundle_dir.clone()),
         include_curves: false,
-        render_png: None,
         width: 320,
         height: 240,
-        xyz_every: None,
         set: Vec::new(),
         analysis: crate::cli::AnalysisWindowArgs::default(),
         analytics: Default::default(),
         materials: Default::default(),
+        ..super::cpu_run_args(Default::default(), 0, Default::default())
     })
     .expect("cmd_run nacl with unified clusters");
 
@@ -289,23 +273,11 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
         steps: 5,
         backend: BackendChoice::Cpu,
         seed: 42,
-        out_xyz: None,
-        out_csv: None,
         out_json: Some(custom_json.clone()),
-        out_speeds: None,
-        out_rdf: None,
-        out_msd: None,
-        out_clusters: None,
-        out_sq: None,
-        out_density: None,
-        out_materials: None,
-        out_mixing: None,
         out_dir: Some(custom_dir.clone()),
         include_curves: false,
-        render_png: None,
         width: 320,
         height: 240,
-        xyz_every: None,
         set: Vec::new(),
         analysis: crate::cli::AnalysisWindowArgs::default(),
         analytics: crate::cli::AnalyticsCliArgs {
@@ -322,6 +294,7 @@ fn cmd_run_unifies_dbscan_clusters_across_all_outputs_on_nacl() {
             ..Default::default()
         },
         materials: Default::default(),
+        ..super::cpu_run_args(Default::default(), 0, Default::default())
     })
     .expect("cmd_run with custom analytics flags");
     let custom_summary: serde_json::Value =

@@ -99,6 +99,7 @@ pub(super) fn thermo_section(
         lang.tr(Msg::OverlappingParticlesInARandomStartCanPut),
     );
     thermo_plot(ui, analytics, lang, cache, action);
+    density_plot(ui, lang, cache, action);
 }
 
 fn thermo_toggles_row(
@@ -138,6 +139,31 @@ fn thermo_toggles_row(
             *action = AnalyticsAction::ClearThermo;
         }
     });
+}
+
+/// Density of a run at constant pressure. Other runs have no volumes to show.
+fn density_plot(ui: &mut Ui, lang: UiLang, cache: &AnalyticsCache, action: &mut AnalyticsAction) {
+    let series: Vec<[f64; 2]> = cache
+        .thermo_history
+        .points()
+        .iter()
+        .filter_map(|p| Some([p.time, p.density(cache.n_particles)?]))
+        .collect();
+    let Some(latest) = series.last() else {
+        return;
+    };
+    formula_styled(ui, &format!("ρ = {:.4}", latest[1]), 14.0, accent());
+    let resp = Plot::new("npt_density_plot")
+        .height(110.0)
+        .y_axis_min_width(36.0)
+        .legend(Legend::default())
+        .show(ui, |plot_ui| {
+            plot_ui.line(Line::new(lang.tr(Msg::Density), series).color(series_violet()));
+            draw_playhead_vline(plot_ui, lang, cache.active_sim_time);
+        });
+    if let Some(t) = read_plot_seek_time(&resp) {
+        *action = AnalyticsAction::SeekTime(t);
+    }
 }
 
 fn thermo_plot(

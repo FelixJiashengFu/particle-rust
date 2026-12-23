@@ -10,6 +10,7 @@ mod deepmd;
 mod energy;
 mod experiment;
 mod export_helpers;
+mod fluid;
 mod headless;
 mod history;
 mod lab;
@@ -133,6 +134,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
         Some(Command::Deepmd(cmd)) => deepmd::run(cmd),
         Some(Command::Energy(cmd)) => energy::run(cmd),
+        Some(Command::Fluid(cmd)) => fluid::run(cmd),
         Some(Command::Umbrella(args)) => umbrella::run(args),
         Some(Command::Landscape(args)) => landscape::run(*args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),

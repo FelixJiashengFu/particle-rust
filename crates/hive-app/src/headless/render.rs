@@ -46,8 +46,10 @@ pub(crate) fn render_gpu_to_png(
     sim: &mut GpuSimulation,
     req: &OffscreenRenderRequest<'_>,
 ) -> Result<()> {
-    let is_3d = req.cfg.simulation.three_dimensions;
-    let box_arr = req.cfg.simulation.size.as_array(is_3d);
+    // The engine knows the live box, which moves at constant pressure.
+    let live = &sim.config().simulation;
+    let is_3d = live.three_dimensions;
+    let box_arr = live.size.as_array(is_3d);
     let mut cam = Camera3D::for_box(box_arr, is_3d);
     if let Some(cp) = req.camera {
         cam.apply_preset(to_gpu_camera_preset(cp), box_arr, is_3d);

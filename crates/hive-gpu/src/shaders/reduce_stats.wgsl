@@ -153,8 +153,8 @@ fn thermostat_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sigma_v = sqrt(max((1.0 - c1 * c1) * kT * p.vel_inv_mass.w, 0.0));
         let orig_id = p.p_meta.y;
         let step_idx = uniforms.modes.z;
-        let rng_seed = uniforms.modes.w;
-        let mix0 = pcg_hash(orig_id ^ (step_idx * 747796405u) ^ rng_seed ^ 0x517cc1b7u);
+        let rng_key = uniforms.modes.w;
+        let mix0 = pcg_hash(orig_id ^ (step_idx * 747796405u) ^ rng_key ^ 0x517cc1b7u);
         let mix1 = pcg_hash(mix0 ^ 0x9e3779b9u);
         let mix2 = pcg_hash(mix1 ^ 0x85ebca6bu);
         let mix3 = pcg_hash(mix2 ^ 0xc2b2ae35u);
@@ -170,4 +170,25 @@ fn thermostat_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     vel = clamp_vec3_finite(vel, v_max);
     p.vel_inv_mass = vec4<f32>(vel, p.vel_inv_mass.w);
     particles[id] = p;
+}
+
+// Moves the particles of a volume move into the new box: positions take the length factor in
+// `thermo_params.w`, velocities its inverse. `box_size` already holds the new box.
+@compute @workgroup_size(64, 1, 1)
+fn barostat_rescale(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = gid.x;
+    if (id >= uniforms.counts.x) {
+        return;
+    }
+    let factor = uniforms.thermo_params.w;
+    let axes = select(vec3<bool>(true, true, false), vec3<bool>(true), uniforms.counts.z != 0u);
+    let p = particles[id];
+    let scaled = p.pos_radius.xyz * factor;
+    // Rounding can land exactly on the upper edge, which is the same point as zero.
+    let inside = select(vec3<f32>(0.0), scaled, scaled < uniforms.box_size.xyz);
+    particles[id].pos_radius = vec4<f32>(select(p.pos_radius.xyz, inside, axes), p.pos_radius.w);
+    particles[id].vel_inv_mass = vec4<f32>(
+        select(p.vel_inv_mass.xyz, p.vel_inv_mass.xyz / factor, axes),
+        p.vel_inv_mass.w,
+    );
 }

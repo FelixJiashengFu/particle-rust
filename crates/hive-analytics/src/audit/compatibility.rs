@@ -283,16 +283,21 @@ pub fn format_caveat_warnings(label: &str, caveats: &CaveatsSummary) -> Vec<Stri
         ));
     }
     if caveats.any_drift_significant {
+        let counts = &caveats.drift_significant_counts;
+        let (series, density) = match counts.density {
+            0 => (5, String::new()),
+            runs => (6, format!(", rho={runs}")),
+        };
         out.push(format!(
-            "{label}: significant thermodynamic drift in {}/{} run(s) ({}/5 series flagged: T={}, K={}, U={}, E={}, P={})",
+            "{label}: significant thermodynamic drift in {}/{} run(s) ({}/{series} series flagged: T={}, K={}, U={}, E={}, P={}{density})",
             caveats.runs_with_drift,
             caveats.total_runs,
             caveats.drift_significant_series_count,
-            caveats.drift_significant_counts.temperature,
-            caveats.drift_significant_counts.kinetic,
-            caveats.drift_significant_counts.potential,
-            caveats.drift_significant_counts.total,
-            caveats.drift_significant_counts.pressure
+            counts.temperature,
+            counts.kinetic,
+            counts.potential,
+            counts.total,
+            counts.pressure
         ));
     }
     if !caveats.omitted_observables.is_empty() {

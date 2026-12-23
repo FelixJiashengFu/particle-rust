@@ -17,19 +17,14 @@ use crate::potentials::{
     CachedPairInvariants, SwPrecomputedPair,
 };
 
+mod angular;
 mod pair;
+mod stress;
+use angular::{accumulate_sw_triplets, record_sw_neighbor, SwNeighbor};
 use pair::{eval_pair_interaction, PairAccum, PairSample};
 
 use super::spatial_grid::{min_image_vec, SpatialGrid, VisitOrder, MAX_HISTOGRAM_CHUNKS};
 use super::{clamp_vec3_finite, CpuSimulation};
-
-#[derive(Copy, Clone)]
-struct SwNeighbor {
-    idx: usize,
-    type_id: usize,
-    u: Vec3,
-    pre: SwPrecomputedPair,
-}
 
 /// Number of particles claimed per worker from the shared dynamic tile cursor.
 const FORCE_TILE_SIZE: usize = 64;
@@ -258,71 +253,6 @@ fn eval_particle_forces<const HALF: bool, const SW: bool>(
         );
     }
     (pos_i, acc.net_force, acc.pe, acc.virial)
-}
-#[inline]
-fn record_sw_neighbor(
-    neighbors: &mut Vec<SwNeighbor>,
-    j: usize,
-    type_id: usize,
-    dr: Vec3,
-    r: f32,
-    entry: &PairInteractionGpu,
-) {
-    if (entry.meta[0] & PAIR_STILLINGER_WEBER) == 0 {
-        return;
-    }
-    let u = -dr;
-    if let Some(pre) =
-        SwPrecomputedPair::new(u, r, entry.sw_two[1], entry.sw_two[2], entry.sw_angle[0])
-    {
-        neighbors.push(SwNeighbor {
-            idx: j,
-            u,
-            pre,
-            type_id,
-        });
-    }
-}
-
-#[inline]
-fn accumulate_sw_triplets(
-    scratch: &mut ForceChunkScratch,
-    bufs: ForceBuffers<'_>,
-    type_i: usize,
-    n_species: usize,
-    net_force_i: &mut Vec3,
-    pe_i: &mut f32,
-    virial_i: &mut f32,
-) {
-    let n_nb = scratch.neighbors.len();
-    for a in 0..n_nb {
-        let na = scratch.neighbors[a];
-        for b in (a + 1)..n_nb {
-            let nb = scratch.neighbors[b];
-            let Some(&triplet) = bufs
-                .sw_triplets
-                .get(sw_triplet_index(type_i, na.type_id, nb.type_id, n_species))
-            else {
-                continue;
-            };
-            if triplet.params[3] <= 0.0 {
-                continue;
-            }
-            let (v3, f_center, f_arm_a, f_arm_b) = stillinger_weber_three_body_precomputed(
-                &na.pre,
-                &nb.pre,
-                triplet.params[0],
-                triplet.params[1],
-                triplet.params[2],
-            );
-            let pe_share = v3 / 3.0;
-            *net_force_i += f_center;
-            *pe_i += pe_share;
-            scratch.force_pot[na.idx] += f_arm_a.extend(pe_share);
-            scratch.force_pot[nb.idx] += f_arm_b.extend(pe_share);
-            *virial_i += na.u.dot(f_arm_a) + nb.u.dot(f_arm_b);
-        }
-    }
 }
 
 impl CpuSimulation {

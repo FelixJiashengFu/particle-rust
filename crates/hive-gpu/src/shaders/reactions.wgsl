@@ -69,7 +69,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     let step_idx = uniforms.modes.z;
-    let rng_seed = uniforms.modes.w;
+    let rng_key = uniforms.modes.w;
     var salt = 1u;
 
     for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {
@@ -129,7 +129,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                         }
 
                         salt += 1u;
-                        let u = rand_f32(pi.p_meta.y ^ (pj.p_meta.y * 1664525u) ^ (step_idx * 747796405u) ^ rng_seed ^ salt);
+                        let u = rand_f32(pi.p_meta.y ^ (pj.p_meta.y * 1664525u) ^ (step_idx * 747796405u) ^ rng_key ^ salt);
                         if (rxn.params.y <= 0.0 || u > rxn.params.y) {
                             continue;
                         }

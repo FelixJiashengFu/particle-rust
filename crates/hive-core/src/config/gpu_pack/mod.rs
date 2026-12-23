@@ -6,6 +6,7 @@ use crate::gpu_types::{
     ReactionRuleGpu, SimUniformsGpu, SpeciesGpu, SwTripletGpu, INDIV_ELECTRIC, INDIV_GRAVITY,
     INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
 };
+use crate::potentials::step_rng_key;
 
 use super::reflection::{get_param_any, normalize_ident};
 use super::schema::{ForceKind, SimulationConfig};
@@ -51,7 +52,7 @@ impl SimulationConfig {
                 self.simulation.integrator.to_u32(),
                 self.simulation.thermostat.to_u32(),
                 step_index as u32,
-                rng_seed,
+                step_rng_key(rng_seed, step_index),
             ],
             flags: [
                 0, // brush_mode

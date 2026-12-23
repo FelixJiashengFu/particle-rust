@@ -208,7 +208,9 @@ def frames(  # noqa: C901 - legacy function predating C901 gate
                             if frame.step <= previous.step or frame.time <= previous.time:
                                 raise ValueError("non-increasing Step or Time")
                             if not np.array_equal(frame.box, previous.box):
-                                raise ValueError("box changed")
+                                raise ValueError(
+                                    "box changed, as at constant pressure; use a run with a fixed box"
+                                )
                             if not np.array_equal(frame.ids, previous.ids) or not np.array_equal(
                                 frame.species, previous.species
                             ):

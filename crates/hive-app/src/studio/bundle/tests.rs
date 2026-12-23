@@ -160,6 +160,7 @@ fn analytics_only_sweep_bundle_loads_thermo_summary_and_multi_observable_diagnos
         pressure: 999.0,
         per_species_msqv: vec![],
         per_species_counts: vec![],
+        volume: None,
     });
     assert_eq!(cache.thermo_history.points().len(), initial_len);
 
@@ -430,4 +431,32 @@ fn startup_resolves_analytics_only_sweep_bundle_and_builds_state() {
     )
     .expect("build startup state for analytics-only bundle");
     assert_eq!(state.sim.seed, 1);
+}
+
+/// A run can switch between constant pressure and a fixed box, which has no recorded volume.
+#[test]
+fn volumes_survive_the_thermo_csv_round_trip() {
+    let volumes = [Some(125.5), None, Some(130.25)];
+    let mut history = ThermoHistory::new(8);
+    for (step, volume) in volumes.into_iter().enumerate() {
+        history.push(ThermoPoint {
+            step: step as u64,
+            time: step as f64,
+            kinetic_energy: 1.0,
+            potential_energy: -2.0,
+            total_energy: -1.0,
+            temperature: 1.0,
+            msqv: 3.0,
+            pressure: 0.5,
+            per_species_msqv: vec![3.0],
+            per_species_counts: vec![10],
+            volume,
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("thermo.csv");
+    hive_analytics::write_thermo_csv(&path, &history, &["A".to_string()]).unwrap();
+    let read = super::thermo_csv::parse_thermo_csv_bounded(&path, 8).unwrap();
+    let back: Vec<Option<f64>> = read.points().iter().map(|p| p.volume).collect();
+    assert_eq!(back, volumes);
 }

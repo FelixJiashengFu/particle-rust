@@ -124,21 +124,10 @@ pub fn aggregate_paired_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsRepor
                     }
                 }
                 if let Some(drift) = c.drift_significant {
-                    let mut flagged_obs = Vec::new();
-                    for (name, flag) in [
-                        ("temperature", drift.temperature),
-                        ("kinetic", drift.kinetic),
-                        ("potential", drift.potential),
-                        ("total", drift.total),
-                        ("pressure", drift.pressure),
-                    ] {
-                        if flag {
-                            drift_by_obs
-                                .get_mut(name)
-                                .expect("observable key exists")
-                                .insert(run.seed);
-                            flagged_obs.push(name);
-                        }
+                    let flagged_obs: Vec<&str> = drift.flagged().collect();
+                    for name in &flagged_obs {
+                        let seeds = drift_by_obs.entry((*name).to_string()).or_default();
+                        seeds.insert(run.seed);
                     }
                     if !flagged_obs.is_empty() {
                         drift_significant_seeds.insert(run.seed);

@@ -154,10 +154,39 @@ pub fn serialize_yaml_config(config: &SimulationConfig) -> Result<String> {
             Value::String(config.description.clone()),
         );
     }
-    root.insert(
-        Value::String("simulation".into()),
-        serde_yaml_ng::to_value(&config.simulation)?,
-    );
+    let mut simulation = serde_yaml_ng::to_value(&config.simulation)?;
+    if let Some(map) = simulation.as_mapping_mut() {
+        // Defaults are omitted at fixed volume, but a live-parameter tag needs its key.
+        let s = &config.simulation;
+        let tagged = |path: &str| config.live_params.iter().any(|spec| spec.path == path);
+        for (key, path, value) in [
+            (
+                "target_pressure",
+                "simulation.targetPressure",
+                serde_yaml_ng::to_value(s.target_pressure)?,
+            ),
+            (
+                "barostat_tau",
+                "simulation.barostatTau",
+                serde_yaml_ng::to_value(s.barostat_tau)?,
+            ),
+            (
+                "compressibility",
+                "simulation.compressibility",
+                serde_yaml_ng::to_value(s.compressibility)?,
+            ),
+            (
+                "barostat_every",
+                "simulation.barostatEvery",
+                serde_yaml_ng::to_value(s.barostat_every)?,
+            ),
+        ] {
+            if !s.barostat.is_none() || tagged(path) {
+                map.insert(Value::String(key.into()), value);
+            }
+        }
+    }
+    root.insert(Value::String("simulation".into()), simulation);
 
     let mut pmap = Mapping::new();
     for sp in &config.particles {

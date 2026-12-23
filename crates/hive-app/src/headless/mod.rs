@@ -5,6 +5,7 @@ mod driver;
 mod export;
 mod render;
 mod run;
+mod start;
 
 #[cfg(test)]
 mod tests;

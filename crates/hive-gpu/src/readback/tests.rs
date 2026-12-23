@@ -141,6 +141,7 @@ fn snapshot_ring_empty_request_skips_allocation_and_discards_stale_generation() 
         generation: 7,
         step: 42,
         sim_time: 1.25,
+        box_size: hive_core::BoxSize::default(),
     };
     assert!(ring.request(&device, &queue, req));
     assert!(ring.has_inflight());
@@ -183,6 +184,7 @@ fn snapshot_ring_saturation_reuse_and_stale_generation_discard() {
         generation,
         step,
         sim_time: step as f64 * 0.1,
+        box_size: hive_core::BoxSize::default(),
     };
 
     // Fill all ring slots; an extra request while saturated must return false.

@@ -1,0 +1,31 @@
+# Requires a build with simulation.barostat support (v0.17.0 or later).
+name: "Constant pressure | Lennard-Jones fluid (3D)"
+description: "Drag the pressure or the temperature and watch the box find its new density. The force-shifted cutoff at 2.5 sigma is the one of the NIST reference tables."
+# NIST lists p = 0.9132 at density 0.7 and T = 1.0 for this potential.
+# The critical temperature is 0.937, so a cold fluid boils at low pressure.
+simulation:
+  count: 1000
+  threeDimensions: true
+  size: { width: 11.3, height: 11.3, depth: 11.3 }
+  boundary: periodic
+  initialLattice: true
+  initTemperature: 1.0
+  minGridSize: 2.5
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.0
+  targetVelocity: !param;min=2.1;max=6.0 3.0
+  maxVelocity: 100.0
+  maxForce: 100000.0
+  barostat: cellRescale
+  targetPressure: !param;min=0.01;max=6.0 0.9132
+  barostatTau: 1.0
+  compressibility: 0.2
+  barostatEvery: 10
+  passesPerFrame: 20
+particles:
+  Ar: { color: "4da6ff", radius: 0.5, mass: 1, distribution: 1 }
+interactions:
+  lennardJones:
+    Ar-Ar: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 2.5 }

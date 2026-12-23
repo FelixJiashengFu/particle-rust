@@ -1,4 +1,4 @@
-use hive_core::{BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};
+use hive_core::{BarostatMode, BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};
 
 use crate::app_state::InteractiveTool;
 use crate::choices::{ColorModeChoice, ColormapChoice};
@@ -78,6 +78,13 @@ pub fn thermostat_label(lang: UiLang, mode: ThermostatMode) -> &'static str {
         ThermostatMode::Berendsen => lang.tr(Msg::Berendsen),
         ThermostatMode::Langevin => lang.tr(Msg::Langevin),
         ThermostatMode::NoseHoover => lang.tr(Msg::NoseHoover),
+    }
+}
+
+pub fn barostat_label(lang: UiLang, mode: BarostatMode) -> &'static str {
+    match mode {
+        BarostatMode::None => lang.tr(Msg::BarostatNone),
+        BarostatMode::CellRescale => lang.tr(Msg::BarostatCellRescaling),
     }
 }
 
@@ -208,6 +215,10 @@ pub fn preset_text<'a>(
         "28_diamond" => (Msg::Preset28DiamondName, Msg::Preset28DiamondSummary),
         "29_fluorite" => (Msg::Preset29FluoriteName, Msg::Preset29FluoriteSummary),
         "30_nial_b2" => (Msg::Preset30NialB2Name, Msg::Preset30NialB2Summary),
+        "31_constant_pressure_fluid" => (
+            Msg::Preset31ConstantPressureFluidName,
+            Msg::Preset31ConstantPressureFluidSummary,
+        ),
         _ => return (en_name, en_summary),
     };
     (lang.tr(pair.0), lang.tr(pair.1))

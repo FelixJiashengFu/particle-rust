@@ -11,7 +11,7 @@ use hive_analytics::{
     StructureFactor, ThermoHistory, VelocityHistogram,
 };
 use hive_core::{serialize_yaml_config, ParticleSnapshot, SimulationConfig};
-use hive_gpu::{build_particle_snapshot, GpuStatsOut, RawSnapshotReadback};
+use hive_gpu::{GpuStatsOut, RawSnapshotReadback};
 
 use crate::app_state::{AnalyticsUiState, SimConfigState, StudioState};
 use crate::export_helpers::selection::ExportSelectionContext;
@@ -27,7 +27,7 @@ use tasks::{run_summary_or_bundle_export, run_trajectory_export, run_xyz_export}
 
 /// Snapshot source passed to the background export worker.
 /// Paused/replay exports reuse an existing `Arc<ParticleSnapshot>`; live exports pass
-/// the raw GPU readback so `build_particle_snapshot` runs off the UI thread.
+/// the raw GPU readback so the snapshot is built off the UI thread.
 pub enum ExportSnapshotSource {
     Snapshot(Arc<ParticleSnapshot>),
     Raw(RawSnapshotReadback),
@@ -39,9 +39,7 @@ impl ExportSnapshotSource {
             Self::Snapshot(snap) => (snap, None),
             Self::Raw(raw) => {
                 let stats = raw.stats;
-                let snap =
-                    build_particle_snapshot(raw.particles, raw.aux, cfg, raw.step, raw.sim_time);
-                (Arc::new(snap), Some(stats))
+                (Arc::new(raw.into_snapshot(cfg)), Some(stats))
             }
         }
     }

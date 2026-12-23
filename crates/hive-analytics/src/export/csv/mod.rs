@@ -109,7 +109,8 @@ pub(super) fn write_csv_file(
 /// Writes thermodynamic history CSV with an optional `#` comment header (provenance).
 ///
 /// Per-species `<v^2>` columns use sanitized configured species names (`<name>_msqv`),
-/// falling back to `species_{s}_msqv` when a name is missing or empty.
+/// falling back to `species_{s}_msqv` when a name is missing or empty. A final `volume` column
+/// appears for runs at constant pressure.
 pub fn write_thermo_csv_with_header(
     path: &Path,
     history: &ThermoHistory,
@@ -177,6 +178,10 @@ pub fn write_thermo_csv_with_header(
         for name in &sanitized_names {
             write!(w, ",{name}_count")?;
         }
+        let with_volume = history.points().iter().any(|p| p.volume.is_some());
+        if with_volume {
+            write!(w, ",volume")?;
+        }
         writeln!(w)?;
 
         for pt in history.points() {
@@ -199,6 +204,11 @@ pub fn write_thermo_csv_with_header(
             for s in 0..max_sp {
                 let c = pt.per_species_counts.get(s).copied().unwrap_or(0);
                 write!(w, ",{c}")?;
+            }
+            // A run that switched to a fixed box in between leaves the field empty there.
+            if with_volume {
+                let volume = pt.volume.map(|v| format!("{v:.6}")).unwrap_or_default();
+                write!(w, ",{volume}")?;
             }
             writeln!(w)?;
         }

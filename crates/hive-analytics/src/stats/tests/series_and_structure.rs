@@ -91,6 +91,7 @@ fn heat_capacity_of_an_ideal_gas_like_history() {
                 pressure: 1.0,
                 per_species_msqv: vec![],
                 per_species_counts: vec![],
+                volume: None,
             }
         })
         .collect();

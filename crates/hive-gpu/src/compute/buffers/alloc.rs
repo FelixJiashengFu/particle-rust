@@ -281,7 +281,7 @@ impl GpuBuffers {
             particle_colors: create_planned_rw_storage(device, plan.particle_colors, true),
             order_params: create_planned_rw_storage(device, plan.order_params, false),
             cluster_upload: create_planned_rw_storage(device, plan.cluster_upload, false),
-            virial: create_planned_rw_storage(device, plan.virial, false),
+            virial: create_planned_rw_storage(device, plan.virial, true),
         }
     }
 

@@ -8,29 +8,8 @@ use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig};
 use crate::clustering::ClusterResult;
 use crate::order::OrderMetrics;
 
+use super::species_name::written_species_name;
 use super::{ensure_finite_f32, ensure_finite_f64, ensure_parent_dir};
-
-/// Sanitizes an Extended XYZ token or property name to remove spaces, commas, quotes, and delimiters.
-fn sanitize_xyz_token(raw: &str, fallback: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for c in raw.trim().chars() {
-        if c == '"' || c == '\'' {
-            continue;
-        } else if c.is_whitespace() || c == ',' || c == ':' || c == '=' {
-            if !out.ends_with('_') {
-                out.push('_');
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        fallback.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
 
 fn validate_and_resolve_lattice(
     snapshot: &ParticleSnapshot,
@@ -230,8 +209,7 @@ fn build_species_name_table(snapshot: &ParticleSnapshot, config: &SimulationConf
                 .or_else(|| config.particles.get(type_id).map(|s| &s.name))
                 .map(String::as_str)
                 .unwrap_or("X");
-            let fallback = format!("S{type_id}");
-            sanitize_xyz_token(raw_name, &fallback)
+            written_species_name(raw_name, type_id)
         })
         .collect()
 }

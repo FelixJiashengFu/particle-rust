@@ -1,6 +1,9 @@
 use crate::cli::BackendChoice;
 use anyhow::Result;
-use hive_core::{CpuSimulation, GpuStatsOut, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
+use hive_core::{
+    BarostatCounts, CpuSimulation, GpuStatsOut, ParticleSnapshot, PressureTensor, RuntimeOverrides,
+    SimulationConfig,
+};
 use hive_gpu::GpuSimulation;
 
 pub(crate) enum SimBackend<'a> {
@@ -20,16 +23,46 @@ impl SimBackend<'static> {
             BackendChoice::Gpu => Self::Gpu(Box::new(GpuSimulation::new_headless(cfg, seed)?)),
             BackendChoice::Cpu => Self::Cpu(Box::new(CpuSimulation::try_new(cfg, seed)?)),
         };
-        match &mut sim {
-            Self::Gpu(s) => s.update_overrides(overrides)?,
-            Self::GpuBorrowed(s) => s.update_overrides(overrides)?,
-            Self::Cpu(s) => s.update_overrides(overrides)?,
-        }
+        sim.update_overrides(overrides)?;
+        Ok(sim)
+    }
+}
+
+impl SimBackend<'static> {
+    /// An engine that continues from a saved frame. `cfg` already contains the overrides, but
+    /// those of the thermostat also replace an annealing schedule.
+    pub(crate) fn try_from_frame(
+        cfg: &SimulationConfig,
+        backend: BackendChoice,
+        seed: u64,
+        frame: &ParticleSnapshot,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Self> {
+        let mut sim = match backend {
+            BackendChoice::Gpu => {
+                let mut gpu = GpuSimulation::new_headless_from_snapshot(cfg, frame)?;
+                gpu.restart_from_snapshot(cfg, frame, seed)?;
+                Self::Gpu(Box::new(gpu))
+            }
+            BackendChoice::Cpu => {
+                Self::Cpu(Box::new(CpuSimulation::from_snapshot(cfg, frame, seed)?))
+            }
+        };
+        sim.update_overrides(&overrides.thermostat_only())?;
         Ok(sim)
     }
 }
 
 impl<'a> SimBackend<'a> {
+    fn update_overrides(&mut self, overrides: &RuntimeOverrides) -> Result<()> {
+        match self {
+            Self::Gpu(s) => s.update_overrides(overrides)?,
+            Self::GpuBorrowed(s) => s.update_overrides(overrides)?,
+            Self::Cpu(s) => s.update_overrides(overrides)?,
+        }
+        Ok(())
+    }
+
     pub(crate) fn reuse_gpu(
         gpu: &'a mut GpuSimulation,
         base_cfg: &SimulationConfig,
@@ -52,7 +85,69 @@ impl<'a> SimBackend<'a> {
         }
     }
 
-    pub(super) fn step(&mut self, passes: u32) {
+    /// Starts over from `cfg` with another seed. A GPU keeps its device and buffers.
+    pub(crate) fn reset(&mut self, cfg: &SimulationConfig, seed: u64) -> Result<()> {
+        match self.as_gpu_mut() {
+            Some(gpu) => gpu.reload_config_with_overrides(cfg, &RuntimeOverrides::default(), seed),
+            None => {
+                *self = Self::Cpu(Box::new(CpuSimulation::try_new(cfg, seed)?));
+                Ok(())
+            }
+        }
+    }
+
+    /// Continues from a saved frame, with the random numbers of `seed` from its step on.
+    pub(crate) fn restart(
+        &mut self,
+        cfg: &SimulationConfig,
+        snapshot: &ParticleSnapshot,
+        seed: u64,
+    ) -> Result<()> {
+        match self.as_gpu_mut() {
+            Some(gpu) => gpu.restart_from_snapshot(cfg, snapshot, seed),
+            None => {
+                *self = Self::Cpu(Box::new(CpuSimulation::from_snapshot(cfg, snapshot, seed)?));
+                Ok(())
+            }
+        }
+    }
+
+    /// The configuration in effect, with the live box.
+    pub(crate) fn config(&self) -> &SimulationConfig {
+        match self {
+            Self::Gpu(s) => s.config(),
+            Self::GpuBorrowed(s) => s.config(),
+            Self::Cpu(s) => s.config(),
+        }
+    }
+
+    pub(crate) fn barostat_counts(&self) -> BarostatCounts {
+        match self {
+            Self::Gpu(s) => s.barostat_counts(),
+            Self::GpuBorrowed(s) => s.barostat_counts(),
+            Self::Cpu(s) => s.barostat_counts(),
+        }
+    }
+
+    /// Advances like [`Self::step`] and appends the pressure tensor after every step whose number
+    /// is a multiple of `every`.
+    pub(crate) fn step_recording_stress(
+        &mut self,
+        passes: u32,
+        every: u32,
+        series: &mut Vec<PressureTensor>,
+    ) -> Result<()> {
+        match self {
+            Self::Gpu(s) => s.step_recording_stress(passes, every, series),
+            Self::GpuBorrowed(s) => s.step_recording_stress(passes, every, series),
+            Self::Cpu(s) => {
+                s.step_recording_stress(passes, every, series);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
             Self::GpuBorrowed(s) => s.step(passes),
@@ -60,7 +155,7 @@ impl<'a> SimBackend<'a> {
         }
     }
 
-    pub(super) fn snapshot_with_stats(&mut self) -> Result<(ParticleSnapshot, GpuStatsOut)> {
+    pub(crate) fn snapshot_with_stats(&mut self) -> Result<(ParticleSnapshot, GpuStatsOut)> {
         match self {
             Self::Gpu(s) => s.readback_snapshot_with_stats(),
             Self::GpuBorrowed(s) => s.readback_snapshot_with_stats(),
@@ -68,7 +163,7 @@ impl<'a> SimBackend<'a> {
         }
     }
 
-    pub(super) fn stats(&self) -> Result<GpuStatsOut> {
+    pub(crate) fn stats(&self) -> Result<GpuStatsOut> {
         match self {
             Self::Gpu(s) => s.readback_stats(),
             Self::GpuBorrowed(s) => s.readback_stats(),
@@ -76,7 +171,7 @@ impl<'a> SimBackend<'a> {
         }
     }
 
-    pub(super) fn step_count(&self) -> u64 {
+    pub(crate) fn step_count(&self) -> u64 {
         match self {
             Self::Gpu(s) => s.step_count(),
             Self::GpuBorrowed(s) => s.step_count(),

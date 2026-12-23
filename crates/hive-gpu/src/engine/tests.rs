@@ -4,8 +4,8 @@ use hive_core::{
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
 
-use super::lifecycle::pack_snapshot_particles;
 use super::step::{is_final_substep, substep_stats_schedule};
+use hive_core::pack_snapshot_particles;
 
 fn sample_config() -> hive_core::SimulationConfig {
     let yaml = r#"

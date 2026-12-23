@@ -6,8 +6,8 @@ use hive_analytics::{
     compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
     dbscan_clusters, density_profile, number_density, pair_structure_factors, structure_factor,
     AnalyticsExportConfig, ClusterOptions, ClusterResult, DensityProfile, OrderMetrics,
-    OrderOptions, RdfResult, RunProvenance, StructureFactor, VelocityHistogram,
-    DEFAULT_MIN_NEIGHBORS,
+    OrderOptions, RdfResult, RunProvenance, StartFrameProvenance, StructureFactor,
+    VelocityHistogram, DEFAULT_MIN_NEIGHBORS,
 };
 use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 
@@ -176,6 +176,7 @@ pub(crate) fn write_run_exports(
     backend_label: &str,
     export_cfg: &AnalyticsExportConfig,
     xyz_stride: Option<u64>,
+    start_frame: Option<StartFrameProvenance>,
     run: &mut HeadlessDriverOutput,
     computed: &ComputedObservables,
 ) -> Result<()> {
@@ -206,7 +207,7 @@ pub(crate) fn write_run_exports(
         run.msd.sample(&run.final_snap);
     }
 
-    let provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
+    let mut provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
         app_version: APP_VERSION.to_string(),
         seed: args.seed,
         preset_id: loaded.preset_id.clone(),
@@ -217,6 +218,7 @@ pub(crate) fn write_run_exports(
         overrides: overrides.clone(),
         analytics_params: export_cfg.params.clone(),
     });
+    provenance.start_frame = start_frame;
 
     ExportTargets::from_run_args(args).write_all(ExportFanoutInput {
         config: cfg,

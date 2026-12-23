@@ -297,8 +297,8 @@ class LabThermoTraceRoutingTests(unittest.TestCase):
                 self.assertEqual(len(curve["rows"]), 18)
                 self.assertIsNone(curve["next_offset"])
                 steps = [r["step"] for r in curve["rows"]]
-                self.assertEqual(steps[0], 316)
-                self.assertEqual(steps[-1], 588)
+                self.assertEqual(steps[0], 320)
+                self.assertEqual(steps[-1], 592)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 use crate::stats::{Ensemble, ThermoSummary};
 
-use super::config::{is_drift_significant, ExportCaveats, RunProvenance};
+use super::config::{ExportCaveats, RunProvenance};
+use crate::caveats::is_drift_significant;
 
 /// Formats a thermodynamic summary into a Markdown table preserving `drift_err`,
 /// drift significance flags (`|drift| > 3 * drift_err`), non-canonical `C_V` warnings,
@@ -19,7 +20,10 @@ pub fn format_thermo_markdown_table(
         ("PE", &sum.potential),
         ("Etot", &sum.total),
         ("P", &sum.pressure),
-    ] {
+    ]
+    .into_iter()
+    .chain(sum.density.as_ref().map(|density| ("ρ", density)))
+    {
         let sig = is_drift_significant(st);
         let drift_err_str = match st.drift_err {
             Some(err) if err.is_finite() => format!("{err:.2e}"),
@@ -35,6 +39,7 @@ pub fn format_thermo_markdown_table(
     let ens = match sum.ensemble {
         Ensemble::Nve => "NVE · kinetic fluctuations (Lebowitz)",
         Ensemble::Nvt => "NVT · total-energy fluctuations",
+        Ensemble::Npt => "NPT · not defined by energy fluctuations",
     };
     let cv = sum
         .cv_per_particle

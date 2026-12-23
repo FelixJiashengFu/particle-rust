@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use hive_core::{MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
 
 use super::lattice::parse_orthorhombic_lattice;
-use super::MAX_EXTXYZ_COLUMNS;
+use super::{shown, MAX_EXTXYZ_COLUMNS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PropKind {
@@ -90,7 +90,10 @@ fn validate_property_columns(kind: PropKind, name: &str, cols: usize) -> Result<
     match kind {
         PropKind::Pos | PropKind::Velo | PropKind::Force | PropKind::UnwrappedPos => {
             if cols != 3 {
-                bail!("expected 3 columns for `{name}` property, got {cols}");
+                bail!(
+                    "expected 3 columns for `{}` property, got {cols}",
+                    shown(name)
+                );
             }
         }
         PropKind::Species
@@ -105,7 +108,10 @@ fn validate_property_columns(kind: PropKind, name: &str, cols: usize) -> Result<
         | PropKind::Q4
         | PropKind::Q6 => {
             if cols != 1 {
-                bail!("expected 1 column for `{name}` property, got {cols}");
+                bail!(
+                    "expected 1 column for `{}` property, got {cols}",
+                    shown(name)
+                );
             }
         }
         PropKind::Other => {}
@@ -123,7 +129,10 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
     }
     let (chunks, remainder) = parts.as_chunks::<3>();
     if parts.is_empty() || !remainder.is_empty() {
-        bail!("invalid Extended XYZ Properties descriptor `{raw}`");
+        bail!(
+            "invalid Extended XYZ Properties descriptor `{}`",
+            shown(raw)
+        );
     }
     let mut specs = Vec::with_capacity(chunks.len());
     let mut total_cols: usize = 0;
@@ -131,14 +140,14 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
         let name = chunk[0].to_ascii_lowercase();
         let cols: usize = chunk[2]
             .parse()
-            .with_context(|| format!("invalid column count `{}` in Properties", chunk[2]))?;
+            .with_context(|| format!("invalid column count `{}` in Properties", shown(chunk[2])))?;
         if cols == 0 {
-            bail!("zero column count for property `{}`", chunk[0]);
+            bail!("zero column count for property `{}`", shown(chunk[0]));
         }
         if cols > MAX_EXTXYZ_COLUMNS {
             bail!(
                 "column count {cols} for property `{}` exceeds the maximum allowed ({MAX_EXTXYZ_COLUMNS})",
-                chunk[0]
+                shown(chunk[0])
             );
         }
         let kind = match name.as_str() {
@@ -178,11 +187,17 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
 }
 
 pub(super) fn parse_f32_finite(tok: &str, field: &str, line_no: usize) -> Result<f32> {
-    let v: f32 = tok
-        .parse()
-        .with_context(|| format!("line {line_no}: invalid float for {field}: `{tok}`"))?;
+    let v: f32 = tok.parse().with_context(|| {
+        format!(
+            "line {line_no}: invalid float for {field}: `{}`",
+            shown(tok)
+        )
+    })?;
     if !v.is_finite() {
-        bail!("line {line_no}: non-finite float for {field}: `{tok}`");
+        bail!(
+            "line {line_no}: non-finite float for {field}: `{}`",
+            shown(tok)
+        );
     }
     Ok(v)
 }
@@ -346,7 +361,10 @@ pub(super) fn read_next_particle_count<R: BufRead>(
         return Ok(None);
     };
     let n_particles: usize = count_str.parse().with_context(|| {
-        format!("line {line_no}: expected particle count integer, got `{count_str}`")
+        format!(
+            "line {line_no}: expected particle count integer, got `{}`",
+            shown(&count_str)
+        )
     })?;
     // The count is untrusted: bound it before it sizes any allocation.
     if n_particles > MAX_PARTICLE_COUNT as usize {

@@ -189,3 +189,34 @@ pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Result<Vec<BTreeMap<String, 
     }
     Ok(grid)
 }
+
+/// Checks every condition before any output is created, prints what the validator doubts, and
+/// returns the overrides of each condition with the largest particle count.
+pub(super) fn validated_conditions(
+    base_cfg: &SimulationConfig,
+    fixed: &RuntimeOverrides,
+    conditions: &[BTreeMap<String, f32>],
+) -> Result<(Vec<BTreeMap<String, f32>>, usize)> {
+    let mut doubts = Vec::new();
+    let mut most_particles = 0usize;
+    let mut applied_overrides = Vec::with_capacity(conditions.len());
+    for (index, condition) in conditions.iter().enumerate() {
+        let mut overrides = RuntimeOverrides {
+            params: fixed.params.clone(),
+            ..Default::default()
+        };
+        overrides
+            .params
+            .extend(condition.iter().map(|(k, &v)| (k.clone(), v)));
+        let cfg = base_cfg.apply_overrides(&overrides);
+        ensure_valid_config(&cfg).with_context(|| {
+            let description = format_overrides_for_error(&overrides.params);
+            format!("Invalid configuration for sweep condition {index} ({description})")
+        })?;
+        doubts.extend(config_warnings(&cfg));
+        most_particles = most_particles.max(cfg.simulation.count as usize);
+        applied_overrides.push(overrides.params);
+    }
+    print_warnings(doubts);
+    Ok((applied_overrides, most_particles))
+}
