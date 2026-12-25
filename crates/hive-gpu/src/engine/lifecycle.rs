@@ -128,6 +128,7 @@ impl GpuSimulation {
         self.grid_dirty = true;
         self.forces_dirty = true;
         self.local_count_fresh = false;
+        self.forget_previous_run();
 
         self.upload_initial_buffers(
             &particles,
@@ -140,6 +141,13 @@ impl GpuSimulation {
         self.refresh_snapshot_stats();
         self.invalidate_visual_cache(true);
         Ok(())
+    }
+
+    /// Before a complete new state is uploaded: its steps may cost more than those before, and
+    /// an error in the old state no longer matters.
+    pub(super) fn forget_previous_run(&mut self) {
+        self.pacer.restart();
+        self.health.restart(&self.queue);
     }
 
     pub(super) fn upload_initial_buffers(
@@ -260,7 +268,7 @@ impl GpuSimulation {
                 p_bytes,
             );
             encoder.copy_buffer_to_buffer(&old_buffers.aux_a, 0, &self.buffers.aux_a, 0, a_bytes);
-            self.queue.submit(Some(encoder.finish()));
+            self.submit_update(encoder);
         }
         drop(old_buffers);
         self.invalidate_readback_rings();

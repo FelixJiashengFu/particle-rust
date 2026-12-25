@@ -63,6 +63,19 @@ fn create_snapshot_sources(
 }
 
 #[test]
+fn a_panic_of_wgpu_during_a_wait_becomes_an_error() {
+    let err = super::without_panic(|| -> Result<(), wgpu::PollError> { panic!("device lost") })
+        .expect_err("the panic must not get through");
+    assert!(err.to_string().contains("device was lost"), "{err:#}");
+    let timeout = super::without_panic(|| Err::<(), _>(wgpu::PollError::Timeout));
+    assert!(timeout.is_err());
+    assert_eq!(
+        super::without_panic(|| Ok::<_, wgpu::PollError>(3)).unwrap(),
+        3
+    );
+}
+
+#[test]
 fn map_buffer_read_sync_propagates_mapping_and_callback_errors() {
     let Some((device, _queue)) = headless_device() else {
         eprintln!("Skipping readback GPU test: no suitable GPU adapter available");
@@ -110,6 +123,7 @@ fn map_buffer_read_sync_propagates_mapping_and_callback_errors() {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let batch_err = map_staging_batch(
         &device,
+        None,
         [(&readable, 16, "ok"), (&non_mappable, 16, "bad_batch")],
         |_| Ok(()),
     )
@@ -136,6 +150,8 @@ fn snapshot_ring_empty_request_skips_allocation_and_discards_stale_generation() 
         particles_src: &particles_src,
         aux_src: &aux_src,
         stats_src: &stats_src,
+        counter_src: &stats_src,
+        steps_submitted: 3,
         particle_cap: 64,
         particle_count: 0,
         generation: 7,
@@ -149,9 +165,10 @@ fn snapshot_ring_empty_request_skips_allocation_and_discards_stale_generation() 
     assert_eq!(ring.allocated_cap(), 0);
 
     // Matching generation returns the empty snapshot and clears inflight state.
-    let snap = ring
+    let (snap, steps) = ring
         .poll(&device, 7)
         .expect("matching generation should yield empty snapshot");
+    assert_eq!(steps.done, steps.submitted, "nothing had to be done");
     assert_eq!(snap.buffer_generation, 7);
     assert_eq!(snap.step, 42);
     assert_eq!(snap.sim_time, 1.25);
@@ -179,6 +196,8 @@ fn snapshot_ring_saturation_reuse_and_stale_generation_discard() {
         particles_src: &particles_src,
         aux_src: &aux_src,
         stats_src: &stats_src,
+        counter_src: &stats_src,
+        steps_submitted: 3,
         particle_cap: 64,
         particle_count: 4,
         generation,
@@ -210,7 +229,8 @@ fn snapshot_ring_saturation_reuse_and_stale_generation_discard() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    let latest = latest.expect("polling saturated ring should yield a snapshot");
+    let (latest, steps) = latest.expect("polling saturated ring should yield a snapshot");
+    assert_eq!((steps.done, steps.submitted), (0, 3));
     assert_eq!(latest.step, READBACK_RING_SLOTS as u64);
     assert_eq!(latest.particles.len(), 4);
     assert_eq!(latest.aux.len(), 4);
@@ -237,7 +257,7 @@ fn snapshot_ring_saturation_reuse_and_stale_generation_discard() {
         assert!(Instant::now() < deadline, "timed out polling recycled slot");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(recovered.expect("recycled slot should complete").step, 51);
+    assert_eq!(recovered.expect("recycled slot should complete").0.step, 51);
 }
 
 #[test]

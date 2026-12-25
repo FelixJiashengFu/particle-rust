@@ -8,7 +8,12 @@ pub const SPATIAL_HASH_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
     bgl_label: "bgl_spatial_hash",
     pl_label: "pl_spatial_hash",
     bg_label: "bg_spatial_hash",
-    entry_points: &["zero_cells", "count_cells", "scatter_particles"],
+    entry_points: &[
+        "zero_cells",
+        "count_cells",
+        "list_particles",
+        "scatter_particles",
+    ],
     bindings: &[
         BindingSpec::uniform(0, "uniforms", true, SIM_UNIFORM_SIZE),
         BindingSpec::storage(1, "particles_src", true),
@@ -18,6 +23,7 @@ pub const SPATIAL_HASH_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
         BindingSpec::storage(5, "cell_cursor", false),
         BindingSpec::storage(6, "particles_dst", false),
         BindingSpec::storage(7, "aux_dst", false),
+        BindingSpec::storage(8, "cell_items", false),
     ],
 };
 
@@ -25,6 +31,7 @@ pub(crate) struct SpatialHashStage {
     pub bgl: wgpu::BindGroupLayout,
     pub zero_cells: wgpu::ComputePipeline,
     pub count_cells: wgpu::ComputePipeline,
+    pub list_particles: wgpu::ComputePipeline,
     pub scatter_particles: wgpu::ComputePipeline,
 }
 
@@ -46,6 +53,13 @@ pub(crate) fn build_spatial_hash_stage(device: &wgpu::Device) -> SpatialHashStag
             &pl,
             &module,
             "count_cells",
+        ),
+        list_particles: SPATIAL_HASH_STAGE.make_pipeline(
+            device,
+            "list_particles",
+            &pl,
+            &module,
+            "list_particles",
         ),
         scatter_particles: SPATIAL_HASH_STAGE.make_pipeline(
             device,
@@ -76,6 +90,7 @@ pub(crate) fn create_spatial_hash_bg(
             grid.cell_cursor.as_entire_binding(),
             particles.particles_b.as_entire_binding(),
             particles.aux_b.as_entire_binding(),
+            grid.cell_items.as_entire_binding(),
         ],
     )
 }

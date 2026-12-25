@@ -1,6 +1,6 @@
 //! Composed WGSL shader sources generated at build time by `crates/hive-gpu/build.rs`.
 //!
-//! All 20 compute, render, glass, and utility shaders (plus the shared physics header) are included from `OUT_DIR/shaders/` so
+//! All compute, render, glass, and utility shaders (plus the shared physics header) are included from `OUT_DIR/shaders/` so
 //! runtime startup incurs zero parsing or string-composition overhead.
 
 pub const BACKGROUND: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/background.wgsl"));
@@ -24,6 +24,7 @@ pub const LOCAL_COUNT: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/lo
 pub const PICK_PARTICLE: &str =
     include_str!(concat!(env!("OUT_DIR"), "/shaders/pick_particle.wgsl"));
 pub const PREFIX_SUM: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/prefix_sum.wgsl"));
+pub const PROGRESS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/progress.wgsl"));
 pub const REACTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/reactions.wgsl"));
 pub const REDUCE_STATS: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/reduce_stats.wgsl"));
 pub const SPATIAL_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/shaders/spatial_hash.wgsl"));
@@ -50,6 +51,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("local_count.wgsl", LOCAL_COUNT),
     ("pick_particle.wgsl", PICK_PARTICLE),
     ("prefix_sum.wgsl", PREFIX_SUM),
+    ("progress.wgsl", PROGRESS),
     ("reactions.wgsl", REACTIONS),
     ("reduce_stats.wgsl", REDUCE_STATS),
     ("spatial_hash.wgsl", SPATIAL_HASH),

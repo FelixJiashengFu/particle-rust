@@ -23,7 +23,21 @@ _power_diagnostics = _stats.power_diagnostics
 _project_power_diagnostics = _stats.project_power_diagnostics
 
 
-def _summarize_caveats(caveats_list: list[dict[str, Any] | None]) -> dict[str, Any]:
+def _reliability_summary(caveats: list[dict[str, Any] | None], unconverged: list[str]) -> dict[str, Any]:
+    """Count unreliable runs. Like the native summary, leave out what did not occur."""
+    known = [cav for cav in caveats if cav is not None]
+    found = dict(
+        unstable_runs=sum("instability" in cav for cav in known),
+        temperature_off_target_runs=sum("temperature_off_target" in cav for cav in known),
+        drift_untested_runs=sum(cav["drift_significant"] is None for cav in known),
+        unconverged_observables=sorted(set(unconverged)),
+    )
+    return {name: value for name, value in found.items() if value}
+
+
+def _summarize_caveats(
+    caveats_list: list[dict[str, Any] | None], unconverged: list[str] | None = None
+) -> dict[str, Any]:
     """Aggregate per-run ExportCaveats matching hive_analytics::summarize_caveats."""
     total_runs = len(caveats_list)
     non_canonical_runs = 0
@@ -69,6 +83,7 @@ def _summarize_caveats(caveats_list: list[dict[str, Any] | None]) -> dict[str, A
         omitted_observables=sorted(omitted_obs),
         omitted_reasons=sorted(omitted_reasons),
         missing_caveats_runs=missing_caveats_runs,
+        **_reliability_summary(caveats_list, unconverged or []),
     )
 
 
@@ -85,6 +100,10 @@ def _run_caveat_reasons(
         sets["missing"].add(seed)
         reasons.append("missing_caveats")
         return reasons
+    if "instability" in cav:
+        reasons.append("unstable")
+    if "temperature_off_target" in cav:
+        reasons.append("temperature_off_target")
     if not cav["canonical_fluctuations"]:
         sets["non_canonical"].add(seed)
         reason = cav["non_canonical_reason"]
@@ -97,6 +116,8 @@ def _run_caveat_reasons(
         if flagged:
             sets["drift"].add(seed)
             reasons.append(f"drift_significant: {', '.join(flagged)}")
+    else:
+        reasons.append("drift_not_tested")
     if cav["omitted_observables"]:
         counters["omitted"] += 1
         sets["omitted"].add(seed)
@@ -104,9 +125,11 @@ def _run_caveat_reasons(
     return reasons
 
 
-def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Mirror crates/hive-app/src/paired_sweep.rs::aggregate_caveats."""
-    summary = _summarize_caveats([r["caveats"] for r in runs])
+def _aggregate_sweep_caveats(
+    runs: list[dict[str, Any]], unconverged: list[str] | None = None
+) -> dict[str, Any]:
+    """Mirror hive_analytics::aggregate_paired_caveats."""
+    summary = _summarize_caveats([r["caveats"] for r in runs], unconverged)
     sets: dict[str, set[int]] = {
         "non_canonical": set(),
         "drift": set(),
@@ -138,7 +161,7 @@ def _aggregate_sweep_caveats(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
     return dict(
         **summary,
-        has_caveats=bool(flagged_runs),
+        has_caveats=bool(flagged_runs or unconverged),
         non_canonical_seeds=sorted(sets["non_canonical"]),
         drift_significant_seeds=sorted(sets["drift"]),
         drift_significant_by_observable={k: sorted(v) for k, v in drift_by_obs.items()},

@@ -200,7 +200,7 @@ fn one_frame_can_be_read_from_a_file_beyond_the_trajectory_limits() {
         particles: 2,
         bytes: 1024,
     };
-    let read = |only| parse_frames(Cursor::new(&text), &limits, only);
+    let read = |only| parse_frames(Cursor::new(&text), &limits, only, "test");
     assert!(read(None).is_err());
     for (index, count, step) in [(None, 5, 4), (Some(1), 2, 1), (Some(9), 5, 4)] {
         let (frames_read, frames) = read(Some(index)).unwrap();

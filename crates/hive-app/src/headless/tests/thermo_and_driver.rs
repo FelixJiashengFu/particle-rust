@@ -94,7 +94,7 @@ fn xyz_every_500_does_not_starve_thermo_statistics() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,
@@ -164,7 +164,7 @@ fn history_retains_more_than_4096_samples_without_truncation() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,
@@ -222,7 +222,7 @@ fn thermo_every_zero_and_zero_steps_edge_cases() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,
@@ -268,7 +268,7 @@ fn thermo_every_zero_and_zero_steps_edge_cases() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,

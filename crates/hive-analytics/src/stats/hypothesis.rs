@@ -16,11 +16,14 @@ pub struct EnsembleStats {
     pub sem: Option<f64>,
     pub min: f64,
     pub max: f64,
+    /// 95 % Student-t confidence interval of the mean (`None` when `n < 2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci95: Option<[f64; 2]>,
 }
 
-/// Computes mean, sample standard deviation, standard error of the mean, min, and max
-/// over finite values from independent ensemble runs. Returns `None` if no finite values exist.
-/// Returns `std: None` and `sem: None` when `n < 2`.
+/// Computes mean, sample standard deviation, standard error of the mean, min, max and the 95 %
+/// confidence interval over finite values from independent ensemble runs. Returns `None` if no
+/// finite values exist. Returns `std`, `sem` and `ci95` as `None` when `n < 2`.
 pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
     let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let n = finite.len();
@@ -47,6 +50,7 @@ pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
         sem,
         min,
         max,
+        ci95: sem.and_then(|sem| paired_t_ci95(mean, sem, n)),
     })
 }
 
@@ -229,7 +233,7 @@ pub fn t_critical_95(df: usize) -> Option<f64> {
     )
 }
 
-/// Two-sided 95% Student-t confidence interval `[low, high]` for a sample mean of `n` paired
+/// Two-sided 95% Student-t confidence interval `[low, high]` for a sample mean of `n` independent
 /// observations with standard error `sem`.
 pub fn paired_t_ci95(mean: f64, sem: f64, n: usize) -> Option<[f64; 2]> {
     if n < 2 || !mean.is_finite() || !sem.is_finite() || sem < 0.0 {

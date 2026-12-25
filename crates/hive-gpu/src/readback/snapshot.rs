@@ -1,7 +1,7 @@
 use hive_core::{AuxParticleGpu, BoxSize, GpuStatsOut, ParticleGpu};
 
 use crate::readback::ring::AsyncReadbackRing;
-use crate::readback::RawSnapshotReadback;
+use crate::readback::{RawSnapshotReadback, StatsAndSteps, StepCounts};
 
 /// Parameters for queuing an asynchronous full-snapshot readback.
 #[derive(Clone, Copy)]
@@ -9,6 +9,8 @@ pub(crate) struct SnapshotReadbackRequest<'a> {
     pub particles_src: &'a wgpu::Buffer,
     pub aux_src: &'a wgpu::Buffer,
     pub stats_src: &'a wgpu::Buffer,
+    pub counter_src: &'a wgpu::Buffer,
+    pub steps_submitted: u32,
     pub particle_cap: usize,
     pub particle_count: u32,
     pub generation: u64,
@@ -20,7 +22,7 @@ pub(crate) struct SnapshotReadbackRequest<'a> {
 /// Double-buffered reusable `MAP_READ | COPY_DST` staging ring for full snapshot readbacks.
 pub(crate) struct SnapshotReadbackRing {
     particle_cap: usize,
-    ring: AsyncReadbackRing<3, (usize, BoxSize)>,
+    ring: AsyncReadbackRing<3, (usize, BoxSize, u32)>,
     pending_empty: Option<RawSnapshotReadback>,
 }
 
@@ -59,7 +61,7 @@ impl SnapshotReadbackRing {
         let cap = particle_cap.max(64);
         let p_bytes = (cap * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
+        let s_bytes = StatsAndSteps::BYTES;
         let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
         let reallocated = self
@@ -118,13 +120,13 @@ impl SnapshotReadbackRing {
         let count = req.particle_count as usize;
         let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
+        let s_bytes = StatsAndSteps::BYTES;
 
         self.ring.submit_into_idle_slot(
             req.generation,
             req.step,
             req.sim_time,
-            (count, req.box_size),
+            (count, req.box_size, req.steps_submitted),
             [p_bytes, a_bytes, s_bytes],
             |buffers| {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -132,40 +134,52 @@ impl SnapshotReadbackRing {
                 });
                 encoder.copy_buffer_to_buffer(req.particles_src, 0, &buffers[0], 0, p_bytes);
                 encoder.copy_buffer_to_buffer(req.aux_src, 0, &buffers[1], 0, a_bytes);
-                encoder.copy_buffer_to_buffer(req.stats_src, 0, &buffers[2], 0, s_bytes);
+                StatsAndSteps::encode_copy(
+                    &mut encoder,
+                    req.stats_src,
+                    req.counter_src,
+                    &buffers[2],
+                );
                 queue.submit(Some(encoder.finish()));
             },
         )
     }
 
     /// Advances pending mappings non-blockingly (`PollType::Poll`) and returns the latest
-    /// completed snapshot matching `current_generation`, if any.
+    /// completed snapshot matching `current_generation`, if any, with the steps behind it.
     pub fn poll(
         &mut self,
         device: &wgpu::Device,
         current_generation: u64,
-    ) -> Option<RawSnapshotReadback> {
+    ) -> Option<(RawSnapshotReadback, StepCounts)> {
         if let Some(empty) = self.pending_empty.take() {
             if empty.buffer_generation == current_generation {
-                return Some(empty);
+                let none = StepCounts {
+                    done: 0,
+                    submitted: 0,
+                };
+                return Some((empty, none));
             }
         }
 
-        let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
         self.ring.poll(
             device,
             current_generation,
             "snapshot",
-            |generation, step, sim_time, &(count, box_size), buffers| {
+            |generation, step, sim_time, &(count, box_size, submitted), buffers| {
                 let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
                 let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
                 let p_view = buffers[0].slice(0..p_bytes).get_mapped_range().ok()?;
                 let a_view = buffers[1].slice(0..a_bytes).get_mapped_range().ok()?;
-                let s_view = buffers[2].slice(0..s_bytes).get_mapped_range().ok()?;
+                let s_view = buffers[2]
+                    .slice(0..StatsAndSteps::BYTES)
+                    .get_mapped_range()
+                    .ok()?;
                 let particles = bytemuck::cast_slice::<u8, ParticleGpu>(&p_view).to_vec();
                 let aux = bytemuck::cast_slice::<u8, AuxParticleGpu>(&a_view).to_vec();
-                let stats = *bytemuck::from_bytes::<GpuStatsOut>(&s_view);
-                Some(RawSnapshotReadback {
+                let StatsAndSteps { stats, steps_done } =
+                    StatsAndSteps::from_staging(&s_view, "snapshot").ok()?;
+                let snapshot = RawSnapshotReadback {
                     buffer_generation: generation,
                     step,
                     sim_time,
@@ -173,7 +187,12 @@ impl SnapshotReadbackRing {
                     stats,
                     particles,
                     aux,
-                })
+                };
+                let steps = StepCounts {
+                    done: steps_done,
+                    submitted,
+                };
+                Some((snapshot, steps))
             },
         )
     }

@@ -388,6 +388,7 @@ pub fn write_study_with_target(study: &Study, out: &Path, target: ExportTarget) 
             }
             ConditionRef {
                 condition_index: index,
+                steps: None,
                 params,
                 run_files: None,
                 thermo_files: None,
@@ -427,6 +428,8 @@ pub fn write_study_with_target(study: &Study, out: &Path, target: ExportTarget) 
         },
         diagnostics: DiagnosticsStatus::available("potential_per_site"),
         openmm_passed: None,
+        failed_runs: Vec::new(),
+        execution: None,
     };
     write_manifest_json(dir, &manifest)?;
     seal_bundle(

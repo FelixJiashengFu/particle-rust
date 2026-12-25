@@ -49,7 +49,7 @@ simulation:
   targetVelocity: 1.0
   compressibility: 2.0
   barostatTau: 0.1
-  barostatEvery: 4
+  barostatEvery: 3
   size: { width: 8, height: 8, depth: 1 }
 particles:
   A: { mass: 1, distribution: 1 }
@@ -143,6 +143,7 @@ fn state_reports_the_exact_ideal_gas() {
     assert_eq!(rows.len(), 4000);
     assert_eq!((rows[0][0], rows[0][1]), (3.0, 408.0));
     assert!((rows[0][3] * rows[0][4] - 64.0).abs() < 1e-9);
+    // No volume move is due at the last step, which would come after its sample.
     let last = read_extended_xyz(&case.path("out/final_seed4.xyz")).unwrap();
     let area = f64::from(last[0].box_size[0]) * f64::from(last[0].box_size[1]);
     assert!((area / rows[3999][3] - 1.0).abs() < 1e-5);

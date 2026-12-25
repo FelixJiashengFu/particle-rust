@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use hive_analytics::{series_stats, split_rhat};
+use hive_analytics::{
+    rhat_limit, series_stats, split_rhat, typical_effective_samples, MIN_EFFECTIVE_SAMPLES,
+};
 use serde::{Deserialize, Serialize};
 
 use super::StudyKind;
@@ -14,7 +16,6 @@ pub const DIAGNOSTICS_SCHEMA_V2: &str = "hive-diagnostics/2";
 pub const DIAGNOSTICS_FILENAME: &str = "diagnostics.json";
 pub const DIAGNOSTICS_ENGINE_NATIVE: &str = "native";
 pub const MIN_DIAGNOSTIC_SAMPLES: usize = 8;
-const LOW_EFFECTIVE_COUNT_THRESHOLD: f64 = 20.0;
 
 #[derive(Debug, Clone)]
 pub struct DiagnosticSeriesInput {
@@ -215,7 +216,7 @@ fn diagnose_series(input: &DiagnosticSeriesInput) -> (RunDiagnosticsV2, Vec<f64>
         if let Some(stats) = series_stats(tail_t, tail_y, 0.0) {
             final_mean = finite_opt(stats.mean);
             let g_val = finite_opt(stats.inefficiency).filter(|&v| v >= 1.0);
-            let n_eff_val = g_val.and_then(|gv| finite_opt(stats.n as f64 / gv));
+            let n_eff_val = g_val.and(finite_opt(stats.effective_samples()));
             let sem_val = finite_opt(stats.sem);
             let naive_val = finite_opt(stats.std / (stats.n as f64).sqrt());
             g = g_val;
@@ -223,7 +224,7 @@ fn diagnose_series(input: &DiagnosticSeriesInput) -> (RunDiagnosticsV2, Vec<f64>
             sem = sem_val;
             naive_sem = naive_val;
             if let Some(ne) = n_eff {
-                if ne < LOW_EFFECTIVE_COUNT_THRESHOLD {
+                if ne < MIN_EFFECTIVE_SAMPLES {
                     warnings.push("low_effective_count".to_string());
                 }
             }
@@ -355,12 +356,46 @@ pub fn build_native_diagnostics_with_warnings(
     }
 }
 
-/// Writes `diagnostics.json` pretty-printed with a trailing newline.
+/// Whether the runs hold too few independent samples or differ by more than chance explains.
+fn unconverged(runs: &[RunDiagnosticsV2], replicas: Option<&ReplicaDiagnosticsV2>) -> bool {
+    if runs.iter().all(|run| run.warnings == ["constant"]) {
+        return replicas.is_some() && runs.windows(2).any(|pair| pair[0].mean != pair[1].mean);
+    }
+    // Short, broken or frozen series have no estimate.
+    let Some(effective) = runs.iter().map(|run| run.n_eff).collect::<Option<Vec<_>>>() else {
+        return true;
+    };
+    typical_effective_samples(effective).is_none_or(|n_eff| {
+        let rhat = replicas.and_then(|replicas| replicas.rhat);
+        n_eff < MIN_EFFECTIVE_SAMPLES || rhat.is_some_and(|rhat| rhat > rhat_limit(n_eff))
+    })
+}
+
+/// Observables of a condition whose replicas disagree or hold too few independent samples, in
+/// alphabetical order. Only conditions that list their observables are checked. Replicas at
+/// constant energy keep the different energies they start with, so they need not agree.
+pub fn unconverged_observables(
+    condition: &ConditionDiagnosticsV2,
+    constant_energy: bool,
+) -> Vec<String> {
+    let observables = condition.observables.iter().flatten();
+    observables
+        .filter(|(_, o)| {
+            let replicas = o.replicas.as_ref().filter(|_| !constant_energy);
+            unconverged(&o.runs, replicas)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Writes `diagnostics.json` without indentation, because a large sweep takes 4 kB per run with it.
 pub fn write_diagnostics_json(dir: &Path, doc: &DiagnosticsDocumentV2) -> Result<()> {
     let path = dir.join(DIAGNOSTICS_FILENAME);
-    let mut bytes =
-        serde_json::to_vec_pretty(doc).context("serialize hive-diagnostics/2 document")?;
+    let mut bytes = serde_json::to_vec(doc).context("serialize hive-diagnostics/2 document")?;
     bytes.push(b'\n');
     fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -112,6 +112,32 @@ fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
 }
 
 #[test]
+fn a_gpu_fault_ends_an_export_that_waits_for_a_snapshot() {
+    let preset = &builtin_presets()[0];
+    let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+    let snap = MockSimBackend::snapshot_for_config(state.sim.effective_config(), 8, 10);
+    let sim = MockSimBackend::new(snap.clone());
+    let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+    let mut session = make_session(state, sim, analytics);
+    let ctx = egui::Context::default();
+    IoWorker::apply_dialog_outcome(
+        DialogOutcome::Selected {
+            kind: DialogKind::ExportXyz,
+            path: "never_written.xyz".into(),
+        },
+        &ctx,
+        &mut session,
+        |_, _, _, _| Ok(Vec::new()),
+    );
+    assert!(session.io.has_pending_readback_exports());
+
+    session.state.runtime.mark_gpu_fault();
+    drain_exports_for_test(&mut session, &ctx);
+    assert!(!session.io.has_pending_readback_exports());
+    assert_eq!(session.sim.readback_requests().0, 1, "no further request");
+}
+
+#[test]
 fn save_color_image_png_writes_valid_opaque_png() {
     let pixels = vec![
         egui::Color32::from_rgba_unmultiplied(200, 100, 50, 255),

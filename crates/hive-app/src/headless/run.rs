@@ -1,20 +1,27 @@
+use std::path::Path;
+
 use anyhow::Result;
-use hive_analytics::{compute_thermo, AnalyticsExportConfig, ClusterOptions, ThermoPoint};
-use hive_core::ensure_valid_config;
+use hive_analytics::{
+    compute_thermo, health_warnings, AnalyticsExportConfig, ClusterOptions, ThermoPoint,
+};
+use hive_core::{ensure_valid_config, ParticleSnapshot, SimulationConfig};
 
 use crate::app_state::VisualSettingsState;
 use crate::choices::BackdropChoice;
-use crate::cli::RunArgs;
+use crate::cli::{BackendChoice, RunArgs};
 use crate::config_io::{config_warnings, parse_and_validate_set_overrides, print_warnings};
 use crate::export_helpers::{resolve_analytics_params, resolve_materials_options};
 
 use super::backend::SimBackend;
-use super::driver::{drive_headless_simulation, HeadlessDriverOptions};
+use super::checkpoint::{exists, Checkpoint, Checkpointer, RunIdentity, RunLock};
+use super::driver::{drive_session, HeadlessDriverOptions, SamplingPlan, Session};
 use super::export::{write_run_exports, ComputedObservables};
+use super::outputs::{check_outputs, Failures};
+use super::progress::Progress;
 use super::render::{render_backend_to_png, OffscreenRenderRequest};
 use super::start::start_frame;
 
-fn print_run_banner(sim: &SimBackend, cfg: &hive_core::SimulationConfig, steps: u64) {
+fn print_run_banner(sim: &SimBackend, cfg: &SimulationConfig, steps: u64) {
     if let SimBackend::Gpu(gs) = sim {
         println!(
             "Running GPU simulation `{}` on `{}` (N={}, steps={})",
@@ -58,6 +65,60 @@ fn print_volume_moves(sim: &SimBackend, volume: Option<f64>) {
     }
 }
 
+fn render_final_frame(
+    args: &RunArgs,
+    cfg: &SimulationConfig,
+    sim: &mut SimBackend<'_>,
+    snapshot: &ParticleSnapshot,
+    path: &Path,
+) -> Result<()> {
+    render_backend_to_png(
+        sim,
+        snapshot,
+        &OffscreenRenderRequest {
+            cfg,
+            out_path: path,
+            width: args.width,
+            height: args.height,
+            camera: None,
+            backdrop: BackdropChoice::Solid,
+            theme: None,
+            vis_settings: VisualSettingsState {
+                show_bonds: !cfg.bond_rules.is_empty(),
+                ..Default::default()
+            },
+        },
+    )
+}
+
+/// Puts `sim` back to the checkpoint that the run continues from, if there is one.
+fn open_session(
+    steps: u64,
+    sim: &mut SimBackend<'_>,
+    checkpoints: Option<(Checkpointer, Option<Checkpoint>)>,
+    trajectory: Option<&Path>,
+) -> Result<Session> {
+    let (checkpoints, interrupted) = checkpoints.unzip();
+    let Some(checkpoint) = interrupted.flatten() else {
+        return Ok(Session {
+            progress: Progress::new(steps, 0),
+            checkpoints,
+            start: None,
+        });
+    };
+    let planned = checkpoint.planned_steps();
+    let (done, record) = checkpoint.restore(sim, trajectory)?;
+    println!("Continuing after step {done} from the checkpoint");
+    if planned != steps {
+        println!("The run had {planned} steps before and now has {steps}");
+    }
+    Ok(Session {
+        progress: Progress::new(steps, done),
+        checkpoints,
+        start: Some((done, record)),
+    })
+}
+
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
     let loaded = args.source.require_and_load("run", "01_morse_liquids")?;
@@ -71,14 +132,6 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let analytics_params =
         resolve_analytics_params(&cfg, &args.analysis, &args.analytics, materials_opts)?;
 
-    let mut sim = match &start {
-        Some(start) => {
-            SimBackend::try_from_frame(&cfg, args.backend, args.seed, &start.snapshot, &overrides)?
-        }
-        None => SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?,
-    };
-
-    print_run_banner(&sim, &cfg, args.steps);
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
     export_cfg.params = analytics_params;
     export_cfg.include_curves = args.include_curves;
@@ -97,26 +150,53 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         radius: export_cfg.params.dbscan_radius,
         min_points: export_cfg.params.dbscan_min_points,
     };
-    let mut run = drive_headless_simulation(
-        &mut sim,
-        &cfg,
-        &HeadlessDriverOptions {
-            steps: args.steps,
-            thermo_every: args.analysis.thermo_every,
-            order_every: args.analysis.order_every,
-            need_thermo,
-            need_msd,
-            record_order_history: need_bundle,
-            max_heavy_particles: export_cfg.params.max_heavy_particles,
-            out_xyz: args.out_xyz.as_deref(),
-            xyz_stride,
-            xyz_clusters: args.xyz_include_analytics.then_some(&cluster_opts),
+    let options = HeadlessDriverOptions {
+        steps: args.steps,
+        thermo_every: args.analysis.thermo_every,
+        order_every: args.analysis.order_every,
+        need_thermo,
+        need_msd,
+        record_order_history: need_bundle,
+        max_heavy_particles: export_cfg.params.max_heavy_particles,
+        out_xyz: args.out_xyz.as_deref(),
+        xyz_stride,
+        xyz_clusters: args.xyz_include_analytics.then_some(&cluster_opts),
+    };
+    let plan = SamplingPlan::new(&cfg, &options);
+    print_warnings(plan.memory_warning(cfg.species_count(), &options));
+    let start_frame = start.as_ref().map(|start| &start.provenance);
+    let identity = RunIdentity {
+        backend: match args.backend {
+            BackendChoice::Gpu => "gpu",
+            BackendChoice::Cpu => "cpu",
         },
-    )?;
+        seed: args.seed,
+        start_frame: start_frame.map(|start| (start.sha256.as_str(), start.frame, start.step)),
+        overrides: &overrides,
+        configuration: &cfg,
+        sampling: plan.describe(&options),
+    };
+    let trajectory = plan.trajectory(&options);
+    let checkpoint = args.restart.checkpoint.as_deref();
+    check_outputs(&args, args.restart.resume && checkpoint.is_some_and(exists))?;
+    let _lock = checkpoint.map(RunLock::acquire).transpose()?;
+    let out_xyz = args.out_xyz.as_deref();
+    let checkpoints = Checkpointer::open(&args.restart, &identity, args.steps, out_xyz)?;
+
+    let mut sim = match &start {
+        Some(start) => {
+            SimBackend::try_from_frame(&cfg, args.backend, args.seed, &start.snapshot, &overrides)?
+        }
+        None => SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?,
+    };
+
+    print_run_banner(&sim, &cfg, args.steps);
+    let session = open_session(args.steps, &mut sim, checkpoints, trajectory)?;
+    let mut run = drive_session(&mut sim, &cfg, &options, session)?;
 
     let computed =
         ComputedObservables::compute_for_run(&args, &cfg, &run.final_snap, &export_cfg, xyz_stride);
-    write_run_exports(
+    let mut failures = write_run_exports(
         &args,
         &loaded,
         &cfg,
@@ -127,27 +207,10 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         start.map(|start| start.provenance),
         &mut run,
         &computed,
-    )?;
-
+    );
     if let Some(png_path) = &args.render_png {
-        render_backend_to_png(
-            &mut sim,
-            &run.final_snap,
-            &OffscreenRenderRequest {
-                cfg: &cfg,
-                out_path: png_path,
-                width: args.width,
-                height: args.height,
-                camera: None,
-                backdrop: BackdropChoice::Solid,
-                theme: None,
-                vis_settings: VisualSettingsState {
-                    show_bonds: !cfg.bond_rules.is_empty(),
-                    ..Default::default()
-                },
-            },
-        )?;
-        println!("Wrote PNG render: {}", png_path.display());
+        let result = render_final_frame(&args, &cfg, &mut sim, &run.final_snap, png_path);
+        failures.finish("PNG render", png_path, result);
     }
 
     let latest = run
@@ -157,5 +220,21 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         .unwrap_or_else(|| compute_thermo(&run.final_snap, &cfg, run.final_virial));
     print_volume_moves(&sim, latest.volume);
     print_completion(args.steps, run.wall_secs, &latest);
-    Ok(())
+    print_warnings(health_warnings(
+        &run.history,
+        &cfg,
+        !cfg.annealing.is_empty(),
+        export_cfg.params.stats_discard,
+    ));
+    report_missing_results(failures, args.restart.checkpoint.is_some())
+}
+
+fn report_missing_results(failures: Failures, resumable: bool) -> Result<()> {
+    failures.into_result().map_err(|err| {
+        if resumable {
+            err.context("some results are missing. Once this is solved, --resume writes them")
+        } else {
+            err
+        }
+    })
 }

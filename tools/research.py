@@ -13,7 +13,6 @@ import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from bundle_contract import (
     SCHEMA_V1,
@@ -24,7 +23,7 @@ from bundle_contract import (
     required_v2_files,
     validate_manifest_v2,
 )
-from bundle_staging import staged_bundle_mutation
+from bundle_staging import staged_bundle_mutation, staged_study
 from study_diagnostics import diagnose_lab_conditions, diagnose_sweep_conditions
 
 
@@ -123,12 +122,16 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     if not isinstance(manifest, dict):
         raise ValueError("invalid manifest.json")
     schema = manifest.get("schema")
+    config_hash = None
     if schema == SCHEMA_V1:
         # Isolated legacy read-only verification path for archived hive-research/1 bundles.
         required = required_legacy_v1_files(manifest)
     elif schema == SCHEMA_V2:
-        meta, _ = validate_manifest_v2(manifest)
+        meta, conditions = validate_manifest_v2(manifest)
         required = required_v2_files(meta["study_kind"], manifest)
+        if meta["study_kind"] in ("research", "sweep"):
+            config_hash = meta.get("config_sha256")
+            required |= {c["config_file"] for c in conditions if c["config_file"]}
         if meta["study_kind"] == "zao" and "molecule.json" in entries:
             required |= _zao_conformer_files(directory / "molecule.json")
     else:
@@ -138,6 +141,8 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     expected = [f"{digest}  {name}" for name, digest in entries.items()]
     if hashes.read_text(encoding="ascii").splitlines() != expected:
         raise ValueError("checksum mismatch, missing or unexpected files")
+    if config_hash and entries.get("config.yml", config_hash) != config_hash:
+        raise ValueError("config.yml differs from config_sha256 in manifest.json")
     return len(entries)
 
 
@@ -148,24 +153,6 @@ def _safe_local_file(directory, name):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"missing or invalid bundle file: {name}")
     return path
-
-
-def _lab_condition_series(samples_path, column):
-    grouped: dict[tuple[int, int], list[tuple[str, str, str]]] = {}
-    with samples_path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        if not reader.fieldnames or not {"condition", "seed", "step", "time", column}.issubset(
-            reader.fieldnames
-        ):
-            raise ValueError(f"{samples_path.name} missing required columns for {column}")
-        for row in reader:
-            cond, seed, raw_val = int(row["condition"]), int(row["seed"]), row[column]
-            if raw_val == "":
-                raise ValueError(
-                    f"missing {column} value in {samples_path.name} for condition {cond}, seed {seed}"
-                )
-            grouped.setdefault((cond, seed), []).append((row["step"], row["time"], raw_val))
-    return grouped
 
 
 def _condition_report(idx, params, runs, source):
@@ -502,6 +489,7 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
     cutoff,
     check_lj,
     k_max,
+    finished,
     start_step=None,
     lang="en",
 ):
@@ -557,7 +545,7 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
         },
     )
     modules = (
-        "bundle_contract bundle_staging research sampling local_order hive_xyz research_report"
+        "bundle_contract bundle_runs bundle_staging research sampling local_order hive_xyz research_report"
     ).split()
     if check_lj:
         manifest["packages"]["openmm"] = version("openmm")
@@ -625,6 +613,7 @@ def _generate(  # noqa: C901 - legacy function predating C901 gate
             report = audit(directory / xyz, thermo[-1], sigma=sigma, epsilon=epsilon, rc=rc)
             _json(directory / (prefix + "-openmm.json"), report)
             comparisons.append(report["passed"])
+        finished.append(seed)
     manifest["openmm_passed"] = all(comparisons) if check_lj else None
     diagnostics = diagnose_bundle(thermo, orders)
     sk_start_step, sk_window_mode, sk_warnings = _select_sk_start_step(diagnostics, xyz_steps, start_step)
@@ -672,7 +661,10 @@ def study(
     start_step=None,
     lang="en",
 ):
-    """Never replace an existing study or publish a partially written result."""
+    """Never replace an existing study or publish a partially written result.
+
+    The study grows in ``<out>.partial``. If it fails after the first seed, that folder stays.
+    """
     if not 1 <= len(seeds) <= 64 or len(set(seeds)) != len(seeds) or any(s < 0 or s >= 2**64 for s in seeds):
         raise ValueError("use 1 to 64 distinct unsigned 64-bit seeds")
     if (
@@ -696,9 +688,8 @@ def study(
         raise ValueError(f"output already exists: {out}")
     binary = binary.resolve(strict=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".hive-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "result"
-        stage.mkdir()
+    finished: list[int] = []
+    with staged_study(out, seeds, finished) as stage:
         manifest = _generate(
             stage,
             config,
@@ -711,12 +702,10 @@ def study(
             cutoff,
             check_lj,
             k_max,
+            finished,
             start_step=start_step,
             lang=lang,
         )
-        if out.exists() or out.is_symlink():
-            raise ValueError(f"output already exists: {out}")
-        stage.rename(out)
     return manifest
 
 

@@ -14,15 +14,15 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::sweep::{
-    read_json_file, SweepManifest, MAX_JSON_BYTES, SWEEP_SUMMARY_FILENAME,
+    read_json_file, read_study_json_file, write_study_json_file, SweepManifest, MAX_JSON_BYTES,
+    SWEEP_SUMMARY_FILENAME,
 };
 use hive_analytics::{ensemble_stats, extract_numeric_observables, to_finite_json_value};
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::experiment::{
-    write_sweep_report_html, write_sweep_table_csv_from_manifest, MAX_SUMMARY_JSON_BYTES,
-    SWEEP_REPORT_FILENAME,
+    write_sweep_report_html, write_sweep_table_csv_from_manifest, SWEEP_REPORT_FILENAME,
 };
 use crate::study_bundle::{
     collect_files, sha256_file, DEFAULT_DATA_LICENSE, RO_CRATE_CONFORMS_TO, RO_CRATE_CONTEXT,
@@ -99,7 +99,7 @@ fn load_and_validate_runs(
         .canonicalize()
         .with_context(|| format!("failed to canonicalize sweep dir {}", abs_dir.display()))?;
     let manifest_path = abs_dir.join(SWEEP_SUMMARY_FILENAME);
-    let manifest: SweepManifest = read_json_file(&manifest_path).with_context(|| {
+    let manifest: SweepManifest = read_study_json_file(&manifest_path).with_context(|| {
         format!(
             "failed to read sweep manifest `{}`",
             manifest_path.display()
@@ -137,7 +137,7 @@ fn load_and_validate_runs(
 
 fn read_existing_crate_meta(sweep_dir: &Path, fallback_name: &str) -> (String, String) {
     let crate_path = sweep_dir.join("ro-crate-metadata.json");
-    let Ok(doc) = read_json_file::<Value>(&crate_path) else {
+    let Ok(doc) = read_study_json_file::<Value>(&crate_path) else {
         return (
             fallback_name.to_string(),
             DEFAULT_SWEEP_DESCRIPTION.to_string(),
@@ -170,13 +170,13 @@ fn read_existing_crate_meta(sweep_dir: &Path, fallback_name: &str) -> (String, S
     )
 }
 
-fn write_json_checked(path: &Path, value: &Value, max_bytes: usize) -> Result<()> {
+fn write_run_json(path: &Path, value: &Value) -> Result<()> {
     let finite = to_finite_json_value(value)?;
     let mut bytes = serde_json::to_vec_pretty(&finite)?;
     bytes.push(b'\n');
     ensure!(
-        bytes.len() <= max_bytes,
-        "enriched JSON `{}` ({} bytes) exceeds maximum allowed size of {max_bytes} bytes",
+        bytes.len() <= MAX_JSON_BYTES,
+        "enriched JSON `{}` ({} bytes) exceeds maximum allowed size of {MAX_JSON_BYTES} bytes",
         path.display(),
         bytes.len()
     );
@@ -350,11 +350,7 @@ where
         let mut run_val: Value = read_json_file(&run.json_path)
             .with_context(|| format!("failed to read `{}`", run.json_path.display()))?;
         merge_run_enrichment(&mut run_val, &spec, scalars)?;
-        write_json_checked(
-            &stage_dir.join(&run.json_name),
-            &run_val,
-            MAX_SUMMARY_JSON_BYTES.min(MAX_JSON_BYTES),
-        )?;
+        write_run_json(&stage_dir.join(&run.json_name), &run_val)?;
         staged_names.push(run.json_name.clone());
 
         let obs = extract_numeric_observables(&run_val);
@@ -376,12 +372,7 @@ where
         cond.observables = agg;
     }
 
-    let manifest_val = to_finite_json_value(&manifest)?;
-    write_json_checked(
-        &stage_dir.join(SWEEP_SUMMARY_FILENAME),
-        &manifest_val,
-        MAX_SUMMARY_JSON_BYTES.min(MAX_JSON_BYTES),
-    )?;
+    write_study_json_file(&stage_dir.join(SWEEP_SUMMARY_FILENAME), &manifest)?;
     staged_names.push(SWEEP_SUMMARY_FILENAME.to_string());
 
     write_sweep_table_csv_from_manifest(&stage_dir.join("sweep_table.csv"), &manifest)?;

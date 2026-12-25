@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import os
+import re
+import stat
 import statistics
 from typing import Any
 
@@ -20,18 +22,23 @@ from research_mcp_pkg.io import (
     LAB_WARNING_RE,
     MAX_CONDITIONS,
     MAX_CSV,
+    MAX_RUN_JSON,
     MAX_SEEDS,
     MAX_STUDY_JSON,
     METRIC_RE,
     SCHEMA_V1,
+    STUDY_NAME_RE,
+    UnavailableStudyError,
     _bundle,
     _bundle_context,
+    _cut_list,
     _json,
     _numeric,
     _page,
     _read,
     _require,
     _resolve_condition,
+    _short_axes,
     _unavailable,
     _validate_params,
 )
@@ -49,20 +56,57 @@ from research_mcp_pkg.stats import _power_diagnostics, _project_power_diagnostic
 
 def list_studies_data(root: int, offset: int = 0, limit: int = 10) -> dict[str, Any]:
     _page(offset, limit)
-    studies: list[dict[str, Any]] = []
-    skip = offset
+    result: dict[str, Any] = dict(studies=[], skipped=[], next_offset=None)
+    studies, skipped = result["studies"], result["skipped"]
+    before_page = offset
+    for name, reason in _study_candidates(root):
+        try:
+            if reason is not None:
+                raise UnavailableStudyError(reason)
+            with _bundle(root, name) as (_, meta):
+                pass
+        except UnavailableStudyError as exc:
+            # A later page starts with its first study, so that no folder is reported twice.
+            if offset == 0 or studies:
+                skipped.append(dict(study=re.sub(r"[^\w .-]", "?", name)[:128], reason=exc.reason))
+            continue
+        if before_page:
+            before_page -= 1
+        elif len(studies) == limit:
+            result["next_offset"] = offset + limit
+            break
+        else:
+            studies.append(dict(study=name, **_short_meta(meta)))
+    _cut_list(result, "skipped")
+    return result
+
+
+def _study_candidates(root: int) -> list[tuple[str, str | None]]:
+    """List the folders and links that could be studies, each with the reason if it cannot be one."""
+    candidates: list[tuple[str, str | None]] = []
     for name in sorted(os.listdir(root)):
         try:
-            with _bundle(root, name) as (_, meta):
-                if skip:
-                    skip -= 1
-                elif len(studies) == limit:
-                    return dict(studies=studies, next_offset=offset + limit)
-                else:
-                    studies.append(dict(study=name, **meta))
-        except ValueError:
+            mode = os.stat(name, dir_fd=root, follow_symlinks=False).st_mode
+        except FileNotFoundError:
             continue
-    return dict(studies=studies, next_offset=None)
+        if name.startswith(".") or not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            continue
+        if stat.S_ISLNK(mode):
+            candidates.append((name, "symbolic_link"))
+        else:
+            candidates.append((name, None if STUDY_NAME_RE.fullmatch(name) else "invalid_name"))
+    return candidates
+
+
+def _short_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    """Shorten the lists that grow with the size of a study."""
+    short = dict(meta)
+    _cut_list(short, "seeds")
+    if "parameter_axes" in short:
+        short["parameter_axes"] = _short_axes(short["parameter_axes"])
+    if "failed_runs" in short:
+        _cut_list(short, "failed_runs")
+    return short
 
 
 def _sanitize_observables(obs: Any) -> dict[str, dict[str, Any]]:
@@ -185,7 +229,7 @@ def study_conditions_data(
     )
     with _bundle_context(root, study) as (directory, meta, manifest_conds):
         kind = meta["study_kind"]
-        axes = meta.get("parameter_axes", [])
+        axes = _short_axes(meta.get("parameter_axes", []))
         extra: dict[str, Any] = {}
         if meta["schema"] == SCHEMA_V1 or kind == "research":
             all_conds = [dict(condition_index=0, params={}, n_seeds=len(meta["seeds"]), observables={})]
@@ -220,6 +264,9 @@ def study_conditions_data(
         else:
             raise ValueError("unsupported study_kind")
 
+        if "failed_runs" in meta:
+            extra["failed_runs"] = meta["failed_runs"]
+            _cut_list(extra, "failed_runs")
         page, matched, next_offset = apply_condition_query(all_conds, query, offset, limit)
         return dict(
             study=study,
@@ -282,7 +329,7 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
                 openmm = _project_openmm(_json(directory, openmm_name))
             linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed)
             return dict(study=study, seed=seed, **summary, openmm=openmm, qm_results=linked_qm)
-        cond = _resolve_condition(conditions, condition)
+        cond = _resolve_condition(meta, conditions, condition)
         cond_idx = cond["condition_index"]
         linked_qm = _linked_qm_results(directory, meta["seeds"], conditions, seed, cond_idx)
         base = dict(
@@ -298,7 +345,7 @@ def seed_summary_data(root: int, study: str, seed: int, condition: int | None = 
             _require(run_files is not None)
             assert run_files is not None
             rfile = run_files[meta["seeds"].index(seed)]
-            summary = _project_seed_summary(_json(directory, rfile, MAX_STUDY_JSON), seed)
+            summary = _project_seed_summary(_json(directory, rfile, MAX_RUN_JSON), seed)
             return {**base, **summary}
         if kind == "lab":
             study_json = _json(directory, "study.json", MAX_STUDY_JSON)

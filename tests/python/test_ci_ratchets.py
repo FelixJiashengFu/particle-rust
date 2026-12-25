@@ -120,8 +120,8 @@ class SuppressionRatchetTests(unittest.TestCase):
         code, errors, updates, totals = suppressions.evaluate_suppressions()
         self.assertEqual(code, 0, f"Unexpected errors: {errors}")
         self.assertEqual(updates, [])
-        self.assertEqual(totals["expect_clippy_too_many_lines"], 8)
-        self.assertEqual(totals["allow_clippy_too_many_arguments"], 31)
+        self.assertEqual(totals["expect_clippy_too_many_lines"], 6)
+        self.assertEqual(totals["allow_clippy_too_many_arguments"], 30)
         self.assertEqual(totals["inner_allow_clippy_too_many_lines"], 18)
         self.assertEqual(totals["noqa_c901_tools"], 11)
 

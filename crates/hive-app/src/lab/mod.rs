@@ -3,7 +3,7 @@ pub mod cli;
 mod equilibration;
 mod export;
 mod load;
-mod provenance;
+pub(crate) mod provenance;
 mod reading;
 mod report;
 mod study;

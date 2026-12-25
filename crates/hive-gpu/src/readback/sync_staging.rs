@@ -1,5 +1,7 @@
 use bytemuck::Pod;
-use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu};
+use hive_core::{AuxParticleGpu, ParticleGpu};
+
+use crate::readback::{poll_device, StatsAndSteps};
 
 /// Synchronously maps `buffer` for reading, passes the mapped bytes to `f`, and always unmaps
 /// the buffer once mapped before returning. Mapping failures (device lost, a buffer without
@@ -10,16 +12,28 @@ pub(crate) fn map_buffer_read_sync<T>(
     label: &str,
     f: impl FnOnce(&[u8]) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    map_staging_batch(device, [(buffer, buffer.size(), label)], |[view]| f(&view))
+    map_buffer_read_after(device, None, buffer, label, f)
 }
 
-/// Parameters for a synchronous batched snapshot (+ optional stats) readback.
+/// Like [`map_buffer_read_sync`], but waits only for `submission` and not for later ones.
+pub(crate) fn map_buffer_read_after<T>(
+    device: &wgpu::Device,
+    submission: Option<wgpu::SubmissionIndex>,
+    buffer: &wgpu::Buffer,
+    label: &str,
+    f: impl FnOnce(&[u8]) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let target = [(buffer, buffer.size(), label)];
+    map_staging_batch(device, submission, target, |[view]| f(&view))
+}
+
+/// Parameters for a synchronous batched snapshot and stats readback.
 #[derive(Clone, Copy)]
 pub(crate) struct SyncSnapshotReadbackRequest<'a> {
     pub particles_src: &'a wgpu::Buffer,
     pub aux_src: &'a wgpu::Buffer,
     pub stats_src: &'a wgpu::Buffer,
-    pub with_stats: bool,
+    pub counter_src: &'a wgpu::Buffer,
     pub particle_cap: usize,
     pub particle_count: u32,
     pub generation: u64,
@@ -29,6 +43,7 @@ pub(crate) struct SyncSnapshotReadbackRequest<'a> {
 /// `decode`, and unmaps every buffer that succeeded even when another buffer fails to map.
 pub(super) fn map_staging_batch<const N: usize, T>(
     device: &wgpu::Device,
+    submission_index: Option<wgpu::SubmissionIndex>,
     targets: [(&wgpu::Buffer, u64, &str); N],
     decode: impl FnOnce([wgpu::BufferView; N]) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
@@ -42,7 +57,13 @@ pub(super) fn map_staging_batch<const N: usize, T>(
         });
         (buf, slice, label, rx)
     });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    poll_device(
+        device,
+        wgpu::PollType::Wait {
+            submission_index,
+            timeout: None,
+        },
+    )?;
 
     let mut mapped = [false; N];
     let mut first_err: Option<anyhow::Error> = None;
@@ -148,7 +169,6 @@ impl SyncSnapshotStaging {
         self.buffers.get_or_insert_with(|| {
             let p_bytes = (cap * std::mem::size_of::<ParticleGpu>()) as u64;
             let a_bytes = (cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
-            let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
             let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
             let mk = |label, size| {
@@ -161,7 +181,7 @@ impl SyncSnapshotStaging {
             };
             let particles_buf = mk("sync_snapshot_particles", p_bytes);
             let aux_buf = mk("sync_snapshot_aux", a_bytes);
-            let stats_buf = mk("sync_snapshot_stats", s_bytes);
+            let stats_buf = mk("sync_snapshot_stats", StatsAndSteps::BYTES);
 
             *particle_cap_slot = cap;
             *generation_slot = generation;
@@ -174,62 +194,50 @@ impl SyncSnapshotStaging {
         })
     }
 
-    /// Copies `particles_src`, `aux_src`, and `stats_src` into reusable staging buffers in one
-    /// command submission and waits once via `PollType::wait_indefinitely()`.
+    /// Copies the particles, the statistics and the step counter into reusable staging buffers in
+    /// one command submission and waits once via `PollType::wait_indefinitely()`.
     pub fn readback_sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         req: SyncSnapshotReadbackRequest<'_>,
-    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, Option<GpuStatsOut>)> {
-        use anyhow::Context;
-
+    ) -> anyhow::Result<(Vec<ParticleGpu>, Vec<AuxParticleGpu>, StatsAndSteps)> {
         let count = req.particle_count as usize;
-        if count == 0 {
-            return Ok((
-                Vec::new(),
-                Vec::new(),
-                req.with_stats.then(GpuStatsOut::default),
-            ));
-        }
-
         let staging = self.ensure_allocated(device, req.particle_cap, req.generation);
         let p_bytes = (count * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (count * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let s_bytes = std::mem::size_of::<GpuStatsOut>() as u64;
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("sync_snapshot_with_stats_copy"),
         });
         encoder.copy_buffer_to_buffer(req.particles_src, 0, &staging.particles_buf, 0, p_bytes);
         encoder.copy_buffer_to_buffer(req.aux_src, 0, &staging.aux_buf, 0, a_bytes);
-        encoder.copy_buffer_to_buffer(req.stats_src, 0, &staging.stats_buf, 0, s_bytes);
+        StatsAndSteps::encode_copy(
+            &mut encoder,
+            req.stats_src,
+            req.counter_src,
+            &staging.stats_buf,
+        );
         queue.submit(Some(encoder.finish()));
 
         map_staging_batch(
             device,
+            None,
             [
                 (&staging.particles_buf, p_bytes, "sync_snapshot_particles"),
                 (&staging.aux_buf, a_bytes, "sync_snapshot_aux"),
-                (&staging.stats_buf, s_bytes, "sync_snapshot_stats"),
+                (
+                    &staging.stats_buf,
+                    StatsAndSteps::BYTES,
+                    "sync_snapshot_stats",
+                ),
             ],
             |[p_view, a_view, s_view]| {
                 let particles = decode_pod_vec::<ParticleGpu>(&p_view, "sync_snapshot_particles")?;
                 let aux = decode_pod_vec::<AuxParticleGpu>(&a_view, "sync_snapshot_aux")?;
-                let s_slice = s_view.get(..s_bytes as usize).with_context(|| {
-                    format!(
-                        "GPU stats readback truncated: got {} bytes, expected {s_bytes}",
-                        s_view.len()
-                    )
-                })?;
-                Ok((
-                    particles,
-                    aux,
-                    req.with_stats
-                        .then(|| *bytemuck::from_bytes::<GpuStatsOut>(s_slice)),
-                ))
+                let stats = StatsAndSteps::from_staging(&s_view, "sync_snapshot_stats")?;
+                Ok((particles, aux, stats))
             },
         )
-        .inspect_err(|err| log::error!("GPU batched readback failed: {err:#}"))
     }
 }

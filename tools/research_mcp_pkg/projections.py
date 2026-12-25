@@ -32,12 +32,14 @@ __all__ = [
     "_project_run_caveats",
     "_project_seed_summary",
     "_project_series_stats",
+    "project_unconverged",
     "qm_results_data",
 ]
 from research_mcp_pkg.io import (
     DRIFT_FIELDS,
     DRIFT_FLAGS,
     MAX_JSON,
+    MAX_STUDY_JSON,
     QM_KEY_RE,
     QM_SCHEMA,
     QM_TOOL_RE,
@@ -51,10 +53,29 @@ from research_mcp_pkg.io import (
     _numeric,
     _opt_str,
     _page,
+    _reject_failed_condition,
     _require,
     _short_str,
     _validate_qm_results,
 )
+
+INSTABILITY_COUNTS = ("checked", "capped", "non_finite", "first_step")
+# Written by the program only when they are not zero, so old and healthy runs lack them.
+RELIABILITY_COUNTS = ("unstable_runs", "temperature_off_target_runs", "drift_untested_runs")
+
+
+def _project_run_health(cav_raw: dict[str, Any]) -> dict[str, Any]:
+    """Project the optional signs that a run does not describe the configured model."""
+    health: dict[str, Any] = {}
+    instability = cav_raw.get("instability")
+    if instability is not None:
+        _require(isinstance(instability, dict))
+        health["instability"] = {k: _nonneg_int(instability[k]) for k in INSTABILITY_COUNTS}
+    off_target = cav_raw.get("temperature_off_target", False)
+    _require(type(off_target) is bool)
+    if off_target:
+        health["temperature_off_target"] = True
+    return health
 
 
 def _project_run_caveats(cav_raw: Any) -> dict[str, Any]:
@@ -74,6 +95,7 @@ def _project_run_caveats(cav_raw: Any) -> dict[str, Any]:
         drift_significant=drift,
         omitted_reason=_opt_str(cav_raw.get("omitted_reason"), 256),
         omitted_observables=omitted,
+        **_project_run_health(cav_raw),
     )
 
 
@@ -102,6 +124,13 @@ def _project_provenance_summary(raw: Any) -> dict[str, Any] | None:
     )
 
 
+def project_unconverged(caveats: Any) -> list[str]:
+    """Return the observables that are not converged across the replicas of a condition."""
+    names = (caveats or {}).get("unconverged_observables", [])
+    _require(isinstance(names, list) and len(names) <= 256)
+    return [_short_str(name, 128) for name in names]
+
+
 def _project_caveats_summary(raw: Any) -> dict[str, Any] | None:
     if raw is None:
         return None
@@ -116,6 +145,9 @@ def _project_caveats_summary(raw: Any) -> dict[str, Any] | None:
     _require(isinstance(omitted_obs, list) and len(omitted_obs) <= 32)
     omitted_reasons = raw.get("omitted_reasons", [])
     _require(isinstance(omitted_reasons, list) and len(omitted_reasons) <= 32)
+    reliability: dict[str, Any] = {k: _nonneg_int(raw[k]) for k in RELIABILITY_COUNTS if k in raw}
+    if unconverged := project_unconverged(raw):
+        reliability["unconverged_observables"] = unconverged
     return dict(
         total_runs=_nonneg_int(raw["total_runs"]),
         canonical_fluctuations=raw["canonical_fluctuations"],
@@ -129,6 +161,7 @@ def _project_caveats_summary(raw: Any) -> dict[str, Any] | None:
         omitted_observables=[_short_str(x, 64) for x in omitted_obs],
         omitted_reasons=[_short_str(x, 256) for x in omitted_reasons],
         missing_caveats_runs=_nonneg_int(raw["missing_caveats_runs"]),
+        **reliability,
     )
 
 
@@ -173,6 +206,8 @@ def _project_seed_summary(raw: Any, seed: int) -> dict[str, Any]:
                 thermo_stats["density"] = _project_series_stats(ts_raw["density"])
             thermo_stats["ensemble"] = _short_str(ts_raw["ensemble"], 32)
             thermo_stats["cv_per_particle"] = cv
+            if ts_raw.get("cv_omitted_reason") is not None:
+                thermo_stats["cv_omitted_reason"] = _short_str(ts_raw["cv_omitted_reason"], 256)
         statistics_out = dict(
             equilibration_discard=stats_raw["equilibration_discard"],
             number_density=stats_raw["number_density"],
@@ -336,7 +371,7 @@ def _project_qm_record(raw: dict[str, Any], descriptor: dict[str, Any]) -> dict[
 def _load_validated_qm_entries(
     directory: int, seeds: list[int], conditions: list[dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
-    raw_manifest = _json(directory, "manifest.json")
+    raw_manifest = _json(directory, "manifest.json", MAX_STUDY_JSON)
     valid_conditions = {c["condition_index"] for c in conditions} if conditions else {0}
     return _validate_qm_results(
         raw_manifest.get("qm_results"),
@@ -380,6 +415,7 @@ def qm_results_data(
         if seed is not None:
             _require(seed in meta["seeds"])
         if condition is not None:
+            _reject_failed_condition(meta, condition)
             valid_conditions = {c["condition_index"] for c in conditions} if conditions else {0}
             _require(condition in valid_conditions)
         entries = _load_validated_qm_entries(directory, meta["seeds"], conditions)

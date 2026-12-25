@@ -24,6 +24,7 @@ pub use csv_curves::{
     write_structure_factor_csv_with_pairs, write_velocity_csv,
     write_velocity_histogram_csv_with_header,
 };
+pub(crate) use json::finite_json_bytes;
 pub use json::{
     to_finite_json_value, write_finite_json_pretty, write_summary_json, FiniteJsonSerializer,
 };

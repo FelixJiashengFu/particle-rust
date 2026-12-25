@@ -21,6 +21,20 @@ impl OrderCutoffCache {
         Self::default()
     }
 
+    /// The cutoff in use and the number of samples taken, which decides about the next refresh.
+    pub fn state(&self) -> (Option<f32>, usize) {
+        (self.cutoff, self.samples_taken)
+    }
+
+    /// A cache that continues where the one with this [`Self::state`] stopped.
+    pub fn restored((cutoff, samples_taken): (Option<f32>, usize)) -> Self {
+        Self {
+            cutoff,
+            samples_taken,
+            cutoff_refreshes: 0,
+        }
+    }
+
     /// Number of times the neighbor cutoff was freshly estimated.
     pub fn cutoff_refreshes(&self) -> usize {
         self.cutoff_refreshes

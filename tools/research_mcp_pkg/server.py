@@ -22,13 +22,15 @@ CLI_DESCRIPTION = (
 def _register_discovery_tools(mcp: Any, root: int, read_only: Any) -> None:
     @mcp.tool(annotations=read_only)
     def list_studies(offset: int = 0, limit: int = 10) -> dict[str, object]:
-        """List research, sweep, lab, and zao studies with seeds, kind, units, and OpenMM status. Limit 1..50."""
+        """List research, sweep, lab, and zao studies with seeds, kind, units, and OpenMM status, and name skipped folders with a reason. Limit 1..50."""
         return list_studies_data(root, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
-    def sampling_diagnostics(study: str, column: str | None = None) -> dict[str, object]:
-        """Return per-seed or per-condition sampling errors and replica checks, or unavailable status."""
-        return sampling_diagnostics_data(root, study, column=column)
+    def sampling_diagnostics(
+        study: str, column: str | None = None, offset: int = 0, limit: int = 50
+    ) -> dict[str, object]:
+        """Return per-seed or paginated per-condition sampling errors and replica checks, or unavailable status. Limit 1..50."""
+        return sampling_diagnostics_data(root, study, column=column, offset=offset, limit=limit)
 
     @mcp.tool(annotations=read_only)
     def study_conditions(

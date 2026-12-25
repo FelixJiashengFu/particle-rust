@@ -674,7 +674,7 @@ fn render_and_glass_stage_descriptors_match_wgsl_bindings_entry_points_and_verti
             "render bindings mismatch for `{shader_name}`"
         );
     }
-    assert_eq!(compute_shader_count, 13, "expected 13 compute shaders");
+    assert_eq!(compute_shader_count, 14, "expected 14 compute shaders");
     assert_eq!(
         render_shader_count, 8,
         "expected 8 render and glass shaders"

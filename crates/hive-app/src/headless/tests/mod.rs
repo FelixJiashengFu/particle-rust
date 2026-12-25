@@ -5,7 +5,9 @@ use crate::cli::{BackendChoice, RunArgs};
 mod analyze_and_render;
 mod analyze_order_gating;
 mod cmd_run_exports;
+mod health;
 mod order_and_clusters;
+pub(super) mod outputs;
 mod start_and_pressure;
 mod thermo_and_driver;
 
@@ -101,7 +103,7 @@ pub(super) fn cpu_run_args(config: PathBuf, steps: u64, out_json: PathBuf) -> Ru
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 640,

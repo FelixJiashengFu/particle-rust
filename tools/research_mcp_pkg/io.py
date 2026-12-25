@@ -19,6 +19,7 @@ except ModuleNotFoundError:
     import bundle_contract as _contract
 
 MAX_JSON = _contract.MAX_JSON
+MAX_RUN_JSON = _contract.MAX_RUN_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
 MAX_CSV = _contract.MAX_CSV
 MAX_SEEDS = _contract.MAX_SEEDS
@@ -78,8 +79,25 @@ SIGNED_INT_RE = re.compile(r"-?[0-9]{1,20}")
 THERMO_SPECIES_COL_RE = re.compile(r"(?![=+\-@])(?:(?![\"',])[\x21-\x7e]){1,64}_(?:msqv|count)")
 
 
+# Longest list in a reply. A longer one is cut and its full length is added, see _cut_list.
+MAX_LISTED = 64
+
+
 class QueryValidationError(ValueError):
     """Fail-closed query parameter validation error safe to surface to MCP callers."""
+
+
+class UnavailableStudyError(ValueError):
+    """An unreadable study. ``reason`` is a fixed code without paths or file contents."""
+
+    def __init__(self, reason: str) -> None:
+        too_large = reason == "file_too_large"
+        super().__init__(
+            "a file of this study exceeds the size limit"
+            if too_large
+            else "unavailable study, invalid bundle or unknown seed"
+        )
+        self.reason = reason
 
 
 def _unavailable(study: str, kind: str, reason: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -119,7 +137,10 @@ def _directory(name: Any, parent: int | None = None):
 
 
 def _regular(info: os.stat_result, maximum: int) -> None:
-    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= maximum)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+        raise UnavailableStudyError("invalid_file")
+    if info.st_size > maximum:
+        raise UnavailableStudyError("file_too_large")
 
 
 @contextmanager
@@ -154,13 +175,28 @@ def _validate_v2(directory: int, raw: dict[str, Any]):
     return validate_manifest_v2(raw, check_file=_check_regular_fd(directory))
 
 
+def _read_manifest(directory: int) -> dict[str, Any]:
+    try:
+        return _json(directory, "manifest.json", MAX_STUDY_JSON)
+    except FileNotFoundError:
+        raise UnavailableStudyError("no_manifest") from None
+
+
+def _unavailable_reason(exc: Exception) -> str:
+    if isinstance(exc, UnavailableStudyError):
+        return exc.reason
+    if isinstance(exc, FileNotFoundError):
+        return "missing_file"
+    return "no_permission" if isinstance(exc, PermissionError) else "invalid_bundle"
+
+
 @contextmanager
 def _bundle_context(root: int, study: str):
     if not isinstance(study, str) or not STUDY_NAME_RE.fullmatch(study):
         raise ValueError("expected a single study name from list_studies")
     try:
         with _directory(study, root) as directory:
-            raw = _json(directory, "manifest.json")
+            raw = _read_manifest(directory)
             schema = raw.get("schema")
             if schema == SCHEMA_V1:
                 meta = _validate_v1(directory, raw)
@@ -169,7 +205,7 @@ def _bundle_context(root: int, study: str):
                 meta, conditions = _validate_v2(directory, raw)
                 yield directory, meta, conditions
             else:
-                raise ValueError("unsupported manifest schema")
+                raise UnavailableStudyError("unsupported_schema")
     except QueryValidationError:
         raise
     except (
@@ -182,9 +218,9 @@ def _bundle_context(root: int, study: str):
         OverflowError,
         RecursionError,
         csv.Error,
-    ):
+    ) as exc:
         # Don't expose absolute file paths, unrelated content, or parser excerpts.
-        raise ValueError("unavailable study, invalid bundle or unknown seed") from None
+        raise UnavailableStudyError(_unavailable_reason(exc)) from None
 
 
 @contextmanager
@@ -203,7 +239,34 @@ def _page(offset: int, limit: int) -> None:
         raise ValueError("offset must be 0..1000000 and limit must be 1..50")
 
 
-def _resolve_condition(conditions: list[dict[str, Any]], condition: int | None) -> dict[str, Any]:
+def _cut_list(record: dict[str, Any], key: str, limit: int = MAX_LISTED) -> None:
+    """Keep the first entries of a long list and add its full length as ``<key>_total``."""
+    if len(record[key]) > limit:
+        record[f"{key}_total"] = len(record[key])
+        record[key] = record[key][:limit]
+
+
+def _short_axes(axes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    short = [dict(axis) for axis in axes]
+    for axis in short:
+        _cut_list(axis, "values")
+    return short
+
+
+def _reject_failed_condition(meta: dict[str, Any], condition: int | None) -> None:
+    """Name the failed runs that kept a condition out of the study."""
+    seeds = [run["seed"] for run in meta.get("failed_runs", ()) if run["condition_index"] == condition]
+    if seeds:
+        shown = ", ".join(map(str, seeds[:10])) + (", ..." if len(seeds) > 10 else "")
+        raise QueryValidationError(
+            f"condition {condition} was left out because {len(seeds)} of its runs failed (seed {shown})"
+        )
+
+
+def _resolve_condition(
+    meta: dict[str, Any], conditions: list[dict[str, Any]], condition: int | None
+) -> dict[str, Any]:
+    _reject_failed_condition(meta, condition)
     _require(len(conditions) >= 1)
     if condition is None:
         return conditions[0]

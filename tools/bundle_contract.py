@@ -16,6 +16,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from bundle_runs import MAX_AXIS_VALUES, MAX_CONDITION_INDEX, MAX_RUNS, validate_run_plan, validate_seeds
+from bundle_runs import MAX_SEEDS as MAX_SEEDS
+from bundle_runs import require as _require
+
 SCHEMA_V2 = "hive-study/2"
 SCHEMA_V1 = "hive-research/1"
 QM_SCHEMA = "hive-qm/1"
@@ -23,10 +27,12 @@ STUDY_KINDS = frozenset({"research", "sweep", "lab", "zao"})
 MD_STUDY_KINDS = frozenset({"research", "sweep", "lab"})
 
 MAX_JSON = 1024 * 1024
-MAX_STUDY_JSON = 16 * MAX_JSON
+MAX_RUN_JSON = 16 * MAX_JSON
+# Files that cover a whole study, as MAX_STUDY_JSON_BYTES in crates/hive-analytics/src/sweep.rs.
+MAX_STUDY_JSON = 512 * MAX_JSON
 MAX_CSV = 64 * MAX_JSON
-MAX_SEEDS = 64
-MAX_CONDITIONS = 256
+ANY_SIZE = 2**63 - 1
+MAX_CONDITIONS = MAX_RUNS
 MAX_AXES = 16
 MAX_QM_RESULTS = 64
 
@@ -42,28 +48,12 @@ LEGACY_V1_MANIFEST_KEYS = ("seeds", "steps", "backend", "cutoff", "thermo_every"
 FileChecker = Callable[[str, int], None]
 
 
-def _require(condition: object, message: str = "invalid or incomplete research bundle") -> None:
-    if not condition:
-        raise ValueError(message)
-
-
 def is_numeric(value: object) -> bool:
     return type(value) in (float, int) and math.isfinite(value)  # type: ignore[arg-type]
 
 
 def is_safe_flat_filename(name: object) -> bool:
     return isinstance(name, str) and name not in (".", "..") and bool(FILENAME_RE.fullmatch(name))
-
-
-def validate_seeds(seeds: object) -> list[int]:
-    _require(isinstance(seeds, list) and 1 <= len(seeds) <= MAX_SEEDS, "expected 1..64 seeds")
-    assert isinstance(seeds, list)
-    _require(
-        all(type(s) is int and 0 <= s < 2**64 for s in seeds),
-        "expected unsigned 64-bit integer seeds",
-    )
-    _require(len(set(seeds)) == len(seeds), "expected distinct seeds")
-    return list(seeds)
 
 
 def validate_params(params: object) -> dict[str, int | float]:
@@ -144,7 +134,7 @@ def _validate_v2_axes(raw_axes: Any) -> list[dict[str, Any]]:
         _require(isinstance(path, str) and 1 <= len(path) <= 128, "invalid parameter axis path")
         _require(
             isinstance(values, list)
-            and 1 <= len(values) <= MAX_CONDITIONS
+            and 1 <= len(values) <= MAX_AXIS_VALUES
             and all(is_numeric(v) for v in values),
             "invalid parameter axis values",
         )
@@ -164,7 +154,7 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
     for cond in raw_conditions:
         _require(isinstance(cond, dict), "invalid condition entry")
         idx = cond.get("condition_index")
-        _require(type(idx) is int and 0 <= idx < 1_000_000 and idx not in seen_indices)
+        _require(type(idx) is int and 0 <= idx < MAX_CONDITION_INDEX and idx not in seen_indices)
         seen_indices.add(idx)
         params = validate_params(cond.get("params", {}))
         file_lists: dict[str, list[str] | None] = {}
@@ -178,18 +168,13 @@ def _validate_v2_conditions(raw_conditions: Any, kind: str, seeds: list[int]) ->
                     f"invalid {key} in condition",
                 )
             file_lists[key] = files
+        steps = cond.get("steps")
+        _require(steps is None or (type(steps) is int and 0 < steps < 2**64), "invalid steps in condition")
         config_file = cond.get("config_file")
         if config_file is not None:
             _require(is_safe_flat_filename(config_file), "invalid config_file in condition")
         conditions.append(
-            {
-                "condition_index": idx,
-                "params": params,
-                "run_files": file_lists["run_files"],
-                "thermo_files": file_lists["thermo_files"],
-                "xyz_files": file_lists["xyz_files"],
-                "config_file": config_file,
-            }
+            dict(condition_index=idx, params=params, steps=steps, **file_lists, config_file=config_file)
         )
     return conditions
 
@@ -208,11 +193,10 @@ def _require_artifacts(
 def _check_sweep_condition_files(conditions: list[dict[str, Any]], check_file: FileChecker) -> None:
     for cond in conditions:
         for fname in cond["run_files"] or ():
-            check_file(fname, MAX_STUDY_JSON)
-        for fname in cond["thermo_files"] or ():
-            check_file(fname, MAX_CSV)
-        for fname in cond.get("xyz_files") or ():
-            check_file(fname, MAX_CSV)
+            check_file(fname, MAX_RUN_JSON)
+        # Tools read these on request, each with its own limit. A long run must not hide its study.
+        for fname in (*(cond["thermo_files"] or ()), *(cond["xyz_files"] or ())):
+            check_file(fname, ANY_SIZE)
 
 
 def _check_v2_kind_files(
@@ -253,7 +237,7 @@ def _validate_v2_artifacts(
     required_by_kind: dict[str, tuple[tuple[str, str, int], ...]] = {
         "sweep": (
             ("sweep_summary", "sweep_summary.json", MAX_STUDY_JSON),
-            ("sweep_table", "sweep_table.csv", MAX_CSV),
+            ("sweep_table", "sweep_table.csv", MAX_STUDY_JSON),
         ),
         "lab": (
             ("study_json", "study.json", MAX_STUDY_JSON),
@@ -274,7 +258,7 @@ def _validate_v2_artifacts(
         if (report_html := artifacts.get("report_html")) is not None:
             check_file(report_html, MAX_STUDY_JSON)
         if (ro_crate := artifacts.get("ro_crate")) is not None:
-            check_file(ro_crate, MAX_JSON)
+            check_file(ro_crate, MAX_STUDY_JSON)
 
 
 def _validate_v2_diagnostics(
@@ -290,12 +274,12 @@ def _validate_v2_diagnostics(
         if status == "available":
             _require(diag_meta.get("file") == "diagnostics.json")
             if check_file is not None:
-                check_file("diagnostics.json", MAX_JSON)
+                check_file("diagnostics.json", MAX_STUDY_JSON)
             return True
         return False
     if artifacts.get("diagnostics") == "diagnostics.json":
         if check_file is not None:
-            check_file("diagnostics.json", MAX_JSON)
+            check_file("diagnostics.json", MAX_STUDY_JSON)
         return True
     return False
 
@@ -446,6 +430,7 @@ def validate_manifest_v2(
 
     axes = _validate_v2_axes(raw.get("parameter_axes", []))
     conditions = _validate_v2_conditions(raw.get("conditions"), kind, seeds)
+    run_plan = validate_run_plan(raw, seeds, conditions)
     artifacts = raw.get("artifacts")
     _validate_v2_artifacts(artifacts, kind, seeds, conditions, check_file)
     assert isinstance(artifacts, dict)
@@ -467,6 +452,7 @@ def validate_manifest_v2(
         "diagnostics_available": diag_available,
         "qm_count": len(qm_entries),
         "qm_tools": sorted({entry["tool"] for entry in qm_entries}),
+        **run_plan,
     }
     if kind == "lab" and (trace_csv := artifacts.get("thermo_trace_csv")) is not None:
         meta["thermo_trace_csv"] = trace_csv

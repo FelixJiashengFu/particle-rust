@@ -6,8 +6,8 @@ use hive_analytics::read_extended_xyz;
 use serde_json::Value;
 
 use super::cpu_run_args;
-use crate::cli::FrameSelector;
-use crate::headless::cmd_run;
+use crate::cli::{AnalyzeArgs, FrameSelector};
+use crate::headless::{cmd_analyze, cmd_run};
 
 const FLUID: &str = r"
 name: Restart test
@@ -89,6 +89,40 @@ fn a_continued_run_follows_the_uninterrupted_one() {
     assert_eq!((&start["frame"], &start["step"]), (&1.into(), &30.into()));
     assert_eq!(start["sha256"].as_str().unwrap().len(), 64);
     assert!(json(&path("straight.json"))["provenance"]["start_frame"].is_null());
+}
+
+#[test]
+fn a_trajectory_without_its_end_can_be_continued_and_analyzed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("in.yml"), FLUID).unwrap();
+    let mut first = cpu_run_args(path("in.yml"), 30, path("first.json"));
+    first.out_xyz = Some(path("cut.xyz"));
+    first.xyz_every = Some(10);
+    cmd_run(first).unwrap();
+    let whole = std::fs::read(path("cut.xyz")).unwrap();
+    std::fs::write(path("cut.xyz"), &whole[..whole.len() - 500]).unwrap();
+
+    let from = |frame| {
+        let mut args = cpu_run_args(path("in.yml"), 5, path("next.json"));
+        args.start_from = Some(path("cut.xyz"));
+        args.start_frame = frame;
+        cmd_run(args)
+    };
+    from(FrameSelector::Last).unwrap();
+    let start = &json(&path("next.json"))["provenance"]["start_frame"];
+    assert_eq!((&start["frame"], &start["step"]), (&2.into(), &20.into()));
+    assert!(from(FrameSelector::Index(3)).is_err());
+
+    cmd_analyze(AnalyzeArgs {
+        trajectory: path("cut.xyz"),
+        out_json: Some(path("analysis.json")),
+        ..Default::default()
+    })
+    .unwrap();
+    let analysis = json(&path("analysis.json"));
+    assert_eq!(analysis["step"], 20);
+    assert_eq!(analysis["thermodynamics"]["samples_recorded"], 3);
 }
 
 #[test]
@@ -188,6 +222,7 @@ fn frames_without_velocities_start_thermal_and_mismatches_are_errors() {
         args.start_from = Some(path(file));
         args.out_csv = Some(path("out.csv"));
         args.out_xyz = Some(path("out.xyz"));
+        args.restart.overwrite = true;
         args.set = set.iter().map(|s| (*s).to_string()).collect();
         cmd_run(args)
     };

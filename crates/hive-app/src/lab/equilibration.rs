@@ -1,8 +1,13 @@
-use hive_analytics::{is_drift_significant, series_stats, split_rhat, MIN_RHAT_SAMPLES};
+use hive_analytics::{
+    is_drift_significant, rhat_limit, series_stats, split_rhat, typical_effective_samples,
+    MIN_EFFECTIVE_SAMPLES,
+};
 use serde::{Deserialize, Serialize};
 
-const MIN_EFFECTIVE_SAMPLES: f64 = 20.0;
 const MAX_EQUILIBRATED_RHAT: f64 = 1.01;
+/// Standard errors beyond which a drift refutes equilibrium. A study tests every observable of every
+/// seed, so chance alone often brings one of them past the three errors of a single test.
+const CLEAR_DRIFT: f64 = 4.0;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ThermoSample {
@@ -54,6 +59,30 @@ pub struct ObservableEquilibration {
     pub warnings: Vec<String>,
 }
 
+impl ObservableEquilibration {
+    fn drifts_clearly(&self) -> bool {
+        self.seeds.iter().any(|seed| {
+            seed.drift_err
+                .is_some_and(|err| seed.drift.abs() > CLEAR_DRIFT * err)
+        })
+    }
+
+    /// Whether the runs differ by more than chance explains for their independent samples.
+    fn runs_disagree(&self) -> bool {
+        let typical = typical_effective_samples(self.seeds.iter().map(|seed| seed.n_eff));
+        self.rhat
+            .zip(typical)
+            .is_some_and(|(rhat, n_eff)| rhat > rhat_limit(n_eff))
+    }
+
+    /// Whether every run holds enough independent samples and all runs agree closely. Runs that
+    /// neither converged nor disagree have too few samples to tell.
+    fn converged(&self) -> bool {
+        self.min_n_eff.is_some_and(|n| n >= MIN_EFFECTIVE_SAMPLES)
+            && self.rhat.is_some_and(|r| r <= MAX_EQUILIBRATED_RHAT)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConditionEquilibration {
     pub samples_per_seed: usize,
@@ -97,7 +126,7 @@ pub(super) fn compute_observable_equilibration(
                     max_abs_drift_z = Some(max_abs_drift_z.map_or(z, |cur| cur.max(z)));
                 }
             }
-            let n_eff = st.n as f64 / st.inefficiency.max(1.0);
+            let n_eff = st.effective_samples();
             g_sum += st.inefficiency;
             min_n_eff = Some(min_n_eff.map_or(n_eff, |cur| cur.min(n_eff)));
             seed_stats.push(SeedEquilibration {
@@ -172,34 +201,13 @@ pub(super) fn compute_equilibration(
         push_unique(&mut warnings, w);
     }
 
-    let has_drift = temperature.any_drift_significant
-        || potential_per_site.any_drift_significant
-        || warnings.iter().any(|w| w == "significant_drift");
-    let has_high_rhat = temperature
-        .rhat
-        .is_some_and(|r| r.is_finite() && r > MAX_EQUILIBRATED_RHAT)
-        || potential_per_site
-            .rhat
-            .is_some_and(|r| r.is_finite() && r > MAX_EQUILIBRATED_RHAT)
-        || warnings.iter().any(|w| w == "high_rhat");
-
-    let status = if has_drift || has_high_rhat {
+    let observables = [&temperature, &potential_per_site];
+    // The trend of a handful of samples does not refute equilibrium, just as it does not prove it.
+    let decisive = samples_per_seed as f64 >= MIN_EFFECTIVE_SAMPLES;
+    let drifting = decisive && observables.iter().any(|o| o.drifts_clearly());
+    let status = if drifting || observables.iter().any(|o| o.runs_disagree()) {
         EquilibrationStatus::NotEquilibrated
-    } else if samples_per_seed >= MIN_RHAT_SAMPLES
-        && temperature
-            .min_n_eff
-            .is_some_and(|n| n.is_finite() && n >= MIN_EFFECTIVE_SAMPLES)
-        && potential_per_site
-            .min_n_eff
-            .is_some_and(|n| n.is_finite() && n >= MIN_EFFECTIVE_SAMPLES)
-        && temperature
-            .rhat
-            .is_some_and(|r| r.is_finite() && r <= MAX_EQUILIBRATED_RHAT)
-        && potential_per_site
-            .rhat
-            .is_some_and(|r| r.is_finite() && r <= MAX_EQUILIBRATED_RHAT)
-        && warnings.is_empty()
-    {
+    } else if observables.iter().all(|o| o.converged()) && warnings.is_empty() {
         EquilibrationStatus::Equilibrated
     } else {
         EquilibrationStatus::Inconclusive
@@ -264,6 +272,56 @@ mod tests {
         assert!(eq.potential_per_site.min_n_eff.unwrap() >= 20.0);
     }
 
+    /// Four runs whose values are correlated over three samples, the first one shifted by `shift`.
+    /// They hold about 50 independent samples each.
+    fn correlated_study(first_seed: u64, shift: f64) -> ConditionEquilibration {
+        let traces: Vec<Vec<ThermoSample>> = (0..4)
+            .map(|run| {
+                let mut trace = make_trace(400, first_seed + run, 0.0, 0.0);
+                for i in 1..trace.len() {
+                    let last = trace[i - 1];
+                    let now = &mut trace[i];
+                    now.temperature = 0.72 * last.temperature + 0.28 * now.temperature;
+                    now.potential_per_site =
+                        0.72 * last.potential_per_site + 0.28 * now.potential_per_site;
+                }
+                if run == 0 {
+                    trace.iter_mut().for_each(|s| s.temperature += shift);
+                }
+                trace.split_off(79)
+            })
+            .collect();
+        let refs: Vec<&[ThermoSample]> = traces.iter().map(Vec::as_slice).collect();
+        compute_equilibration(&[1, 2, 3, 4], &refs)
+    }
+
+    #[test]
+    fn runs_that_differ_by_chance_are_not_called_unequilibrated() {
+        let studies: Vec<ConditionEquilibration> = (0..50)
+            .map(|i| correlated_study(100 + 4 * i, 0.0))
+            .collect();
+        let failed = studies
+            .iter()
+            .filter(|s| s.status == EquilibrationStatus::NotEquilibrated);
+        assert!(failed.count() <= 2);
+        let high = |s: &&ConditionEquilibration| s.temperature.rhat.unwrap() > 1.01;
+        assert!(studies.iter().filter(high).count() >= 15);
+        for study in &studies {
+            // The limits of `equilibrated` are as strict as ever.
+            assert_eq!(study.equilibrated, study.warnings.is_empty());
+            assert_eq!(
+                study.warnings.iter().any(|w| w == "high_rhat"),
+                study.temperature.rhat.unwrap() > 1.01
+                    || study.potential_per_site.rhat.unwrap() > 1.01
+            );
+        }
+        // The noise has a standard deviation of 0.0058.
+        for i in 0..20 {
+            let study = correlated_study(1000 + 4 * i, 0.01);
+            assert_eq!(study.status, EquilibrationStatus::NotEquilibrated);
+        }
+    }
+
     #[test]
     fn single_seed_emits_warning_and_is_inconclusive() {
         let t1 = make_trace(256, 17, 0.0, 0.0);
@@ -297,11 +355,13 @@ mod tests {
 
     #[test]
     fn replica_disagreement_high_rhat_reports_not_equilibrated() {
-        let t1 = make_trace(128, 17, 0.0, 0.0);
-        let t2 = make_trace(128, 42, 0.0, 0.5);
-        let eq = compute_equilibration(&[17, 42], &[&t1, &t2]);
-        assert_eq!(eq.status, EquilibrationStatus::NotEquilibrated);
-        assert!(!eq.equilibrated);
-        assert!(eq.warnings.iter().any(|w| w == "high_rhat"));
+        for n in [12, 128] {
+            let t1 = make_trace(n, 17, 0.0, 0.0);
+            let t2 = make_trace(n, 42, 0.0, 0.5);
+            let eq = compute_equilibration(&[17, 42], &[&t1, &t2]);
+            assert_eq!(eq.status, EquilibrationStatus::NotEquilibrated);
+            assert!(!eq.equilibrated);
+            assert!(eq.warnings.iter().any(|w| w == "high_rhat"));
+        }
     }
 }

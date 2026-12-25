@@ -316,6 +316,7 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
         }),
         omitted_reason: Some("too many particles".to_string()),
         omitted_observables: vec!["rdf".to_string()],
+        health: Default::default(),
     };
     let cond_caveats = summarize_caveats([Some(&caveat)]);
     let analytics_params = AnalyticsParams::for_config(&SimulationConfig::default());
@@ -344,6 +345,7 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
         analytics_params: Some(analytics_params.clone()),
         conditions: vec![SweepCondition {
             condition_index: 0,
+            steps: None,
             params: BTreeMap::from([("simulation.target_temp".to_string(), json!(1.0))]),
             n_seeds: 1,
             run_files: vec!["run_c000_s17.json".to_string()],
@@ -360,6 +362,16 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
             bundle_dir: Some("run_c000_s17_bundle".to_string()),
             wall_seconds: 1.25,
         }],
+        failed_runs: vec![FailedRun {
+            condition_index: 1,
+            seed: 17,
+            error: "particles overlap".to_string(),
+        }],
+        execution: Some(ExecutionRecord {
+            target_platform: "aarch64-macos".to_string(),
+            timestamp_utc: "2026-12-25T00:00:00Z".to_string(),
+            gpu_adapter: Some("Apple M2".to_string()),
+        }),
     };
 
     let encoded = serde_json::to_string_pretty(&manifest).unwrap();
@@ -376,4 +388,82 @@ fn full_sweep_manifest_round_trips_all_optional_fields() {
         decoded.runs[0].bundle_dir.as_deref(),
         Some("run_c000_s17_bundle")
     );
+}
+
+#[test]
+fn a_missing_condition_names_its_failed_runs() {
+    let mut fixture = TempSweepDir::new("failed_runs");
+    fixture.manifest["failed_runs"] = json!([
+        { "condition_index": 2, "seed": 42, "error": "particles overlap" },
+        { "condition_index": 7, "seed": 17, "error": "disk full" },
+        { "condition_index": 7, "seed": 73, "error": "disk full" },
+    ]);
+    let manifest: SweepManifest = serde_json::from_value(fixture.manifest).unwrap();
+
+    let error = manifest.condition(7).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "sweep condition 7 was left out because 2 of its runs failed \
+         (seed 17: disk full, seed 73: disk full)"
+    );
+    assert_eq!(manifest.condition(1).unwrap().condition_index, 1);
+    assert_eq!(manifest.failure_note(1), None);
+    assert_eq!(
+        manifest.left_out_note().unwrap(),
+        "2 sweep condition(s) left out because of failed runs: 2, 7"
+    );
+}
+
+#[test]
+fn a_healthy_manifest_gains_no_fields() {
+    let fixture = TempSweepDir::new("healthy");
+    let manifest: SweepManifest = serde_json::from_value(fixture.manifest).unwrap();
+    assert_eq!(manifest.left_out_note(), None);
+    let encoded = serde_json::to_value(&manifest).unwrap();
+    assert!(encoded.get("failed_runs").is_none());
+    assert!(encoded.get("execution").is_none());
+}
+
+#[test]
+fn long_lists_are_shortened() {
+    assert_eq!(list_some([3, 5]), "3, 5");
+    let twenty = list_some(0..20);
+    assert!(twenty.ends_with("18, 19"), "{twenty}");
+    assert_eq!(list_some(0..10_000), format!("{twenty}, ... (9980 more)"));
+}
+
+#[test]
+fn study_files_have_their_own_size_limit() {
+    let fixture = TempSweepDir::new("study_size");
+    let summary = fixture.path.join(SWEEP_SUMMARY_FILENAME);
+    let mut text = serde_json::to_vec(&fixture.manifest).unwrap();
+    text.resize(MAX_JSON_BYTES + 1, b' ');
+    std::fs::write(&summary, text).unwrap();
+
+    let report = compare_paired_sweep(&fixture.path, 0, 1, "materials.pair_count").unwrap();
+    assert_eq!(report.summary.mean_delta, 2.0);
+    let as_run = read_json_file::<Value>(&summary).unwrap_err();
+    assert!(as_run.to_string().contains("exceeds maximum allowed size"));
+
+    let file = File::options().write(true).open(&summary).unwrap();
+    file.set_len(MAX_STUDY_JSON_BYTES as u64 + 1).unwrap();
+    let error = compare_paired_sweep(&fixture.path, 0, 1, "materials.pair_count").unwrap_err();
+    assert!(error.to_string().contains("exceeds maximum allowed size"));
+}
+
+#[test]
+fn study_files_are_compact_and_finite() {
+    let fixture = TempSweepDir::new("study_write");
+    let path = fixture.path.join(SWEEP_SUMMARY_FILENAME);
+    write_study_json_file(&path, &fixture.manifest).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(
+        read_study_json_file::<Value>(&path).unwrap(),
+        fixture.manifest
+    );
+
+    let error = write_study_json_file(&path, &f64::NAN).unwrap_err();
+    assert!(error.to_string().contains("cannot export"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }

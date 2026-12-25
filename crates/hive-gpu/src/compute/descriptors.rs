@@ -255,6 +255,7 @@ pub const ALL_COMPUTE_STAGE_DESCRIPTORS: &[&ComputeStageDescriptor] = &[
     &super::stages::stress::STRESS_THREE_BODY_STAGE,
     &super::stages::stress::STRESS_REDUCE_STAGE,
     &super::stages::reactions::REACTIONS_STAGE,
+    &super::stages::progress::PROGRESS_STAGE,
     &super::stages::visualization::TRAIL_UPDATE_STAGE,
     &super::stages::visualization::COLOR_STAGE,
     &super::stages::visualization::BONDS_STAGE,

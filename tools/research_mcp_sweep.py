@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 import bundle_contract as _contract
-from research_mcp_pkg.io import QueryValidationError
+from research_mcp_pkg.io import MAX_LISTED, QueryValidationError
 from research_mcp_pkg.query import (
     CurveQuery,
     paginate_curve_items,
@@ -29,6 +29,7 @@ from research_mcp_projections import (
     project_trajectory_analyses,
 )
 
+MAX_RUN_JSON = _contract.MAX_RUN_JSON
 MAX_STUDY_JSON = _contract.MAX_STUDY_JSON
 MAX_CURVE_POINTS = 1_000_000
 JsonReader = Callable[[str, int], dict[str, Any]]
@@ -68,8 +69,10 @@ def sweep_order_summary(
     run_files = cond.get("run_files") or []
     dimensions: int | None = None
     per_seed_runs: list[dict[str, Any]] = []
-    for seed, rfile in zip(seeds, run_files, strict=True):
-        run_doc = read_json(rfile, MAX_STUDY_JSON)
+    # Read at most the runs that the reply can list. The observables above cover all seeds.
+    listed = list(zip(seeds, run_files, strict=True))[:MAX_LISTED]
+    for seed, rfile in listed:
+        run_doc = read_json(rfile, MAX_RUN_JSON)
         is_3d = run_doc.get("is_3d")
         _require(type(is_3d) is bool)
         dimensions = 3 if is_3d else 2
@@ -90,6 +93,7 @@ def sweep_order_summary(
             "dimensions": None,
             "observables": None,
         }
+    total = {"runs_total": len(seeds)} if len(seeds) > MAX_LISTED else {}
     return {
         "study": study,
         "study_kind": "sweep",
@@ -99,6 +103,7 @@ def sweep_order_summary(
         "dimensions": dimensions,
         "observables": order_obs,
         "runs": per_seed_runs,
+        **total,
     }
 
 
@@ -137,7 +142,7 @@ def sweep_order_curve(
     run_files = cond.get("run_files")
     _require(isinstance(run_files, list))
     assert isinstance(run_files, list)
-    run_doc = read_json(run_files[seeds.index(seed)], MAX_STUDY_JSON)
+    run_doc = read_json(run_files[seeds.index(seed)], MAX_RUN_JSON)
     is_3d = run_doc.get("is_3d")
     _require(type(is_3d) is bool)
     dimensions = 3 if is_3d else 2
@@ -241,7 +246,7 @@ def sweep_structure_factor(
     run_files = cond.get("run_files")
     _require(isinstance(run_files, list))
     assert isinstance(run_files, list)
-    run_doc = read_json(run_files[seeds.index(target_seed)], MAX_STUDY_JSON)
+    run_doc = read_json(run_files[seeds.index(target_seed)], MAX_RUN_JSON)
     sf_summary = project_structure_factor_summary(run_doc.get("structure_factor"))
     stats_raw = run_doc.get("statistics")
     stats_peak = project_peak(stats_raw.get("structure_factor_peak")) if isinstance(stats_raw, dict) else None

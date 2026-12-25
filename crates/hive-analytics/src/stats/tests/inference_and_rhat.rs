@@ -11,6 +11,7 @@ fn ensemble_stats_handles_empty_single_and_multi_seed() {
     assert!((s1.mean - 4.2).abs() < 1e-12);
     assert_eq!(s1.std, None);
     assert_eq!(s1.sem, None);
+    assert_eq!(s1.ci95, None);
 
     let s4 = ensemble_stats(&[2.0, 4.0, 4.0, 6.0, f64::NAN]).unwrap();
     assert_eq!(s4.n, 4);
@@ -18,6 +19,9 @@ fn ensemble_stats_handles_empty_single_and_multi_seed() {
     let expected_std = (8.0f64 / 3.0).sqrt();
     assert!((s4.std.unwrap() - expected_std).abs() < 1e-12);
     assert!((s4.sem.unwrap() - expected_std / 2.0).abs() < 1e-12);
+    // t(0.975, 3) = 3.182446 times the standard error 0.816497, on either side of 4.
+    let [low, high] = s4.ci95.unwrap();
+    assert!((low - 1.401_543).abs() < 1e-6 && (high - 6.598_457).abs() < 1e-6);
     assert!((s4.min - 2.0).abs() < 1e-12);
     assert!((s4.max - 6.0).abs() < 1e-12);
 }

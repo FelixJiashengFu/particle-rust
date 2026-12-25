@@ -1,6 +1,7 @@
 #[allow(unused_imports)]
 use super::super::*;
 use super::super::{compare::*, sweep::*};
+use super::{execute_and_read, plain_job};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::{find_preset, parse_yaml_config};
@@ -224,24 +225,14 @@ particles:
 "#;
     let cfg = parse_yaml_config(yaml).expect("valid 20001-particle config");
     let out_path = tmp_root.join("run_c000_s1.json");
-    let job = SweepJob {
-        condition_index: 0,
-        seed: 1,
-        applied_overrides: BTreeMap::new(),
-        out_path: out_path.clone(),
-        bundle_dir: None,
-        thermo_csv_path: tmp_root.join("run_c000_s1_thermo.csv"),
-        materials_csv_path: None,
-        xyz_path: None,
-    };
+    let job = plain_job(out_path.clone(), 0, 1, BTreeMap::new(), 0);
 
-    let outcome = execute_sweep_job(
+    let outcome = execute_and_read(
         &SweepExecContext {
             base_cfg: &cfg,
             preset_id: None,
             config_path: None,
             backend: BackendChoice::Cpu,
-            steps: 0,
             include_curves: false,
             xyz_every: None,
             xyz_include_analytics: false,

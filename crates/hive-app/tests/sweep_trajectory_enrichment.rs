@@ -568,9 +568,9 @@ interactions:
         2.5
     );
 
-    // Trajectory hydration has no interaction virial, so `analyze` outputs always carry the
-    // kinetic-only-pressure caveat. Strict compare may flag that caveat, but the provenance flags
-    // (seed, overrides, analytics params) must not introduce any compatibility mismatch.
+    // Three frames without an interaction virial carry two caveats. The provenance flags (seed,
+    // overrides, analytics params) must not introduce any compatibility mismatch.
+    let expected = ["kinetic-only pressure", "drift was not tested"];
     let strict_out = run_cli(&[
         "compare",
         "--strict",
@@ -588,9 +588,9 @@ interactions:
             !issues.is_empty()
                 && issues
                     .iter()
-                    .all(|l| l.contains("[caveat]") && l.contains("kinetic-only pressure")),
-            "compare --strict on analyze outputs failed for reasons other than the \
-             kinetic-only pressure caveat:\n{strict_err}"
+                    .all(|l| l.contains("[caveat]") && expected.iter().any(|e| l.contains(e))),
+            "compare --strict on analyze outputs failed for reasons other than \
+             {expected:?}:\n{strict_err}"
         );
     }
 

@@ -468,10 +468,10 @@ fn paired_sweep_cli_end_to_end_and_tamper_detection() {
         serde_json::from_str(&fs::read_to_string(&missing_caveats_out).unwrap()).unwrap();
     assert_eq!(missing_report["caveats"]["has_caveats"], true);
     assert_eq!(missing_report["caveats"]["missing_caveats_count"], 1);
-    assert_eq!(
-        missing_report["caveats"]["flagged_runs"][0]["reasons"],
-        serde_json::json!(["missing_caveats"])
-    );
+    // Runs this short also drift, which flags other files.
+    let flagged = &missing_report["caveats"]["flagged_runs"];
+    let missing = |r: &Value| r["reasons"] == serde_json::json!(["missing_caveats"]);
+    assert!(flagged.as_array().unwrap().iter().any(missing));
 
     // Tamper with seed metadata in one run file and ensure paired-sweep rejects it.
     data["provenance"]["seed"] = serde_json::json!(88);

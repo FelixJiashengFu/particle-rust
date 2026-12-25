@@ -83,6 +83,8 @@ pub struct RunMetadata {
     pub msd_fit_skip: Option<f64>,
     pub kinetic_only_pressure_through_step: Option<u64>,
     pub analytics_params_raw: Option<Value>,
+    /// Steps that the run made. A run from a saved frame counts on from the step of that frame.
+    pub steps: Option<u64>,
 }
 
 impl RunMetadata {
@@ -137,6 +139,14 @@ impl RunMetadata {
             .and_then(|p| p.get("analytics_params"))
             .filter(|v| !v.is_null())
             .cloned();
+        let start_step = provenance
+            .as_ref()
+            .and_then(|p| p.start_frame.as_ref())
+            .map_or(0, |start| start.step);
+        let steps = val
+            .get("step")
+            .and_then(Value::as_u64)
+            .map(|step| step.saturating_sub(start_step));
         Self {
             schema_version,
             provenance,
@@ -146,6 +156,7 @@ impl RunMetadata {
             msd_fit_skip,
             kinetic_only_pressure_through_step,
             analytics_params_raw,
+            steps,
         }
     }
 

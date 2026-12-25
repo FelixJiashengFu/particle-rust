@@ -370,11 +370,11 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$。最小二乘斜率超过经验误差 $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](../crates/hive-analytics/src/stats/mod.rs)
-- **由涨落求热容**。第一式来自正则系综平均能量对温度的导数，第二式来自微正则 Lebowitz–Percus–Verlet 动能涨落关系。解读估计值时要满足相应系综假设。导出会标记 Berendsen 控温、退火、最小化和零摩擦 Langevin 等配置。
+- **相关样本与漂移**。标准误取两种估计中的较大者：满足块数条件的各分块层中的最大值，以及在五个相关时间内对自相关求和的结果。后者给出每个独立样本对应的相关样本数 $g$，再增大为 $`g/[1-5(g-1)/n]`$，但不超过 $n$。统计低效因子为 $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$，$n$ 除以它即独立样本数，少于 20 时误差只是粗略估计。最小二乘斜率超过 $`\sqrt{12s^2/m}\,e^{3/(m-3)}/\Delta t_{\rm span}`$ 的三倍时标记漂移，其中 $s$ 是样本围绕拟合抛物线的离散，$m$ 是其中的独立样本数，指数最大取 3。各次运行各有 $m$ 个独立样本时，split $\hat R$ 超过 $`\max(1.05,\sqrt{1+8/m})`$ 才算不一致。默认丢弃开头 20% 的有限值样本。[统计实现](../crates/hive-analytics/src/stats/mod.rs)
+- **由涨落求热容**。第一式为精确的动能部分加上势能 $U$ 的涨落，第二式来自微正则 Lebowitz–Percus–Verlet 动能涨落关系。样本方差除以 $`1-(g-1)/(n-1)`$。若能量仍在漂移或开头仍在弛豫、独立样本少于 10 个，或运行没有正则涨落，则不给出数值，原因写入 `cv_omitted_reason`。导出会标记 Berendsen 控温、退火、最小化和零摩擦 Langevin 等配置。
 
 ```math
-\frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
+\frac{C_V}{N k_B}\Big|_{NVT} = \frac d2+\frac{\langle \delta U^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
 ```
 
 - **流体的体相性质**（[fluid](../crates/hive-analytics/src/fluid/mod.rs)）：`fluid state` 由恒压涨落求压缩率、膨胀系数和热容。`fluid viscosity` 在恒能运行中积分压强张量的自关联函数，并测量带 Yeh–Hummer 尺寸修正的自扩散系数。[公式](THEORY.md#fluid-response-and-transport--流体响应与输运)

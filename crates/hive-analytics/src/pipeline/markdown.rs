@@ -4,7 +4,7 @@ use super::config::{ExportCaveats, RunProvenance};
 use crate::caveats::is_drift_significant;
 
 /// Formats a thermodynamic summary into a Markdown table preserving `drift_err`,
-/// drift significance flags (`|drift| > 3 * drift_err`), non-canonical `C_V` warnings,
+/// drift significance flags (`|drift| > 3 * drift_err`), the reason for a missing `C_V`,
 /// equilibration discard fraction, and compact run provenance.
 pub fn format_thermo_markdown_table(
     sum: &ThermoSummary,
@@ -38,24 +38,18 @@ pub fn format_thermo_markdown_table(
 
     let ens = match sum.ensemble {
         Ensemble::Nve => "NVE · kinetic fluctuations (Lebowitz)",
-        Ensemble::Nvt => "NVT · total-energy fluctuations",
+        Ensemble::Nvt => "NVT · potential-energy fluctuations",
         Ensemble::Npt => "NPT · not defined by energy fluctuations",
     };
-    let cv = sum
-        .cv_per_particle
-        .map_or("—".to_string(), |v| format!("{v:.3}"));
-
-    if caveats.canonical_fluctuations {
-        md.push_str(&format!("\nC_V/(N k_B) = {cv} ({ens})\n"));
+    let cv = if !caveats.canonical_fluctuations {
+        let reason = caveats.non_canonical_reason.as_deref();
+        format!("— (not canonical: {})", reason.unwrap_or("unknown"))
+    } else if let Some(value) = sum.cv_per_particle {
+        format!("{value:.3} ({ens})")
     } else {
-        let reason = caveats
-            .non_canonical_reason
-            .as_deref()
-            .unwrap_or("non-canonical ensemble");
-        md.push_str(&format!(
-            "\nC_V/(N k_B) = {cv} ({ens}) — ⚠ WARNING: not canonical, indicative only ({reason})\n"
-        ));
-    }
+        format!("— ({})", sum.cv_omitted_reason.as_deref().unwrap_or(ens))
+    };
+    md.push_str(&format!("\nC_V/(N k_B) = {cv}\n"));
 
     md.push_str(&format!(
         "Equilibration discard: {:.0}% (stats_discard={:.2})\n",

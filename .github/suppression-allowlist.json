@@ -3,7 +3,6 @@
     "crates/hive-analytics/src/pipeline/heavy.rs": 1,
     "crates/hive-app/src/experiment/compare.rs": 1,
     "crates/hive-app/src/experiment/manifest.rs": 1,
-    "crates/hive-app/src/experiment/sweep.rs": 2,
     "crates/hive-app/src/export_helpers.rs": 1,
     "crates/hive-app/src/lab/study.rs": 2
   },
@@ -52,8 +51,7 @@
     "crates/hive-app/src/ui/themes/mod.rs": 1,
     "crates/hive-app/src/ui/toasts.rs": 1,
     "crates/hive-app/src/ui/visuals_tab.rs": 1,
-    "crates/hive-app/src/zao/view/scene.rs": 2,
-    "crates/hive-core/src/init.rs": 1
+    "crates/hive-app/src/zao/view/scene.rs": 2
   },
   "noqa_c901_tools": {
     "tools/hive_xyz.py": 2,

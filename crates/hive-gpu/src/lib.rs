@@ -20,7 +20,7 @@ pub use frame_readback::{CompletedFrame, FrameReadbackRing};
 pub use glass::{
     GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape, MAX_GLASS_SHAPES,
 };
-pub use limits::{GpuLimitError, GpuLimitsValidator};
+pub use limits::{with_buffer_limits_of, GpuLimitError, GpuLimitsValidator};
 pub use readback::{
     build_particle_snapshot, InspectedParticle, RawSnapshotReadback, READBACK_RING_SLOTS,
 };

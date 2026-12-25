@@ -97,3 +97,36 @@ fn failed_preset_reload_preserves_studio_state_and_backend_overrides() {
         .iter()
         .any(|t| t.kind == ToastKind::Error));
 }
+
+#[test]
+fn a_gpu_fault_pauses_the_run_with_one_message_and_a_reload_clears_it() {
+    let preset = &builtin_presets()[0];
+    let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+    let config = state.sim.effective_config().clone();
+    let Ok(engine) = GpuSimulation::new_headless(&config, 1) else {
+        eprintln!("Skipping GPU fault test: no wgpu adapter available");
+        return;
+    };
+    let sim = GpuSimHandle::new(engine);
+    state.sim.resume();
+    sim.report_gpu_fault(&mut state);
+    assert!(!state.runtime.has_gpu_fault());
+
+    sim.with_sim("test", GpuSimulation::lose_next_batch_for_test)
+        .unwrap();
+    sim.step(4).unwrap();
+    assert!(sim.readback_snapshot().unwrap().is_err());
+    for _ in 0..3 {
+        sim.report_gpu_fault(&mut state);
+    }
+    assert!(state.runtime.has_gpu_fault() && state.sim.paused);
+    assert_eq!(state.chrome.toasts.len(), 1);
+    assert!(state.chrome.toasts[0].text.contains("GPU left out"));
+
+    sim.reload_config(&config, &RuntimeOverrides::default(), 1)
+        .unwrap()
+        .expect("the device still works");
+    state.runtime.clear_gpu_fault();
+    sim.report_gpu_fault(&mut state);
+    assert!(!state.runtime.has_gpu_fault());
+}

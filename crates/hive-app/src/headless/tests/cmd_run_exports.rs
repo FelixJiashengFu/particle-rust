@@ -57,7 +57,7 @@ fn cmd_run_requires_config_or_preset() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,
@@ -110,7 +110,7 @@ fn cmd_run_cpu_exports_diffusion_json_csv_and_xyz() {
         out_materials: None,
         out_mixing: None,
         out_dir: None,
-
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,
@@ -228,6 +228,7 @@ fn cmd_run_oled_bundle_and_out_materials_exports_morphology() {
         out_materials: Some(standalone_csv.clone()),
         out_mixing: None,
         out_dir: Some(bundle_dir.clone()),
+        restart: Default::default(),
         include_curves: false,
         render_png: None,
         width: 320,

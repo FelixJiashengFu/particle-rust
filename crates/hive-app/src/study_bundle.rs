@@ -10,6 +10,7 @@ mod sha256;
 pub use sha256::{sha256_file, sha256_hex};
 
 use anyhow::{bail, ensure, Context, Result};
+use hive_analytics::sweep::{ExecutionRecord, FailedRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -18,10 +19,10 @@ mod diagnostics;
 #[cfg(test)]
 use diagnostics::DIAGNOSTICS_ENGINE_NATIVE;
 pub use diagnostics::{
-    build_native_diagnostics, build_native_diagnostics_with_warnings, write_diagnostics_json,
-    ConditionDiagnosticInput, ConditionDiagnosticsV2, DiagnosticSeriesInput, DiagnosticsDocumentV2,
-    ObservableDiagnosticsV2, ReplicaDiagnosticsV2, RunDiagnosticsV2, DIAGNOSTICS_FILENAME,
-    DIAGNOSTICS_SCHEMA_V2,
+    build_native_diagnostics, build_native_diagnostics_with_warnings, unconverged_observables,
+    write_diagnostics_json, ConditionDiagnosticInput, ConditionDiagnosticsV2,
+    DiagnosticSeriesInput, DiagnosticsDocumentV2, ObservableDiagnosticsV2, ReplicaDiagnosticsV2,
+    RunDiagnosticsV2, DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2,
 };
 
 pub const STUDY_SCHEMA_V2: &str = "hive-study/2";
@@ -48,6 +49,9 @@ pub struct ParameterAxisRef {
 pub struct ConditionRef {
     pub condition_index: usize,
     pub params: BTreeMap<String, f64>,
+    /// Length of its runs, if it differs from `steps` of the study.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +143,10 @@ pub struct StudyManifestV2 {
     pub artifacts: StudyArtifacts,
     pub diagnostics: DiagnosticsStatus,
     pub openmm_passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_runs: Vec<FailedRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionRecord>,
 }
 
 /// Writes `manifest.json` pretty-printed with a trailing newline.

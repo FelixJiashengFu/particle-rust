@@ -1,6 +1,7 @@
 use super::super::sweep::*;
 #[allow(unused_imports)]
 use super::super::*;
+use super::{execute_and_read, plain_job};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::parse_yaml_config;
@@ -72,7 +73,6 @@ interactions:
         preset_id: None,
         config_path: cfg_path.to_str(),
         backend: BackendChoice::Gpu,
-        steps,
         materials_opts,
         analysis: &AnalysisWindowArgs::default(),
     };
@@ -84,19 +84,10 @@ interactions:
 
         for &seed in &seeds {
             let fresh_out = fresh_dir.join(format!("fresh_c{cond_idx:03}_s{seed}.json"));
-            let job = SweepJob {
-                condition_index: cond_idx,
-                seed,
-                applied_overrides: applied.clone(),
-                out_path: fresh_out.clone(),
-                materials_csv_path: None,
-                bundle_dir: None,
-                thermo_csv_path: fresh_out.clone().with_extension("csv"),
-                xyz_path: None,
-            };
+            let job = plain_job(fresh_out.clone(), cond_idx, seed, applied.clone(), steps);
             // Passing None forces a fresh GpuSimulation::new_headless run via SimBackend::try_new.
             let fresh_outcome =
-                execute_sweep_job(&exec_ctx, &job, None).expect("fresh GPU sweep job");
+                execute_and_read(&exec_ctx, &job, None).expect("fresh GPU sweep job");
 
             let reused_json: Value = serde_json::from_str(
                 &fs::read_to_string(sweep_dir.join(sweep_run_filename(cond_idx, seed))).unwrap(),
@@ -169,7 +160,6 @@ interactions:
         preset_id: None,
         config_path: None,
         backend: BackendChoice::Gpu,
-        steps: 10,
         materials_opts: None,
         analysis: &AnalysisWindowArgs::default(),
     };
@@ -181,43 +171,34 @@ interactions:
     let mut cond0_overrides = BTreeMap::new();
     cond0_overrides.insert("simulation.target_velocity".to_string(), 7.0);
     cond0_overrides.insert("interactions.morse.A-A.De".to_string(), 20.0);
-    let job0 = SweepJob {
-        condition_index: 0,
-        seed: 5,
-        applied_overrides: cond0_overrides,
-        out_path: tmp_root.join("reused_c000_s5.json"),
-        materials_csv_path: None,
-        bundle_dir: None,
-        thermo_csv_path: tmp_root.join("reused_c000_s5.json").with_extension("csv"),
-        xyz_path: None,
-    };
-    execute_sweep_job(&exec_ctx, &job0, Some(&mut gpu)).expect("reused cond0");
+    let job0 = plain_job(
+        tmp_root.join("reused_c000_s5.json"),
+        0,
+        5,
+        cond0_overrides,
+        10,
+    );
+    execute_and_read(&exec_ctx, &job0, Some(&mut gpu)).expect("reused cond0");
 
     // Condition 1 has no overrides; must match a fresh run with no overrides.
-    let job1_reused = SweepJob {
-        condition_index: 1,
-        seed: 9,
-        applied_overrides: BTreeMap::new(),
-        out_path: tmp_root.join("reused_c001_s9.json"),
-        materials_csv_path: None,
-        bundle_dir: None,
-        thermo_csv_path: tmp_root.join("reused_c001_s9.json").with_extension("csv"),
-        xyz_path: None,
-    };
+    let job1_reused = plain_job(
+        tmp_root.join("reused_c001_s9.json"),
+        1,
+        9,
+        BTreeMap::new(),
+        10,
+    );
     let reused_outcome =
-        execute_sweep_job(&exec_ctx, &job1_reused, Some(&mut gpu)).expect("reused cond1");
+        execute_and_read(&exec_ctx, &job1_reused, Some(&mut gpu)).expect("reused cond1");
 
-    let job1_fresh = SweepJob {
-        condition_index: 1,
-        seed: 9,
-        applied_overrides: BTreeMap::new(),
-        out_path: tmp_root.join("fresh_c001_s9.json"),
-        materials_csv_path: None,
-        bundle_dir: None,
-        thermo_csv_path: tmp_root.join("fresh_c001_s9.json").with_extension("csv"),
-        xyz_path: None,
-    };
-    let fresh_outcome = execute_sweep_job(&exec_ctx, &job1_fresh, None).expect("fresh cond1");
+    let job1_fresh = plain_job(
+        tmp_root.join("fresh_c001_s9.json"),
+        1,
+        9,
+        BTreeMap::new(),
+        10,
+    );
+    let fresh_outcome = execute_and_read(&exec_ctx, &job1_fresh, None).expect("fresh cond1");
 
     assert_eq!(
         reused_outcome.observables.keys().collect::<Vec<_>>(),
@@ -264,6 +245,7 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         seed: 42,
         start_from: None,
         start_frame: Default::default(),
+        restart: Default::default(),
         out_xyz: None,
         out_csv: None,
         out_json: Some(run_json.clone()),
@@ -286,7 +268,6 @@ fn run_out_json_and_sweep_order_history_stats_parity() {
         materials: Default::default(),
     })
     .expect("cmd_run --out-json");
-
     cmd_sweep(SweepArgs {
         analytics: Default::default(),
         include_curves: Default::default(),
@@ -410,74 +391,6 @@ fn write_compare_csv_encodes_untrusted_observable_keys_and_preserves_negative_nu
     assert!(text.contains("\n'@SUM(A1),2,"));
     assert!(text.contains("\n'\t=cmd,2,"));
     assert!(text.contains("\n\"'\r=evil,\"\"q\"\"\",2,"));
-
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn write_sweep_table_csv_encodes_axis_and_observable_headers() {
-    let _tmp_dir = tempfile::tempdir().unwrap();
-    let dir = _tmp_dir.path().to_path_buf();
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sweep_table.csv");
-
-    let axes = vec![
-        SweepAxis {
-            path: "particles.a,+1+1.radius".into(),
-            values: vec![-1.5],
-        },
-        SweepAxis {
-            path: "=evil\"axis\nline2".into(),
-            values: vec![2.0],
-        },
-    ];
-    let mut params = BTreeMap::new();
-    params.insert("particles.a,+1+1.radius".into(), -1.5);
-    params.insert("=evil\"axis\nline2".into(), 2.0);
-
-    let mut stats = BTreeMap::new();
-    stats.insert(
-        "thermodynamics.temperature".into(),
-        EnsembleStats {
-            n: 1,
-            mean: 1.0,
-            std: None,
-            sem: None,
-            min: 1.0,
-            max: 1.0,
-        },
-    );
-    stats.insert(
-        "=obs,1".into(),
-        EnsembleStats {
-            n: 1,
-            mean: -2.5,
-            std: None,
-            sem: None,
-            min: -2.5,
-            max: -2.5,
-        },
-    );
-
-    write_sweep_table_csv(
-        &path,
-        &axes,
-        &[params],
-        &[stats],
-        &[summarize_caveats([None])],
-        &[1],
-    )
-    .unwrap();
-    let text = fs::read_to_string(&path).unwrap();
-
-    // Untrusted axis paths and observable headers are quoted and formula-neutralized.
-    assert!(!text.contains(",particles.a,+1+1.radius,"));
-    assert!(text.contains(",\"particles.a,+1+1.radius\","));
-    assert!(text.contains(",\"'=evil\"\"axis\nline2\","));
-    assert!(text.contains(",\"'=obs,1_mean\",\"'=obs,1_std\",\"'=obs,1_sem\""));
-    assert!(text.contains(",thermodynamics.temperature_mean,thermodynamics.temperature_std,thermodynamics.temperature_sem"));
-    // Negative numeric cells remain unprefixed.
-    assert!(text.contains("\n0,-1.5,2,1,-2.50000000,,,1.00000000,"));
 
     fs::remove_dir_all(&dir).unwrap();
 }

@@ -8,7 +8,7 @@ use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::{Msg, UiLang};
 
 use super::clusters::clusters_section;
-use super::statistics::statistics_grid;
+use super::statistics::{statistics_cv_row, statistics_grid};
 use super::*;
 
 mod cache_and_helpers;

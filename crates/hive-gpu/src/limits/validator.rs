@@ -4,7 +4,7 @@ use hive_core::{ParticleGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT};
 
 use crate::limits::buffer_plan::{
     BufferPlanEntry, BufferValidationKind, SimulationBufferPlan, SwBufferPlan,
-    REACTION_CLAIMS_HEADER_BYTES,
+    REACTION_CLAIMS_HEADER_BYTES, REACTION_CLAIM_BYTES,
 };
 use crate::limits::{GpuLimitError, MAX_PREFIX_SUM_ELEMENTS, PREFIX_SUM_BLOCK_ELEMS};
 use crate::types::{SwBondGpu, SW_MAX_BONDS_PER_PARTICLE};
@@ -198,7 +198,8 @@ impl GpuLimitsValidator {
         let max_by_wg =
             (self.limits.max_compute_workgroups_per_dimension as u64).saturating_mul(64);
         let max_by_particles = max_storage / (size_of::<ParticleGpu>() as u64);
-        let max_by_reaction_claims = max_storage.saturating_sub(REACTION_CLAIMS_HEADER_BYTES) / 4;
+        let max_by_reaction_claims =
+            max_storage.saturating_sub(REACTION_CLAIMS_HEADER_BYTES) / REACTION_CLAIM_BYTES;
         let mut cap = (MAX_PARTICLE_COUNT as u64)
             .min(max_by_wg)
             .min(max_by_particles)
@@ -232,7 +233,7 @@ impl GpuLimitsValidator {
         self.validate_sw_plan(&plan)
     }
 
-    /// Validates a precomputed [`SimulationBufferPlan`] (workgroups, all 27 core buffers, and
+    /// Validates a precomputed [`SimulationBufferPlan`] (workgroups, all 28 core buffers, and
     /// prefix-sum levels) against device limits.
     pub fn validate_simulation_plan(
         &self,

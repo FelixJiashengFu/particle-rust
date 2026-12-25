@@ -1,3 +1,5 @@
+mod correlated_series;
+mod heat_capacity;
 mod inference_and_rhat;
 mod series_and_structure;
 

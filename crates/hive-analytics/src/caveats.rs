@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::ExportCaveats;
-use crate::stats::{SeriesStats, ThermoSummary};
+use crate::stats::{series_stats, SeriesStats, ThermoSummary};
+use crate::thermo::ThermoPoint;
 
 /// Per-observable drift significance flags (`|drift| > 3 * drift_err`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,16 @@ impl DriftSignificance {
             pressure: is_drift_significant(&sum.pressure),
             density: sum.density.as_ref().is_some_and(is_drift_significant),
         }
+    }
+
+    /// The flags of a summary of `points`, or `None` when the test could not have raised one: it
+    /// has to recognise the clearest trend there is, a straight line sampled at the same times.
+    pub fn tested(sum: &ThermoSummary, points: &[ThermoPoint], discard: f64) -> Option<Self> {
+        let flags = Self::from_thermo_summary(sum);
+        let times: Vec<f64> = points.iter().map(|point| point.time).collect();
+        let line = series_stats(&times, &times, discard);
+        let usable = line.is_some_and(|line| is_drift_significant(&line));
+        (usable || flags.flagged().next().is_some()).then_some(flags)
     }
 
     /// Names of the drifting series, in a fixed order.
@@ -97,6 +108,18 @@ pub struct CaveatsSummary {
     pub omitted_observables: Vec<String>,
     pub omitted_reasons: Vec<String>,
     pub missing_caveats_runs: usize,
+    /// Runs shaped by the velocity and force caps or by values that are not finite.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unstable_runs: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub temperature_off_target_runs: usize,
+    /// Runs with too few samples for the drift test.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub drift_untested_runs: usize,
+    /// Observables with too few independent samples or with replicas that disagree. The caveats
+    /// of single runs do not show this, so [`summarize_caveats`] leaves the list empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconverged_observables: Vec<String>,
 }
 
 /// Summarizes an iterator of optional per-run [`ExportCaveats`] into a canonical [`CaveatsSummary`].
@@ -109,6 +132,9 @@ pub fn summarize_caveats<'a>(
     let mut non_canonical_runs = 0usize;
     let mut runs_with_drift = 0usize;
     let mut missing_caveats_runs = 0usize;
+    let mut unstable_runs = 0usize;
+    let mut temperature_off_target_runs = 0usize;
+    let mut drift_untested_runs = 0usize;
     let mut drift_counts = DriftCounts::default();
     let mut non_canonical_reasons_set = BTreeSet::new();
     let mut omitted_observables_set = BTreeSet::new();
@@ -126,6 +152,9 @@ pub fn summarize_caveats<'a>(
                 non_canonical_reasons_set.insert(reason.clone());
             }
         }
+        unstable_runs += usize::from(c.health.instability.is_some());
+        temperature_off_target_runs += usize::from(c.health.temperature_off_target);
+        drift_untested_runs += usize::from(c.drift_significant.is_none());
         if let Some(d) = c.drift_significant {
             if d.temperature {
                 drift_counts.temperature += 1;
@@ -179,13 +208,19 @@ pub fn summarize_caveats<'a>(
         omitted_observables: omitted_observables_set.into_iter().collect(),
         omitted_reasons: omitted_reasons_set.into_iter().collect(),
         missing_caveats_runs,
+        unstable_runs,
+        temperature_off_target_runs,
+        drift_untested_runs,
+        unconverged_observables: Vec::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::{Instability, RunHealth};
     use crate::pipeline::DriftSignificance;
+    use crate::stats::{thermo_summary, Ensemble};
 
     #[test]
     fn summarize_caveats_counts_missing_and_round_trips() {
@@ -202,6 +237,7 @@ mod tests {
             }),
             omitted_reason: Some("particle count exceeded threshold".to_string()),
             omitted_observables: vec!["rdf".to_string(), "sq".to_string()],
+            health: Default::default(),
         };
         let clean = ExportCaveats {
             canonical_fluctuations: true,
@@ -216,6 +252,7 @@ mod tests {
             }),
             omitted_reason: None,
             omitted_observables: Vec::new(),
+            health: Default::default(),
         };
 
         let summary = summarize_caveats([Some(&flagged), Some(&clean), None]);
@@ -245,6 +282,105 @@ mod tests {
         assert_eq!(parsed, summary);
     }
 
+    fn caveats(health: RunHealth, drift: Option<DriftSignificance>) -> ExportCaveats {
+        ExportCaveats {
+            canonical_fluctuations: true,
+            non_canonical_reason: None,
+            drift_significant: drift,
+            omitted_reason: None,
+            omitted_observables: Vec::new(),
+            health,
+        }
+    }
+
+    #[test]
+    fn unreliable_runs_are_counted_and_old_files_still_load() {
+        let unstable = RunHealth {
+            instability: Some(Instability {
+                checked: 100,
+                capped: 40,
+                non_finite: 0,
+                first_step: 10,
+            }),
+            temperature_off_target: true,
+        };
+        let steady = Some(DriftSignificance::default());
+        let healthy = caveats(RunHealth::default(), steady);
+        let clean = summarize_caveats([Some(&healthy)]);
+        let json = serde_json::to_value(&clean).expect("serialize");
+        for name in [
+            "unstable_runs",
+            "temperature_off_target_runs",
+            "drift_untested_runs",
+            "unconverged_observables",
+        ] {
+            assert!(json.get(name).is_none(), "{name} in {json}");
+        }
+        // A v0.17.0 file has none of the new names.
+        let loaded: CaveatsSummary = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(loaded, clean);
+        let run = serde_json::to_value(&healthy).expect("serialize");
+        assert_eq!(run.as_object().map(serde_json::Map::len), Some(5), "{run}");
+        assert_eq!(
+            serde_json::from_value::<ExportCaveats>(run).expect("deserialize"),
+            healthy
+        );
+
+        let exploded = caveats(unstable, steady);
+        let short = caveats(RunHealth::default(), None);
+        let summary = summarize_caveats([Some(&exploded), Some(&healthy), Some(&short), None]);
+        assert_eq!(summary.unstable_runs, 1);
+        assert_eq!(summary.temperature_off_target_runs, 1);
+        assert_eq!(summary.drift_untested_runs, 1);
+        assert_eq!(summary.missing_caveats_runs, 1);
+        let json = serde_json::to_string(&summary).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<CaveatsSummary>(&json).expect("deserialize"),
+            summary
+        );
+    }
+
+    #[test]
+    fn a_series_too_short_for_the_drift_test_is_not_called_steady() {
+        let points = |samples: u64, slope: f32| -> Vec<ThermoPoint> {
+            (0..samples)
+                .map(|i| {
+                    let value = 1.0 + slope * i as f32 + if i % 2 == 0 { 0.1 } else { -0.1 };
+                    ThermoPoint {
+                        step: i,
+                        time: 0.1 * i as f64,
+                        kinetic_energy: value,
+                        potential_energy: value,
+                        total_energy: value,
+                        temperature: value,
+                        msqv: value,
+                        pressure: value,
+                        per_species_msqv: Vec::new(),
+                        per_species_counts: Vec::new(),
+                        volume: None,
+                    }
+                })
+                .collect()
+        };
+        let test = |points: &[ThermoPoint]| {
+            let summary = thermo_summary(points, 100, true, Ensemble::Nvt, 0.2)?;
+            DriftSignificance::tested(&summary, points, 0.2)
+        };
+        assert_eq!(test(&points(3, 0.0)), None);
+        let long = test(&points(400, 0.0)).expect("400 samples are enough");
+        assert_eq!(long.flagged().count(), 0);
+        let rising = test(&points(400, 1.0)).expect("400 samples are enough");
+        assert_eq!(rising.flagged().count(), 5);
+        // Whatever the length, a series counts as tested only if a straight line would be found.
+        for samples in 5..60 {
+            let line = points(samples, 1e6);
+            if test(&points(samples, 0.0)).is_some() {
+                let found = test(&line).expect("the same times");
+                assert_eq!(found.flagged().count(), 5, "{samples} samples");
+            }
+        }
+    }
+
     #[test]
     fn missing_caveat_clears_canonical_fluctuations() {
         let clean = ExportCaveats {
@@ -253,6 +389,7 @@ mod tests {
             drift_significant: None,
             omitted_reason: None,
             omitted_observables: Vec::new(),
+            health: Default::default(),
         };
         assert!(summarize_caveats([Some(&clean)]).canonical_fluctuations);
         let with_missing = summarize_caveats([Some(&clean), None]);

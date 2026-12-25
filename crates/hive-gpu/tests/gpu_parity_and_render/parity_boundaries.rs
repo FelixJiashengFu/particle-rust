@@ -253,6 +253,7 @@ interactions:
 #[test]
 fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
     use hive_core::{AuxParticleGpu, ParticleGpu, SimUniformsGpu, SimulationConfig};
+    use hive_gpu::compute::SPATIAL_HASH_STAGE;
     use wgpu::util::DeviceExt;
 
     // Borrow headless device/queue from a minimal GpuSimulation
@@ -261,113 +262,13 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
     let device = gpu.device().clone();
     let queue = gpu.queue().clone();
 
-    let shader_src = hive_gpu::shaders::SPATIAL_HASH;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("spatial_hash_parity_test"),
-        source: wgpu::ShaderSource::Wgsl(shader_src.into()),
-    });
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("spatial_hash_parity_bgl"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 7,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
-    });
-    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("spatial_hash_parity_pl"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    let make_pipe = |entry: &str| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    };
+    let (module, bgl, pl) =
+        SPATIAL_HASH_STAGE.create_shader_and_layout(&device, hive_gpu::shaders::SPATIAL_HASH);
+    let make_pipe =
+        |entry: &str| SPATIAL_HASH_STAGE.make_pipeline(&device, entry, &pl, &module, entry);
     let pipe_zero = make_pipe("zero_cells");
     let pipe_count = make_pipe("count_cells");
+    let pipe_list = make_pipe("list_particles");
     let pipe_scatter = make_pipe("scatter_particles");
 
     let cases: &[([f32; 3], f32, bool)] = &[
@@ -443,7 +344,8 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
                 pos_radius: [p[0], p[1], p[2], 1.0],
                 vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
                 force_pot: [0.0; 4],
-                meta: [0, i as u32, u32::MAX, 0],
+                // Descending, and every orig_id twice, so that the sort has work to do.
+                meta: [0, ((n_particles - 1 - i) / 2) as u32, i as u32, 0],
             })
             .collect();
         let aux_src = vec![AuxParticleGpu::default(); n_particles];
@@ -494,44 +396,29 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
             mapped_at_creation: false,
         });
 
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let cell_items_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: u_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: p_src_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: a_src_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: cell_counts_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cell_offsets_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cell_cursor_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: p_dst_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: a_dst_buf.as_entire_binding(),
-                },
-            ],
+            size: (n_particles * 8) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
         });
+
+        let bg = SPATIAL_HASH_STAGE.create_bind_group(
+            &device,
+            &bgl,
+            &[
+                &u_buf,
+                &p_src_buf,
+                &a_src_buf,
+                &cell_counts_buf,
+                &cell_offsets_buf,
+                &cell_cursor_buf,
+                &p_dst_buf,
+                &a_dst_buf,
+                &cell_items_buf,
+            ]
+            .map(wgpu::Buffer::as_entire_binding),
+        );
 
         let counts_read = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -544,7 +431,7 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
         let mut enc = device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &bg, &[0]);
             pass.set_pipeline(&pipe_zero);
             pass.dispatch_workgroups((total_cells as u32).div_ceil(64), 1, 1);
             pass.set_pipeline(&pipe_count);
@@ -577,7 +464,7 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
         assert_eq!(running as usize, n_particles);
         queue.write_buffer(&cell_offsets_buf, 0, bytemuck::cast_slice(&offsets));
 
-        // 2) scatter_particles
+        // 2) list_particles + scatter_particles
         let p_dst_read = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (n_particles * std::mem::size_of::<ParticleGpu>()) as u64,
@@ -587,7 +474,9 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
         let mut enc2 = device.create_command_encoder(&Default::default());
         {
             let mut pass = enc2.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, &bg, &[0]);
+            pass.set_pipeline(&pipe_list);
+            pass.dispatch_workgroups((n_particles as u32).div_ceil(64), 1, 1);
             pass.set_pipeline(&pipe_scatter);
             pass.dispatch_workgroups((n_particles as u32).div_ceil(64), 1, 1);
         }
@@ -615,8 +504,14 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
             let start = offsets[c] as usize;
             let end = start + counts[c] as usize;
             for p in &scattered[start..end] {
-                gpu_cell_of[p.meta[1] as usize] = c;
+                gpu_cell_of[p.meta[2] as usize] = c;
             }
+            assert!(
+                scattered[start..end]
+                    .windows(2)
+                    .all(|pair| pair[0].meta[1..3] < pair[1].meta[1..3]),
+                "cell {c} is not sorted by orig_id and then by source index"
+            );
         }
 
         for (i, &pos) in test_coords.iter().enumerate() {

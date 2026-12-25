@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use crate::readback::READBACK_RING_SLOTS;
+use crate::readback::{poll_device, READBACK_RING_SLOTS};
 
 const MAP_PENDING: u8 = 0;
 const MAP_READY: u8 = 1;
@@ -141,7 +141,10 @@ impl<const N: usize, M> AsyncReadbackRing<N, M> {
         if !self.has_inflight() {
             return None;
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        if let Err(err) = poll_device(device, wgpu::PollType::Poll) {
+            log::error!("Async {label} readback failed: {err:#}");
+            return None;
+        }
 
         let mut latest: Option<(u64, T)> = None;
 

@@ -1,7 +1,8 @@
 //! Studio loader for `hive-study/2` study bundle directories.
 //!
 //! Validates `manifest.json` with strict byte limits and path-traversal checks,
-//! resolves simulation configs from `ConditionRef.config_file`, `preset`, and `params`,
+//! resolves simulation configs from `ConditionRef.config_file` or `preset`, the sweep's fixed
+//! overrides and the condition's `params`,
 //! hydrates `ThermoHistory` with saved virial pressure from `thermo_files`, parses
 //! `diagnostics.json`, and dispatches `StudyKind::Lab` / `StudyKind::Zao` bundles
 //! to their respective offline loaders.
@@ -14,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use hive_analytics::sweep::SweepManifest;
+use hive_analytics::sweep::{SweepManifest, SweepParams, MAX_STUDY_JSON_BYTES};
 use hive_analytics::{ConfigMismatchPolicy, ThermoHistory};
 use hive_core::{
     canonicalize_param_path, find_preset, parse_yaml_config, SimulationConfig, MAX_YAML_BYTES,
@@ -41,10 +42,6 @@ pub use self::sweep_data::{
 };
 use self::thermo_csv::parse_thermo_csv_bounded;
 
-/// Maximum allowed byte size of `manifest.json` (2 MiB).
-pub const MAX_MANIFEST_JSON_BYTES: u64 = 2 * 1024 * 1024;
-/// Maximum allowed byte size of `diagnostics.json` (4 MiB).
-pub const MAX_DIAGNOSTICS_JSON_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum allowed byte size of a bundle-referenced YAML config.
 pub const MAX_BUNDLE_YAML_BYTES: u64 = MAX_YAML_BYTES as u64;
 
@@ -150,7 +147,7 @@ pub fn read_manifest_v2(bundle_root: &Path) -> Result<StudyManifestV2> {
         bundle_root.display()
     );
     let manifest_path = resolve_bundle_relative_path(bundle_root, "manifest.json")?;
-    let text = read_text_bounded(&manifest_path, MAX_MANIFEST_JSON_BYTES, "manifest.json")?;
+    let text = read_text_bounded(&manifest_path, MAX_STUDY_JSON_BYTES as u64, "manifest.json")?;
     let manifest: StudyManifestV2 = serde_json::from_str(&text)
         .with_context(|| format!("Invalid JSON in `{}`", manifest_path.display()))?;
     ensure!(
@@ -206,9 +203,12 @@ fn collect_runnable_conditions(manifest: &StudyManifestV2) -> Vec<BundleConditio
     out
 }
 
+/// Rebuilds the configuration of a condition as the sweep did: the source configuration, then the
+/// values fixed for the whole sweep, then the values of the condition.
 fn resolve_condition_config(
     bundle_root: &Path,
     manifest: &StudyManifestV2,
+    fixed_overrides: Option<&SweepParams>,
     cond: &ConditionRef,
     explicit_config: Option<&SimulationConfig>,
 ) -> Result<Option<SimulationConfig>> {
@@ -231,10 +231,20 @@ fn resolve_condition_config(
     };
 
     if let Some(cfg) = base_cfg.as_mut() {
-        for (raw_path, &val) in &cond.params {
-            let canon =
-                canonicalize_param_path(raw_path, cfg).unwrap_or_else(|| raw_path.to_string());
-            apply_param_mutation(cfg, &canon, val as f32, false, "bundle condition param")?;
+        let canonical =
+            |path: &str| canonicalize_param_path(path, cfg).unwrap_or_else(|| path.to_string());
+        let mut params = BTreeMap::new();
+        for (path, value) in fixed_overrides.into_iter().flatten() {
+            let value = value
+                .as_f64()
+                .with_context(|| format!("Fixed parameter `{path}` is not a number"))?;
+            params.insert(canonical(path), value);
+        }
+        for (path, &value) in &cond.params {
+            params.insert(canonical(path), value);
+        }
+        for (path, value) in params {
+            apply_param_mutation(cfg, &path, value as f32, false, "bundle condition param")?;
         }
     }
     Ok(base_cfg)
@@ -243,14 +253,12 @@ fn resolve_condition_config(
 fn build_bundle_context(
     bundle_root: &Path,
     manifest: StudyManifestV2,
+    sweep_summary: Option<SweepManifest>,
     runnable: Vec<BundleConditionOption>,
     cond_opt: &BundleConditionOption,
     run_opt: &BundleRunOption,
-    is_analytics_only: bool,
     used_saved_thermo: bool,
 ) -> Result<Box<BundleRunContext>, String> {
-    let sweep_summary =
-        read_sweep_summary_bounded(bundle_root, &manifest).map_err(|e| format!("{e:#}"))?;
     let diag_doc = read_all_diagnostics(bundle_root, &manifest).map_err(|e| format!("{e:#}"))?;
     let (diagnostics_column, _run_diagnostics, _replica_diagnostics, active_observables) =
         extract_active_diagnostics(
@@ -276,7 +284,7 @@ fn build_bundle_context(
         study_name: manifest.name,
         study_kind: manifest.study_kind,
         backend: manifest.backend,
-        is_analytics_only,
+        is_analytics_only: run_opt.xyz_file.is_none(),
         condition_index: cond_opt.condition_index,
         run_index: run_opt.run_index,
         seed: run_opt.seed,
@@ -379,6 +387,8 @@ pub fn prepare_bundle_run(
         );
     }
 
+    let sweep_summary =
+        read_sweep_summary_bounded(bundle_root, &manifest).map_err(|e| format!("{e:#}"))?;
     let (cond_opt, run_opt) = select_condition_and_run(&runnable, selection)?;
 
     let cond_ref = manifest
@@ -392,9 +402,14 @@ pub fn prepare_bundle_run(
             )
         })?;
 
-    let resolved_config =
-        resolve_condition_config(bundle_root, &manifest, cond_ref, explicit_config)
-            .map_err(|e| format!("{e:#}"))?;
+    let resolved_config = resolve_condition_config(
+        bundle_root,
+        &manifest,
+        sweep_summary.as_ref().map(|s| &s.fixed_overrides),
+        cond_ref,
+        explicit_config,
+    )
+    .map_err(|e| format!("{e:#}"))?;
 
     if let Some(xyz_rel) = run_opt.xyz_file.as_deref() {
         let xyz_path =
@@ -415,10 +430,10 @@ pub fn prepare_bundle_run(
         prepared.bundle = Some(build_bundle_context(
             bundle_root,
             manifest,
+            sweep_summary,
             runnable,
             &cond_opt,
             &run_opt,
-            false,
             used_saved_thermo,
         )?);
         return Ok(BundleLoadResult::Trajectory(Box::new(prepared)));
@@ -443,10 +458,10 @@ pub fn prepare_bundle_run(
     let bundle = build_bundle_context(
         bundle_root,
         manifest,
+        sweep_summary,
         runnable,
         &cond_opt,
         &run_opt,
-        true,
         used_saved_thermo,
     )?;
 

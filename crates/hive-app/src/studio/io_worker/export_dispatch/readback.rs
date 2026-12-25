@@ -219,9 +219,7 @@ pub(in crate::studio::io_worker) fn poll_pending_readback_exports<B: SimulationB
         Ok(p) => p,
         Err(err) => {
             sim.report_lock_error(state, &err);
-            for pending in io.pending_readback_exports.drain(..) {
-                io.pending_exports.remove(&pending.kind);
-            }
+            drop_pending_readback_exports(io);
             return;
         }
     };
@@ -270,15 +268,24 @@ pub(in crate::studio::io_worker) fn poll_pending_readback_exports<B: SimulationB
     analytics.ingest_async_readbacks(state, polled);
 
     if !io.pending_readback_exports.is_empty() {
+        if state.runtime.has_gpu_fault() {
+            // No snapshot will come, and the status bar already tells why.
+            drop_pending_readback_exports(io);
+            return;
+        }
         if !sim.has_inflight_readbacks().unwrap_or(false) {
             if let Err(err) = sim.request_snapshot_readback() {
                 sim.report_lock_error(state, &err);
-                for pending in io.pending_readback_exports.drain(..) {
-                    io.pending_exports.remove(&pending.kind);
-                }
+                drop_pending_readback_exports(io);
                 return;
             }
         }
         ctx.request_repaint();
+    }
+}
+
+fn drop_pending_readback_exports(io: &mut IoWorker) {
+    for pending in io.pending_readback_exports.drain(..) {
+        io.pending_exports.remove(&pending.kind);
     }
 }

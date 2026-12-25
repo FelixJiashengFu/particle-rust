@@ -49,6 +49,7 @@ fn clean_caveats() -> ExportCaveats {
         }),
         omitted_reason: None,
         omitted_observables: Vec::new(),
+        health: Default::default(),
     }
 }
 
@@ -388,7 +389,7 @@ fn compare_markdown_csv_and_terminal_preserve_diagnostics_and_stats_columns() {
     };
     let base_ens = load_ensemble_observables(vec![req(b1), req(b2)], "baseline").unwrap();
     let cand_ens = load_ensemble_observables(vec![req(c1), req(c2)], "candidate").unwrap();
-    let diag = audit_comparison(&base_ens.metadata, &cand_ens.metadata);
+    let diag = comparison_diagnostics(&base_ens, &cand_ens, false, false).unwrap();
     let rows = compare_ensembles(
         &base_ens.observables,
         &base_ens.blocked_sems,

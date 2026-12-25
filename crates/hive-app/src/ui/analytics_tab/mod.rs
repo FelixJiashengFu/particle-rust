@@ -3,6 +3,7 @@ pub(super) use brush::{
     brush_status_row, draw_brush_band, read_horizontal_brush, BrushBarSpec, BrushKind,
 };
 pub(crate) mod bundle_panel;
+mod bundle_sweep;
 mod cache;
 mod clusters;
 mod distributions;

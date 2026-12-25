@@ -50,7 +50,7 @@ pub(super) fn load_contained_sweep_manifest(
             dir.display()
         );
     }
-    let manifest_text = read_json_file_bounded_no_follow(&manifest_path, label)?;
+    let manifest_text = read_study_json_bounded_no_follow(&manifest_path, label)?;
     let manifest: SweepManifest = serde_json::from_str(&manifest_text)
         .with_context(|| format!("Invalid {label} `{}`", manifest_path.display()))?;
     Ok(Some((manifest_path, manifest)))
@@ -73,6 +73,74 @@ pub(super) fn load_required_sweep_manifest(
             sweep_dir.display()
         )
     })
+}
+
+/// Checks that every run file of `cond` is a regular file inside `dir` and lists them.
+pub(super) fn condition_run_files(
+    dir: &Path,
+    canonical_dir: &Path,
+    label: &str,
+    cond: &ManifestCondition,
+) -> Result<Vec<CompareInputFile>> {
+    if cond.run_files.is_empty() {
+        bail!(
+            "{label} condition {} in `{}` has no run files.",
+            cond.condition_index,
+            dir.display()
+        );
+    }
+    let mut files = Vec::with_capacity(cond.run_files.len());
+    for name in &cond.run_files {
+        let name = Path::new(name);
+        if name.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            bail!(
+                "{label} condition {} references a path outside its sweep directory: `{}`.",
+                cond.condition_index,
+                name.display()
+            );
+        }
+        let path = dir.join(name);
+        let meta = fs::symlink_metadata(&path).with_context(|| {
+            format!(
+                "{label} condition {} references missing run file `{}`.",
+                cond.condition_index,
+                path.display()
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            bail!(
+                "{label} condition {} must reference a regular run file inside its sweep directory, not a symlink: `{}`.",
+                cond.condition_index,
+                path.display()
+            );
+        }
+        let canonical = path.canonicalize().with_context(|| {
+            format!(
+                "{label} condition {} references missing run file `{}`.",
+                cond.condition_index,
+                path.display()
+            )
+        })?;
+        if !canonical.starts_with(canonical_dir) || !canonical.is_file() {
+            bail!(
+                "{label} condition {} must reference a run file inside its sweep directory: `{}`.",
+                cond.condition_index,
+                path.display()
+            );
+        }
+        files.push(CompareInputFile {
+            path,
+            required: true,
+            no_follow: true,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 #[expect(
@@ -147,24 +215,14 @@ pub(super) fn resolve_directory_summary_files(
         }
     }
     let available = || {
-        manifest
-            .conditions
-            .iter()
-            .map(|c| {
-                let params = c
-                    .params
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if params.is_empty() {
-                    c.condition_index.to_string()
-                } else {
-                    format!("{} ({params})", c.condition_index)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        list_some(manifest.conditions.iter().map(|c| {
+            let params = format_condition_params(&c.params);
+            if params.is_empty() {
+                c.condition_index.to_string()
+            } else {
+                format!("{} ({params})", c.condition_index)
+            }
+        }))
     };
     if ids.is_empty() {
         bail!(
@@ -174,14 +232,24 @@ pub(super) fn resolve_directory_summary_files(
     }
     if let Some(id) = condition {
         if !ids.contains(&id) {
+            if let Some(note) = manifest.failure_note(id) {
+                bail!("{label} {note}, see `{}`.", manifest_path.display());
+            }
             bail!(
                 "{label} condition {id} not found in `{}`. Available conditions: [{}].",
                 manifest_path.display(),
                 available()
             );
         }
-    } else if ids.len() > 1 && !pool {
-        bail!("{label} directory `{}` contains a multi-condition sweep. Available conditions: [{}]. Specify `--baseline-condition <INDEX>` / `--against-condition <INDEX>` or pass `--pool-conditions`.", dir.display(), available());
+    } else {
+        // A sweep that lost conditions to failed runs is still a multi-condition sweep.
+        let left_out = manifest.left_out_note();
+        if !pool && (ids.len() > 1 || left_out.is_some()) {
+            bail!("{label} directory `{}` contains a multi-condition sweep. Available conditions: [{}]. Specify `--baseline-condition <INDEX>` / `--against-condition <INDEX>` or pass `--pool-conditions`.", dir.display(), available());
+        }
+        if let Some(note) = left_out {
+            eprintln!("Warning: {label}: {note}");
+        }
     }
     let mut files = Vec::new();
     for cond in manifest
@@ -189,58 +257,7 @@ pub(super) fn resolve_directory_summary_files(
         .iter()
         .filter(|c| condition.is_none_or(|id| id == c.condition_index))
     {
-        if cond.run_files.is_empty() {
-            bail!(
-                "{label} condition {} in `{}` has no run files.",
-                cond.condition_index,
-                dir.display()
-            );
-        }
-        for name in &cond.run_files {
-            let name = Path::new(name);
-            if name.components().any(|c| {
-                !matches!(
-                    c,
-                    std::path::Component::Normal(_) | std::path::Component::CurDir
-                )
-            }) {
-                bail!(
-                    "{label} condition {} references a path outside its sweep directory: `{}`.",
-                    cond.condition_index,
-                    name.display()
-                );
-            }
-            let path = dir.join(name);
-            let meta = fs::symlink_metadata(&path).with_context(|| {
-                format!(
-                    "{label} condition {} references missing run file `{}`.",
-                    cond.condition_index,
-                    path.display()
-                )
-            })?;
-            if meta.file_type().is_symlink() {
-                bail!(
-                    "{label} condition {} must reference a regular run file inside its sweep directory, not a symlink: `{}`.",
-                    cond.condition_index,
-                    path.display()
-                );
-            }
-            let canonical = path.canonicalize().with_context(|| {
-                format!(
-                    "{label} condition {} references missing run file `{}`.",
-                    cond.condition_index,
-                    path.display()
-                )
-            })?;
-            if !canonical.starts_with(&canonical_dir) || !canonical.is_file() {
-                bail!("{label} condition {} must reference a run file inside its sweep directory: `{}`.", cond.condition_index, path.display());
-            }
-            files.push(CompareInputFile {
-                path,
-                required: true,
-                no_follow: true,
-            });
-        }
+        files.extend(condition_run_files(dir, &canonical_dir, label, cond)?);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
@@ -288,101 +305,4 @@ pub(super) fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> S
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-pub(super) struct SweepThermoSeries {
-    pub(super) seed: u64,
-    pub(super) file: String,
-    pub(super) steps: Vec<u64>,
-    pub(super) times: Vec<f64>,
-    pub(super) potential_energy: Vec<f64>,
-    pub(super) temperature: Vec<f64>,
-    pub(super) pressure: Vec<f64>,
-    pub(super) kinetic_energy: Vec<f64>,
-    pub(super) discard: f64,
-}
-
-impl SweepThermoSeries {
-    fn to_series(&self, values: &[f64]) -> DiagnosticSeriesInput {
-        DiagnosticSeriesInput {
-            seed: self.seed,
-            file: self.file.clone(),
-            steps: self.steps.clone(),
-            times: self.times.clone(),
-            values: values.to_vec(),
-            discard: self.discard,
-        }
-    }
-}
-
-pub(super) fn sweep_thermo_series(
-    seed: u64,
-    thermo_file_name: &str,
-    history: &hive_analytics::ThermoHistory,
-    discard: f64,
-) -> SweepThermoSeries {
-    let points = history.points();
-    SweepThermoSeries {
-        seed,
-        file: thermo_file_name.to_string(),
-        steps: points.iter().map(|p| p.step).collect(),
-        times: points.iter().map(|p| p.time).collect(),
-        potential_energy: points.iter().map(|p| p.potential_energy as f64).collect(),
-        temperature: points.iter().map(|p| p.temperature as f64).collect(),
-        pressure: points.iter().map(|p| p.pressure as f64).collect(),
-        kinetic_energy: points.iter().map(|p| p.kinetic_energy as f64).collect(),
-        discard,
-    }
-}
-
-pub(super) fn write_sweep_diagnostics(
-    stage_dir: &Path,
-    conditions: &[BTreeMap<String, f32>],
-    outcomes: &[super::sweep::SweepRunOutcome],
-) -> Result<()> {
-    let diag_conditions: Vec<ConditionDiagnosticInput> = conditions
-        .iter()
-        .enumerate()
-        .map(|(idx, params)| {
-            let cond_outcomes: Vec<&super::sweep::SweepRunOutcome> = outcomes
-                .iter()
-                .filter(|o| o.condition_index == idx)
-                .collect();
-            let potential: Vec<DiagnosticSeriesInput> = cond_outcomes
-                .iter()
-                .map(|o| o.thermo_series.to_series(&o.thermo_series.potential_energy))
-                .collect();
-            let mut observables = BTreeMap::new();
-            observables.insert("potential_energy".to_string(), potential.clone());
-            observables.insert(
-                "temperature".to_string(),
-                cond_outcomes
-                    .iter()
-                    .map(|o| o.thermo_series.to_series(&o.thermo_series.temperature))
-                    .collect(),
-            );
-            observables.insert(
-                "pressure".to_string(),
-                cond_outcomes
-                    .iter()
-                    .map(|o| o.thermo_series.to_series(&o.thermo_series.pressure))
-                    .collect(),
-            );
-            observables.insert(
-                "kinetic_energy".to_string(),
-                cond_outcomes
-                    .iter()
-                    .map(|o| o.thermo_series.to_series(&o.thermo_series.kinetic_energy))
-                    .collect(),
-            );
-            ConditionDiagnosticInput {
-                condition_index: idx,
-                params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
-                series: potential,
-                observables,
-            }
-        })
-        .collect();
-    let doc = build_native_diagnostics(StudyKind::Sweep, "potential_energy", &diag_conditions);
-    write_diagnostics_json(stage_dir, &doc)
 }

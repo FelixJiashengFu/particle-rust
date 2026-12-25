@@ -36,6 +36,7 @@ section{padding:18px;background:var(--hive-surface);border:1px solid var(--hive-
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
 .badge.ok{background:var(--hive-accent-soft);color:var(--hive-accent);border:1px solid rgba(104,223,211,.45)}
 .badge.warn{background:var(--hive-warn-bg);color:var(--hive-warn);border:1px solid rgba(255,190,130,.45)}
+.badge.bad{background:rgba(255,120,139,.16);color:#ffa3b1;border:1px solid rgba(255,120,139,.55)}
 .badge.info{background:rgba(189,172,255,.15);color:var(--hive-accent-alt);border:1px solid rgba(189,172,255,.45)}
 .diag-meta{font-size:13px;color:var(--hive-muted);overflow-wrap:anywhere}
 .controls{margin-top:12px}
@@ -178,7 +179,24 @@ function condByIndex(idx){return conditions.find(c=>c.index===idx)||conditions[0
 function condObs(c,obs){return c&&obs?c.observables?.[obs]??null:null}
 function hasCaveat(c){
   const cv=c?.caveats;
-  return Boolean(cv&&(cv.anyDriftSignificant||!cv.canonicalFluctuations));
+  return Boolean(cv&&(cv.runsWithDrift||cv.nonCanonicalRuns||!cv.canonicalFluctuations||cv.unstableRuns
+    ||cv.offTargetRuns||cv.driftUntestedRuns||cv.unconverged.length));
+}
+const ringColor=c=>c.caveats?.unstableRuns?'#ff788b':'#ffbe82';
+// Half width of the 95 % interval of the mean, NaN for a single seed.
+const half=st=>st?.ci95?(st.ci95[1]-st.ci95[0])/2:NaN;
+function caveatBadges(cv){
+  const total=cv.totalRuns,out=[];
+  const add=(count,cls,key)=>{if(count>0)out.push(badge(cls,t(key,{count,total})))};
+  add(cv.unstableRuns,'bad','unstable');
+  add(cv.offTargetRuns,'warn','offTarget');
+  if(cv.unconverged.length)out.push(badge('warn',t('unconverged',{list:cv.unconverged.join(', ')})));
+  if(cv.canonicalFluctuations)out.push(badge('ok',t('canonicalOk')));
+  add(cv.nonCanonicalRuns,'warn','nonCanonical');
+  add(cv.runsWithDrift,'warn','driftDetected');
+  add(cv.driftUntestedRuns,'warn','driftUntested');
+  if(cv.runsWithDrift+cv.driftUntestedRuns===0)out.push(badge('ok',t('noDrift')));
+  return out;
 }
 function sameNum(a,b){
   if(a===b)return true;
@@ -202,23 +220,19 @@ function syncSliceToCondition(c){
 
 function renderCaveatBar(){
   const bar=$('caveatBar');bar.replaceChildren();
-  const totalRuns=D.totalRuns||0;
-  let nonCan=0,driftRuns=0;
+  const sum={totalRuns:D.totalRuns||0,nonCanonicalRuns:0,runsWithDrift:0,unstableRuns:0,offTargetRuns:0,driftUntestedRuns:0};
+  const unconverged=new Set();
   const omitted=new Set();
   const reasons=new Set();
   for(const c of conditions){
     const cv=c.caveats;if(!cv)continue;
-    nonCan+=cv.nonCanonicalRuns||0;
-    driftRuns+=cv.runsWithDrift||0;
+    for(const k of ['nonCanonicalRuns','runsWithDrift','unstableRuns','offTargetRuns','driftUntestedRuns'])sum[k]+=cv[k];
     if(cv.nonCanonicalReason)reasons.add(cv.nonCanonicalReason);
     for(const o of cv.omittedObservables||[])omitted.add(o);
+    for(const o of cv.unconverged)unconverged.add(o);
   }
-  bar.append(nonCan>0
-    ?badge('warn',t('nonCanonical',{count:nonCan,total:totalRuns}))
-    :badge('ok',t('canonicalOk')));
-  bar.append(driftRuns>0
-    ?badge('warn',t('driftDetected',{count:driftRuns,total:totalRuns}))
-    :badge('ok',t('noDrift')));
+  if(D.failedRuns)bar.append(badge('bad',t('failedRuns',{count:D.failedRuns,list:D.leftOut})));
+  bar.append(...caveatBadges({...sum,canonicalFluctuations:sum.nonCanonicalRuns===0,unconverged:[...unconverged]}));
   if(omitted.size){
     bar.append(badge('info',t('omitted',{list:[...omitted].join(', ')})));
   }
@@ -235,7 +249,7 @@ function renderKpis(){
   const st=condObs(c,activeObs);
   const means=conditions.map(x=>condObs(x,activeObs)?.mean).filter(Number.isFinite);
   const rangeStr=means.length?fmtShort(Math.min(...means))+' – '+fmtShort(Math.max(...means)):'–';
-  const selStr=st?(fmt(st.mean)+(Number.isFinite(st.sem)?' ± '+fmtShort(st.sem):'')):'–';
+  const selStr=st?(fmt(st.mean)+(Number.isFinite(half(st))?' ± '+fmtShort(half(st)):'')+' (n='+st.n+')'):'–';
   const caveatConds=conditions.filter(hasCaveat).length;
   const items=[
     [t('conditions')+' / '+t('runs'),conditions.length+' / '+(D.totalRuns||0)],
@@ -328,9 +342,16 @@ function formatReadout(c){
   const st=condObs(c,activeObs);
   const params=axes.map(a=>a.path+'='+fmt(c.params?.[a.path])).join(', ');
   const statStr=st
-    ?t('colMean')+'='+fmt(st.mean)+(Number.isFinite(st.sem)?' ± '+fmt(st.sem):'')+' (n='+st.n+')'
+    ?t('colMean')+'='+fmt(st.mean)+(Number.isFinite(half(st))?' ± '+fmtShort(half(st))+' (95 %, n='+st.n+')':' (n='+st.n+')')
     :'–';
   return t('conditionLabel',{index:c.index})+(params?' · '+params:'')+' · '+statStr;
+}
+
+function seedNote(pts){
+  const counts=pts.map(p=>p.st.n),low=Math.min(...counts),high=Math.max(...counts);
+  const parts=high>1?[t('errorsNote',{seeds:low===high?high:low+'–'+high})]:[t('oneSeed')];
+  if(high>1&&low<4)parts.push(t('fewSeeds'));
+  return parts.concat(t('ringNote')).join(' ');
 }
 
 function draw1d(){
@@ -351,11 +372,15 @@ function draw1d(){
   const pts=slice.map(c=>({c,st:condObs(c,activeObs),xVal:xPath?Number(c.params?.[xPath]):c.index})).filter(p=>p.st&&Number.isFinite(p.st.mean));
   if(!pts.length){
     ctx.fillStyle='#adbed4';ctx.fillText(t('noSliceMatch'),16,34);
-    text('plotReadout','');text('plotNote',t('errorsNote'));
+    text('plotReadout','');text('plotNote','');
     canvasEl.textContent=t('noSliceMatch');return;
   }
-  let lo=Math.min(...pts.map(p=>p.st.mean-(p.st.sem||0)));
-  let hi=Math.max(...pts.map(p=>p.st.mean+(p.st.sem||0)));
+  const means=pts.map(p=>p.st.mean),low=Math.min(...means),high=Math.max(...means);
+  let lo=Math.min(...pts.map(p=>p.st.mean-(half(p.st)||0)));
+  let hi=Math.max(...pts.map(p=>p.st.mean+(half(p.st)||0)));
+  // The interval of two seeds spans 12.7 standard errors. It may leave the plot before it hides the curve.
+  const room=4*(high-low);
+  if(room>0){lo=Math.max(lo,low-room);hi=Math.min(hi,high+room)}
   const pad=Math.max((hi-lo)*0.16,Math.abs(lo)*0.002,1e-9);
   lo-=pad;hi+=pad;
 
@@ -378,17 +403,18 @@ function draw1d(){
   const placedX=[];
   for(const p of pts){
     const px=xPos(p.xVal),py=yPos(p.st.mean);
-    if(Number.isFinite(p.st.sem)&&p.st.sem>0){
-      const yt=yPos(p.st.mean+p.st.sem),yb=yPos(p.st.mean-p.st.sem);
+    if(half(p.st)>0){
+      const yt=yPos(p.st.mean+half(p.st)),yb=yPos(p.st.mean-half(p.st));
+      ctx.save();ctx.beginPath();ctx.rect(0,top,w,h-top-bottom);ctx.clip();
       ctx.beginPath();ctx.strokeStyle='#a8bfdd';ctx.lineWidth=1.4;
       ctx.moveTo(px,yt);ctx.lineTo(px,yb);
       ctx.moveTo(px-5,yt);ctx.lineTo(px+5,yt);
       ctx.moveTo(px-5,yb);ctx.lineTo(px+5,yb);
-      ctx.stroke();
+      ctx.stroke();ctx.restore();
     }
     const isSel=p.c.index===selectedCond;
     if(hasCaveat(p.c)){
-      ctx.beginPath();ctx.arc(px,py,9.5,0,2*Math.PI);ctx.strokeStyle='#ffbe82';ctx.lineWidth=1.8;ctx.stroke();
+      ctx.beginPath();ctx.arc(px,py,9.5,0,2*Math.PI);ctx.strokeStyle=ringColor(p.c);ctx.lineWidth=1.8;ctx.stroke();
     }
     ctx.beginPath();ctx.arc(px,py,isSel?5.5:4.5,0,2*Math.PI);ctx.fillStyle=isSel?palette[1]:palette[0];ctx.fill();
     if(isSel){
@@ -403,7 +429,7 @@ function draw1d(){
   }
   const readout=formatReadout(condByIndex(selectedCond));
   text('plotReadout',readout);
-  text('plotNote',t('errorsNote'));
+  text('plotNote',seedNote(pts));
   canvasEl.textContent=(activeObs?activeObs+' · ':'')+readout;
 }
 
@@ -488,7 +514,7 @@ function draw2d(){
         }
         if(hasCaveat(entry.c)){
           ctx.beginPath();ctx.arc(cellX+cw-9,rowY+9,4,0,2*Math.PI);
-          ctx.fillStyle='#ffbe82';ctx.fill();
+          ctx.fillStyle=ringColor(entry.c);ctx.fill();
           ctx.strokeStyle='#081522';ctx.lineWidth=2;ctx.stroke();
         }
         if(cw>=54&&ch>=26&&Number.isFinite(mean)){
@@ -568,7 +594,7 @@ function sortValue(c,col){
   if(col==='caveats')return hasCaveat(c)?1:0;
   if(col.startsWith('axis:'))return Number(c.params?.[col.slice(5)])??-Infinity;
   const st=condObs(c,activeObs);
-  const v=st?.[col];
+  const v=col==='ci95'?half(st):st?.[col];
   return Number.isFinite(v)?v:-Infinity;
 }
 
@@ -587,6 +613,7 @@ function renderTable(){
     ['mean',t('colMean')],
     ['std',t('colStd')],
     ['sem',t('colSem')],
+    ['ci95',t('colCi')],
     ['min',t('colMin')],
     ['max',t('colMax')],
     ['caveats',t('colCaveats')],
@@ -630,19 +657,24 @@ function renderTable(){
       row.insertCell().textContent=fmt(c.params?.[a.path]);
     }
     const st=condObs(c,activeObs);
-    row.insertCell().textContent=String(c.nSeeds??0);
+    row.insertCell().textContent=st&&st.n!==c.nSeeds?st.n+' / '+c.nSeeds:String(c.nSeeds??0);
     row.insertCell().textContent=fmt(st?.mean);
     row.insertCell().textContent=fmt(st?.std);
     row.insertCell().textContent=fmt(st?.sem);
+    row.insertCell().textContent=st?.ci95?fmt(st.ci95[0])+' … '+fmt(st.ci95[1]):'–';
     row.insertCell().textContent=fmt(st?.min);
     row.insertCell().textContent=fmt(st?.max);
     const cvCell=row.insertCell();
     const wrap=make('span');wrap.className='badges-cell';
     const cv=c.caveats;
-    if(!cv||(!cv.anyDriftSignificant&&cv.canonicalFluctuations)){
+    if(!hasCaveat(c)){
       wrap.append(badge('ok',t('statusOk')));
     }else{
-      if(cv.anyDriftSignificant)wrap.append(badge('warn',t('statusDrift')));
+      if(cv.unstableRuns)wrap.append(badge('bad',t('statusUnstable')));
+      if(cv.offTargetRuns)wrap.append(badge('warn',t('statusOffTarget')));
+      if(cv.unconverged.length)wrap.append(badge('warn',t('statusUnconverged')));
+      if(cv.runsWithDrift)wrap.append(badge('warn',t('statusDrift')));
+      if(cv.driftUntestedRuns)wrap.append(badge('warn',t('statusUntested')));
       if(!cv.canonicalFluctuations)wrap.append(badge('warn',t('statusNonCanonical')));
     }
     cvCell.append(wrap);
@@ -661,12 +693,7 @@ function renderDetails(){
   text('detailSubtitle',t('conditionLabel',{index:c.index})+(paramStr?' · '+paramStr:''));
   const cv=c.caveats;
   if(cv){
-    cavBox.append(cv.canonicalFluctuations
-      ?badge('ok',t('canonicalOk'))
-      :badge('warn',t('nonCanonical',{count:cv.nonCanonicalRuns,total:cv.totalRuns})));
-    cavBox.append(cv.anyDriftSignificant
-      ?badge('warn',t('driftDetected',{count:cv.runsWithDrift,total:cv.totalRuns}))
-      :badge('ok',t('noDrift')));
+    cavBox.append(...caveatBadges(cv));
     if(cv.nonCanonicalReason){
       const m=make('span',cv.nonCanonicalReason);m.className='diag-meta';cavBox.append(m);
     }

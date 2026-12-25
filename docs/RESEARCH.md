@@ -1,5 +1,7 @@
 # 可复现的粒子模拟 · Reproducible particle simulations
 
+[大规模实验 · Large studies](STUDIES.md) · v0.18.1 · resume, parts, precision
+
 [恒压模拟与流体性质 · Constant pressure, viscosity and diffusion](FLUIDS.md) · v0.17.0 · NIST + OpenMM
 
 [二维自由能与代表构象 · 2D landscapes and representative frames](LANDSCAPE.md) · v0.16.0 · MDAnalysis + MDTraj
@@ -28,9 +30,9 @@ python tools/research.py run tools/examples/shifted-lj.yml --out out/lj \
 python tools/research.py verify out/lj
 ```
 
-Open **out/lj/index.html** locally. Toggle seeds to compare energy and structure. For native Windows use `$env:HIVE_BIN = (Resolve-Path .\particle-hive-rs.exe).Path` in PowerShell. The optional research environment targets Python 3.12 on macOS and Linux. For Windows use the Linux build in WSL with a Linux Python environment.
+Open **out/lj/index.html** locally. Toggle seeds to compare energy and structure. The study is built in `out/lj.partial`. If a later seed fails or you stop it, the finished seeds stay there and the message names the folder. Move or delete it before you start again. `verify` checks every file against its checksum and `config.yml` against the hash in the manifest. For native Windows use `$env:HIVE_BIN = (Resolve-Path .\particle-hive-rs.exe).Path` in PowerShell. The optional research environment targets Python 3.12 on macOS and Linux. For Windows use the Linux build in WSL with a Linux Python environment.
 
-打开 **out/lj/index.html**，勾选不同种子，核对势能和结构曲线。加 `--backend gpu` 可选 GPU。第二次运行要换输出目录。命令只使用指定的本机程序，在临时目录完成分析，成功后才移到目标路径。若 OpenMM 数值不符，保留失败记录并以非零状态退出。建议先读取报告和诊断，再决定是否延长。
+打开 **out/lj/index.html**，勾选不同种子，核对势能和结构曲线。加 `--backend gpu` 可选 GPU。第二次运行要换输出目录。命令只使用指定的本机程序，在 `out/lj.partial` 中工作，成功后才移到目标路径。如果后面的种子失败或中途停止，已完成的种子保留在该文件夹中，错误信息会给出路径。重新开始前请先移走或删除它。若 OpenMM 数值不符，保留失败记录并以非零状态退出。建议先读取报告和诊断，再决定是否延长。
 
 | 问题 · Question | 检查方法 · Check |
 | --- | --- |

@@ -18,6 +18,22 @@ pub struct SplitRhat {
 
 pub const MIN_RHAT_SAMPLES: usize = 8;
 
+/// Largest `R-hat` that chance explains when every run holds `independent_per_run` independent
+/// samples. With `n` of them in half a run, the scatter of the means alone gives `R² ≈ 1 + 1/n`,
+/// and hardly ever more than `1 + 4/n`.
+pub fn rhat_limit(independent_per_run: f64) -> f64 {
+    (1.0 + 8.0 / independent_per_run).sqrt().max(1.05)
+}
+
+/// Independent samples of a typical run among runs that hold `effective` each. This harmonic mean
+/// belongs to the average squared error of the run means. `None` without runs.
+pub fn typical_effective_samples(effective: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (count, inverse) = effective
+        .into_iter()
+        .fold((0.0, 0.0), |(count, sum), n| (count + 1.0, sum + 1.0 / n));
+    (count > 0.0).then(|| count / inverse)
+}
+
 /// Split-chain scale ratio after Blom normal scores with average ranks for ties.
 fn rank_rhat(halves: &[Vec<f64>]) -> Option<f64> {
     let m = halves.len();

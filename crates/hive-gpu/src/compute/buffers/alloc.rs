@@ -4,9 +4,9 @@ use hive_core::{SimUniformsGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_
 use wgpu::util::DeviceExt;
 
 use crate::compute::buffers::{
-    create_rw_storage, AllocatedBuffers, BondBuffers, ComputeBindGroups, GpuBufferAllocDesc,
-    GpuBuffers, GridBuffers, InteractionBuffers, ParticleBuffers, PickBuffers, StatsBuffers,
-    UniformBuffers,
+    allocate_or_err, create_rw_storage, AllocatedBuffers, BondBuffers, ComputeBindGroups,
+    GpuBufferAllocDesc, GpuBuffers, GridBuffers, InteractionBuffers, ParticleBuffers, PickBuffers,
+    StatsBuffers, UniformBuffers,
 };
 use crate::compute::stages::forces::{create_forces_bg, create_local_count_bg};
 use crate::compute::stages::integration::{create_verlet_bg, VerletBgBuffers};
@@ -52,10 +52,20 @@ impl GpuBuffers {
         desc: GpuBufferAllocDesc,
     ) -> anyhow::Result<Self> {
         let (plan, sw_plan) = Self::validate_and_build_plans(device, pipelines, desc)?;
-        let allocated = Self::allocate_all_buffers(device, &plan);
+        allocate_or_err(device, || {
+            Self::allocate_planned(device, pipelines, &plan, sw_plan.as_ref())
+        })
+    }
+
+    fn allocate_planned(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        plan: &SimulationBufferPlan,
+        sw_plan: Option<&SwBufferPlan>,
+    ) -> anyhow::Result<Self> {
+        let allocated = Self::allocate_all_buffers(device, plan);
         let bgs = Self::create_bind_groups(device, pipelines, &allocated);
-        let sw =
-            Self::allocate_optional_sw_buffers(device, pipelines, sw_plan.as_ref(), &allocated);
+        let sw = Self::allocate_optional_sw_buffers(device, pipelines, sw_plan, &allocated);
         let prefix_sum_dispatch = pipelines.prefix_sum.build_dispatch(
             device,
             &allocated.grid.cell_counts,
@@ -63,7 +73,7 @@ impl GpuBuffers {
             plan.cell_cap,
         )?;
         Ok(Self::assemble(
-            &plan,
+            plan,
             allocated,
             bgs,
             sw,
@@ -187,6 +197,7 @@ impl GpuBuffers {
             cell_counts: grid.cell_counts,
             cell_offsets: grid.cell_offsets,
             cell_cursor: grid.cell_cursor,
+            cell_items: grid.cell_items,
             species: interactions.species,
             pair_table: interactions.pair_table,
             reactions: interactions.reactions,
@@ -290,6 +301,7 @@ impl GpuBuffers {
             cell_counts: create_planned_rw_storage(device, plan.cell_counts, true),
             cell_offsets: create_planned_rw_storage(device, plan.cell_offsets, true),
             cell_cursor: create_planned_rw_storage(device, plan.cell_cursor, false),
+            cell_items: create_planned_rw_storage(device, plan.cell_items, false),
         }
     }
 

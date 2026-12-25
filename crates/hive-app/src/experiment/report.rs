@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use hive_analytics::sweep::{SweepManifest, SWEEP_SUMMARY_FILENAME};
+use hive_analytics::sweep::{list_some, SweepManifest, SWEEP_SUMMARY_FILENAME};
 use hive_analytics::{CaveatsSummary, EnsembleStats};
 use serde::Serialize;
 use serde_json::Value;
@@ -45,6 +45,9 @@ struct SweepReportPayload<'a> {
     provenance: Option<&'a Value>,
     bundle_files: &'static [&'static str],
     conditions: Vec<ReportCondition<'a>>,
+    failed_runs: usize,
+    /// Numbers of the conditions that failed runs kept out of the results.
+    left_out: String,
 }
 
 #[derive(Serialize)]
@@ -72,8 +75,11 @@ struct ReportCaveats<'a> {
     canonical_fluctuations: bool,
     non_canonical_runs: usize,
     non_canonical_reason: Option<&'a str>,
-    any_drift_significant: bool,
     runs_with_drift: usize,
+    drift_untested_runs: usize,
+    unstable_runs: usize,
+    off_target_runs: usize,
+    unconverged: &'a [String],
     omitted_observables: &'a [String],
 }
 
@@ -86,6 +92,7 @@ struct ReportObservableStats {
     sem: Option<f64>,
     min: Option<f64>,
     max: Option<f64>,
+    ci95: Option<[f64; 2]>,
 }
 
 #[derive(Serialize)]
@@ -110,6 +117,9 @@ fn build_observable_stats(st: &EnsembleStats) -> ReportObservableStats {
         sem: st.sem.and_then(finite),
         min: finite(st.min),
         max: finite(st.max),
+        ci95: st
+            .ci95
+            .filter(|limits| limits.iter().all(|v| v.is_finite())),
     }
 }
 
@@ -119,9 +129,21 @@ fn build_caveats(cv: &CaveatsSummary) -> ReportCaveats<'_> {
         canonical_fluctuations: cv.canonical_fluctuations,
         non_canonical_runs: cv.non_canonical_runs,
         non_canonical_reason: cv.non_canonical_reason.as_deref(),
-        any_drift_significant: cv.any_drift_significant,
         runs_with_drift: cv.runs_with_drift,
+        drift_untested_runs: cv.drift_untested_runs,
+        unstable_runs: cv.unstable_runs,
+        off_target_runs: cv.temperature_off_target_runs,
+        unconverged: &cv.unconverged_observables,
         omitted_observables: &cv.omitted_observables,
+    }
+}
+
+/// Number of steps, or its range when the conditions differ in it.
+fn length_of_runs(manifest: &SweepManifest) -> String {
+    let own = manifest.conditions.iter().filter_map(|cond| cond.steps);
+    match own.min() {
+        Some(shortest) => format!("{shortest}–{}", manifest.steps),
+        None => manifest.steps.to_string(),
     }
 }
 
@@ -171,6 +193,9 @@ pub fn render_sweep_report_html(manifest: &SweepManifest) -> Result<String> {
         })
         .collect();
 
+    let left_out: BTreeSet<_> = (manifest.failed_runs.iter())
+        .map(|run| run.condition_index)
+        .collect();
     let version = manifest
         .provenance_summary
         .as_ref()
@@ -184,7 +209,7 @@ pub fn render_sweep_report_html(manifest: &SweepManifest) -> Result<String> {
         preset: manifest.preset.as_deref(),
         config: manifest.config.as_deref(),
         backend: &manifest.backend,
-        steps: manifest.steps.to_string(),
+        steps: length_of_runs(manifest),
         seeds: manifest.seeds.iter().map(u64::to_string).collect(),
         total_runs: manifest.total_runs,
         wall_seconds: finite(manifest.wall_seconds),
@@ -201,6 +226,8 @@ pub fn render_sweep_report_html(manifest: &SweepManifest) -> Result<String> {
         provenance: manifest.provenance_summary.as_ref(),
         bundle_files: BUNDLE_FILES,
         conditions,
+        failed_runs: manifest.failed_runs.len(),
+        left_out: list_some(left_out),
     };
 
     crate::report::render_html(
@@ -238,6 +265,7 @@ mod tests {
                 sem: Some(0.0707),
                 min: -1.32,
                 max: -1.18,
+                ci95: Some([-2.148, -0.352]),
             },
         );
         SweepManifest {
@@ -266,6 +294,7 @@ mod tests {
             analytics_params: None,
             conditions: vec![SweepCondition {
                 condition_index: 0,
+                steps: None,
                 params,
                 n_seeds: 2,
                 run_files: vec![
@@ -289,6 +318,10 @@ mod tests {
                     omitted_observables: vec![],
                     omitted_reasons: vec![],
                     missing_caveats_runs: 0,
+                    unstable_runs: 1,
+                    temperature_off_target_runs: 0,
+                    drift_untested_runs: 0,
+                    unconverged_observables: vec!["<i>potential</i>".to_string()],
                 }),
                 observables: obs,
             }],
@@ -312,6 +345,8 @@ mod tests {
                     wall_seconds: 0.22,
                 },
             ],
+            failed_runs: Vec::new(),
+            execution: None,
         }
     }
 
@@ -322,6 +357,9 @@ mod tests {
         assert!(!html.contains("<img src=x"));
         assert!(!html.contains("<svg onload=alert(2)>"));
         assert!(!html.contains("<b>non-canonical</b>"));
+        assert!(!html.contains("<i>potential</i>"));
+        assert!(html.contains("\"unstableRuns\":1"));
+        assert!(html.contains("\"ci95\":[-2.148,-0.352]"));
         assert!(html.contains("\\u003c/script\\u003e\\u003cscript\\u003ealert('xss')"));
         assert!(html.contains("\\u003cimg src=x onerror=alert(1)\\u003e"));
         assert!(html.contains("\\u0026"));

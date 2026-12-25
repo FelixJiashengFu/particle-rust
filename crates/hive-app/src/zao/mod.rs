@@ -308,6 +308,8 @@ impl Study {
             },
             diagnostics: DiagnosticsStatus::unavailable(),
             openmm_passed: None,
+            failed_runs: Vec::new(),
+            execution: None,
         };
         write_manifest_json(dir, &manifest)?;
         seal_bundle(dir, "Particle/Dance · ZAO Workbench", "RDKit conformers in angstrom, force-field energies in kcal/mol. Any 4D embedding comes from a separate ZAO SMILES job.")?;

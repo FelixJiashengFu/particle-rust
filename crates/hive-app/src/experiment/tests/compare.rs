@@ -1,6 +1,7 @@
 #[allow(unused_imports)]
 use super::super::*;
 use super::super::{compare::*, sweep::*};
+use super::{execute_and_read, plain_job};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::parse_yaml_config;
@@ -174,9 +175,9 @@ fn single_seed_sweep_propagates_caveats_and_writes_null_uncertainty() {
     let header: Vec<&str> = lines.next().unwrap().split(',').collect();
     let row: Vec<&str> = lines.next().unwrap().split(',').collect();
     assert_eq!(header.len(), row.len());
-    assert_eq!(header[header.len() - 2], "canonical_fluctuations");
-    assert_eq!(header[header.len() - 1], "any_drift_significant");
-    assert_eq!(row[row.len() - 2], "false");
+    let canonical = header.iter().position(|h| *h == "canonical_fluctuations");
+    assert_eq!(header[canonical.unwrap() + 1], "any_drift_significant");
+    assert_eq!(row[canonical.unwrap()], "false");
     for (col_name, cell) in header.iter().zip(row.iter()) {
         if col_name.ends_with("_std") || col_name.ends_with("_sem") {
             assert!(
@@ -700,18 +701,9 @@ particles:
         );
         let cfg = parse_yaml_config(&yaml).expect("valid test config");
         let out_path = tmp_root.join(format!("run_{label}.json"));
-        let job = SweepJob {
-            condition_index: 0,
-            seed: 7,
-            applied_overrides: BTreeMap::new(),
-            out_path: out_path.clone(),
-            materials_csv_path: None,
-            bundle_dir: None,
-            thermo_csv_path: out_path.clone().with_extension("csv"),
-            xyz_path: None,
-        };
+        let job = plain_job(out_path.clone(), 0, 7, BTreeMap::new(), 20);
 
-        let outcome = execute_sweep_job(
+        let outcome = execute_and_read(
             &SweepExecContext {
                 analytics: &Default::default(),
                 include_curves: false,
@@ -721,7 +713,6 @@ particles:
                 preset_id: None,
                 config_path: None,
                 backend: BackendChoice::Cpu,
-                steps: 20,
                 materials_opts: None,
                 analysis: &analysis,
             },
@@ -782,10 +773,9 @@ fn compare_enforces_bounded_json_reads_and_regular_files() {
     let loaded = load_ensemble_observables(resolved, "baseline").expect("load valid file");
     assert_eq!(loaded.files, vec![valid_path.clone()]);
 
-    // 2. Oversized summary JSON file (> MAX_SUMMARY_JSON_BYTES) is rejected cleanly.
+    // 2. Oversized summary JSON file (> MAX_JSON_BYTES) is rejected cleanly.
     let oversized_path = root.join("oversized.json");
-    let oversized_bytes = vec![b' '; MAX_SUMMARY_JSON_BYTES + 1];
-    fs::write(&oversized_path, &oversized_bytes).unwrap();
+    fs::write(&oversized_path, vec![b' '; MAX_JSON_BYTES + 1]).unwrap();
 
     let read_err = read_json_file_bounded(&oversized_path, "baseline")
         .expect_err("oversized JSON should be rejected");
@@ -822,7 +812,8 @@ fn compare_enforces_bounded_json_reads_and_regular_files() {
     // 3. Oversized sweep_summary.json manifest is also rejected cleanly.
     let sweep_dir = root.join("oversized_sweep");
     fs::create_dir_all(&sweep_dir).unwrap();
-    fs::write(sweep_dir.join(SWEEP_SUMMARY_FILENAME), &oversized_bytes).unwrap();
+    let summary = fs::File::create(sweep_dir.join(SWEEP_SUMMARY_FILENAME)).unwrap();
+    summary.set_len(MAX_STUDY_JSON_BYTES as u64 + 1).unwrap();
     let manifest_err =
         resolve_summary_json_files(std::slice::from_ref(&sweep_dir), "baseline", None, false)
             .expect_err("oversized sweep manifest should be rejected");

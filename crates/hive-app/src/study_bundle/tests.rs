@@ -84,6 +84,8 @@ fn study_kind_zao_and_artifacts_serialize_as_hive_study_v2() {
         artifacts,
         diagnostics: DiagnosticsStatus::unavailable(),
         openmm_passed: None,
+        failed_runs: Vec::new(),
+        execution: None,
     };
     let val = serde_json::to_value(&manifest).unwrap();
     assert_eq!(val["schema"], STUDY_SCHEMA_V2);

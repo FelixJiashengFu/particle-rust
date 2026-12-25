@@ -184,7 +184,7 @@ impl GpuSimulation {
             plan.a_bytes,
         );
         self.encode_reduce_stats(&mut encoder, 0);
-        self.queue.submit(Some(encoder.finish()));
+        self.submit_update(encoder);
         self.grid_dirty = false;
     }
 
@@ -202,7 +202,7 @@ impl GpuSimulation {
         self.queue
             .write_buffer(&self.buffers.stats_out, 0, bytemuck::bytes_of(stats));
         self.write_uniforms(&self.build_step_uniforms(self.step_count));
-        self.queue.submit(Some(encoder.finish()));
+        self.submit_update(encoder);
     }
 
     /// Live buffers, their saved copies and the bytes in use.

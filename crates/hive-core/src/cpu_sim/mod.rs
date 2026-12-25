@@ -1,8 +1,10 @@
 mod barostat;
+mod checkpoint;
 mod forces;
 mod integrator;
 mod ordered_sum;
 mod reactions;
+mod recording;
 mod spatial_grid;
 
 use glam::Vec3;
@@ -21,6 +23,7 @@ use self::barostat::VolumeMoves;
 use self::forces::{CpuPairCache, ForceChunkScratch};
 use self::spatial_grid::SpatialGrid;
 
+pub use self::recording::StatsSample;
 pub(crate) use self::spatial_grid::pos_to_cell_id;
 
 /// Rayon-parallel CPU molecular dynamics reference simulator.
