@@ -221,7 +221,11 @@ pub struct PairedComparisonSummary {
 pub struct PairedComparisonEntry {
     pub metric: String,
     pub observable_tier: ObservableTier,
+    /// Length of the runs of the candidate.
     pub steps: u64,
+    /// Length of the runs of the baseline, if it is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_steps: Option<u64>,
     pub baseline_condition: usize,
     pub candidate_condition: usize,
     pub baseline_params: SweepParams,
@@ -235,6 +239,7 @@ pub struct PairedComparisonEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedSweepV2Report {
     pub schema_version: u32,
+    /// Length of the runs of the baseline.
     pub steps: u64,
     pub baseline_condition: usize,
     pub baseline_params: SweepParams,
@@ -348,6 +353,22 @@ pub fn format_paired_sweep_csv(report: &PairedSweepV2Report) -> String {
     out
 }
 
+/// Names the candidates whose runs are not as long as those of the baseline.
+fn candidate_steps_line(report: &PairedSweepV2Report) -> String {
+    let others: BTreeMap<usize, u64> = (report.comparisons.iter())
+        .filter(|comp| comp.baseline_steps.is_some())
+        .map(|comp| (comp.candidate_condition, comp.steps))
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    let list = others
+        .iter()
+        .map(|(index, steps)| format!("`{index}`: `{steps}`"));
+    let list = Vec::from_iter(list).join(", ");
+    format!("- **Steps of the candidates**: {list}\n")
+}
+
 /// Renders a v2 paired-sweep report as a GitHub-flavored Markdown report with an escaped summary table.
 pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
     let mut md = String::new();
@@ -357,6 +378,7 @@ pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
         report.schema_version
     ));
     md.push_str(&format!("- **Steps**: `{}`\n", report.steps));
+    md.push_str(&candidate_steps_line(report));
     let base_params = format_params_inline(&report.baseline_params);
     if base_params.is_empty() {
         md.push_str(&format!(

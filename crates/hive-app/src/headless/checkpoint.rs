@@ -6,7 +6,7 @@
 //! one before it is kept as `<name>.previous`.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -47,37 +47,6 @@ fn previous_file(path: &Path) -> PathBuf {
 /// Whether an earlier run left a checkpoint at `path`.
 pub(super) fn exists(path: &Path) -> bool {
     path.exists() || previous_file(path).exists()
-}
-
-/// Keeps a second process from working on the same run, which would mix the frames of both. The
-/// system gives up the lock when the process ends in any way.
-pub(super) struct RunLock {
-    path: PathBuf,
-    _file: File,
-}
-
-impl RunLock {
-    pub(super) fn acquire(checkpoint: &Path) -> Result<Self> {
-        let path = with_suffix(checkpoint, ".lock");
-        // Windows can only lock a file that is open for writing, and not just for appending.
-        let mut options = OpenOptions::new();
-        let file = options.write(true).create(true).truncate(false).open(&path);
-        let file = file.with_context(|| format!("cannot write {}", path.display()))?;
-        // Some network drives cannot lock files. This must not stop the only process there.
-        ensure!(
-            !matches!(file.try_lock(), Err(TryLockError::WouldBlock)),
-            "another process is still working on the run of {}. If none is, delete {}.",
-            checkpoint.display(),
-            path.display()
-        );
-        Ok(Self { path, _file: file })
-    }
-}
-
-impl Drop for RunLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
 }
 
 /// Length of the trajectory at a checkpoint, with a hash that tells another file apart.

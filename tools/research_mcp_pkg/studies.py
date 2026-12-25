@@ -142,11 +142,14 @@ def _parse_sweep_conditions(
         _require(type(idx) is int and idx >= 0)
         n_seeds = cond["n_seeds"]
         _require(type(n_seeds) is int and 1 <= n_seeds <= MAX_SEEDS)
+        steps = cond.get("steps")
+        _require(steps is None or (type(steps) is int and 0 < steps < 2**64))
         all_conds.append(
             dict(
                 condition_index=idx,
                 params=_validate_params(cond.get("params", {})),
                 n_seeds=n_seeds,
+                **({"steps": steps} if steps is not None else {}),
                 caveats=_project_caveats_summary(cond.get("caveats")),
                 observables=_sanitize_observables(cond.get("observables", {})),
             )

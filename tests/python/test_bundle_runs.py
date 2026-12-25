@@ -15,6 +15,9 @@ import bundle_contract
 import bundle_runs
 import research
 from _bundle_fixtures import make_sweep_bundle
+from research_mcp import _directory, study_conditions_data
+from research_mcp_pkg.paired import run_lengths
+from research_report import SUPPORTED_LOCALES, warning_text
 
 CRATES = _paths.REPO_ROOT / "crates"
 
@@ -66,6 +69,38 @@ class BundleRunsTests(unittest.TestCase):
         axes = [dict(path="simulation.targetVelocity", values=values)]
         self.edit_manifest(folder, seeds=seeds, conditions=conditions, parameter_axes=axes)
         self.assertGreater(research.verify(folder), 0)
+
+    def test_a_sweep_without_a_name_is_accepted(self) -> None:
+        folder = make_sweep_bundle(self.root, "nameless")
+        self.edit_manifest(folder, name="")
+        self.assertGreater(research.verify(folder), 0)
+
+    def test_conditions_and_comparisons_tell_the_length_of_their_runs(self) -> None:
+        folder = make_sweep_bundle(self.root, "time")
+        path = folder / "sweep_summary.json"
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        summary["conditions"][1]["steps"] = 7
+        path.write_text(json.dumps(summary), encoding="utf-8")
+        with _directory(self.root) as root:
+            conditions = study_conditions_data(root, "time")["conditions"]
+        self.assertEqual([c.get("steps") for c in conditions[:2]], [None, 7])
+        self.assertEqual(run_lengths({}, {}, 20), dict(steps=20))
+        self.assertEqual(run_lengths({}, dict(steps=7), 20), dict(steps=7, baseline_steps=20))
+
+    def test_problems_of_a_run_are_named_in_every_language(self) -> None:
+        path = self.root / "seed-1.json"
+        self.assertEqual(bundle_runs.run_problems(path), [])
+        for caveats, expected in (
+            (dict(drift_significant=dict(total=True)), []),
+            (dict(instability=dict(capped=3), drift_significant=None), ["unstable_run", "drift_not_tested"]),
+            (dict(temperature_off_target=True), ["temperature_off_target"]),
+        ):
+            path.write_text(json.dumps(dict(caveats=caveats)), encoding="utf-8")
+            found = bundle_runs.run_problems(path)
+            self.assertEqual(found, expected)
+            for code in found:
+                texts = {warning_text(code, lang) for lang in SUPPORTED_LOCALES}
+                self.assertEqual(len(texts), len(SUPPORTED_LOCALES), code)
 
     def test_run_count_is_bounded(self) -> None:
         seeds = list(range(1000))

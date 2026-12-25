@@ -268,7 +268,7 @@ pub fn drift_significance(series: &[f64]) -> Option<f64> {
         .map(|(index, &value)| (index as f64, value))
         .collect();
     let trend = linear_trend(&points)?;
-    (trend.error > 0.0).then(|| trend.slope / trend.error)
+    (trend.error > 0.0).then_some(trend.slope / trend.error)
 }
 
 #[cfg(test)]

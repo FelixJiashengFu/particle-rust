@@ -38,9 +38,9 @@ Each computer runs one part. Copy the parts to one place and repeat the command 
 
 每台电脑计算一份，把各份复制到一处后，去掉 `--shard` 再执行一次。已完成的运行直接采用，只补算缺少的部分。
 
-`--reuse` also extends a finished study by seeds, conditions or both. It accepts studies, parts and `.partial` directories. Runs are matched by their parameters and seed. Runs of another version, configuration or length are refused, and so are files that were changed afterwards.
+`--reuse` also extends a finished study by seeds, conditions or both. It accepts studies, parts and `.partial` directories. Runs are matched by their parameters and seed. Runs of another version, configuration or length are refused, and so are files that were changed afterwards. Results that `trajectory --sweep-dir` added are not taken over, so repeat that analysis on the new study.
 
-`--reuse` 还可以给已完成的研究增加种子或条件，完整的研究包、分份结果和 `.partial` 目录都可以作为来源。程序按参数和种子匹配运行，拒绝版本、配置或长度不同的运行，也拒绝事后改动过的文件。
+`--reuse` 还可以给已完成的研究增加种子或条件，完整的研究包、分份结果和 `.partial` 目录都可以作为来源。程序按参数和种子匹配运行，拒绝版本、配置或长度不同的运行，也拒绝事后改动过的文件。`trajectory --sweep-dir` 添加的结果不会带入，请对新的研究重新分析。
 
 ## 算到足够精确 · Until the error is small enough
 

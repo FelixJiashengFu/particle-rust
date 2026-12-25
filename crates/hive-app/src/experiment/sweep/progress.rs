@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::plan::SweepPlan;
 use super::*;
+use crate::process_lock::ProcessLock;
 
-pub(super) const JOURNAL_FILENAME: &str = "sweep_runs.jsonl";
+pub(crate) const JOURNAL_FILENAME: &str = "sweep_runs.jsonl";
 pub(super) const CONFIG_FILENAME: &str = "config.yml";
-const LOCK_FILENAME: &str = "sweep.lock";
 
 /// One line of the journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,24 +66,81 @@ fn run_key(params: &BTreeMap<String, f32>, seed: u64) -> RunKey {
     (bits.collect(), seed)
 }
 
-/// Lines that a dying process left incomplete are skipped, because their runs are unfinished.
+/// Lines that a dying process left incomplete are skipped, because their runs are unfinished. Such
+/// a line can end within a character.
 fn read_journal(dir: &Path) -> Result<Vec<RunRecord>> {
     let path = dir.join(JOURNAL_FILENAME);
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(text
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
+    match fs::read(&path) {
+        Ok(bytes) => Ok(bytes
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
             .collect()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(err).with_context(|| format!("failed to read {}", path.display())),
     }
 }
 
+/// A file that takes its name when it is complete. It is as readable as any other new file.
+pub(super) fn new_file_in(dir: &Path) -> Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    Ok(builder.tempfile_in(dir)?)
+}
+
+/// Writes the journal of `dir` into `stage` with new checksums for the summaries in `changed`,
+/// which are in `stage` too. Returns whether there is a journal.
+pub(crate) fn renew_journal(dir: &Path, stage: &Path, changed: &[String]) -> Result<bool> {
+    let mut records = read_journal(dir)?;
+    for name in changed {
+        let owner = records.iter_mut().find_map(|run| run.files.get_mut(name));
+        if let Some(digest) = owner {
+            *digest = sha256_file(&stage.join(name))?;
+        }
+    }
+    if !records.is_empty() {
+        write_journal(
+            BufWriter::new(File::create(stage.join(JOURNAL_FILENAME))?),
+            &records,
+        )?;
+    }
+    Ok(!records.is_empty())
+}
+
+fn write_journal<'a>(
+    mut out: impl Write,
+    records: impl IntoIterator<Item = &'a RunRecord>,
+) -> Result<()> {
+    for record in records {
+        serde_json::to_writer(&mut out, record)?;
+        writeln!(out)?;
+    }
+    Ok(out.flush()?)
+}
+
+/// Removes what `trajectory --sweep-dir` has added to the summary of a run. New runs do not have
+/// it, and averages must cover all seeds.
+fn remove_trajectory_analyses(summary: &Path) -> Result<bool> {
+    let text = read_study_json_bounded_no_follow(summary, "run summary")?;
+    let mut run: Value = serde_json::from_str(&text)
+        .with_context(|| format!("invalid run summary `{}`", summary.display()))?;
+    let analyses = run.as_object_mut().and_then(|run| run.remove("trajectory"));
+    if let Some(provenance) = run.get_mut("provenance").and_then(Value::as_object_mut) {
+        provenance.remove("trajectory_analyses");
+    }
+    if analyses.is_some() {
+        write_finite_json_pretty(summary, &run)?;
+    }
+    Ok(analyses.is_some())
+}
+
 pub(super) struct Workspace {
     dir: PathBuf,
     journal: Option<File>,
-    /// Held while the sweep runs. Dropping it releases the directory.
-    lock: File,
+    lock: ProcessLock,
     done: BTreeMap<(usize, u64), RunRecord>,
     failed: BTreeMap<(usize, u64), RunRecord>,
 }
@@ -100,10 +157,15 @@ impl Workspace {
     pub(super) fn open(
         out_dir: &Path,
         plan: &SweepPlan,
+        conditions: &[Condition],
         config_yaml: &str,
         resume: bool,
     ) -> Result<Self> {
         let dir = Self::path_for(out_dir);
+        ensure_parent_dir(&dir)?;
+        let lock = ProcessLock::acquire(&dir)?;
+        // The process that held the lock before may have published its study in the meantime.
+        validate_output_dir(out_dir, true)?;
         let exists = dir.join(plan::PLAN_FILENAME).is_file();
         if exists && !resume {
             let finished = read_journal(&dir)?
@@ -115,12 +177,10 @@ impl Workspace {
                 dir.display()
             );
         }
-        if !exists {
+        if !exists && !never_started(&dir) {
             validate_output_dir(&dir, true)?;
-            fs::create_dir_all(&dir)
-                .with_context(|| format!("failed to create {}", dir.display()))?;
         }
-        let lock = lock_directory(&dir)?;
+        fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
         let mut records = Vec::new();
         if exists {
             let earlier = SweepPlan::read(&dir)?;
@@ -135,16 +195,20 @@ impl Workspace {
                 bail!("the interrupted sweep includes seed {seed}. Seeds can be added when it continues, but not removed.");
             }
             records = read_journal(&dir)?;
-        } else {
-            fs::write(dir.join(CONFIG_FILENAME), config_yaml)?;
         }
+        // The recipe vouches for this text. A copy left by a dying process may be incomplete.
+        fs::write(dir.join(CONFIG_FILENAME), config_yaml)?;
         plan.write(&dir)?;
 
         let mut done = BTreeMap::new();
         let mut failed = BTreeMap::new();
         let checked: Vec<_> = records
             .into_par_iter()
-            .filter(|record| record.error.is_some() || record.is_intact(&dir))
+            .filter(|record| {
+                let condition = conditions.get(record.condition_index);
+                condition.is_some_and(|condition| condition.params == record.params)
+                    && (record.error.is_some() || record.is_intact(&dir))
+            })
             .collect();
         for record in checked {
             let key = (record.condition_index, record.seed);
@@ -231,13 +295,16 @@ impl Workspace {
             .filter(|job| self.finished(job.condition_index, job.seed).is_none())
             .map(|job| (run_key(&job.params, job.seed), job))
             .collect();
-        let copies: Vec<RunRecord> = read_journal(source)?
+        let mut found = BTreeMap::new();
+        for record in read_journal(source)? {
+            let key = run_key(&record.params, record.seed);
+            if record.error.is_none() && missing.contains_key(&key) {
+                found.insert(key, record);
+            }
+        }
+        let copies: Vec<RunRecord> = found
             .into_par_iter()
-            .filter(|record| record.error.is_none())
-            .filter_map(|record| {
-                let job = missing.get(&run_key(&record.params, record.seed))?;
-                Some(self.copy_run(source, &record, job.condition_index))
-            })
+            .map(|(key, record)| self.copy_run(source, &record, missing[&key].condition_index))
             .collect::<Result<_>>()?;
         let before = self.done.len();
         for record in copies {
@@ -275,6 +342,11 @@ impl Workspace {
                 from.display()
             );
             copy.files.insert(new_name, digest.clone());
+        }
+        let summary = sweep_run_filename(condition_index, record.seed);
+        let path = self.dir.join(&summary);
+        if copy.files.contains_key(&summary) && remove_trajectory_analyses(&path)? {
+            copy.files.insert(summary, sha256_file(&path)?);
         }
         Ok(copy)
     }
@@ -317,22 +389,18 @@ impl Workspace {
         })
     }
 
-    /// Releases the directory and leaves only what belongs into the finished study.
-    pub(super) fn close(mut self) -> Result<PathBuf> {
+    /// Puts the journal in order and gives away the directory. The lock has to be kept until the
+    /// study is in its final place.
+    pub(super) fn close(mut self) -> Result<(PathBuf, ProcessLock)> {
         self.rewrite_journal()?;
         let Self { dir, lock, .. } = self;
-        drop(lock);
-        fs::remove_file(dir.join(LOCK_FILENAME))?;
-        Ok(dir)
+        Ok((dir, lock))
     }
 
     /// Writes one line per run in the order of the study.
     fn rewrite_journal(&mut self) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        for record in self.done.values().chain(self.failed.values()) {
-            serde_json::to_writer(&mut file, record)?;
-            writeln!(file)?;
-        }
+        let mut file = new_file_in(&self.dir)?;
+        write_journal(&mut file, self.done.values().chain(self.failed.values()))?;
         let path = self.dir.join(JOURNAL_FILENAME);
         // Windows cannot replace an open file.
         self.journal = None;
@@ -380,15 +448,13 @@ impl Workspace {
     }
 }
 
-/// Keeps a second process out of the directory. The lock vanishes with the process.
-fn lock_directory(dir: &Path) -> Result<File> {
-    let file = File::create(dir.join(LOCK_FILENAME))?;
-    if let Err(std::fs::TryLockError::WouldBlock) = file.try_lock() {
-        bail!(
-            "another process is working on the sweep in `{}`",
-            dir.display()
-        );
-    }
-    // Some file systems have no locks. The sweep then runs without this protection.
-    Ok(file)
+/// Whether `dir` has at most what a sweep leaves behind that dies before its plan is written.
+fn never_started(dir: &Path) -> bool {
+    let is_dir = fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
+    let ours = |entry: fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name == CONFIG_FILENAME || name.starts_with(".tmp")
+    };
+    is_dir && fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(ours)))
 }

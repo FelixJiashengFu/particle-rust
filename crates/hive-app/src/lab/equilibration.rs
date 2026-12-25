@@ -155,7 +155,7 @@ pub(super) fn compute_observable_equilibration(
         push_unique(&mut warnings, "low_effective_samples");
     }
 
-    let mean_g = (!seed_stats.is_empty()).then(|| g_sum / seed_stats.len() as f64);
+    let mean_g = (!seed_stats.is_empty()).then_some(g_sum / seed_stats.len() as f64);
     let chain_refs: Vec<&[f64]> = value_chains.iter().map(Vec::as_slice).collect();
     let (rhat_bulk, rhat_folded, rhat) = if let Some(rh) = split_rhat(&chain_refs) {
         for w in rh.warnings {

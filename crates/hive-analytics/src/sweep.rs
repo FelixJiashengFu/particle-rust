@@ -157,6 +157,11 @@ impl SweepManifest {
         Ok(condition)
     }
 
+    /// Length of the runs of a condition.
+    pub fn run_steps(&self, condition: &SweepCondition) -> u64 {
+        condition.steps.unwrap_or(self.steps)
+    }
+
     /// Names the failed runs that kept condition `index` out of the results.
     pub fn failure_note(&self, index: usize) -> Option<String> {
         let failed: Vec<_> = self
@@ -248,7 +253,11 @@ pub struct PairedSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedSweepReport {
     pub metric: String,
+    /// Length of the runs of the candidate.
     pub steps: u64,
+    /// Length of the runs of the baseline, if it is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_steps: Option<u64>,
     pub baseline_condition: usize,
     pub candidate_condition: usize,
     pub baseline_params: SweepParams,
@@ -405,7 +414,7 @@ fn read_condition<'a>(
         let origin = &data["provenance"];
         ensure!(
             origin["seed"].as_u64() == Some(run.seed)
-                && data["step"].as_u64() == Some(condition.steps.unwrap_or(manifest.steps))
+                && data["step"].as_u64() == Some(manifest.run_steps(condition))
                 && origin["overrides"]["params"] == expected,
             "run metadata mismatch in {name}"
         );
@@ -444,6 +453,8 @@ pub fn compare_paired_sweep(
     );
     let (baseline_params, a) = read_condition(folder, metric, &manifest, baseline)?;
     let (candidate_params, b) = read_condition(folder, metric, &manifest, candidate)?;
+    let baseline_steps = manifest.run_steps(manifest.condition(baseline)?);
+    let steps = manifest.run_steps(manifest.condition(candidate)?);
     let pairs: Vec<_> = seeds
         .into_iter()
         .map(|seed| PairedObservation {
@@ -455,7 +466,8 @@ pub fn compare_paired_sweep(
         .collect();
     Ok(PairedSweepReport {
         metric: metric.to_owned(),
-        steps: manifest.steps,
+        steps,
+        baseline_steps: Some(baseline_steps).filter(|&baseline| baseline != steps),
         baseline_condition: baseline,
         candidate_condition: candidate,
         baseline_params: baseline_params.clone(),

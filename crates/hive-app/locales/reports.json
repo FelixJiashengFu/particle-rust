@@ -19,6 +19,27 @@
       "fr": "Graine unique (R̂ requiert au moins 2 graines)",
       "de": "Einzelner Startwert (R̂ erfordert mindestens 2 Startwerte)"
     },
+    "unstable_run": {
+      "en": "Unstable: particles held at maxVelocity or maxForce",
+      "zh": "不稳定：有粒子处于 maxVelocity 或 maxForce 上限",
+      "uk": "Нестабільно: частинки на межі maxVelocity або maxForce",
+      "fr": "Instable : particules bloquées à maxVelocity ou maxForce",
+      "de": "Instabil: Teilchen an der Grenze maxVelocity oder maxForce"
+    },
+    "temperature_off_target": {
+      "en": "Mean temperature misses the thermostat target",
+      "zh": "平均温度偏离设定值",
+      "uk": "Середня температура не відповідає заданій",
+      "fr": "Température moyenne éloignée de la consigne",
+      "de": "Mittlere Temperatur verfehlt den Sollwert"
+    },
+    "drift_not_tested": {
+      "en": "Too few samples to test for drift",
+      "zh": "样本太少，无法检验漂移",
+      "uk": "Замало вибірок для перевірки дрейфу",
+      "fr": "Trop peu d’échantillons pour tester la dérive",
+      "de": "Zu wenige Stichproben für den Drifttest"
+    },
     "significant_drift": {
       "en": "Significant drift",
       "zh": "存在显著漂移",

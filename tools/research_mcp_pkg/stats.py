@@ -296,7 +296,7 @@ def _build_batch_report(
         comparisons.append(
             dict(
                 metric=item["metric"],
-                steps=steps,
+                **item["lengths"],
                 baseline_condition=baseline,
                 candidate_condition=item["candidate_condition"],
                 baseline_params=base_params,

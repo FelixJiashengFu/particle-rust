@@ -13,6 +13,7 @@ use super::*;
 use crate::config_io::LoadedConfig;
 use plan::SweepPlan;
 use pool::{default_workers, run_jobs, Progress};
+pub(crate) use progress::{renew_journal, JOURNAL_FILENAME};
 use progress::{RunRecord, Workspace};
 use target::extend_seeds;
 
@@ -38,6 +39,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut workspace = Workspace::open(
         &sweep.out_dir,
         &sweep.plan,
+        &sweep.conditions,
         &sweep.loaded.yaml_text,
         args.resume,
     )?;
@@ -110,6 +112,9 @@ impl<'a> Sweep<'a> {
         let grid = expand_cartesian_grid(&axes)?;
         let mut plan = SweepPlan::new(args, &loaded, &fixed, axes, seeds)?;
         let conditions = checked_conditions(base_cfg, &fixed, grid, args)?;
+        // Shows wrong options before anything is computed.
+        let materials = resolve_materials_options(base_cfg, &args.materials)?;
+        resolve_analytics_params(base_cfg, &args.analysis, &args.analytics, materials)?;
         let out_dir = checked_out_dir(&args.out_dir)?;
         let partial = Workspace::path_for(&out_dir);
         if args.resume && args.target.is_some() && partial.join(plan::PLAN_FILENAME).is_file() {
@@ -173,9 +178,16 @@ impl<'a> Sweep<'a> {
     }
 
     fn run_missing(&self, workspace: &mut Workspace, mut jobs: Vec<SweepJob>) -> Result<()> {
+        // A condition with a failed run is left out, so its other runs would be in vain.
+        let given_up: BTreeSet<usize> = (workspace.failures())
+            .filter(|_| self.args.allow_failures)
+            .map(|run| run.condition_index)
+            .collect();
         jobs.retain(|job| {
             let (index, seed) = (job.condition_index, job.seed);
-            workspace.finished(index, seed).is_none() && !workspace.has_failed(index, seed)
+            workspace.finished(index, seed).is_none()
+                && !workspace.has_failed(index, seed)
+                && !given_up.contains(&index)
         });
         let ctx = SweepExecContext {
             base_cfg: &self.loaded.config,
@@ -296,7 +308,7 @@ impl<'a> Sweep<'a> {
     /// Finishes one part of a sweep. It becomes a study when all parts are put together.
     fn keep_part(&self, workspace: Workspace, shard: Shard) -> Result<()> {
         let runs = workspace.finished_runs();
-        let dir = workspace.close()?;
+        let (dir, _lock) = workspace.close()?;
         publish_staged_dir(&dir, &self.out_dir, true)?;
         println!(
             "Part {shard} is complete: {runs} runs in {}. When all parts are done, repeat the command without --shard, with another --out-dir and with --reuse followed by the directories of all parts.",
@@ -329,6 +341,17 @@ impl<'a> Sweep<'a> {
                     self.plan.seeds.len()
                 );
             }
+        }
+        let too_large = |run: &&SweepRun| {
+            let meta = fs::metadata(self.out_dir.join(&run.file));
+            meta.is_ok_and(|meta| meta.len() > MAX_JSON_BYTES as u64)
+        };
+        let too_large = summary.runs.iter().filter(too_large).count();
+        if too_large > 0 {
+            eprintln!(
+                "Warning: {too_large} run summaries exceed {} MiB, so `compare` and `paired-sweep` refuse them. Leave out --include-curves or give a larger --thermo-every.",
+                MAX_JSON_BYTES / 1024 / 1024
+            );
         }
         for warning in condition_warnings(&summary.conditions) {
             eprintln!("Warning: {warning}");
@@ -387,6 +410,15 @@ fn parse_axes(args: &SweepArgs, base_cfg: &SimulationConfig) -> Result<Vec<Sweep
     for axis in &axes {
         if !seen.insert(&axis.path) {
             bail!("Duplicate sweep axis for parameter `{}`.", axis.path);
+        }
+        let mut values = axis.values.clone();
+        values.sort_by(f32::total_cmp);
+        if let Some(pair) = values.windows(2).find(|pair| pair[0] == pair[1]) {
+            bail!(
+                "The sweep axis `{}` has the value {} more than once.",
+                axis.path,
+                pair[0]
+            );
         }
     }
     Ok(axes)

@@ -67,9 +67,7 @@ impl SweepPlan {
         axes: Vec<SweepAxis>,
         seeds: Vec<u64>,
     ) -> Result<Self> {
-        let materials = resolve_materials_options(&loaded.config, &args.materials)?;
-        let analytics =
-            resolve_analytics_params(&loaded.config, &args.analysis, &args.analytics, materials)?;
+        // The options as they were given. What they leave open depends on the condition.
         let recipe = json!({
             "binary_version": APP_VERSION,
             "config_sha256": sha256_hex(loaded.yaml_text.as_bytes()),
@@ -78,9 +76,10 @@ impl SweepPlan {
             "steps": args.time.is_none().then_some(args.steps),
             "time": args.time,
             "fixed_overrides": fixed.params,
-            "thermo_every": args.analysis.thermo_every,
-            "order_every": args.analysis.order_every,
-            "analytics": analytics,
+            "constant_density": !args.sizes.is_empty(),
+            "analysis": args.analysis,
+            "analytics": args.analytics,
+            "materials": args.materials,
             "include_curves": args.include_curves,
             "out_materials": args.out_materials,
             "out_bundles": args.out_bundles,
@@ -120,7 +119,7 @@ impl SweepPlan {
 
     /// Replaces the plan in `dir` in one step.
     pub(super) fn write(&self, dir: &Path) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let mut file = progress::new_file_in(dir)?;
         serde_json::to_writer_pretty(&mut file, self)?;
         writeln!(file)?;
         file.persist(dir.join(PLAN_FILENAME))
@@ -130,13 +129,19 @@ impl SweepPlan {
 
     /// Refuses to combine runs that were computed differently.
     pub(super) fn ensure_same_recipe(&self, other: &Self, dir: &Path) -> Result<()> {
-        let keys: BTreeSet<&String> = self.recipe.keys().chain(other.recipe.keys()).collect();
+        let (here, there) = (settings(&self.recipe), settings(&other.recipe));
+        let keys: BTreeSet<&String> = here.keys().chain(there.keys()).collect();
         let differing: Vec<String> = keys
             .into_iter()
-            .filter(|key| self.recipe.get(*key) != other.recipe.get(*key))
+            .filter(|key| here.get(*key) != there.get(*key))
             .map(|key| {
-                let show = |plan: &Self| plan.recipe.get(key).unwrap_or(&Value::Null).to_string();
-                format!("{key} (there {}, here {})", show(other), show(self))
+                let show =
+                    |found: Option<&&Value>| found.map_or("nothing".into(), |v| v.to_string());
+                format!(
+                    "{key} (there {}, here {})",
+                    show(there.get(key)),
+                    show(here.get(key))
+                )
             })
             .collect();
         ensure!(
@@ -152,6 +157,24 @@ impl SweepPlan {
     pub(super) fn includes(&self, job: usize) -> bool {
         self.shard.is_none_or(|shard| shard.contains(job))
     }
+}
+
+/// The single settings of a recipe with names like `analytics.rdf_bins`, without those left open.
+fn settings(recipe: &Map<String, Value>) -> BTreeMap<String, &Value> {
+    let mut found = BTreeMap::new();
+    for (key, value) in recipe {
+        match value {
+            Value::Object(group) => {
+                let inner = settings(group).into_iter();
+                found.extend(inner.map(|(name, value)| (format!("{key}.{name}"), value)));
+            }
+            Value::Null => {}
+            _ => {
+                found.insert(key.clone(), value);
+            }
+        }
+    }
+    found
 }
 
 pub(super) fn backend_name(backend: BackendChoice) -> &'static str {

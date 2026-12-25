@@ -5,7 +5,9 @@ The limits match ``crates/hive-app/src/experiment/grid.rs``.
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 MAX_SEEDS = 10_000
@@ -80,3 +82,16 @@ def validate_run_plan(
     execution = validate_execution(raw.get("execution"))
     found = dict(failed_runs=failed or None, execution=execution)
     return {key: value for key, value in found.items() if value is not None}
+
+
+def run_problems(summary: Path) -> list[str]:
+    """Warning codes for what the program found wrong with a run, from its summary JSON."""
+    if not summary.is_file():
+        return []
+    caveats = json.loads(summary.read_text(encoding="utf-8")).get("caveats") or {}
+    found = {
+        "unstable_run": caveats.get("instability") is not None,
+        "temperature_off_target": bool(caveats.get("temperature_off_target")),
+        "drift_not_tested": "drift_significant" in caveats and caveats["drift_significant"] is None,
+    }
+    return [code for code, present in found.items() if present]

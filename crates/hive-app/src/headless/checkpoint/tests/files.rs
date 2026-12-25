@@ -136,7 +136,7 @@ fn two_processes_cannot_work_on_one_run() {
     let folder = Folder::new(FLUID);
     cmd_run(folder.args("run", 10)).unwrap();
     let ckpt = folder.path("run.ckpt");
-    let lock = RunLock::acquire(&ckpt).unwrap();
+    let lock = crate::process_lock::ProcessLock::acquire(&ckpt).unwrap();
     let error = error_of(folder.resumed("run", 20));
     assert!(error.contains("another process"), "{error}");
     assert_eq!(step_of(&ckpt), 10);

@@ -98,6 +98,7 @@ def _sweep_condition_data(
     params = _validate_params(matches[0].get("params", {}))
     fixed = _validate_params(summary.get("fixed_overrides", {}))
     expected = {**fixed, **params}
+    steps = matches[0].get("steps", summary["steps"])
     values: dict[str, dict[int, float]] = {m: {} for m in metrics}
     seen_seeds: set[int] = set()
     runs: list[dict[str, Any]] = []
@@ -109,9 +110,7 @@ def _sweep_condition_data(
         result = _json(directory, filename, MAX_RUN_JSON)
         source = result["provenance"]
         _require(
-            source["seed"] == seed
-            and result["step"] == matches[0].get("steps", summary["steps"])
-            and source["overrides"]["params"] == expected
+            source["seed"] == seed and result["step"] == steps and source["overrides"]["params"] == expected
         )
         seen_seeds.add(seed)
         for metric in metrics:
@@ -129,7 +128,7 @@ def _sweep_condition_data(
     _require(seen_seeds == set(summary["seeds"]))
     runs.sort(key=lambda r: r["seed"])
     unconverged = project_unconverged(matches[0].get("caveats"))
-    return dict(params=params, values=values, runs=runs, unconverged=unconverged)
+    return dict(params=params, steps=steps, values=values, runs=runs, unconverged=unconverged)
 
 
 def _lab_conditions_data(
@@ -228,6 +227,12 @@ def _load_paired_bundle_data(
     raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
 
 
+def run_lengths(baseline: dict[str, Any], candidate: dict[str, Any], study: int) -> dict[str, int]:
+    """Steps of the candidate, and of the baseline if its runs have another length."""
+    steps, base = candidate.get("steps", study), baseline.get("steps", study)
+    return dict(steps=steps) if steps == base else dict(steps=steps, baseline_steps=base)
+
+
 def paired_comparison_data(
     root: int,
     study: str,
@@ -278,7 +283,7 @@ def paired_comparison_data(
                 study=study,
                 study_kind=kind,
                 metric=m,
-                steps=meta["steps"],
+                **run_lengths(base_data, cand_data[cidx], meta["steps"]),
                 baseline_condition=baseline,
                 candidate_condition=cidx,
                 baseline_params=base_data["params"],
@@ -303,6 +308,7 @@ def paired_comparison_data(
                         metric=m,
                         candidate_condition=cidx,
                         candidate_params=cand_data[cidx]["params"],
+                        lengths=run_lengths(base_data, cand_data[cidx], meta["steps"]),
                         summary=_paired_summary(pairs),
                         pairs=pairs,
                         caveats=cav,
@@ -312,7 +318,7 @@ def paired_comparison_data(
         report = _build_batch_report(
             study,
             kind,
-            meta["steps"],
+            base_data.get("steps", meta["steps"]),
             baseline,
             base_data["params"],
             resolved,

@@ -22,7 +22,8 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::experiment::{
-    write_sweep_report_html, write_sweep_table_csv_from_manifest, SWEEP_REPORT_FILENAME,
+    renew_journal, write_sweep_report_html, write_sweep_table_csv_from_manifest,
+    SWEEP_JOURNAL_FILENAME, SWEEP_REPORT_FILENAME,
 };
 use crate::study_bundle::{
     collect_files, sha256_file, DEFAULT_DATA_LICENSE, RO_CRATE_CONFORMS_TO, RO_CRATE_CONTEXT,
@@ -358,6 +359,10 @@ where
         for (k, v) in obs {
             entry.entry(k).or_default().push(v);
         }
+    }
+
+    if renew_journal(&abs_dir, stage_dir, &staged_names)? {
+        staged_names.push(SWEEP_JOURNAL_FILENAME.to_string());
     }
 
     for cond in &mut manifest.conditions {

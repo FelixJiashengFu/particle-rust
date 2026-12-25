@@ -360,8 +360,8 @@ def validate_qm_results(
 
 
 def _validate_v2_optional_meta(raw: dict[str, Any], kind: str, meta: dict[str, Any]) -> None:
-    if "name" in raw and raw["name"] is not None:
-        _require(isinstance(raw["name"], str) and 1 <= len(raw["name"]) <= 256)
+    if raw.get("name") not in (None, ""):
+        _require(isinstance(raw["name"], str) and len(raw["name"]) <= 256)
         meta["name"] = raw["name"]
     if "preset" in raw and raw["preset"] is not None:
         _require(isinstance(raw["preset"], str) and 1 <= len(raw["preset"]) <= 128)

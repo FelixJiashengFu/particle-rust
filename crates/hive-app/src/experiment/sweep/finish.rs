@@ -53,7 +53,7 @@ pub(super) fn publish(
     }
     let mut summary = study.summary(plan, args, loaded, fixed, failed_runs)?;
     summary.execution = Some(execution_record(&workspace));
-    let dir = workspace.close()?;
+    let (dir, _lock) = workspace.close()?;
     write_study_files(&dir, &summary, &study.diagnostics, plan, loaded)?;
     publish_staged_dir(&dir, out_dir, true)?;
     Ok(summary)
@@ -198,7 +198,7 @@ impl Study {
             "omitted_observables": caveats.omitted_observables,
         });
         Ok(SweepManifest {
-            name: loaded.config.name.clone(),
+            name: study_name(loaded),
             preset,
             config,
             backend: backend_name(args.backend).to_string(),
@@ -313,6 +313,17 @@ fn name_gpus(gpus: &BTreeSet<&str>) -> Option<String> {
         names.push_str(&format!(" and {} more", gpus.len() - SHOWN));
     }
     (!names.is_empty()).then_some(names)
+}
+
+/// A configuration can do without a name. The readers accept 256 characters.
+fn study_name(loaded: &LoadedConfig) -> String {
+    let own = Some(loaded.config.name.clone()).filter(|name| !name.trim().is_empty());
+    let file = loaded.file_path.as_deref().and_then(Path::file_stem);
+    let name = own
+        .or_else(|| loaded.preset_id.clone())
+        .or_else(|| file.map(|stem| stem.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "sweep".to_string());
+    name.chars().take(256).collect()
 }
 
 fn finite_params(params: &BTreeMap<String, f32>) -> Result<SweepParams> {

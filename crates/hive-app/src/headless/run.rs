@@ -11,9 +11,10 @@ use crate::choices::BackdropChoice;
 use crate::cli::{BackendChoice, RunArgs};
 use crate::config_io::{config_warnings, parse_and_validate_set_overrides, print_warnings};
 use crate::export_helpers::{resolve_analytics_params, resolve_materials_options};
+use crate::process_lock::ProcessLock;
 
 use super::backend::SimBackend;
-use super::checkpoint::{exists, Checkpoint, Checkpointer, RunIdentity, RunLock};
+use super::checkpoint::{exists, Checkpoint, Checkpointer, RunIdentity};
 use super::driver::{drive_session, HeadlessDriverOptions, SamplingPlan, Session};
 use super::export::{write_run_exports, ComputedObservables};
 use super::outputs::{check_outputs, Failures};
@@ -179,7 +180,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let trajectory = plan.trajectory(&options);
     let checkpoint = args.restart.checkpoint.as_deref();
     check_outputs(&args, args.restart.resume && checkpoint.is_some_and(exists))?;
-    let _lock = checkpoint.map(RunLock::acquire).transpose()?;
+    let _lock = checkpoint.map(ProcessLock::acquire).transpose()?;
     let out_xyz = args.out_xyz.as_deref();
     let checkpoints = Checkpointer::open(&args.restart, &identity, args.steps, out_xyz)?;
 

@@ -1,120 +1,14 @@
 //! Interrupted, divided, extended and partly failing sweeps, through the command line.
 
-use std::collections::BTreeMap;
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use common::{assert_same_study, text, Lab, LJ};
 use serde_json::Value;
-
-const LJ: &str = r#"
-simulation:
-  count: 64
-  dT: 0.004
-  size: { width: 4.6, height: 4.6, depth: 4.6 }
-  threeDimensions: true
-  boundary: periodic
-  integrator: langevin
-  langevinGamma: 1.0
-  targetVelocity: 3.0
-  minGridSize: 2.2
-  initialLattice: true
-particles:
-  Ar: { color: "4fc3f7", mass: 1.0, radius: 0.5 }
-interactions:
-  lennardJones:
-    Ar-Ar: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 2.2 }
-"#;
-
-struct Lab {
-    dir: tempfile::TempDir,
-}
-
-impl Lab {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        fs::write(dir.path().join("lj.yml"), LJ).expect("write configuration");
-        Self { dir }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
-
-    fn command(&self, out: &str, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_particle-hive-rs"));
-        command.current_dir(self.dir.path());
-        command
-            .args(["sweep", "lj.yml", "--out-dir", out])
-            .args(args);
-        command
-    }
-
-    fn sweep(&self, out: &str, args: &[&str]) -> Output {
-        self.command(out, args).output().expect("run sweep")
-    }
-
-    fn sweep_ok(&self, out: &str, args: &[&str]) -> String {
-        let output = self.sweep(out, args);
-        assert!(output.status.success(), "{}", text(&output));
-        String::from_utf8(output.stdout).expect("UTF-8")
-    }
-
-    fn sweep_err(&self, out: &str, args: &[&str]) -> String {
-        let output = self.sweep(out, args);
-        assert!(!output.status.success(), "{}", text(&output));
-        assert!(!self.path(out).exists(), "a failed sweep must not publish");
-        String::from_utf8(output.stderr).expect("UTF-8")
-    }
-
-    fn json(&self, name: &str) -> Value {
-        let text = fs::read_to_string(self.path(name)).expect(name);
-        serde_json::from_str(&text).expect(name)
-    }
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{:?}\n{}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-/// Contents of a study without the times at which it was computed.
-fn contents(dir: &Path) -> BTreeMap<String, String> {
-    let mut files = BTreeMap::new();
-    for entry in fs::read_dir(dir).expect("study directory") {
-        let path = entry.expect("entry").path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        // These repeat the other files or their checksums.
-        if ["SHA256SUMS.txt", "ro-crate-metadata.json", "index.html"].contains(&name.as_str()) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&fs::read(&path).expect("file")).into_owned();
-        let keep =
-            |line: &&str| !line.contains("\"wall_seconds\"") && !line.contains("\"timestamp_utc\"");
-        let mut text: Vec<&str> = text.lines().filter(keep).collect();
-        if name == "sweep_runs.jsonl" {
-            text = text
-                .iter()
-                .map(|line| line.split("\"files\"").next().unwrap())
-                .collect();
-        }
-        files.insert(name, text.join("\n"));
-    }
-    files
-}
-
-fn assert_same_study(a: &Path, b: &Path) {
-    let (a, b) = (contents(a), contents(b));
-    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
-    for (name, text) in &a {
-        assert!(*text == b[name], "{name} differs");
-    }
-}
 
 const GRID: [&str; 6] = [
     "--param",

@@ -89,7 +89,8 @@ impl SweepRunOutcome {
     /// Always reads the saved summary, so that it makes no difference whether a run was computed
     /// just now, before an interruption or on another machine.
     pub(in crate::experiment) fn read(summary: &Path) -> Result<Self> {
-        let text = read_json_file_bounded_no_follow(summary, "run summary")?;
+        // Curves of a densely sampled run can exceed what `compare` accepts for one run.
+        let text = read_study_json_bounded_no_follow(summary, "run summary")?;
         let mut summary_json: Value = serde_json::from_str(&text)
             .with_context(|| format!("invalid run summary `{}`", summary.display()))?;
         let observables = extract_numeric_observables(&summary_json);

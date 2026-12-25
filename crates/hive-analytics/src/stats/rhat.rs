@@ -31,7 +31,7 @@ pub fn typical_effective_samples(effective: impl IntoIterator<Item = f64>) -> Op
     let (count, inverse) = effective
         .into_iter()
         .fold((0.0, 0.0), |(count, sum), n| (count + 1.0, sum + 1.0 / n));
-    (count > 0.0).then(|| count / inverse)
+    (count > 0.0).then_some(count / inverse)
 }
 
 /// Split-chain scale ratio after Blom normal scores with average ranks for ties.

@@ -68,6 +68,7 @@ use grid::*;
 use manifest::*;
 pub(crate) use report::{write_sweep_report_html, SWEEP_REPORT_FILENAME};
 pub use sweep::{cmd_sweep, PrecisionTarget, Shard};
+pub(crate) use sweep::{renew_journal, JOURNAL_FILENAME as SWEEP_JOURNAL_FILENAME};
 pub(crate) use sweep_io::write_sweep_table_csv_from_manifest;
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {

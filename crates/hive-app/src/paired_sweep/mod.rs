@@ -79,6 +79,7 @@ pub struct Args {
 
 struct ConditionData<'a> {
     params: &'a Params,
+    steps: u64,
     unconverged: BTreeSet<String>,
     /// Per-seed extracted observable map (`seed -> (metric -> value)`).
     per_seed_values: BTreeMap<u64, BTreeMap<String, f64>>,
@@ -108,7 +109,7 @@ fn read_condition<'a>(
         let origin = &data["provenance"];
         ensure!(
             origin["seed"].as_u64() == Some(run.seed)
-                && data["step"].as_u64() == Some(condition.steps.unwrap_or(manifest.steps))
+                && data["step"].as_u64() == Some(manifest.run_steps(condition))
                 && origin["overrides"]["params"] == expected,
             "run metadata mismatch in {name}"
         );
@@ -159,6 +160,7 @@ fn read_condition<'a>(
 
     Ok(ConditionData {
         params: &condition.params,
+        steps: manifest.run_steps(condition),
         unconverged: manifest.unconverged_observables(|id| id == index),
         per_seed_values,
         runs,
@@ -233,6 +235,7 @@ struct PendingComparison<'a> {
     metric: String,
     candidate_condition: usize,
     candidate_params: &'a Params,
+    steps: u64,
     stats: PairSummaryStats,
     pairs: Vec<Pair>,
     caveats: PairedCaveatsReport,
@@ -240,7 +243,6 @@ struct PendingComparison<'a> {
 
 fn build_comparisons(
     args: &Args,
-    steps: u64,
     seeds: &BTreeSet<u64>,
     baseline: &ConditionData<'_>,
     candidate_data: &[(usize, ConditionData<'_>)],
@@ -272,6 +274,7 @@ fn build_comparisons(
                 metric: metric.clone(),
                 candidate_condition: *cand_idx,
                 candidate_params: cand.params,
+                steps: cand.steps,
                 stats,
                 pairs,
                 caveats: pair_caveats.clone(),
@@ -315,7 +318,8 @@ fn build_comparisons(
             PairedComparisonEntry {
                 metric: c.metric,
                 observable_tier,
-                steps,
+                steps: c.steps,
+                baseline_steps: Some(baseline.steps).filter(|&steps| steps != c.steps),
                 baseline_condition: args.baseline,
                 candidate_condition: c.candidate_condition,
                 baseline_params: baseline.params.clone(),
@@ -371,14 +375,8 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
         (args.metric.clone(), Vec::new())
     };
 
-    let (comparisons, power) = build_comparisons(
-        args,
-        manifest.steps,
-        &seeds,
-        &baseline,
-        &candidate_data,
-        &metrics,
-    )?;
+    let (comparisons, power) =
+        build_comparisons(args, &seeds, &baseline, &candidate_data, &metrics)?;
 
     let mut all_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
     let mut unconverged = baseline.unconverged.clone();
@@ -390,7 +388,7 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
 
     Ok(PairedSweepV2Report {
         schema_version: PAIRED_SWEEP_SCHEMA_VERSION,
-        steps: manifest.steps,
+        steps: baseline.steps,
         baseline_condition: args.baseline,
         baseline_params: baseline.params.clone(),
         metrics,

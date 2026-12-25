@@ -124,7 +124,7 @@ impl Trial {
             .iter()
             .map(|r| metric.value(r))
             .sum::<Option<f64>>()?;
-        (!self.readings.is_empty()).then(|| sum / self.readings.len() as f64)
+        (!self.readings.is_empty()).then_some(sum / self.readings.len() as f64)
     }
 }
 
