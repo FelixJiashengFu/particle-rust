@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rand::Rng;
 use rand::SeedableRng;
@@ -11,6 +12,9 @@ use crate::state::ParticleSnapshot;
 
 /// A placed particle's position and radius.
 type PlacedSite = ([f32; 3], f32);
+
+/// Random positions that are tried for one particle before it is placed on top of another.
+const MAX_TRIES: usize = 12;
 
 pub struct InitializedParticles {
     pub particles: Vec<ParticleGpu>,
@@ -205,36 +209,59 @@ fn has_overlap(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_non_overlapping_position(
-    occupied: &mut HashMap<(i32, i32, i32), Vec<PlacedSite>>,
-    initial: [f32; 3],
-    radius: f32,
-    margins: [f32; 3],
-    box_arr: [f32; 3],
+/// Best-effort rejection sampler for random starts. Its cost grows linearly with the number of
+/// particles, because a cell holds only few of them.
+struct RandomPlacement {
+    occupied: HashMap<(i32, i32, i32), Vec<PlacedSite>>,
     cell_spacing: f32,
-    count: usize,
+    box_arr: [f32; 3],
     is_3d: bool,
-    rng: &mut ChaCha8Rng,
-) -> [f32; 3] {
-    let max_tries = if count <= 4000 { 12 } else { 4 };
-    let mut chosen = initial;
-    for attempt in 0..max_tries {
-        let candidate = if attempt == 0 {
-            chosen
-        } else {
-            sample_random_position(rng, margins, box_arr, is_3d)
-        };
-        if !has_overlap(occupied, candidate, radius, cell_spacing, is_3d)
-            || attempt + 1 == max_tries
-        {
-            chosen = candidate;
-            break;
+    /// Particles that overlap another one after all tries.
+    failed: usize,
+}
+
+impl RandomPlacement {
+    /// Places a particle at `candidate`, or at the first of some further random positions that is
+    /// free.
+    fn place(
+        &mut self,
+        mut candidate: [f32; 3],
+        radius: f32,
+        margins: [f32; 3],
+        rng: &mut ChaCha8Rng,
+    ) -> [f32; 3] {
+        let (spacing, is_3d) = (self.cell_spacing, self.is_3d);
+        let mut tries = 1;
+        while has_overlap(&self.occupied, candidate, radius, spacing, is_3d) {
+            if tries == MAX_TRIES {
+                self.failed += 1;
+                break;
+            }
+            candidate = sample_random_position(rng, margins, self.box_arr, is_3d);
+            tries += 1;
+        }
+        let key = occupied_cell_key(candidate, spacing, is_3d);
+        let site = (candidate, radius);
+        self.occupied.entry(key).or_default().push(site);
+        candidate
+    }
+
+    /// Warns about the first few starts only, because a sweep can have thousands of them.
+    fn warn_about_overlaps(&self, count: usize) {
+        const SHOWN: usize = 3;
+        static REPORTED: AtomicUsize = AtomicUsize::new(0);
+        if self.failed == 0 {
+            return;
+        }
+        match REPORTED.fetch_add(1, Ordering::Relaxed) {
+            0..SHOWN => log::warn!(
+                "{} of {count} particles start on top of others, because {MAX_TRIES} random positions were all taken. Such a start can heat up or explode. Set initialLattice or initialCell, or run with `integrator: minimize` first and continue from its last frame.",
+                self.failed
+            ),
+            SHOWN => log::warn!("Further starts with overlapping particles are not reported."),
+            _ => {}
         }
     }
-    let key = occupied_cell_key(chosen, cell_spacing, is_3d);
-    occupied.entry(key).or_default().push((chosen, radius));
-    chosen
 }
 
 fn assign_maxwell_boltzmann_velocities(
@@ -345,8 +372,15 @@ pub fn try_init_particles(
         .iter()
         .map(|s| finite_nonneg(s.def.radius))
         .fold(0.5f32, f32::max);
-    let cell_spacing = (max_radius * 2.0).max(0.5);
-    let mut occupied: HashMap<(i32, i32, i32), Vec<PlacedSite>> = HashMap::new();
+    // Slightly more than the largest separation that `has_overlap` asks for.
+    let cell_spacing = (max_radius * 1.2).max(0.5);
+    let mut placement = RandomPlacement {
+        occupied: HashMap::new(),
+        cell_spacing,
+        box_arr,
+        is_3d,
+        failed: 0,
+    };
 
     let mut particles = Vec::new();
     particles
@@ -380,19 +414,8 @@ pub fn try_init_particles(
         let mut chosen =
             initial_candidate_position(orig_id, cell, lattice, box_arr, margins, is_3d, &mut rng);
 
-        // Random starts use a best-effort rejection sampler. A lattice skips it entirely.
-        if cell.is_none() && lattice.is_none() && count <= 25_000 {
-            chosen = resolve_non_overlapping_position(
-                &mut occupied,
-                chosen,
-                radius,
-                margins,
-                box_arr,
-                cell_spacing,
-                count,
-                is_3d,
-                &mut rng,
-            );
+        if cell.is_none() && lattice.is_none() {
+            chosen = placement.place(chosen, radius, margins, &mut rng);
         }
 
         particles.push(ParticleGpu {
@@ -405,6 +428,8 @@ pub fn try_init_particles(
             unwrapped_local: [chosen[0], chosen[1], chosen[2], 0.0],
         });
     }
+
+    placement.warn_about_overlaps(count);
 
     // Optional Maxwell-Boltzmann initial velocity distribution
     if let Some(temp) = config

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use hive_analytics::pipeline::{DriftSignificance, ExportCaveats};
-use hive_analytics::sweep::MAX_JSON_BYTES;
+use hive_analytics::sweep::{MAX_JSON_BYTES, MAX_STUDY_JSON_BYTES};
 use hive_analytics::{benjamini_hochberg_fdr, holm_bonferroni, sign_test};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -223,9 +223,11 @@ fn rejects_oversized_manifest_and_run_json() {
 
     let dir2 = tempfile::tempdir().unwrap();
     write_valid_sweep(dir2.path());
-    let mut oversized_manifest = fs::read(dir2.path().join("sweep_summary.json")).unwrap();
-    oversized_manifest.resize(MAX_JSON_BYTES + 1, b' ');
-    fs::write(dir2.path().join("sweep_summary.json"), oversized_manifest).unwrap();
+    let manifest = fs::File::options()
+        .write(true)
+        .open(dir2.path().join("sweep_summary.json"))
+        .unwrap();
+    manifest.set_len(MAX_STUDY_JSON_BYTES as u64 + 1).unwrap();
     let manifest_err = compare(&make_args(dir2.path())).expect_err("oversized manifest must fail");
     assert!(format!("{manifest_err:#}").contains("exceeds maximum allowed size"));
 }
@@ -289,6 +291,7 @@ fn caveats_aggregation_and_fail_on_caveats_writes_all_outputs() {
             }),
             omitted_reason: Some("short window".into()),
             omitted_observables: vec!["heat_capacity".into()],
+            health: Default::default(),
         })
         .unwrap(),
     );

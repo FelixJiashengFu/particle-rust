@@ -5,18 +5,24 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from collections import Counter
 from typing import Any
 
 from research_mcp_pkg.io import (
     COLUMN_RE,
+    MAX_LISTED,
+    MAX_STUDY_JSON,
     ORDER_OBSERVABLES,
     SCHEMA_V1,
     SCHEMA_V2,
+    QueryValidationError,
     _bundle,
     _bundle_context,
+    _cut_list,
     _diagnostic,
     _json,
     _numeric,
+    _page,
     _require,
     _resolve_condition,
     _unavailable,
@@ -87,7 +93,7 @@ def _parse_observables_map(raw_obs: dict[str, Any], seeds: list[int]) -> dict[st
 def _sampling_diagnostics_v1(
     directory: int, study: str, meta: dict[str, Any], column: str | None
 ) -> dict[str, Any]:
-    data = _json(directory, "diagnostics.json")
+    data = _json(directory, "diagnostics.json", MAX_STUDY_JSON)
     sk_start = data.get("sk_start_step")
     _require(sk_start is None or (type(sk_start) is int and 0 <= sk_start < 2**64))
     sk_mode = data.get("sk_window_mode")
@@ -185,8 +191,23 @@ def _project_condition_observable(
     ]
 
 
-def _parse_v2_diag_conditions(raw_conds: Any, seeds: list[int], expected_count: int) -> list[dict[str, Any]]:
-    _require(isinstance(raw_conds, list) and len(raw_conds) == expected_count)
+def _cut_runs(entry: dict[str, Any]) -> dict[str, Any]:
+    """Shorten the runs of many seeds, but count the warnings of all of them."""
+    runs = entry["runs"]
+    if len(runs) > MAX_LISTED:
+        entry = dict(entry, run_warnings=dict(Counter(w for run in runs for w in run["warnings"])))
+        _cut_list(entry, "runs")
+    return entry
+
+
+def _cut_condition(condition: dict[str, Any]) -> dict[str, Any]:
+    if "observables" in condition:
+        observables = {name: _cut_runs(entry) for name, entry in condition["observables"].items()}
+        condition = dict(condition, observables=observables)
+    return _cut_runs(condition)
+
+
+def _parse_v2_diag_conditions(raw_conds: list[Any], seeds: list[int]) -> list[dict[str, Any]]:
     conditions: list[dict[str, Any]] = []
     for cond in raw_conds:
         _require(isinstance(cond, dict))
@@ -234,7 +255,7 @@ def _parse_v2_diag_meta(data: dict[str, Any]) -> tuple[str | None, dict[str, Any
 
 
 def _sampling_diagnostics_v2(
-    directory: int, study: str, meta: dict[str, Any], column: str | None
+    directory: int, study: str, meta: dict[str, Any], column: str | None, offset: int, limit: int
 ) -> dict[str, Any]:
     if not meta["diagnostics_available"]:
         return _unavailable(
@@ -245,19 +266,27 @@ def _sampling_diagnostics_v2(
             conditions=[],
         )
 
-    data = _json(directory, "diagnostics.json")
+    data = _json(directory, "diagnostics.json", MAX_STUDY_JSON)
     _require(data.get("schema") == "hive-diagnostics/2")
     _require(isinstance(data.get("column"), str) and COLUMN_RE.fullmatch(data["column"]))
     _require(type(data.get("detect")) is bool)
     raw_obs = data.get("observables")
     _require(raw_obs is None or isinstance(raw_obs, dict))
 
-    conditions = _parse_v2_diag_conditions(data.get("conditions"), meta["seeds"], meta["condition_count"])
+    raw_conds = data.get("conditions")
+    total = meta["condition_count"]
+    _require(isinstance(raw_conds, list) and len(raw_conds) == total)
+    assert isinstance(raw_conds, list)
+    if offset >= total:
+        raise QueryValidationError(f"offset is past the last of {total} conditions")
+    conditions = _parse_v2_diag_conditions(raw_conds[offset : offset + limit], meta["seeds"])
     engine, extra_meta = _parse_v2_diag_meta(data)
+    extra_meta["total_conditions"] = total
+    extra_meta["next_offset"] = offset + limit if offset + limit < total else None
 
     if column is not None:
         if raw_obs is not None and column in raw_obs:
-            _require(len(conditions) == 1)
+            _require(total == 1)
             _, parsed = _parse_observable_entry(raw_obs[column], meta["seeds"])
             _require(parsed["column"] == column)
             return dict(
@@ -286,7 +315,7 @@ def _sampling_diagnostics_v2(
                 column=column,
                 detect=data["detect"],
                 engine=engine,
-                conditions=projected,
+                conditions=[_cut_condition(c) for c in projected],
                 **extra_meta,
             )
         _require(column == data.get("column"))
@@ -297,7 +326,7 @@ def _sampling_diagnostics_v2(
             column=data["column"],
             detect=data["detect"],
             engine=engine,
-            conditions=conditions,
+            conditions=[_cut_condition(c) for c in conditions],
             **extra_meta,
         )
 
@@ -308,7 +337,7 @@ def _sampling_diagnostics_v2(
         column=data["column"],
         detect=data["detect"],
         engine=engine,
-        conditions=conditions,
+        conditions=[_cut_condition(c) for c in conditions],
         **extra_meta,
     )
     if raw_obs is not None:
@@ -316,13 +345,16 @@ def _sampling_diagnostics_v2(
     return result
 
 
-def sampling_diagnostics_data(root: int, study: str, column: str | None = None) -> dict[str, Any]:
+def sampling_diagnostics_data(
+    root: int, study: str, column: str | None = None, offset: int = 0, limit: int = 50
+) -> dict[str, Any]:
+    _page(offset, limit)
     if column is not None and not COLUMN_RE.fullmatch(column):
         raise ValueError("invalid observable column name")
     with _bundle(root, study) as (directory, meta):
         if meta["schema"] == SCHEMA_V1:
             return _sampling_diagnostics_v1(directory, study, meta, column)
-        return _sampling_diagnostics_v2(directory, study, meta, column)
+        return _sampling_diagnostics_v2(directory, study, meta, column, offset, limit)
 
 
 def _parse_order_summary_v1(study: str, data: dict[str, Any], seeds: list[int]) -> dict[str, Any]:
@@ -389,10 +421,10 @@ def order_summary_data(root: int, study: str, condition: int | None = None) -> d
                     dimensions=None,
                     observables=None,
                 )
-            data = _json(directory, "diagnostics.json")
+            data = _json(directory, "diagnostics.json", MAX_STUDY_JSON)
             return _parse_order_summary_v1(study, data, meta["seeds"])
         if kind == "sweep":
-            cond = _resolve_condition(conditions, condition)
+            cond = _resolve_condition(meta, conditions, condition)
             return sweep_order_summary(
                 lambda name, lim: _json(directory, name, lim),
                 _sanitize_observables,

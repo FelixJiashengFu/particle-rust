@@ -1,4 +1,4 @@
-# Particle/Dance v0.17.0 user guide
+# Particle/Dance v0.18.1 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
@@ -769,6 +769,10 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 | `--steps N`, `--seed N` | Step count and deterministic random seed. |
 | `--start-from PATH` | Start from a saved Extended XYZ frame. Particles, box, velocities, unwrapped positions and step come from the file, everything else from the configuration. `--set` cannot change what the frame decides. |
 | `--start-frame INDEX\|last` | Frame of that file. The default is `last`. |
+| `--checkpoint PATH` | Save the complete run at the start, about every 5 minutes and at the end. |
+| `--checkpoint-every K` | Save it every K steps instead. |
+| `--resume` | Continue from the checkpoint, or start if there is none yet. |
+| `--overwrite` | Replace a trajectory or checkpoint that already exists. |
 | `--set PATH=VALUE` | Repeatable numeric parameter override. |
 | `--out-xyz PATH` | Final Extended XYZ snapshot, or trajectory with `--xyz-every K`. |
 | `--xyz-every K` | For positive K, write the initial frame, every K steps and the final frame. Omit for final only. |
@@ -798,6 +802,20 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
   --steps 1000 --seed 7 --thermo-every 10 --xyz-every 100 \
   --out-xyz results/liquid.xyz --out-dir results/liquid --include-curves
 ```
+
+A long run can survive a crash, a power cut or a time limit. Give it a checkpoint and start it with `--resume` every time.
+
+```sh
+./particle-dance run --preset 01_morse_liquids --backend cpu --steps 20000 \
+  --thermo-every 50 --order-every 500 --checkpoint results/long.ckpt --resume \
+  --out-dir results/long
+```
+
+A resumed run writes the same files as an uninterrupted one, apart from the measured `wall_seconds`. A checkpoint of another configuration, seed, backend, sampling or program version is refused, and the message names the difference. On other hardware the run continues with a warning. A larger `--steps` extends a run. Set `--thermo-every` and `--order-every` in that case, because their defaults depend on the length. Only one process can work on a checkpoint. `--start-from` does something else: it begins a new run from one frame and does not keep the state of a Nosé–Hoover thermostat.
+
+All output paths are checked before the first step. An existing trajectory is replaced only with `--overwrite`. If an export fails at the end, the others are still written and the exit code is not zero. The progress of runs longer than five seconds appears on stderr.
+
+At the end `run` warns if the system exploded or missed the target temperature. [How these signs are found](STUDIES.md)
 
 Simulation time is the accumulated integration timestep, not wall-clock time. XYZ cadence and thermodynamic cadence are independent. `--steps 0` exports the initial state. A single state cannot provide a meaningful diffusion fit or time-series uncertainty.
 
@@ -880,8 +898,16 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
 | `--set PATH=VALUE` | Fixed override. A sweep axis on the same path takes precedence. |
 | `--seeds S1,S2,...` | Explicit unique seeds. |
 | `--seed-count N --seed-start S` | N sequential seeds, starting at S (default start `1`). Conflicts with `--seeds`. |
+| `--sizes N1,N2,...` | Particle counts at constant density. The box grows with the count. |
 | `--steps N --backend cpu\|gpu` | Per-run simulation controls. |
-| `--out-dir DIR` | Destination for per-run JSON, `sweep_summary.json`, and `sweep_table.csv`. |
+| `--time T` | Simulated time instead of a number of steps, to compare different time steps. Conflicts with `--steps`. |
+| `--out-dir DIR` | Destination for per-run JSON, `sweep_summary.json`, and `sweep_table.csv`. While computing, the sweep works in `DIR.partial`. |
+| `--resume` | Continue an interrupted sweep, or start it if there is nothing to continue. Seeds can be added. |
+| `--allow-failures` | Publish the study even if runs failed, without the conditions they belong to. |
+| `--jobs N` | Runs at the same time with the CPU backend. The default is one per core. |
+| `--shard K/N` | Compute only part K of N. |
+| `--reuse DIR...` | Take over matching runs of earlier sweeps, parts or `.partial` directories and compute only what is missing. |
+| `--target METRIC=X --max-seeds N` | Add seeds until the 95 % confidence interval reaches at most X to each side, given as a number or in percent, or until there are N seeds. |
 | `--out-materials` | Write a `*_materials.csv` file for each run with morphology data. Use the same morphology settings across the sweep. |
 | `--out-bundles` | Save one analytics directory with a manifest and CSVs per run. |
 | `--out-xyz`, `--xyz-every K` | Save `run_cXXX_sY.xyz.gz` for each run. Here `--out-xyz` is a switch. Include a positive cadence for time series. |
@@ -897,7 +923,9 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
   --out-xyz --xyz-every 10 --out-dir results/sweep
 ```
 
-This produces six runs. CPU jobs use Rayon in parallel and GPU jobs run sequentially. The limits are 10,000 values per axis, 10,000 seeds and 100,000 total jobs. Duplicate axis paths and seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. Use a new or empty directory. The sweep rejects a nonempty destination. Sweeps without axes are valid multi-seed ensembles.
+This produces six runs. CPU jobs run in parallel and GPU jobs one after another. [Large studies](STUDIES.md) explains how to continue after an interruption, use several computers, add seeds later and stop at a given precision. The limits are 10,000 values per axis, 10,000 seeds, 100,000 runs, and 10,000 conditions with up to three species, fewer with more species. Duplicate axis paths and seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. Use a new or empty directory. The sweep rejects a nonempty destination. Sweeps without axes are valid multi-seed ensembles.
+
+At the end the sweep names the conditions that cannot be trusted as they stand, at most 20 of them, while the report marks all: runs that exploded, that missed the target temperature or that were too short for the drift test, and observables with too few independent samples. Raise `--steps`, or `--equilibration-discard` if the runs still settle. The table and the report show the same signs and the 95 % interval of every mean.
 
 ### Reopen a study in Studio
 
@@ -917,7 +945,7 @@ Each side accepts run-summary JSON files or a directory. For a sweep directory, 
 
 The report summarizes thermodynamics, order, clustering and materials measurements. Each side reports the source of its standard error. With two or more contributing runs, the estimate comes from the variation between runs. For one run, a thermodynamic mean can use its recorded blocked standard error. A missing uncertainty stays unavailable, and a z-score requires a positive combined standard error. Use distinct runs on the two sides, with comparable units, sampling and analysis windows.
 
-Use `--all-conditions` on one sweep to compare every other condition to the baseline (index 0 by default). `--filter` accepts a case-insensitive substring or glob. Repeat it to match any of several filters. `--sort-by` accepts `name`, `abs-z`, `abs-delta` or `abs-rel-delta`. `--top N` limits the displayed **and exported** rows. `--strict` returns a failure status for compatibility, drift or noncanonical warnings. The comparison below is a screening table. For inference with matched seeds, use `paired-sweep`.
+Use `--all-conditions` on one sweep to compare every other condition to the baseline (index 0 by default). `--filter` accepts a case-insensitive substring or glob. Repeat it to match any of several filters. `--sort-by` accepts `name`, `abs-z`, `abs-delta` or `abs-rel-delta`. `--top N` limits the displayed **and exported** rows. `--strict` returns a failure status for compatibility, drift, noncanonical, unstable, off-target, untested or unconverged results. The comparison below is a screening table. For inference with matched seeds, use `paired-sweep`.
 
 ```sh
 ./particle-dance compare results/sweep --all-conditions \
@@ -1021,7 +1049,7 @@ For trajectory metrics, first generate a sweep with `--out-xyz --xyz-every K`. T
 - Inspect `power` and `caveats` first. Fewer than six seeds trigger `low_seed_power`. Three seeds here demonstrate pairing only.
 - The version 2 JSON report identifies baseline parameters, candidates, metrics, comparison count and observable tiers. Each comparison reports paired differences, a 95% interval, Student's t statistic, degrees of freedom, a t-test p-value and an exact sign-test p-value when defined.
 - `--p-adjust holm` is the default family-wise correction. `--p-adjust bh` selects Benjamini–Hochberg false discovery rate control. Adjusted results are provided for both tests.
-- `--fail-on-caveats` writes the requested reports, then returns a failure status for significant drift, noncanonical fluctuations, omitted observables, missing caveat records or mismatched analysis settings.
+- `--fail-on-caveats` writes the requested reports, then returns a failure status for unstable runs, a missed target temperature, significant or untested drift, unconverged observables, noncanonical fluctuations, omitted observables, missing caveat records or mismatched analysis settings.
 
 ## 28 built-in presets
 
@@ -1104,7 +1132,7 @@ CLI `--set` is numeric. Change string/enum settings such as boundary or thermost
 - If a YAML file fails, run `validate FILE`. Check UTF-8 encoding, indentation, force names and species-pair spelling. Files above the YAML size limit are rejected. Warnings still deserve review even when validation succeeds.
 - Exploding energies, capped velocities or unstable patterns call for a smaller timestep, less extreme forces, sensible initialization and thermostat review. Force/velocity caps change the modeled dynamics and can obscure a bad setup.
 - Empty/short histories and omitted large-system measurements cannot support uncertainty or diffusion claims. Increase run duration and inspect equilibration, drift and fit diagnostics.
-- Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing CLI outputs may be overwritten. A failed export can leave partial files. Check the status, manifest and actual file contents.
+- Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing outputs may be overwritten, except a trajectory of `run`, which needs `--overwrite`. A failed export can leave partial files. Check the status, manifest and actual file contents.
 - If a background analysis fails, Studio clears the pending request and reports the error. Reset the simulation to retry a disconnected analysis worker.
 - Enable diagnostic logging with `RUST_LOG=info ./particle-dance ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.
 

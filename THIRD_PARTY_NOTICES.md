@@ -1,5 +1,35 @@
 # Third-Party Notices
 
+The project [license](LICENSE) covers only the project's own work. The parts listed below keep their own licenses, which the project license neither replaces nor restricts.
+
+## Particle HIVE
+
+Particle/Dance began as a reworking of **Particle HIVE** (<https://github.com/0ffz/particle-hive>) by Danielle Voznyy. No Kotlin source file is included. The YAML scene format, several default settings, the constants of the soft wall and of the velocity-rescaling thermostat, the scalar constant force along y and parameters of the presets `05_tersoff_covalent.yml` and `10_benchmark_100k.yml` were taken over and expressed anew in Rust, WGSL and YAML.
+
+```
+MIT License
+
+Copyright (c) 2025 Danielle Voznyy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Liquid Glass UI
 
 The liquid glass shading of the studio interface
@@ -7,7 +37,7 @@ The liquid glass shading of the studio interface
 lens shader in `src/components/liquid-glass/engine.ts` of **Liquid Glass UI**
 (<https://github.com/bilalgursen/liquid-glass>, documentation at
 <https://liquidglass.onemorethink.dev/docs>). Its spring constants and the light of a press are
-used by `crates/hive-app/src/ui/glass.rs`.
+used by `crates/hive-app/src/ui/glass/`.
 
 ```
 MIT License
@@ -35,7 +65,7 @@ SOFTWARE.
 
 ## Yejian PDF
 
-The names, colours and groups of 24 of the studio's themes (`crates/hive-app/src/ui/themes.rs`)
+The names, colours and groups of 24 of the studio's themes (`crates/hive-app/src/ui/themes/`)
 and the way the interface follows a light or dark background come from the reading backgrounds
 of **Yejian PDF** (<https://github.com/FelixJiashengFu/Yejian-PDF>), MIT License,
 Copyright (c) 2026 Yejian PDF Contributors. The patterns are redrawn as procedural shaders in
@@ -56,6 +86,10 @@ The optional Noto sans-serif and serif choices use regular, offline subsets of G
 The Latin and Ukrainian companion faces were instantiated at normal width and weight 400, then subset, from [Noto Sans](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosans) and [Noto Serif](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notoserif), copyright The Noto Project Authors. The modified faces use internal HIVE family names. [Latin and Cyrillic license](docs/licenses/NotoLatin-OFL.txt)
 
 [ZCOOL XiaoWei Regular](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/zcoolxiaowei), copyright 2018 The ZCOOL XiaoWei Project Authors, is included unmodified. Its SHA-256 is `a42b620140f493db42f741351dfbf343c0936d58588ee8004b8b2a218d997ff1`. [ZCOOL license](docs/licenses/ZCOOLXiaoWei-OFL.txt)
+
+### Fonts of the egui toolkit
+
+The interface toolkit embeds Ubuntu Light, Hack and its own icon font as fallbacks. [Ubuntu font license](docs/licenses/UbuntuLight-UFL.txt) · [Hack license](docs/licenses/Hack-LICENSE.txt) · [Icon font license](docs/licenses/egui-icons-LICENSE.txt)
 
 ## Local cyclohexane model
 

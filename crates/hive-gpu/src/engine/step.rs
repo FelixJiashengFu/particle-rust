@@ -2,8 +2,12 @@ use hive_core::{AuxParticleGpu, IntegratorMode, ParticleGpu, SimUniformsGpu, The
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
 
-use super::stress::StressRecorder;
+use super::series::{Recorder, SampledBatch};
 use super::GpuSimulation;
+
+/// Rounds in which particles that lost their partner look for another one in the same step. For
+/// 4096 particles that all react on contact, sixteen rounds found no pair that eight had missed.
+const REACTION_ROUNDS: u32 = 8;
 
 pub(super) struct StepPlan {
     pub(super) part_wg: u32,
@@ -159,7 +163,7 @@ impl GpuSimulation {
         encoder: &mut wgpu::CommandEncoder,
         plan: &StepPlan,
         dyn_off: u32,
-        final_substep: bool,
+        with_stats: bool,
     ) {
         encoder.copy_buffer_to_buffer(
             &self.buffers.particles_a,
@@ -177,8 +181,16 @@ impl GpuSimulation {
             cpass.set_pipeline(&self.pipelines.zero_claims);
             cpass.dispatch_workgroups(plan.part_wg, 1, 1);
             if plan.has_rxns {
-                cpass.set_pipeline(&self.pipelines.apply_pair_reactions);
-                cpass.dispatch_workgroups(plan.part_wg, 1, 1);
+                for round in 0..REACTION_ROUNDS {
+                    if round > 0 {
+                        cpass.set_pipeline(&self.pipelines.clear_bids);
+                        cpass.dispatch_workgroups(plan.part_wg, 1, 1);
+                    }
+                    cpass.set_pipeline(&self.pipelines.propose_reactions);
+                    cpass.dispatch_workgroups(plan.part_wg, 1, 1);
+                    cpass.set_pipeline(&self.pipelines.apply_pair_reactions);
+                    cpass.dispatch_workgroups(plan.part_wg, 1, 1);
+                }
             }
             if self.has_convert_to {
                 cpass.set_pipeline(&self.pipelines.apply_convert_to);
@@ -206,18 +218,19 @@ impl GpuSimulation {
             refresh.set_bind_group(0, &self.buffers.bg_forces, &[dyn_off]);
             refresh.dispatch_workgroups_indirect(&self.buffers.reaction_claims, 0);
         }
-        if final_substep {
+        if with_stats {
             self.encode_reduce_stats(encoder, dyn_off);
         }
     }
 
+    /// Encodes one step. `with_stats` leaves the totals of the finished step in `stats_out`.
     fn encode_substep(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         plan: &StepPlan,
         dyn_off: u32,
         cur_step: u64,
-        final_substep: bool,
+        with_stats: bool,
     ) {
         let reaction_step = plan.can_mutate_species
             && self
@@ -226,7 +239,7 @@ impl GpuSimulation {
         let stats_schedule = substep_stats_schedule(
             plan.need_thermostat,
             plan.need_thermostat_stats,
-            final_substep && !reaction_step,
+            with_stats && !reaction_step,
         );
 
         // 1. Half-step / drift / BAOAB / Minimize
@@ -277,22 +290,21 @@ impl GpuSimulation {
             self.encode_thermostat_substep(encoder, dyn_off, plan.part_wg, stats_schedule);
         }
         if reaction_step {
-            self.encode_reaction_substep(encoder, plan, dyn_off, final_substep);
+            self.encode_reaction_substep(encoder, plan, dyn_off, with_stats);
         }
     }
 
-    /// Advances the simulation by `passes` physics timesteps on the GPU.
+    /// Advances the simulation by `passes` physics timesteps on the GPU. After an error it does
+    /// nothing, and the next readback returns that error; see [`Self::fault`].
     pub fn step(&mut self, passes: u32) {
-        if let Err(err) = self.advance(passes, None) {
-            // Only a recorder reads data back, and there is none here.
-            log::error!("GPU step failed: {err:#}");
-        }
+        // The log has the error already.
+        let _ = self.advance(passes, None);
     }
 
     pub(super) fn advance(
         &mut self,
         passes: u32,
-        mut recorder: Option<&mut StressRecorder<'_>>,
+        mut recorder: Option<&mut dyn Recorder>,
     ) -> anyhow::Result<()> {
         if passes == 0 {
             return Ok(());
@@ -309,9 +321,16 @@ impl GpuSimulation {
         let stride = self.buffers.uniform_stride;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
 
+        // Samples are read while the next batch runs.
+        let mut unread: Option<SampledBatch> = None;
+        let start_time = self.sim_time;
         let mut remaining = passes;
         while remaining > 0 {
-            let mut chunk = remaining.min(BATCH_UNIFORM_SLOTS as u32);
+            if let Err(err) = self.pacer.make_room(&self.device) {
+                self.health.record(&err);
+            }
+            self.health.ensure_sound()?;
+            let mut chunk = remaining.min(self.pacer.steps());
             // A volume move changes the uniforms of every later step, so the batch ends there.
             let mut volume_move = None;
             if let Some(active) = &barostat {
@@ -333,22 +352,23 @@ impl GpuSimulation {
             if self.forces_dirty {
                 self.encode_pre_step_force_refresh(&mut encoder, &plan);
             }
+            let mut sampled = Vec::new();
             for i in 0..chunk {
                 let dyn_off = i * (stride as u32);
                 let step = self.step_count + i as u64;
+                let due = recorder.as_ref().filter(|r| r.is_due(step + 1));
                 self.encode_substep(
                     &mut encoder,
                     &plan,
                     dyn_off,
                     step,
-                    is_final_substep(until_stats, chunk, i),
+                    is_final_substep(until_stats, chunk, i)
+                        || due.is_some_and(|recorder| recorder.needs_stats()),
                 );
-                if let Some(recorder) = recorder.as_ref().filter(|r| r.is_due(step + 1)) {
-                    recorder.encode(&mut encoder, dyn_off, self.particle_count);
+                if let Some(recorder) = due {
+                    recorder.encode(self, &mut encoder, step, dyn_off);
+                    sampled.push(step);
                 }
-            }
-            if let Some(recorder) = &recorder {
-                recorder.encode_copy(&mut encoder);
             }
 
             let last_off = ((chunk - 1) as u64) * stride;
@@ -360,22 +380,39 @@ impl GpuSimulation {
                 sim_u_sz,
             );
 
-            self.queue.submit(Some(encoder.finish()));
-            let first_step = self.step_count;
+            self.health
+                .encode_steps(&mut encoder, &self.buffers.particles_a, chunk);
+            if let Some(recorder) = recorder.as_ref().filter(|_| !sampled.is_empty()) {
+                recorder.finish_batch(self, &mut encoder);
+            }
+            let submission = self.health.submit_batch(&self.queue, encoder.finish());
+            self.pacer.submitted(&self.queue, submission.clone(), chunk);
             self.step_count = self.step_count.saturating_add(chunk as u64);
-            self.sim_time += dt * (chunk as f64);
             remaining -= chunk;
+            // One product instead of a sum over batches, whose lengths differ between runs.
+            self.sim_time = start_time + dt * f64::from(passes - remaining);
             self.grid_dirty = false;
             self.local_count_fresh = plan.need_local;
             self.invalidate_visual_cache(false);
-            if let Some(recorder) = recorder.as_mut() {
-                recorder.collect(self, first_step, chunk)?;
+            if let Some(recorder) = recorder.as_mut().filter(|_| !sampled.is_empty()) {
+                let batch = SampledBatch {
+                    steps: sampled,
+                    box_size: self.effective_config.simulation.size,
+                    staging: recorder.swap(),
+                    submission,
+                    steps_submitted: self.health.submitted(),
+                };
+                if let Some(previous) = unread.replace(batch) {
+                    recorder.collect(self, previous)?;
+                }
             }
             if let Some(active) = volume_move {
                 self.try_volume_move(&plan, active);
             }
         }
-
-        Ok(())
+        match (recorder, unread) {
+            (Some(recorder), Some(last)) => recorder.collect(self, last),
+            _ => Ok(()),
+        }
     }
 }

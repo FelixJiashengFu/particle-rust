@@ -10,6 +10,8 @@ use hive_core::{
     SimulationConfig,
 };
 
+mod heat_capacity;
+
 fn make_test_fixture() -> (SimulationConfig, ParticleSnapshot, ThermoHistory, f32) {
     let preset = &builtin_presets()[0];
     let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");

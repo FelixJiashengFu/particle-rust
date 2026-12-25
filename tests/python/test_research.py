@@ -929,8 +929,8 @@ class StudyTests(unittest.TestCase):
     def test_default_lab_args_use_uniform_stride_and_pass_diagnose(self):
         import csv
 
-        from research import _lab_condition_series
         from sampling import _read as read_series
+        from study_diagnostics import _read_lab_samples
 
         default_args_lab = self.root / "default-args-lab"
         subprocess.run(
@@ -952,10 +952,10 @@ class StudyTests(unittest.TestCase):
         count_before = verify(default_args_lab)
         self.assertGreaterEqual(count_before, 9)
 
-        grouped = _lab_condition_series(default_args_lab / "samples.csv", "potential_per_site")
+        _, grouped = _read_lab_samples(default_args_lab / "samples.csv")
         expected_steps = [341, 378, 415, 452, 489, 526, 563, 600]
         for seed in (17, 42):
-            rows = grouped[(0, seed)]
+            rows = [[r["step"], r["time"], r["potential_per_site"]] for r in grouped[(0, seed)]]
             series_csv = self.root / f"default-args-seed-{seed}.csv"
             with series_csv.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.writer(handle)

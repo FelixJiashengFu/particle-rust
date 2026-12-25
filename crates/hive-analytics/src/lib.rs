@@ -10,6 +10,7 @@ mod deformation;
 pub mod dynamics;
 pub mod export;
 pub mod fluid;
+pub mod health;
 pub mod hydrate;
 pub mod landscape;
 pub mod local;
@@ -39,7 +40,8 @@ pub use audit::{
     analytics_params_differ, audit_comparison, check_compatibility,
     check_within_ensemble_heterogeneity, extract_materials_metadata, extract_species_label,
     floats_differ, format_caveat_warnings, format_ensemble_caveat_warnings, format_float_list,
-    unique_floats, ComparisonDiagnostics, CompatibilityWarning, MaterialsMetadata, RunMetadata,
+    format_reliability_warnings, unique_floats, ComparisonDiagnostics, CompatibilityWarning,
+    MaterialsMetadata, RunMetadata,
 };
 pub use bonds::{
     detect_bonds, detect_bonds_mic, summarize_bonds, BondAnalysis, BondPairSummary, BondRecord,
@@ -70,13 +72,14 @@ pub use export::{
     ExtendedXyzFrame, FiniteJsonSerializer, MAX_EXTXYZ_COLUMNS, MAX_TRAJECTORY_BYTES,
     MAX_TRAJECTORY_FRAMES, MAX_TRAJECTORY_TOTAL_PARTICLES,
 };
+pub use health::{health_warnings, FrameHealth, HealthLog, Instability, RunHealth};
 pub use hydrate::{
     adapt_config_to_trajectory_frame, config_from_trajectory_frame, hydrate_trajectory,
     reconcile_config_to_snapshot, ConfigMismatchPolicy, HydratedTrajectory, OrderHydrationPolicy,
     TrajectoryHydrationOptions,
 };
 pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
-pub use msd::{MsdPoint, MsdTracker};
+pub use msd::{MsdOrigin, MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, compute_primary_global_order,
     OrderCutoffCache, OrderKind, OrderMetrics, OrderOptions, DEFAULT_MIN_NEIGHBORS,
@@ -104,11 +107,11 @@ pub use replicates::{
 pub use stats::{
     benjamini_hochberg_fdr, blocked_sem, density_profile, diffusion_fit, diffusion_fit_with_origin,
     ensemble_stats, holm_bonferroni, linear_fit, number_density, paired_t_ci95,
-    per_species_diffusion_fits, rdf_shells, regularized_incomplete_beta, series_stats, sign_test,
-    split_rhat, strict_ensemble_stats, structure_factor, student_t_two_sided_p_value,
-    t_critical_95, thermo_summary, welch_satterthwaite_df, DensityProfile, DiffusionFit, Ensemble,
-    EnsembleStats, RdfShells, SeriesStats, SplitRhat, StrictEnsembleStats, StructureFactor,
-    ThermoSummary, MIN_RHAT_SAMPLES,
+    per_species_diffusion_fits, rdf_shells, regularized_incomplete_beta, rhat_limit, series_stats,
+    sign_test, split_rhat, strict_ensemble_stats, structure_factor, student_t_two_sided_p_value,
+    t_critical_95, thermo_summary, typical_effective_samples, welch_satterthwaite_df,
+    DensityProfile, DiffusionFit, Ensemble, EnsembleStats, RdfShells, SeriesStats, SplitRhat,
+    StrictEnsembleStats, StructureFactor, ThermoSummary, MIN_EFFECTIVE_SAMPLES, MIN_RHAT_SAMPLES,
 };
 pub use thermo::{compute_thermo, compute_thermo_from_stats, ThermoHistory, ThermoPoint};
 pub use velocity::{compute_velocity_histogram, SpeciesVelocityHistogram, VelocityHistogram};

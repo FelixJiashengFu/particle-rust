@@ -50,7 +50,7 @@ fn uncertainty(s: Option<Estimate>) -> String {
 fn structure_stats(ui: &mut Ui, l: UiLang, s: &ShellStats) {
     let mismatch = s
         .mismatches
-        .and_then(|n| (s.centers > 0).then(|| 100. * n as f64 / s.centers as f64));
+        .and_then(|n| (s.centers > 0).then_some(100. * n as f64 / s.centers as f64));
     let (fourth_msg, fourth_val) = if s.angle_rms_deg.is_some() {
         (Msg::LabAngleError, s.angle_rms_deg)
     } else {

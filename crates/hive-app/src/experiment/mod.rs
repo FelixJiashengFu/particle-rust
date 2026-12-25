@@ -1,7 +1,7 @@
 use hive_analytics::sweep::{
-    sweep_run_filename, sweep_run_materials_filename, sweep_run_xyz_filename,
+    list_some, sweep_run_filename, sweep_run_materials_filename, sweep_run_xyz_filename,
     SweepAxis as ManifestSweepAxis, SweepCondition as ManifestCondition, SweepManifest,
-    SweepParams, SweepRun, SWEEP_SUMMARY_FILENAME,
+    SweepParams, SweepRun, MAX_JSON_BYTES, MAX_STUDY_JSON_BYTES, SWEEP_SUMMARY_FILENAME,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,12 +10,12 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::{
-    ensemble_stats, format_csv_field, summarize_caveats, to_finite_json_value,
-    write_finite_json_pretty, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, CaveatsSummary, ClusterOptions, EnsembleStats, ExportCaveats,
-    MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
+    ensemble_stats, format_csv_field, format_reliability_warnings, summarize_caveats,
+    to_finite_json_value, write_finite_json_pretty, AnalyticsExportBundle, AnalyticsExportConfig,
+    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, CaveatsSummary,
+    ClusterOptions, ExportCaveats, MaterialsOptions, RunProvenance, ANALYTICS_SCHEMA_VERSION,
 };
 use hive_core::{ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;
@@ -29,7 +29,9 @@ use crate::export_helpers::{
     resolve_analytics_params, resolve_and_save_materials_csv, resolve_materials_options,
     save_thermo_csv, save_xyz, APP_VERSION,
 };
-use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
+use crate::headless::{
+    drive_headless_simulation, HeadlessDriverOptions, HeadlessDriverOutput, SimBackend,
+};
 use crate::study_bundle::{
     build_native_diagnostics, publish_staged_dir, seal_bundle, sha256_file, validate_output_dir,
     write_diagnostics_json, write_manifest_json, ConditionDiagnosticInput, ConditionRef,
@@ -65,11 +67,9 @@ use compare_report::*;
 use grid::*;
 use manifest::*;
 pub(crate) use report::{write_sweep_report_html, SWEEP_REPORT_FILENAME};
-pub use sweep::cmd_sweep;
-use sweep_io::write_sweep_table_csv;
+pub(crate) use sweep::{changed_files, renew_journal, JOURNAL_FILENAME as SWEEP_JOURNAL_FILENAME};
+pub use sweep::{cmd_sweep, PrecisionTarget, Shard};
 pub(crate) use sweep_io::write_sweep_table_csv_from_manifest;
-/// Maximum byte size allowed for a single JSON summary or sweep manifest file in `compare`.
-pub const MAX_SUMMARY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -81,19 +81,28 @@ fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads a JSON summary or sweep manifest file from disk while enforcing `MAX_SUMMARY_JSON_BYTES`,
-/// rejecting non-regular files and oversized inputs without exhausting memory.
+/// Reads the JSON summary of one run while enforcing `MAX_JSON_BYTES`, rejecting non-regular
+/// files and oversized inputs without exhausting memory.
 fn read_json_file_bounded(path: &Path, label: &str) -> Result<String> {
-    read_json_file_bounded_inner(path, label, true)
+    read_json_file_bounded_inner(path, label, true, MAX_JSON_BYTES)
 }
 
-/// Reads a directory-scoped JSON file without following symlinks, enforcing `MAX_SUMMARY_JSON_BYTES`
-/// and rejecting non-regular files.
+/// Like [`read_json_file_bounded`] for a file inside a study directory: symlinks are not followed.
 fn read_json_file_bounded_no_follow(path: &Path, label: &str) -> Result<String> {
-    read_json_file_bounded_inner(path, label, false)
+    read_json_file_bounded_inner(path, label, false, MAX_JSON_BYTES)
 }
 
-fn read_json_file_bounded_inner(path: &Path, label: &str, follow_symlinks: bool) -> Result<String> {
+/// Reads `sweep_summary.json`, which may take up to `MAX_STUDY_JSON_BYTES`.
+fn read_study_json_bounded_no_follow(path: &Path, label: &str) -> Result<String> {
+    read_json_file_bounded_inner(path, label, false, MAX_STUDY_JSON_BYTES)
+}
+
+fn read_json_file_bounded_inner(
+    path: &Path,
+    label: &str,
+    follow_symlinks: bool,
+    max_bytes: usize,
+) -> Result<String> {
     let meta = if follow_symlinks {
         fs::metadata(path)
     } else {
@@ -123,25 +132,24 @@ fn read_json_file_bounded_inner(path: &Path, label: &str, follow_symlinks: bool)
     let file = options
         .open(path)
         .with_context(|| format!("failed to open {label} JSON `{}`", path.display()))?;
-    if !file
+    let meta = file
         .metadata()
-        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?
-        .is_file()
-    {
+        .with_context(|| format!("failed to inspect {label} JSON `{}`", path.display()))?;
+    if !meta.is_file() {
         bail!("{label} JSON `{}` is not a regular file.", path.display());
     }
-    let mut buf = Vec::new();
-    let limit = (MAX_SUMMARY_JSON_BYTES as u64).saturating_add(1);
-    file.take(limit)
+    let too_large = || {
+        format!(
+            "{label} JSON `{}` exceeds maximum allowed size of {max_bytes} bytes.",
+            path.display()
+        )
+    };
+    ensure!(meta.len() <= max_bytes as u64, too_large());
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut buf)
         .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
-    if buf.len() > MAX_SUMMARY_JSON_BYTES {
-        bail!(
-            "{label} JSON `{}` exceeds maximum allowed size of {} bytes.",
-            path.display(),
-            MAX_SUMMARY_JSON_BYTES
-        );
-    }
+    ensure!(buf.len() <= max_bytes, too_large());
     String::from_utf8(buf)
         .with_context(|| format!("{label} JSON `{}` is not valid UTF-8", path.display()))
 }

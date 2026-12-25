@@ -33,6 +33,7 @@ fn sweep_and_compare_retain_bonds_materials_pairs_and_tiers_on_bonded_multi_spec
             order_every: Some(5),
             ..AnalysisWindowArgs::default()
         },
+        ..Default::default()
     })
     .expect("23_cspbbr3 sweep");
 

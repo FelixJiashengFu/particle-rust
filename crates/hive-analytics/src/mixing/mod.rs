@@ -53,7 +53,7 @@ pub struct MixingSeries {
 }
 
 fn share(observed: u64, total: u64) -> Option<f64> {
-    (total != 0).then(|| observed as f64 / total as f64)
+    (total != 0).then_some(observed as f64 / total as f64)
 }
 
 fn relative(observed: Option<f64>, expected: Option<f64>) -> Option<f64> {

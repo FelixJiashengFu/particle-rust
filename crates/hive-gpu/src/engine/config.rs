@@ -150,6 +150,7 @@ impl GpuSimulation {
             &reactions,
         );
         if refresh_forces {
+            self.pacer.restart();
             self.initialize_forces();
         } else {
             let u = self.build_step_uniforms(self.step_count);
@@ -250,6 +251,7 @@ impl GpuSimulation {
         self.grid_dirty = true;
         self.forces_dirty = true;
         self.local_count_fresh = false;
+        self.forget_previous_run();
 
         self.upload_initial_buffers(
             &init.particles,
@@ -333,6 +335,7 @@ impl GpuSimulation {
         self.grid_dirty = true;
         self.forces_dirty = true;
         self.local_count_fresh = false;
+        self.forget_previous_run();
 
         self.upload_initial_buffers(
             &particles,

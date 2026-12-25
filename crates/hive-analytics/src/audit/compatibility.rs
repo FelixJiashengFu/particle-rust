@@ -11,6 +11,7 @@ use super::params_checks::{
     check_cross_analytics_params, check_cross_float_param, check_cross_materials,
     check_within_analytics_params, check_within_materials,
 };
+use super::protocol::check_within_protocol;
 
 /// Structured compatibility warning emitted during ensemble comparison auditing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,9 +93,11 @@ pub(super) fn push_cross(
 }
 
 /// Checks within-ensemble provenance completeness and parameter homogeneity across runs.
+/// `pool_conditions` says that the runs belong to different conditions on purpose.
 pub fn check_within_ensemble_heterogeneity(
     runs: &[RunMetadata],
     label: &str,
+    pool_conditions: bool,
     warnings: &mut Vec<CompatibilityWarning>,
 ) {
     let missing_prov = runs.iter().filter(|r| r.provenance.is_none()).count();
@@ -168,6 +171,7 @@ pub fn check_within_ensemble_heterogeneity(
         push_het(warnings, label, "dt", format_float_list(&dts));
     }
 
+    check_within_protocol(runs, label, pool_conditions, warnings);
     check_within_analytics_params(runs, label, warnings);
     check_within_materials(runs, label, warnings);
 }
@@ -176,10 +180,12 @@ pub fn check_within_ensemble_heterogeneity(
 pub fn check_compatibility(
     base_runs: &[RunMetadata],
     cand_runs: &[RunMetadata],
+    pool_conditions: bool,
 ) -> Vec<CompatibilityWarning> {
     let mut warnings = Vec::new();
-    check_within_ensemble_heterogeneity(base_runs, "baseline", &mut warnings);
-    check_within_ensemble_heterogeneity(cand_runs, "candidate", &mut warnings);
+    for (runs, label) in [(base_runs, "baseline"), (cand_runs, "candidate")] {
+        check_within_ensemble_heterogeneity(runs, label, pool_conditions, &mut warnings);
+    }
 
     let base_schemas: BTreeSet<String> = base_runs
         .iter()
@@ -269,9 +275,41 @@ pub fn check_compatibility(
     warnings
 }
 
+/// Warning lines for runs whose numbers cannot be trusted as they stand: unstable, away from the
+/// thermostat target, too short for the drift test, or not converged across the replicas.
+pub fn format_reliability_warnings(label: &str, caveats: &CaveatsSummary) -> Vec<String> {
+    let total = caveats.total_runs;
+    let mut out = Vec::new();
+    if caveats.unstable_runs > 0 {
+        out.push(format!(
+            "{label}: {}/{total} run(s) are unstable (values that are not finite, or particles held at maxVelocity or maxForce)",
+            caveats.unstable_runs
+        ));
+    }
+    if caveats.temperature_off_target_runs > 0 {
+        out.push(format!(
+            "{label}: the mean temperature misses the thermostat target in {}/{total} run(s) (still relaxing, driven, or a time step that is too large)",
+            caveats.temperature_off_target_runs
+        ));
+    }
+    if caveats.drift_untested_runs > 0 {
+        out.push(format!(
+            "{label}: drift was not tested in {}/{total} run(s) (too few samples; lower --thermo-every or raise --steps)",
+            caveats.drift_untested_runs
+        ));
+    }
+    if !caveats.unconverged_observables.is_empty() {
+        out.push(format!(
+            "{label}: too few independent samples, or replicas that disagree, for [{}] (raise --steps or --equilibration-discard)",
+            caveats.unconverged_observables.join(", ")
+        ));
+    }
+    out
+}
+
 /// Formats human-readable caveat warning lines from a [`CaveatsSummary`].
 pub fn format_caveat_warnings(label: &str, caveats: &CaveatsSummary) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = format_reliability_warnings(label, caveats);
     if caveats.non_canonical_runs > 0 {
         let reason = caveats
             .non_canonical_reason
@@ -348,13 +386,20 @@ pub fn format_ensemble_caveat_warnings(
 }
 
 /// Runs full compatibility and caveat auditing for a baseline-vs-candidate comparison.
+/// `unconverged` names the observables that are not converged across the replicas of either side.
 pub fn audit_comparison(
     base_meta: &[RunMetadata],
     cand_meta: &[RunMetadata],
+    pool_conditions: bool,
+    unconverged: [Vec<String>; 2],
 ) -> ComparisonDiagnostics {
-    let compatibility_warnings = check_compatibility(base_meta, cand_meta);
-    let baseline_caveats = summarize_caveats(base_meta.iter().map(|m| m.caveats.as_ref()));
-    let candidate_caveats = summarize_caveats(cand_meta.iter().map(|m| m.caveats.as_ref()));
+    let compatibility_warnings = check_compatibility(base_meta, cand_meta, pool_conditions);
+    let mut baseline_caveats = summarize_caveats(base_meta.iter().map(|m| m.caveats.as_ref()));
+    let mut candidate_caveats = summarize_caveats(cand_meta.iter().map(|m| m.caveats.as_ref()));
+    [
+        baseline_caveats.unconverged_observables,
+        candidate_caveats.unconverged_observables,
+    ] = unconverged;
 
     let mut caveat_warnings =
         format_ensemble_caveat_warnings("baseline", base_meta, &baseline_caveats);

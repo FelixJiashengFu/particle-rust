@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use hive_analytics::sweep::{SweepCondition, SweepManifest};
+use hive_analytics::sweep::{SweepCondition, SweepManifest, MAX_STUDY_JSON_BYTES};
 use hive_analytics::EnsembleStats;
 
 use crate::study_bundle::{
@@ -13,13 +13,7 @@ use crate::study_bundle::{
     RunDiagnosticsV2, StudyManifestV2, DIAGNOSTICS_FILENAME, DIAGNOSTICS_SCHEMA_V2,
 };
 
-use super::{
-    read_text_bounded, resolve_bundle_relative_path, BundleConditionOption,
-    MAX_DIAGNOSTICS_JSON_BYTES,
-};
-
-/// Maximum allowed byte size of `sweep_summary.json` (16 MiB).
-pub const MAX_SWEEP_SUMMARY_JSON_BYTES: u64 = 16 * 1024 * 1024;
+use super::{read_text_bounded, resolve_bundle_relative_path, BundleConditionOption};
 
 /// Canonical thermodynamic observables recorded by `particle-hive-rs sweep`.
 pub const CANONICAL_SWEEP_OBSERVABLES: &[&str] = &[
@@ -66,7 +60,7 @@ pub(super) fn read_sweep_summary_bounded(
         return Ok(None);
     };
     let path = resolve_bundle_relative_path(bundle_root, rel)?;
-    let text = read_text_bounded(&path, MAX_SWEEP_SUMMARY_JSON_BYTES, "sweep_summary.json")?;
+    let text = read_text_bounded(&path, MAX_STUDY_JSON_BYTES as u64, "sweep_summary.json")?;
     let summary: SweepManifest = serde_json::from_str(&text)
         .with_context(|| format!("Invalid JSON in `{}`", path.display()))?;
     Ok(Some(summary))
@@ -87,7 +81,7 @@ pub(super) fn read_all_diagnostics(
         .or(manifest.artifacts.diagnostics.as_deref())
         .unwrap_or(DIAGNOSTICS_FILENAME);
     let diag_path = resolve_bundle_relative_path(bundle_root, diag_rel)?;
-    let text = read_text_bounded(&diag_path, MAX_DIAGNOSTICS_JSON_BYTES, "diagnostics.json")?;
+    let text = read_text_bounded(&diag_path, MAX_STUDY_JSON_BYTES as u64, "diagnostics.json")?;
     let doc: DiagnosticsDocumentV2 = serde_json::from_str(&text)
         .with_context(|| format!("Invalid JSON in `{}`", diag_path.display()))?;
     ensure!(
@@ -352,19 +346,21 @@ pub(super) fn build_sweep_summary_rows(
 ) -> (Vec<String>, Vec<SweepConditionSummaryRow>) {
     let obs_names = collect_observable_names(sweep_summary, diag_doc);
     let primary_column = diag_doc.map(|d| d.column.as_str());
+    let summaries: BTreeMap<usize, &SweepCondition> = sweep_summary
+        .iter()
+        .flat_map(|s| &s.conditions)
+        .map(|c| (c.condition_index, c))
+        .collect();
+    let diagnostics: BTreeMap<usize, &ConditionDiagnosticsV2> = diag_doc
+        .iter()
+        .flat_map(|d| &d.conditions)
+        .map(|c| (c.condition_index, c))
+        .collect();
     let rows = conditions
         .iter()
         .map(|cond| {
-            let sweep_cond = sweep_summary.and_then(|s| {
-                s.conditions
-                    .iter()
-                    .find(|c| c.condition_index == cond.condition_index)
-            });
-            let cond_diag = diag_doc.and_then(|d| {
-                d.conditions
-                    .iter()
-                    .find(|c| c.condition_index == cond.condition_index)
-            });
+            let sweep_cond = summaries.get(&cond.condition_index).copied();
+            let cond_diag = diagnostics.get(&cond.condition_index).copied();
             let mut metrics = BTreeMap::new();
             for obs in &obs_names {
                 metrics.insert(

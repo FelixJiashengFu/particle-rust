@@ -1,8 +1,14 @@
 mod barostat;
+mod checkpoint;
 mod config;
+mod device;
+mod health;
 mod lifecycle;
+mod pacing;
 mod passes;
 mod readback_ops;
+mod series;
+mod stats;
 mod step;
 mod stress;
 #[cfg(test)]
@@ -14,12 +20,10 @@ mod visual_cache_tests;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::Context;
 use hive_core::{
     pack_snapshot_particles, try_init_particles, AuxParticleGpu, BoxSize, ParticleGpu,
     ParticleSnapshot, RuntimeOverrides, SimUniformsGpu, SimulationConfig,
 };
-use pollster::block_on;
 
 use crate::compute::stages::stress::StressPipelines;
 use crate::compute::{ComputePipelines, GpuBufferAllocDesc, GpuBuffers, BATCH_UNIFORM_SLOTS};
@@ -27,33 +31,15 @@ use crate::readback::{InspectReadbackRing, SnapshotReadbackRing, SyncSnapshotSta
 use crate::types::BrushState;
 
 use barostat::VolumeMoves;
+use device::create_headless_device;
+pub use device::request_headless_adapter;
+use health::Health;
+use pacing::BatchPacer;
 use visual_cache::VisualCacheState;
 #[cfg(test)]
 pub use visual_cache::VisualPassStats;
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Requests a headless wgpu adapter, preferring a high-performance hardware GPU
-/// and falling back to a software adapter (such as Mesa Lavapipe or Windows WARP)
-/// when no hardware adapter is available.
-pub fn request_headless_adapter(
-    instance: &wgpu::Instance,
-) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
-    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .or_else(|_| {
-        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: true,
-            ..Default::default()
-        }))
-    })
-}
 
 /// High-throughput WebGPU/wgpu particle molecular dynamics simulation engine.
 pub struct GpuSimulation {
@@ -62,7 +48,7 @@ pub struct GpuSimulation {
     pub(super) sim_epoch: u64,
     pub(super) device: Arc<wgpu::Device>,
     pub(super) queue: Arc<wgpu::Queue>,
-    pub(super) adapter_name: String,
+    adapter_info: wgpu::AdapterInfo,
 
     pub(super) base_config: SimulationConfig,
     pub(super) effective_config: SimulationConfig,
@@ -86,6 +72,8 @@ pub struct GpuSimulation {
     pub(super) grid_dirty: bool,
     pub(super) forces_dirty: bool,
     pub(super) local_count_fresh: bool,
+    pacer: BatchPacer,
+    health: Health,
     volume_moves: VolumeMoves,
     stress_pipelines: Option<StressPipelines>,
     visual_cache: VisualCacheState,
@@ -157,7 +145,7 @@ impl GpuSimulation {
         snapshot: &ParticleSnapshot,
     ) -> anyhow::Result<Self> {
         let (particles, aux, next_orig_id) = pack_snapshot_particles(config, snapshot);
-        let sim = Self::build_from_packed(
+        let mut sim = Self::build_from_packed(
             device,
             queue,
             config,
@@ -217,13 +205,14 @@ impl GpuSimulation {
             .iter()
             .any(|p| p.def.convert_to.is_some());
 
+        let health = Health::new(&device);
         let sim = Self {
+            adapter_info: device.adapter_info(),
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
             buffer_generation: 1,
             sim_epoch: 1,
             device,
             queue,
-            adapter_name: "shared-wgpu-device".to_string(),
             base_config: config.clone(),
             effective_config,
             overrides: RuntimeOverrides::default(),
@@ -243,6 +232,8 @@ impl GpuSimulation {
             grid_dirty: true,
             forces_dirty: true,
             local_count_fresh: false,
+            pacer: BatchPacer::new(),
+            health,
             volume_moves: VolumeMoves::default(),
             stress_pipelines: None,
             visual_cache: VisualCacheState::default(),
@@ -263,33 +254,6 @@ impl GpuSimulation {
         Ok(sim)
     }
 
-    fn create_headless_device() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, String)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = request_headless_adapter(&instance).context(
-            "No suitable GPU or software fallback adapter found for hive-gpu (try `--backend cpu` for headless CPU execution)",
-        )?;
-
-        let info = adapter.get_info();
-        if info.device_type == wgpu::DeviceType::Cpu {
-            eprintln!(
-                "Warning: no hardware GPU adapter found; falling back to software renderer `{}` (use `--backend cpu` for faster headless CPU execution).",
-                info.name
-            );
-        }
-        let adapter_name = info.name;
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("hive_gpu_headless_device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            experimental_features: Default::default(),
-            memory_hints: Default::default(),
-            trace: Default::default(),
-        }))
-        .context("Failed to create headless wgpu device")?;
-
-        Ok((Arc::new(device), Arc::new(queue), adapter_name))
-    }
-
     /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
     /// falling back to a software adapter when no hardware GPU is available.
     pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
@@ -303,10 +267,10 @@ impl GpuSimulation {
         seed: u64,
         min_particle_cap: usize,
     ) -> anyhow::Result<Self> {
-        let (device, queue, adapter_name) = Self::create_headless_device()?;
-        let mut sim =
+        let (device, queue) = create_headless_device()?;
+        let sim =
             Self::new_with_device_and_capacity(device, queue, config, seed, min_particle_cap)?;
-        sim.adapter_name = adapter_name;
+        sim.watch_device();
         Ok(sim)
     }
 
@@ -315,9 +279,9 @@ impl GpuSimulation {
         config: &SimulationConfig,
         snapshot: &ParticleSnapshot,
     ) -> anyhow::Result<Self> {
-        let (device, queue, adapter_name) = Self::create_headless_device()?;
-        let mut sim = Self::from_snapshot_with_device(device, queue, config, snapshot)?;
-        sim.adapter_name = adapter_name;
+        let (device, queue) = create_headless_device()?;
+        let sim = Self::from_snapshot_with_device(device, queue, config, snapshot)?;
+        sim.watch_device();
         Ok(sim)
     }
 
@@ -343,8 +307,13 @@ impl GpuSimulation {
         &self.queue
     }
 
+    /// The GPU with its driver and graphics API.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
+    }
+
     pub fn adapter_name(&self) -> &str {
-        &self.adapter_name
+        &self.adapter_info.name
     }
 
     pub fn config(&self) -> &SimulationConfig {

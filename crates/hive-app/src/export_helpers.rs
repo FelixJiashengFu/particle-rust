@@ -23,6 +23,7 @@ use crate::app_state::{
 };
 use crate::choices::ColorModeChoice;
 use crate::cli::{AnalyzeArgs, RunArgs};
+use crate::headless::Failures;
 use crate::studio::viewport_controller::ViewportController;
 #[cfg(test)]
 use crate::ui::analytics_tab::AnalyticsCache;
@@ -128,21 +129,19 @@ impl<'a> ExportTargets<'a> {
 
     /// Writes all requested standalone CSVs, summary JSON, bundle directory, and materials CSV,
     /// computing missing standalone observables on demand and enforcing `max_heavy_particles`
-    /// identically for bundle exports.
+    /// identically for bundle exports. A failed one does not stop the others.
     #[expect(
         clippy::too_many_lines,
         reason = "legacy function predating workspace too_many_lines gate"
     )]
     pub fn write_all(&self, input: ExportFanoutInput<'_>) -> Result<()> {
         let params = &input.export_config.params;
+        let mut failures = Failures::default();
 
         if let Some(csv_path) = self.out_csv {
-            save_thermo_csv(
-                csv_path,
-                input.thermo_history,
-                &input.config.species_names(),
-            )?;
-            println!("Wrote Thermodynamics CSV: {}", csv_path.display());
+            let names = input.config.species_names();
+            let result = save_thermo_csv(csv_path, input.thermo_history, &names);
+            failures.finish("Thermodynamics CSV", csv_path, result);
         }
 
         let owned_velocity = (self.out_speeds.is_some()
@@ -152,8 +151,8 @@ impl<'a> ExportTargets<'a> {
 
         if let Some(speeds_path) = self.out_speeds {
             if let Some(vh) = velocity_ref {
-                save_velocity_csv(speeds_path, vh)?;
-                println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+                let result = save_velocity_csv(speeds_path, vh);
+                failures.finish("Speed Distribution CSV", speeds_path, result);
             }
         }
 
@@ -170,14 +169,14 @@ impl<'a> ExportTargets<'a> {
 
         if let Some(rdf_path) = self.out_rdf {
             if let Some(rdf) = rdf_ref {
-                save_rdf_csv(rdf_path, rdf)?;
-                println!("Wrote RDF CSV: {}", rdf_path.display());
+                failures.finish("RDF CSV", rdf_path, save_rdf_csv(rdf_path, rdf));
             }
         }
 
         if let Some(msd_path) = self.out_msd {
-            save_msd_csv(msd_path, input.msd_history, &input.config.species_names())?;
-            println!("Wrote MSD CSV: {}", msd_path.display());
+            let names = input.config.species_names();
+            let result = save_msd_csv(msd_path, input.msd_history, &names);
+            failures.finish("MSD CSV", msd_path, result);
         }
 
         let owned_clusters = (self.out_clusters.is_some() && input.precomputed.clusters.is_none())
@@ -193,8 +192,8 @@ impl<'a> ExportTargets<'a> {
 
         if let Some(clusters_path) = self.out_clusters {
             if let Some(cl) = clusters_ref {
-                save_clusters_csv(clusters_path, cl)?;
-                println!("Wrote Clusters CSV: {}", clusters_path.display());
+                let result = save_clusters_csv(clusters_path, cl);
+                failures.finish("Clusters CSV", clusters_path, result);
             }
         }
 
@@ -236,8 +235,9 @@ impl<'a> ExportTargets<'a> {
                 s: Vec::new(),
                 peak: None,
             };
-            save_structure_factor_csv_with_pairs(sq_path, sq_ref.unwrap_or(&empty), pair_sq_ref)?;
-            println!("Wrote Structure Factor CSV: {}", sq_path.display());
+            let sq = sq_ref.unwrap_or(&empty);
+            let result = save_structure_factor_csv_with_pairs(sq_path, sq, pair_sq_ref);
+            failures.finish("Structure Factor CSV", sq_path, result);
         }
 
         let owned_density =
@@ -256,8 +256,8 @@ impl<'a> ExportTargets<'a> {
                 per_species: Vec::new(),
                 segregation: 0.0,
             };
-            save_density_profile_csv(density_path, density_ref.unwrap_or(&empty))?;
-            println!("Wrote Density Profile CSV: {}", density_path.display());
+            let result = save_density_profile_csv(density_path, density_ref.unwrap_or(&empty));
+            failures.finish("Density Profile CSV", density_path, result);
         }
 
         let (mut bundle_materials, mut bundle_mixing) = (None, None);
@@ -290,42 +290,40 @@ impl<'a> ExportTargets<'a> {
                 force_recompute: false,
             });
             if let Some(json_path) = self.out_json {
-                bundle.write_summary_json(json_path)?;
-                println!("Wrote Summary JSON: {}", json_path.display());
+                let result = bundle.write_summary_json(json_path);
+                failures.finish("Summary JSON", json_path, result);
             }
             if let Some(out_dir) = self.out_dir {
-                let manifest = bundle.write_bundle_dir(out_dir)?;
-                println!(
-                    "Wrote Analytics Bundle ({} files): {}",
-                    manifest.files.len(),
-                    out_dir.display()
-                );
+                let written = bundle.write_bundle_dir(out_dir);
+                let files = written.as_ref().map_or(0, |manifest| manifest.files.len());
+                let what = format!("Analytics Bundle ({files} files)");
+                failures.finish(&what, out_dir, written.map(drop));
             }
             bundle_materials = bundle.materials;
             bundle_mixing = bundle.mixing;
         }
 
         if let Some(materials_path) = self.out_materials {
-            resolve_and_save_materials_csv(
+            let result = resolve_and_save_materials_csv(
                 materials_path,
                 bundle_materials.as_ref(),
                 input.snapshot,
                 params.materials,
-            )?;
-            println!("Wrote Materials CSV: {}", materials_path.display());
+            );
+            failures.finish("Materials CSV", materials_path, result);
         }
         if let Some(mixing_path) = self.out_mixing {
             let mix_ref = input.precomputed.mixing.or(bundle_mixing.as_ref());
-            mixing::resolve_and_save_mixing_csv(
+            let result = mixing::resolve_and_save_mixing_csv(
                 mixing_path,
                 mix_ref,
                 input.snapshot,
                 params.materials,
-            )?;
-            println!("Wrote Mixing CSV: {}", mixing_path.display());
+            );
+            failures.finish("Mixing CSV", mixing_path, result);
         }
 
-        Ok(())
+        failures.into_result()
     }
 }
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.

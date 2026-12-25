@@ -6,7 +6,7 @@ use anyhow::{ensure, Result};
 use hive_analytics::fluid::response::{
     drift_significance, response, Response, Sample, State, SAMPLES_PER_BLOCK,
 };
-use hive_core::{BarostatCounts, BarostatMode, SimulationConfig};
+use hive_core::{BarostatCounts, BarostatMode, SimulationConfig, StatsSample};
 use serde::Serialize;
 
 use super::export::Stage;
@@ -30,6 +30,7 @@ pub struct Args {
 /// One run at constant pressure.
 struct Run {
     seed: u64,
+    /// The first sample comes `--sample-every` steps later.
     first_step: u64,
     samples: Vec<Sample>,
     moves: BarostatCounts,
@@ -58,15 +59,13 @@ fn config(args: &Args) -> Result<SimulationConfig> {
     Ok(cfg)
 }
 
-fn sample(sim: &SimBackend<'_>) -> Result<Sample> {
-    let stats = sim.stats()?;
-    let s = &sim.config().simulation;
-    Ok(Sample {
-        volume: s.size.volume_f64(s.three_dimensions),
-        potential: f64::from(stats.sum_pe),
-        kinetic: f64::from(stats.sum_ke),
-        virial: f64::from(stats.sum_virial),
-    })
+fn sample(recorded: &StatsSample, is_3d: bool) -> Sample {
+    Sample {
+        volume: recorded.box_size.volume_f64(is_3d),
+        potential: f64::from(recorded.stats.sum_pe),
+        kinetic: f64::from(recorded.stats.sum_ke),
+        virial: f64::from(recorded.stats.sum_virial),
+    }
 }
 
 impl Run {
@@ -137,13 +136,14 @@ pub fn run(args: &Args) -> Result<()> {
 
 /// Samples one equilibrated run and saves its last frame.
 fn follow(sim: &mut SimBackend<'_>, seed: u64, args: &Args, stage: &Stage) -> Result<Run> {
-    let first_step = sim.step_count();
     let before = sim.barostat_counts();
-    let mut samples = Vec::new();
-    for _ in 0..args.common.steps / args.sample_every {
-        sim.step(args.sample_every);
-        samples.push(sample(sim)?);
-    }
+    let every = args.sample_every;
+    let mut recorded = Vec::new();
+    sim.step_recording_stats(args.common.steps / every * every, every, &mut recorded)?;
+    let is_3d = sim.config().simulation.three_dimensions;
+    let samples: Vec<Sample> = recorded.iter().map(|s| sample(s, is_3d)).collect();
+    // Samples lie at multiples of `every`, also when the equilibration did not end on one.
+    let first_step = recorded[0].step - u64::from(every);
     stage.save_final_frame(sim, seed)?;
     let after = sim.barostat_counts();
     let moves = BarostatCounts {

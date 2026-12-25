@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use hive_core::{SimUniformsGpu, MAX_GRID_CELLS};
 
-use crate::compute::buffers::{create_rw_storage, GpuBuffers, SwTransition};
+use crate::compute::buffers::{allocate_or_err, create_rw_storage, GpuBuffers, SwTransition};
 use crate::compute::stages::integration::{create_verlet_bg, VerletBgBuffers};
 use crate::compute::stages::visualization::{create_color_bg, ColorBgBuffers};
 use crate::compute::sw_buffers::{allocate_sw_buffers, SwBufferBindings};
@@ -22,19 +22,19 @@ impl GpuBuffers {
             if self.sw.is_none() {
                 let sw_plan = SwBufferPlan::new(self.particle_cap, self.species_cap)?;
                 GpuLimitsValidator::from_device(device).validate_sw_plan(&sw_plan)?;
-                Ok(SwTransition::Install(allocate_sw_buffers(
-                    device,
-                    pipelines,
-                    &sw_plan,
-                    SwBufferBindings {
-                        uniform_ring: &self.uniform_ring,
-                        particles_b: &self.particles_b,
-                        cell_offsets: &self.cell_offsets,
-                        cell_counts: &self.cell_counts,
-                        pair_table: &self.pair_table,
-                        particles_a: &self.particles_a,
-                    },
-                )))
+                let bindings = SwBufferBindings {
+                    uniform_ring: &self.uniform_ring,
+                    particles_b: &self.particles_b,
+                    cell_offsets: &self.cell_offsets,
+                    cell_counts: &self.cell_counts,
+                    pair_table: &self.pair_table,
+                    particles_a: &self.particles_a,
+                };
+                allocate_or_err(device, || {
+                    Ok(SwTransition::Install(allocate_sw_buffers(
+                        device, pipelines, &sw_plan, bindings,
+                    )))
+                })
             } else {
                 Ok(SwTransition::Keep)
             }

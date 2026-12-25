@@ -318,7 +318,7 @@ fn overlay_resize_and_partial_stats_enforce_device_limits() {
 }
 
 #[test]
-fn all_30_planned_buffers_including_six_fixed_size_are_validated() {
+fn all_31_planned_buffers_including_six_fixed_size_are_validated() {
     let sim = SimulationBufferPlan::new(64, 2, 1, 64, 256).expect("valid sim plan");
     let sw = SwBufferPlan::new(64, 2).expect("valid sw plan");
 
@@ -327,7 +327,7 @@ fn all_30_planned_buffers_including_six_fixed_size_are_validated() {
         .into_iter()
         .chain(sw.all_buffers())
         .collect();
-    assert_eq!(all.len(), 30);
+    assert_eq!(all.len(), 31);
 
     // Unified canonical reaction claims label.
     assert_eq!(sim.reaction_claims.label, "reaction_claims_and_dispatch");

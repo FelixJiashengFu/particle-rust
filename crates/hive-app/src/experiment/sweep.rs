@@ -1,573 +1,456 @@
+//! The `sweep` command: every condition of a parameter grid with every seed.
+
+mod finish;
+mod plan;
+mod pool;
+mod progress;
+mod run;
+mod target;
+
+use std::sync::Mutex;
+
 use super::*;
-pub(super) struct SweepJob {
-    pub(super) condition_index: usize,
-    pub(super) seed: u64,
-    pub(super) applied_overrides: BTreeMap<String, f32>,
-    pub(super) out_path: PathBuf,
-    pub(super) bundle_dir: Option<PathBuf>,
-    pub(super) thermo_csv_path: PathBuf,
-    pub(super) materials_csv_path: Option<PathBuf>,
-    pub(super) xyz_path: Option<PathBuf>,
-}
+use crate::config_io::LoadedConfig;
+use plan::SweepPlan;
+use pool::{default_workers, run_jobs, Progress};
+pub(crate) use progress::{changed_files, renew_journal, JOURNAL_FILENAME};
+use progress::{RunRecord, Workspace};
+use target::extend_seeds;
 
-pub(super) struct SweepRunOutcome {
-    pub(super) condition_index: usize,
-    pub(super) seed: u64,
-    pub(super) file_name: String,
-    pub(super) bundle_dir: Option<String>,
-    pub(super) thermo_file_name: String,
-    pub(super) xyz_file_name: Option<String>,
-    pub(super) wall_secs: f64,
-    pub(super) observables: BTreeMap<String, f64>,
-    pub(super) provenance: RunProvenance,
-    pub(super) caveats: ExportCaveats,
-    pub(super) thermo_series: SweepThermoSeries,
-}
+pub use plan::Shard;
+#[cfg(test)]
+pub(super) use run::execute_sweep_job;
+pub(super) use run::{SweepExecContext, SweepJob, SweepRunOutcome};
+pub use target::PrecisionTarget;
 
-pub(super) struct SweepExecContext<'a> {
-    pub(super) base_cfg: &'a SimulationConfig,
-    pub(super) preset_id: Option<&'a str>,
-    pub(super) config_path: Option<&'a str>,
-    pub(super) backend: BackendChoice,
-    pub(super) steps: u64,
-    pub(super) include_curves: bool,
-    pub(super) xyz_every: Option<u64>,
-    pub(super) xyz_include_analytics: bool,
-    pub(super) materials_opts: Option<MaterialsOptions>,
-    pub(super) analytics: &'a AnalyticsCliArgs,
-    pub(super) analysis: &'a AnalysisWindowArgs,
-}
-
-pub(super) fn execute_sweep_job(
-    ctx: &SweepExecContext<'_>,
-    job: &SweepJob,
-    reusable_gpu: Option<&mut GpuSimulation>,
-) -> Result<SweepRunOutcome> {
-    execute_sweep_job_with_gpu(ctx, job, reusable_gpu, false)
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "legacy function predating workspace too_many_lines gate"
-)]
-fn execute_sweep_job_with_gpu(
-    ctx: &SweepExecContext<'_>,
-    job: &SweepJob,
-    reusable_gpu: Option<&mut GpuSimulation>,
-    gpu_already_initialized: bool,
-) -> Result<SweepRunOutcome> {
-    let overrides = RuntimeOverrides {
-        params: job.applied_overrides.clone(),
-        ..Default::default()
-    };
-    let cfg = ctx.base_cfg.apply_overrides(&overrides);
-    ensure_valid_config(&cfg).with_context(|| {
-        let overrides_desc = format_overrides_for_error(&job.applied_overrides);
-        format!(
-            "Invalid configuration for sweep condition {} ({overrides_desc})",
-            job.condition_index
-        )
-    })?;
-
-    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params =
-        resolve_analytics_params(&cfg, ctx.analysis, ctx.analytics, ctx.materials_opts)?;
-    export_cfg.include_curves = ctx.include_curves;
-
-    let mut sim = match reusable_gpu {
-        Some(gpu) if gpu_already_initialized => SimBackend::from_ready_gpu(gpu),
-        Some(gpu) => SimBackend::reuse_gpu(gpu, ctx.base_cfg, job.seed, &overrides)?,
-        None => SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?,
-    };
-    let backend_label = sim.backend_label();
-    let xyz_stride = job
-        .xyz_path
-        .is_some()
-        .then(|| ctx.xyz_every.filter(|&k| k > 0))
-        .flatten();
-    let cluster_opts = ClusterOptions {
-        species_filter: export_cfg.params.dbscan_species_filter.clone(),
-        radius: export_cfg.params.dbscan_radius,
-        min_points: export_cfg.params.dbscan_min_points,
-    };
-    let run = drive_headless_simulation(
-        &mut sim,
-        &cfg,
-        &HeadlessDriverOptions {
-            steps: ctx.steps,
-            thermo_every: ctx.analysis.thermo_every,
-            order_every: ctx.analysis.order_every,
-            need_thermo: true,
-            need_msd: true,
-            // Summary-only sweeps retain the final order metric. An explicit
-            // sampling stride still requests the entire series and its statistics.
-            record_order_history: job.bundle_dir.is_some()
-                || export_cfg.include_curves
-                || ctx.analysis.order_every.is_some(),
-            max_heavy_particles: export_cfg.params.max_heavy_particles,
-            out_xyz: job.xyz_path.as_deref(),
-            xyz_stride,
-            xyz_clusters: ctx.xyz_include_analytics.then_some(&cluster_opts),
-        },
-    )?;
-
-    let provenance = RunProvenance::new(hive_analytics::RunProvenanceInit {
-        app_version: APP_VERSION.to_string(),
-        seed: job.seed,
-        preset_id: ctx.preset_id.map(str::to_string),
-        config_path: ctx.config_path.map(str::to_string),
-        dt: cfg.simulation.dt,
-        backend: backend_label.to_string(),
-        annealing: !cfg.annealing.is_empty(),
-        overrides,
-        analytics_params: export_cfg.params.clone(),
-    });
-    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
-        config: &cfg,
-        snapshot: &run.final_snap,
-        thermo_history: Some(&run.history),
-        virial: Some(run.final_virial),
-        msd_history: Some(run.msd.history()),
-        msd_origin_time: Some(run.msd.origin_time()),
-        order_history: Some(&run.order_history),
-        wall_secs: Some(run.wall_secs),
-        export_config: export_cfg,
-        provenance,
-        cached: CachedObservables::default(),
-        force_recompute: false,
-    });
-
-    // Stream per-run JSON and optional bundle directory directly to disk so full snapshots and
-    // curve arrays are never retained in RAM after execute_sweep_job returns.
-    if let Some(xyz_path) = &job.xyz_path {
-        if run.last_xyz_step != Some(run.final_snap.step) {
-            let (ord_ref, cl_ref) = if xyz_stride.is_none() || ctx.xyz_include_analytics {
-                (bundle.order.as_ref(), bundle.clusters.as_ref())
-            } else {
-                (None, None)
-            };
-            save_xyz(
-                xyz_path,
-                &run.final_snap,
-                &cfg,
-                ord_ref,
-                cl_ref,
-                run.last_xyz_step.is_some(),
-            )?;
-        }
-    }
-    bundle.write_summary_json(&job.out_path)?;
-    if let Some(ref bundle_dir) = job.bundle_dir {
-        bundle.write_bundle_dir(bundle_dir)?;
-    }
-    save_thermo_csv(&job.thermo_csv_path, &run.history, &cfg.species_names())?;
-    if let Some(mat_path) = &job.materials_csv_path {
-        resolve_and_save_materials_csv(
-            mat_path,
-            bundle.materials.as_ref(),
-            &run.final_snap,
-            ctx.materials_opts,
-        )
-        .with_context(|| {
-            format!(
-                "Failed to export materials CSV for sweep condition {} (seed {}) to {}",
-                job.condition_index,
-                job.seed,
-                mat_path.display()
-            )
-        })?;
-    }
-    let observables = extract_numeric_observables(&bundle.summary_json);
-
-    let file_name = job
-        .out_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("run.json")
-        .to_string();
-    let bundle_dir = job.bundle_dir.as_ref().and_then(|p| {
-        p.file_name()
-            .and_then(|s| s.to_str())
-            .map(ToString::to_string)
-    });
-    let thermo_file_name = job
-        .thermo_csv_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("run_thermo.csv")
-        .to_string();
-    let xyz_file_name = job.xyz_path.as_ref().and_then(|p| {
-        p.file_name()
-            .and_then(|s| s.to_str())
-            .map(ToString::to_string)
-    });
-
-    let thermo_series = sweep_thermo_series(
-        job.seed,
-        &thermo_file_name,
-        &run.history,
-        bundle.provenance.analytics_params.stats_discard,
-    );
-    Ok(SweepRunOutcome {
-        condition_index: job.condition_index,
-        seed: job.seed,
-        file_name,
-        bundle_dir,
-        thermo_file_name,
-        xyz_file_name,
-        wall_secs: run.wall_secs,
-        observables,
-        provenance: bundle.provenance,
-        caveats: bundle.caveats,
-        thermo_series,
-    })
+/// A checked request.
+struct Sweep<'a> {
+    args: &'a SweepArgs,
+    loaded: LoadedConfig,
+    fixed: RuntimeOverrides,
+    plan: SweepPlan,
+    conditions: Vec<Condition>,
+    /// Number of seeds asked for. The plan can have more after them to reach the target.
+    asked: usize,
+    out_dir: PathBuf,
 }
 
 /// Executes the `sweep` subcommand.
-#[expect(
-    clippy::too_many_lines,
-    reason = "legacy function predating workspace too_many_lines gate"
-)]
 pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
-    if args.source.is_empty() {
-        bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");
+    let mut sweep = Sweep::check(&args)?;
+    let mut workspace = Workspace::open(
+        &sweep.out_dir,
+        &sweep.plan,
+        &sweep.conditions,
+        &sweep.loaded.yaml_text,
+        args.resume,
+    )?;
+    if !args.allow_failures {
+        workspace.retry_failures();
     }
-    let loaded = args.source.load("01_morse_liquids")?;
-    let base_cfg = loaded.config;
+    println!(
+        "Running sweep `{}`: {} condition(s) x {} seed(s) = {} runs ({:?}, {})",
+        sweep
+            .loaded
+            .preset_id
+            .as_deref()
+            .unwrap_or(&sweep.loaded.config.name),
+        sweep.conditions.len(),
+        sweep.plan.seeds.len(),
+        sweep.conditions.len() * sweep.plan.seeds.len(),
+        args.backend,
+        RunLength::of(&args)
+    );
+    if workspace.finished_runs() > 0 {
+        println!(
+            "Continuing with {} finished run(s)",
+            workspace.finished_runs()
+        );
+    }
+    let unmet = sweep.compute(&mut workspace)?;
 
-    // Validate all --set, --param, --linspace, and seed arguments before launching any simulation.
-    let fixed_overrides = parse_and_validate_set_overrides(&args.set, &base_cfg)?;
-    let mut axes = Vec::new();
-    let mut seen_axes = BTreeSet::new();
-    for spec in &args.params {
-        let axis = parse_param_axis(spec, &base_cfg)?;
-        if !seen_axes.insert(axis.path.clone()) {
-            bail!("Duplicate sweep axis for parameter `{}`.", axis.path);
+    if let Some(shard) = sweep.plan.shard {
+        return sweep.keep_part(workspace, shard);
+    }
+    let partial = workspace.dir().to_path_buf();
+    let summary = finish::publish(
+        workspace,
+        &sweep.plan,
+        &args,
+        &sweep.loaded,
+        &sweep.fixed,
+        &sweep.conditions,
+        &sweep.out_dir,
+    )
+    .with_context(|| {
+        format!(
+            "all runs are finished and kept in `{}`, but the study could not be completed. Remove the cause and add --resume",
+            partial.display()
+        )
+    })?;
+    sweep.report(&summary, &unmet);
+    Ok(())
+}
+
+impl<'a> Sweep<'a> {
+    /// Validates every argument and condition before anything is computed or written.
+    fn check(args: &'a SweepArgs) -> Result<Self> {
+        if args.source.is_empty() {
+            bail!("`sweep` requires either <CONFIG_YML> or --preset <id>.");
         }
-        axes.push(axis);
-    }
-    for spec in &args.linspace {
-        let axis = parse_linspace_axis(spec, &base_cfg)?;
-        if !seen_axes.insert(axis.path.clone()) {
-            bail!("Duplicate sweep axis for parameter `{}`.", axis.path);
+        let loaded = args.source.load("01_morse_liquids")?;
+        let base_cfg = &loaded.config;
+        let fixed = parse_and_validate_set_overrides(&args.set, base_cfg)?;
+        let axes = parse_axes(args, base_cfg)?;
+        let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
+        let condition_count = checked_grid_len(&axes)?;
+        checked_total_jobs(
+            condition_count,
+            args.max_seeds.unwrap_or(0).max(seeds.len()),
+        )?;
+        for note in hidden_changes(&axes, args) {
+            eprintln!("Warning: {note}.");
         }
-        axes.push(axis);
+        let grid = expand_cartesian_grid(&axes)?;
+        let asked = seeds.len();
+        let mut plan = SweepPlan::new(args, &loaded, &fixed, axes, seeds)?;
+        let conditions = checked_conditions(base_cfg, &fixed, grid, args)?;
+        // Shows wrong options before anything is computed.
+        let materials = resolve_materials_options(base_cfg, &args.materials)?;
+        resolve_analytics_params(base_cfg, &args.analysis, &args.analytics, materials)?;
+        let out_dir = checked_out_dir(&args.out_dir)?;
+        let partial = Workspace::path_for(&out_dir);
+        if args.resume && args.target.is_some() && partial.join(plan::PLAN_FILENAME).is_file() {
+            // Seeds that were added to reach the target stay.
+            let earlier = SweepPlan::read(&partial)?.seeds;
+            if earlier.starts_with(&plan.seeds) {
+                plan.seeds = earlier;
+            }
+        }
+        Ok(Self {
+            args,
+            loaded,
+            fixed,
+            plan,
+            conditions,
+            asked,
+            out_dir,
+        })
     }
-    let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
-    let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
-    let _ = resolve_analytics_params(&base_cfg, &args.analysis, &args.analytics, materials_opts)?;
 
-    let condition_count = checked_grid_len(&axes)?;
-    let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
-    let conditions = expand_cartesian_grid(&axes)?;
-
-    let (condition_overrides, max_particle_count) =
-        validated_conditions(&base_cfg, &fixed_overrides, &conditions)?;
-
-    let abs_out_dir = std::path::absolute(&args.out_dir)
-        .with_context(|| format!("failed to resolve output dir {}", args.out_dir.display()))?;
-    if let Ok(cwd) = std::env::current_dir() {
-        let abs_cwd = fs::canonicalize(&cwd)
-            .or_else(|_| std::path::absolute(&cwd))
-            .unwrap_or(cwd);
-        let resolved_out = fs::canonicalize(&abs_out_dir).unwrap_or_else(|_| abs_out_dir.clone());
-        if abs_cwd == resolved_out || abs_cwd.starts_with(&resolved_out) {
-            bail!(
-                "Output directory `{}` cannot be the current working directory or an ancestor of it; choose a new subdirectory instead.",
-                args.out_dir.display()
+    /// Runs whatever is missing. Returns the conditions that miss the precision target.
+    fn compute(&mut self, workspace: &mut Workspace) -> Result<Vec<usize>> {
+        loop {
+            let jobs = self.jobs(workspace.dir());
+            for source in &self.args.reuse {
+                let count = workspace.adopt(source, &self.plan, &jobs)?;
+                println!("Reused {count} more run(s) of `{}`", source.display());
+            }
+            self.run_missing(workspace, jobs)?;
+            let Some(target) = &self.args.target else {
+                return Ok(Vec::new());
+            };
+            let have = self.plan.seeds.len();
+            let results = self.results_for(workspace, &target.metric)?;
+            let (unmet, needed) = target.judge(&results, have);
+            let most = self.args.max_seeds.unwrap_or(0);
+            if needed <= have || have >= most {
+                return Ok(unmet);
+            }
+            extend_seeds(&mut self.plan.seeds, needed.min(most))?;
+            self.plan.write(workspace.dir())?;
+            println!(
+                "{} condition(s) miss the target for {}. Continuing with {} seeds",
+                unmet.len(),
+                target.metric,
+                self.plan.seeds.len()
             );
         }
     }
-    let parent = abs_out_dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Output directory `{}` must have a parent directory.",
-                args.out_dir.display()
-            )
-        })?;
-    validate_output_dir(&abs_out_dir, true)?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
-    let staging = tempfile::tempdir_in(parent)
-        .with_context(|| format!("failed to create staging dir in {}", parent.display()))?;
-    let stage_dir = staging.path();
 
-    let mut jobs = Vec::with_capacity(total_jobs);
-    for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
-        for &seed in &seeds {
-            let out_path = stage_dir.join(sweep_run_filename(cond_idx, seed));
-            let thermo_csv_path = stage_dir.join(format!("run_c{cond_idx:03}_s{seed}_thermo.csv"));
-            let materials_csv_path = args
-                .out_materials
-                .then(|| stage_dir.join(sweep_run_materials_filename(cond_idx, seed)));
-            let bundle_dir = args
-                .out_bundles
-                .then(|| stage_dir.join(format!("run_c{cond_idx:03}_s{seed}")));
-            let xyz_path = args
-                .out_xyz
-                .then(|| stage_dir.join(sweep_run_xyz_filename(cond_idx, seed)));
-            jobs.push(SweepJob {
-                condition_index: cond_idx,
-                seed,
-                applied_overrides: applied.clone(),
-                out_path,
-                bundle_dir,
-                thermo_csv_path,
-                materials_csv_path,
-                xyz_path,
-            });
+    fn jobs(&self, dir: &Path) -> Vec<SweepJob> {
+        let seeds = &self.plan.seeds;
+        let mut jobs = Vec::new();
+        for condition in &self.conditions {
+            for (position, &seed) in seeds.iter().enumerate() {
+                if self.plan.includes(condition.index * seeds.len() + position) {
+                    jobs.push(SweepJob::new(self.args, dir, condition, seed));
+                }
+            }
         }
+        jobs
     }
 
-    println!(
-        "Running sweep `{}`: {} condition(s) x {} seed(s) = {} runs ({:?}, steps={})",
-        loaded.preset_id.as_deref().unwrap_or(&base_cfg.name),
-        conditions.len(),
-        seeds.len(),
-        jobs.len(),
-        args.backend,
-        args.steps
-    );
+    fn run_missing(&self, workspace: &mut Workspace, mut jobs: Vec<SweepJob>) -> Result<()> {
+        // A condition with a failed run is left out, so it needs no further seeds. The seeds that
+        // were asked for are all tried, so that the list of failures is the same after a resume.
+        let asked = &self.plan.seeds[..self.asked];
+        let given_up: BTreeSet<usize> = (workspace.failures())
+            .filter(|run| asked.contains(&run.seed))
+            .map(|run| run.condition_index)
+            .collect();
+        jobs.retain(|job| {
+            let (index, seed) = (job.condition_index, job.seed);
+            workspace.finished(index, seed).is_none()
+                && !workspace.has_failed(index, seed)
+                && (!given_up.contains(&index) || asked.contains(&seed))
+        });
+        let ctx = SweepExecContext {
+            base_cfg: &self.loaded.config,
+            preset_id: self.loaded.preset_id.as_deref(),
+            config_path: self.loaded.file_path.as_deref().and_then(Path::to_str),
+            backend: self.args.backend,
+            include_curves: self.args.include_curves,
+            xyz_every: self.args.xyz_every,
+            xyz_include_analytics: self.args.xyz_include_analytics,
+            materials_opts: resolve_materials_options(&self.loaded.config, &self.args.materials)?,
+            analytics: &self.args.analytics,
+            analysis: &self.args.analysis,
+        };
+        let workers = self
+            .args
+            .jobs
+            .unwrap_or_else(|| default_workers(self.args.backend));
+        let dir = workspace.dir().to_path_buf();
+        let shared = Mutex::new((&mut *workspace, Progress::new(jobs.len())));
+        run_jobs(
+            &ctx,
+            &jobs,
+            workers,
+            most_particles(&self.conditions),
+            |job, outcome| {
+                let record = outcome.and_then(|gpu| Workspace::describe_run(&dir, job, gpu));
+                let record = record.unwrap_or_else(|err| {
+                    eprintln!(
+                        "The run of condition {} with seed {} failed: {err:#}",
+                        job.condition_index, job.seed
+                    );
+                    RunRecord {
+                        condition_index: job.condition_index,
+                        params: job.params.clone(),
+                        seed: job.seed,
+                        files: BTreeMap::new(),
+                        gpu: None,
+                        error: Some(format!("{err:#}")),
+                    }
+                });
+                let mut shared = shared.lock().expect("no panic while locked");
+                if shared.0.finished_runs() == 0 && record.error.is_none() {
+                    self.look_for_target(&job.out_path)?;
+                }
+                shared.0.record(record)?;
+                shared.1.advance();
+                Ok(())
+            },
+        )?;
+        self.judge_failures(workspace)
+    }
 
-    let preset_id = loaded.preset_id.as_deref();
-    let config_path = loaded.file_path.as_deref().and_then(|p| p.to_str());
-    let exec_ctx = SweepExecContext {
-        base_cfg: &base_cfg,
-        preset_id,
-        config_path,
-        backend: args.backend,
-        steps: args.steps,
-        include_curves: args.include_curves,
-        xyz_every: args.xyz_every,
-        xyz_include_analytics: args.xyz_include_analytics,
-        materials_opts,
-        analytics: &args.analytics,
-        analysis: &args.analysis,
-    };
-    let t_all = Instant::now();
+    /// Warns early about a misspelled observable. It is no error yet, because some are left out of
+    /// short runs.
+    fn look_for_target(&self, first_run: &Path) -> Result<()> {
+        if let Some(target) = &self.args.target {
+            let observables = SweepRunOutcome::read(first_run)?.observables;
+            if !observables.contains_key(&target.metric) {
+                eprintln!(
+                    "Warning: the first run has no observable `{}` for --target. Its observables are in {}.",
+                    target.metric,
+                    first_run.display()
+                );
+            }
+        }
+        Ok(())
+    }
 
-    let outcomes: Vec<SweepRunOutcome> = match args.backend {
-        BackendChoice::Cpu => jobs
-            .par_iter()
-            .map(|job| execute_sweep_job(&exec_ctx, job, None))
-            .collect::<Result<Vec<_>>>()?,
-        BackendChoice::Gpu => {
-            if jobs.is_empty() {
-                Vec::new()
+    fn judge_failures(&self, workspace: &Workspace) -> Result<()> {
+        let Some(first) = workspace.failures().next() else {
+            return Ok(());
+        };
+        let conditions: BTreeSet<_> = workspace
+            .failures()
+            .map(|run| run.condition_index)
+            .collect();
+        if self.args.allow_failures && conditions.len() < self.conditions.len() {
+            return Ok(());
+        }
+        let failed = workspace
+            .failures()
+            .map(|run| format!("condition {} with seed {}", run.condition_index, run.seed));
+        bail!(
+            "{} run(s) failed, {} finished and are kept in `{}`. Add --resume to try the failed runs again, or --resume --allow-failures to leave their conditions out. Failed: {}. The first error was: {}",
+            workspace.failures().count(),
+            workspace.finished_runs(),
+            workspace.dir().display(),
+            list_some(failed),
+            first.error.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// Values of one observable for the conditions without a failed run. Runs that do not have it
+    /// are skipped, for example a heat capacity that could not be computed.
+    fn results_for(&self, workspace: &Workspace, metric: &str) -> Result<Vec<(usize, Vec<f64>)>> {
+        let failed: BTreeSet<_> = workspace
+            .failures()
+            .map(|run| run.condition_index)
+            .collect();
+        let mut known = BTreeSet::new();
+        let mut results = Vec::new();
+        for index in (0..self.conditions.len()).filter(|index| !failed.contains(index)) {
+            let mut values = Vec::new();
+            for &seed in &self.plan.seeds {
+                let path = workspace.dir().join(sweep_run_filename(index, seed));
+                let observables = SweepRunOutcome::read(&path)?.observables;
+                values.extend(observables.get(metric));
+                known.extend(observables.into_keys());
+            }
+            results.push((index, values));
+        }
+        ensure!(
+            results.is_empty() || known.contains(metric),
+            "no run has an observable `{metric}`. There are {}",
+            Vec::from_iter(known).join(", ")
+        );
+        Ok(results)
+    }
+
+    /// Finishes one part of a sweep. It becomes a study when all parts are put together.
+    fn keep_part(&self, workspace: Workspace, shard: Shard) -> Result<()> {
+        let runs = workspace.finished_runs();
+        let (dir, _lock) = workspace.close()?;
+        publish_staged_dir(&dir, &self.out_dir, true)?;
+        println!(
+            "Part {shard} is complete: {runs} runs in {}. When all parts are done, repeat the command without --shard, with another --out-dir and with --reuse followed by the directories of all parts.",
+            self.args.out_dir.display()
+        );
+        Ok(())
+    }
+
+    fn report(&self, summary: &SweepManifest, unmet: &[usize]) {
+        let failed = &summary.failed_runs;
+        if !failed.is_empty() {
+            let left_out: BTreeSet<_> = failed.iter().map(|run| run.condition_index).collect();
+            eprintln!(
+                "Warning: {} run(s) failed. The study leaves out condition(s) {left_out:?}.",
+                failed.len()
+            );
+        }
+        if let Some(target) = &self.args.target {
+            if unmet.is_empty() {
+                println!(
+                    "The target for {} is met with {} seeds",
+                    target.metric,
+                    self.plan.seeds.len()
+                );
             } else {
-                let first_overrides = RuntimeOverrides {
-                    params: jobs[0].applied_overrides.clone(),
-                    ..Default::default()
-                };
-                let first_cfg = base_cfg.apply_overrides(&first_overrides);
-                let mut gpu_sim = GpuSimulation::new_headless_with_capacity(
-                    &first_cfg,
-                    jobs[0].seed,
-                    max_particle_count,
-                )?;
-                gpu_sim.update_overrides(&first_overrides)?;
-                println!("Using GPU adapter: {}", gpu_sim.adapter_name());
-                jobs.iter()
-                    .enumerate()
-                    .map(|(idx, job)| {
-                        execute_sweep_job_with_gpu(&exec_ctx, job, Some(&mut gpu_sim), idx == 0)
-                    })
-                    .collect::<Result<Vec<_>>>()?
+                eprintln!(
+                    "Warning: {} condition(s) still miss the target for {} with {} seeds: {unmet:?}",
+                    unmet.len(),
+                    target.metric,
+                    self.plan.seeds.len()
+                );
             }
         }
-    };
-
-    let total_wall_secs = t_all.elapsed().as_secs_f64();
-
-    // Group outcomes by condition_index and compute ensemble statistics and caveat summaries.
-    let mut condition_stats: Vec<BTreeMap<String, EnsembleStats>> =
-        Vec::with_capacity(conditions.len());
-    let mut condition_caveats: Vec<CaveatsSummary> = Vec::with_capacity(conditions.len());
-    let mut condition_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
-    let mut condition_thermo_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
-    let mut condition_xyz_files: Vec<Vec<String>> = vec![Vec::new(); conditions.len()];
-    let mut seed_counts: Vec<usize> = vec![0; conditions.len()];
-
-    for cond_idx in 0..conditions.len() {
-        let mut per_obs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        let mut cond_run_caveats = Vec::new();
-        for o in outcomes.iter().filter(|o| o.condition_index == cond_idx) {
-            condition_files[cond_idx].push(o.file_name.clone());
-            condition_thermo_files[cond_idx].push(o.thermo_file_name.clone());
-            if let Some(ref xyz) = o.xyz_file_name {
-                condition_xyz_files[cond_idx].push(xyz.clone());
-            }
-            seed_counts[cond_idx] += 1;
-            cond_run_caveats.push(Some(&o.caveats));
-            for (k, &v) in &o.observables {
-                per_obs.entry(k.clone()).or_default().push(v);
-            }
+        let too_large = |run: &&SweepRun| {
+            let meta = fs::metadata(self.out_dir.join(&run.file));
+            meta.is_ok_and(|meta| meta.len() > MAX_JSON_BYTES as u64)
+        };
+        let too_large = summary.runs.iter().filter(too_large).count();
+        if too_large > 0 {
+            eprintln!(
+                "Warning: {too_large} run summaries exceed {} MiB, so `compare` and `paired-sweep` refuse them. Leave out --include-curves or give a larger --thermo-every.",
+                MAX_JSON_BYTES / 1024 / 1024
+            );
         }
-        let mut agg = BTreeMap::new();
-        for (k, vals) in per_obs {
-            if let Some(st) = ensemble_stats(&vals) {
-                agg.insert(k, st);
-            }
+        for warning in condition_warnings(&summary.conditions) {
+            eprintln!("Warning: {warning}");
         }
-        condition_stats.push(agg);
-        condition_caveats.push(summarize_caveats(cond_run_caveats));
+        let out = &self.args.out_dir;
+        println!(
+            "Sweep complete: {} runs, {:.2} s of computing -> {}, {}, {}",
+            summary.total_runs,
+            summary.wall_seconds,
+            out.join(SWEEP_SUMMARY_FILENAME).display(),
+            out.join("sweep_table.csv").display(),
+            out.join(report::SWEEP_REPORT_FILENAME).display()
+        );
     }
+}
 
-    let overall_caveats = summarize_caveats(outcomes.iter().map(|o| Some(&o.caveats)));
-    let first_prov = outcomes.first().map(|o| &o.provenance);
-    let mut unique_dts: Vec<f32> = Vec::new();
-    for o in &outcomes {
-        if !unique_dts
-            .iter()
-            .any(|&v| (v - o.provenance.dt).abs() <= 1e-9)
-        {
-            unique_dts.push(o.provenance.dt);
-        }
+/// Says which conditions cannot be trusted as they stand. A large sweep names the first ones.
+pub(super) fn condition_warnings(conditions: &[ManifestCondition]) -> Vec<String> {
+    const SHOWN: usize = 20;
+    let warnings = |cond: &ManifestCondition| {
+        let params = format_condition_params(&cond.params);
+        let label = match params.as_str() {
+            "" => format!("condition {}", cond.condition_index),
+            _ => format!("condition {} ({params})", cond.condition_index),
+        };
+        let caveats = cond.caveats.as_ref();
+        caveats.map_or_else(Vec::new, |c| format_reliability_warnings(&label, c))
+    };
+    let mut affected = conditions.iter().map(warnings).filter(|w| !w.is_empty());
+    let mut shown: Vec<String> = affected.by_ref().take(SHOWN).flatten().collect();
+    let more = affected.count();
+    if more > 0 {
+        shown.push(format!(
+            "{more} more condition(s) have such problems, see {}",
+            report::SWEEP_REPORT_FILENAME
+        ));
     }
-    let backend_str = match args.backend {
-        BackendChoice::Cpu => "cpu",
-        BackendChoice::Gpu => "gpu",
-    };
-    let summary_dt = first_prov.map(|p| p.dt).unwrap_or(base_cfg.simulation.dt);
-    let provenance_summary = json!({
-        "schema_version": first_prov.map(|p| p.schema_version.as_str()).unwrap_or(ANALYTICS_SCHEMA_VERSION),
-        "app_version": first_prov.map(|p| p.app_version.as_str()).unwrap_or(APP_VERSION),
-        "preset_id": preset_id,
-        "config_path": config_path,
-        "dt": to_finite_json_value(&summary_dt)?,
-        "dt_varies": unique_dts.len() > 1,
-        "backend": first_prov.map(|p| p.backend.as_str()).unwrap_or(backend_str),
-        "annealing": !base_cfg.annealing.is_empty(),
-        "canonical_fluctuations": overall_caveats.canonical_fluctuations,
-        "non_canonical_runs": overall_caveats.non_canonical_runs,
-        "non_canonical_reason": overall_caveats.non_canonical_reason,
-        "runs_with_drift": overall_caveats.runs_with_drift,
-        "omitted_observables": overall_caveats.omitted_observables,
-    });
-    let params_to_sweep_params = |params: &BTreeMap<String, f32>| -> Result<SweepParams> {
-        params
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), to_finite_json_value(v)?)))
-            .collect()
-    };
+    shown
+}
 
-    let sweep_conditions: Vec<ManifestCondition> = conditions
+fn parse_axes(args: &SweepArgs, base_cfg: &SimulationConfig) -> Result<Vec<SweepAxis>> {
+    let explicit = args
+        .params
         .iter()
-        .enumerate()
-        .map(|(idx, params)| {
-            Ok(ManifestCondition {
-                condition_index: idx,
-                params: params_to_sweep_params(params)?,
-                n_seeds: seed_counts[idx],
-                run_files: condition_files[idx].clone(),
-                xyz_files: args.out_xyz.then(|| condition_xyz_files[idx].clone()),
-                caveats: Some(condition_caveats[idx].clone()),
-                observables: condition_stats[idx].clone(),
-            })
-        })
+        .map(|spec| parse_param_axis(spec, base_cfg));
+    let sizes = (!args.sizes.is_empty()).then(|| sizes_axis(&args.sizes, base_cfg));
+    let spaced = args
+        .linspace
+        .iter()
+        .map(|spec| parse_linspace_axis(spec, base_cfg));
+    let axes = explicit
+        .chain(spaced)
+        .chain(sizes)
         .collect::<Result<Vec<_>>>()?;
+    let mut seen = BTreeSet::new();
+    for axis in &axes {
+        if !seen.insert(&axis.path) {
+            bail!("Duplicate sweep axis for parameter `{}`.", axis.path);
+        }
+        let mut values = axis.values.clone();
+        values.sort_by(f32::total_cmp);
+        if let Some(pair) = values.windows(2).find(|pair| pair[0] == pair[1]) {
+            bail!(
+                "The sweep axis `{}` has the value {} more than once.",
+                axis.path,
+                pair[0]
+            );
+        }
+    }
+    Ok(axes)
+}
 
-    let sweep_manifest = SweepManifest {
-        name: base_cfg.name.clone(),
-        preset: preset_id.map(str::to_string),
-        config: config_path.map(str::to_string),
-        backend: backend_str.to_string(),
-        steps: args.steps,
-        seeds: seeds.clone(),
-        fixed_overrides: params_to_sweep_params(&fixed_overrides.params)?,
-        axes: axes.iter().map(ManifestSweepAxis::from).collect(),
-        total_runs: outcomes.len(),
-        wall_seconds: total_wall_secs,
-        provenance_summary: Some(provenance_summary),
-        analytics_params: first_prov.map(|p| p.analytics_params.clone()),
-        conditions: sweep_conditions,
-        runs: outcomes
-            .iter()
-            .map(|o| SweepRun {
-                condition_index: o.condition_index,
-                seed: o.seed,
-                file: o.file_name.clone(),
-                thermo_file: Some(o.thermo_file_name.clone()),
-                xyz_file: o.xyz_file_name.clone(),
-                bundle_dir: o.bundle_dir.clone(),
-                wall_seconds: o.wall_secs,
-            })
-            .collect(),
-    };
-
-    write_finite_json_pretty(&stage_dir.join(SWEEP_SUMMARY_FILENAME), &sweep_manifest)?;
-    write_sweep_table_csv(
-        &stage_dir.join("sweep_table.csv"),
-        &axes,
-        &conditions,
-        &condition_stats,
-        &condition_caveats,
-        &seed_counts,
-    )?;
-    report::write_sweep_report_html(&stage_dir.join("index.html"), &sweep_manifest)?;
-
-    let config_sha256 = loaded.file_path.as_deref().map(sha256_file).transpose()?;
-    let manifest = StudyManifestV2 {
-        schema: STUDY_SCHEMA_V2.to_string(),
-        study_kind: StudyKind::Sweep,
-        name: base_cfg.name.clone(),
-        preset: preset_id.map(str::to_string),
-        backend: backend_str.to_string(),
-        seeds: seeds.clone(),
-        steps: args.steps,
-        units: "reduced".to_string(),
-        length_unit: None,
-        energy_unit: None,
-        binary_version: APP_VERSION.to_string(),
-        config_sha256,
-        parameter_axes: axes
-            .iter()
-            .map(|a| ParameterAxisRef {
-                path: a.path.clone(),
-                values: a.values.iter().map(|&v| v as f64).collect(),
-            })
-            .collect(),
-        conditions: conditions
-            .iter()
-            .enumerate()
-            .map(|(idx, params)| ConditionRef {
-                condition_index: idx,
-                params: params.iter().map(|(k, &v)| (k.clone(), v as f64)).collect(),
-                run_files: Some(condition_files[idx].clone()),
-                thermo_files: Some(condition_thermo_files[idx].clone()),
-                xyz_files: args.out_xyz.then(|| condition_xyz_files[idx].clone()),
-                config_file: None,
-            })
-            .collect(),
-        artifacts: StudyArtifacts {
-            sweep_summary: Some("sweep_summary.json".to_string()),
-            sweep_table: Some("sweep_table.csv".to_string()),
-            report_html: Some(report::SWEEP_REPORT_FILENAME.to_string()),
-            diagnostics: Some(DIAGNOSTICS_FILENAME.to_string()),
-            ro_crate: "ro-crate-metadata.json".to_string(),
-            ..Default::default()
-        },
-        diagnostics: DiagnosticsStatus::available("potential_energy"),
-        openmm_passed: None,
-    };
-    write_sweep_diagnostics(stage_dir, &conditions, &outcomes)?;
-    write_manifest_json(stage_dir, &manifest)?;
-    seal_bundle(
-        stage_dir,
-        &base_cfg.name,
-        "Particle/Dance parameter sweep with per-run summaries, thermodynamic series, and ensemble statistics.",
-    )?;
-    publish_staged_dir(stage_dir, &abs_out_dir, true)?;
-
-    println!(
-        "Sweep complete: {} runs in {:.2}s -> {}, {}, {}",
-        outcomes.len(),
-        total_wall_secs,
-        args.out_dir.join(SWEEP_SUMMARY_FILENAME).display(),
-        args.out_dir.join("sweep_table.csv").display(),
-        args.out_dir.join(report::SWEEP_REPORT_FILENAME).display()
+/// The absolute output directory. It must be new or empty and must not contain the current one.
+fn checked_out_dir(out_dir: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(out_dir)
+        .with_context(|| format!("failed to resolve output dir {}", out_dir.display()))?;
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = fs::canonicalize(&cwd).unwrap_or(cwd);
+        let resolved = fs::canonicalize(&absolute).unwrap_or_else(|_| absolute.clone());
+        if cwd.starts_with(&resolved) {
+            bail!(
+                "Output directory `{}` cannot be the current working directory or an ancestor of it; choose a new subdirectory instead.",
+                out_dir.display()
+            );
+        }
+    }
+    ensure!(
+        absolute.parent().is_some() && absolute.file_name().is_some(),
+        "Output directory `{}` must have a parent directory.",
+        out_dir.display()
     );
-    Ok(())
+    validate_output_dir(&absolute, true)?;
+    Ok(absolute)
 }

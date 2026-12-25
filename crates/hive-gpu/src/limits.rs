@@ -17,6 +17,17 @@ pub const PREFIX_SUM_BLOCK_ELEMS: u32 = 512;
 pub const MAX_PREFIX_SUM_ELEMENTS: u32 =
     PREFIX_SUM_BLOCK_ELEMS * PREFIX_SUM_BLOCK_ELEMS * PREFIX_SUM_BLOCK_ELEMS;
 
+/// `limits` with the buffer sizes that the adapter allows. WebGPU guarantees only 128 MiB in one
+/// storage binding, which holds the neighbor lists of 131072 Stillinger-Weber atoms. All other
+/// limits stay as they are, so the shaders keep running everywhere.
+pub fn with_buffer_limits_of(adapter: &wgpu::Limits, limits: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_buffer_size: adapter.max_buffer_size,
+        max_storage_buffer_binding_size: adapter.max_storage_buffer_binding_size,
+        ..limits
+    }
+}
+
 /// Structured error returned when a requested GPU allocation, dispatch, or render target
 /// exceeds the active `wgpu::Device` hardware limits or overflows buffer size arithmetic.
 #[derive(Debug, Clone, PartialEq, Eq)]

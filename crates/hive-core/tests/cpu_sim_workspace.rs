@@ -96,94 +96,6 @@ fn assert_snapshots_bit_identical(
     );
 }
 
-fn assert_snapshots_close_with_exact_order(
-    label: &str,
-    a: &ParticleSnapshot,
-    b: &ParticleSnapshot,
-    sa: GpuStatsOut,
-    sb: GpuStatsOut,
-    tol: f32,
-) {
-    assert_eq!(a.step, b.step, "{label}: step mismatch");
-    assert_eq!(
-        a.orig_ids, b.orig_ids,
-        "{label}: orig_ids ordering mismatch"
-    );
-    assert_eq!(a.types, b.types, "{label}: species types mismatch");
-    assert_eq!(
-        a.positions.len(),
-        b.positions.len(),
-        "{label}: count mismatch"
-    );
-
-    for i in 0..a.positions.len() {
-        for ax in 0..3 {
-            let p_scale = a.positions[i][ax]
-                .abs()
-                .max(b.positions[i][ax].abs())
-                .max(1.0);
-            assert!(
-                (a.positions[i][ax] - b.positions[i][ax]).abs() <= tol * p_scale,
-                "{label}: position[{i}][{ax}] mismatch ({} vs {})",
-                a.positions[i][ax],
-                b.positions[i][ax]
-            );
-            let v_scale = a.velocities[i][ax]
-                .abs()
-                .max(b.velocities[i][ax].abs())
-                .max(1.0);
-            assert!(
-                (a.velocities[i][ax] - b.velocities[i][ax]).abs() <= tol * v_scale,
-                "{label}: velocity[{i}][{ax}] mismatch ({} vs {})",
-                a.velocities[i][ax],
-                b.velocities[i][ax]
-            );
-            let f_scale = a.forces[i][ax].abs().max(b.forces[i][ax].abs()).max(1.0);
-            assert!(
-                (a.forces[i][ax] - b.forces[i][ax]).abs() <= tol * f_scale,
-                "{label}: force[{i}][{ax}] mismatch ({} vs {})",
-                a.forces[i][ax],
-                b.forces[i][ax]
-            );
-            let u_scale = a.unwrapped_positions[i][ax]
-                .abs()
-                .max(b.unwrapped_positions[i][ax].abs())
-                .max(1.0);
-            assert!(
-                (a.unwrapped_positions[i][ax] - b.unwrapped_positions[i][ax]).abs()
-                    <= tol * u_scale,
-                "{label}: unwrapped[{i}][{ax}] mismatch"
-            );
-        }
-        let pe_scale = a.potential_energies[i]
-            .abs()
-            .max(b.potential_energies[i].abs())
-            .max(1.0);
-        assert!(
-            (a.potential_energies[i] - b.potential_energies[i]).abs() <= tol * pe_scale,
-            "{label}: PE[{i}] mismatch ({} vs {})",
-            a.potential_energies[i],
-            b.potential_energies[i]
-        );
-        assert_eq!(
-            a.local_counts[i].to_bits(),
-            b.local_counts[i].to_bits(),
-            "{label}: local_count[{i}] mismatch ({} vs {})",
-            a.local_counts[i],
-            b.local_counts[i]
-        );
-    }
-
-    let vir_scale = sa.sum_virial.abs().max(sb.sum_virial.abs()).max(1.0);
-    let vir_rel = (sa.sum_virial - sb.sum_virial).abs() / vir_scale;
-    assert!(
-        vir_rel < 1e-5,
-        "{label}: virial mismatch ({} vs {}, rel={vir_rel})",
-        sa.sum_virial,
-        sb.sum_virial
-    );
-}
-
 #[test]
 fn multi_thread_parallel_grid_matches_single_thread_deterministically() {
     // 2D and 3D across periodic, reflect, and softWall boundaries with N = 2200 (> PARALLEL_GRID_THRESHOLD)
@@ -223,21 +135,19 @@ interactions:
         let (snap_1t, stats_1t) = run_in_pool(&yaml, 777, 6, 1);
         let (snap_4t_a, stats_4t_a) = run_in_pool(&yaml, 777, 6, 4);
         let (snap_4t_b, stats_4t_b) = run_in_pool(&yaml, 777, 6, 4);
-        assert_snapshots_close_with_exact_order(
+        assert_snapshots_bit_identical(
             &format!("{label}_4t_repeat"),
             &snap_4t_a,
             &snap_4t_b,
             stats_4t_a,
             stats_4t_b,
-            5e-5,
         );
-        assert_snapshots_close_with_exact_order(
+        assert_snapshots_bit_identical(
             &format!("{label}_1t_vs_4t"),
             &snap_1t,
             &snap_4t_a,
             stats_1t,
             stats_4t_a,
-            5e-5,
         );
     }
 
@@ -306,22 +216,57 @@ interactions:
     let (snap_1t, stats_1t) = run_in_pool(sw_yaml, 999, 4, 1);
     let (snap_4t_a, stats_4t_a) = run_in_pool(sw_yaml, 999, 4, 4);
     let (snap_4t_b, stats_4t_b) = run_in_pool(sw_yaml, 999, 4, 4);
-    assert_snapshots_close_with_exact_order(
+    assert_snapshots_bit_identical(
         "stillinger_weber_3d_4t_repeat",
         &snap_4t_a,
         &snap_4t_b,
         stats_4t_a,
         stats_4t_b,
-        1e-5,
     );
-    assert_snapshots_close_with_exact_order(
+    assert_snapshots_bit_identical(
         "stillinger_weber_3d_1t_vs_4t",
         &snap_1t,
         &snap_4t_a,
         stats_1t,
         stats_4t_a,
-        1e-5,
     );
+}
+
+#[test]
+fn thermostats_and_barostat_repeat_bit_for_bit_with_any_number_of_threads() {
+    let base = r#"
+simulation:
+  count: 1000
+  dT: 0.004
+  size: { width: 11.0, height: 11.0, depth: 11.0 }
+  threeDimensions: true
+  boundary: periodic
+  targetVelocity: 3.0
+  targetVelocityStrength: 1.0
+  langevinGamma: 1.0
+  minGridSize: 2.5
+  initialLattice: true
+  EXTRA
+particles:
+  Ar: { color: "4fc3f7", mass: 1.0, radius: 0.5 }
+interactions:
+  lennardJones:
+    Ar-Ar: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 2.5 }
+"#;
+    for extra in [
+        "thermostat: berendsen",
+        "thermostat: noseHoover",
+        "integrator: langevin",
+        "integrator: langevin\n  barostat: cellRescale\n  targetPressure: 1.0",
+    ] {
+        let yaml = base.replace("EXTRA", extra);
+        let (one, one_stats) = run_in_pool(&yaml, 5, 120, 1);
+        for threads in [2, 5, 8] {
+            let (many, stats) = run_in_pool(&yaml, 5, 120, threads);
+            let label = format!("{extra} with {threads} threads");
+            assert_snapshots_bit_identical(&label, &one, &many, one_stats, stats);
+        }
+    }
 }
 
 #[test]

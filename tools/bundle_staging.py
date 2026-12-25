@@ -1,4 +1,4 @@
-"""Atomic sibling-directory staging for in-place study bundle mutations."""
+"""Sibling-directory staging for new studies and for in-place study bundle mutations."""
 
 from __future__ import annotations
 
@@ -7,6 +7,33 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+@contextmanager
+def staged_study(out: Path, seeds: list[int], finished: list[int]) -> Iterator[Path]:
+    """Build a new study in ``<out>.partial`` and rename it to ``out`` on success.
+
+    The caller adds each completed seed to ``finished``. A failure after the first one keeps the
+    folder and names it in the error.
+    """
+    stage = out.with_name(out.name + ".partial")
+    if stage.exists() or stage.is_symlink():
+        raise ValueError(f"move or delete the unfinished study first: {stage}")
+    stage.mkdir()
+    try:
+        yield stage
+        if out.exists() or out.is_symlink():
+            raise ValueError(f"output already exists: {out}")
+        stage.rename(out)
+    except BaseException as exc:
+        if not finished:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        place = f"seed {seeds[len(finished)]}" if len(finished) < len(seeds) else "after the last seed"
+        kept = ", ".join(map(str, finished))
+        raise ValueError(
+            f"{place}: {str(exc) or type(exc).__name__}\nThe results of seed(s) {kept} are kept in {stage}"
+        ) from exc
 
 
 @contextmanager

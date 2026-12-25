@@ -232,7 +232,6 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
             volume: None,
         });
     }
-
     let sum = thermo_summary(&pts, 100, false, Ensemble::Nvt, 0.25).expect("thermo summary");
     let mut params = AnalyticsParams::for_config(&cfg);
     params.stats_discard = 0.25;
@@ -253,6 +252,7 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
         drift_significant: Some(DriftSignificance::from_thermo_summary(&sum)),
         omitted_reason: None,
         omitted_observables: Vec::new(),
+        health: Default::default(),
     };
 
     let md = format_thermo_markdown_table(&sum, &provenance, &caveats);

@@ -19,6 +19,27 @@
       "fr": "Graine unique (R̂ requiert au moins 2 graines)",
       "de": "Einzelner Startwert (R̂ erfordert mindestens 2 Startwerte)"
     },
+    "unstable_run": {
+      "en": "Unstable: particles held at maxVelocity or maxForce",
+      "zh": "不稳定：有粒子处于 maxVelocity 或 maxForce 上限",
+      "uk": "Нестабільно: частинки на межі maxVelocity або maxForce",
+      "fr": "Instable : particules bloquées à maxVelocity ou maxForce",
+      "de": "Instabil: Teilchen an der Grenze maxVelocity oder maxForce"
+    },
+    "temperature_off_target": {
+      "en": "Mean temperature misses the thermostat target",
+      "zh": "平均温度偏离设定值",
+      "uk": "Середня температура не відповідає заданій",
+      "fr": "Température moyenne éloignée de la consigne",
+      "de": "Mittlere Temperatur verfehlt den Sollwert"
+    },
+    "drift_not_tested": {
+      "en": "Too few samples to test for drift",
+      "zh": "样本太少，无法检验漂移",
+      "uk": "Замало вибірок для перевірки дрейфу",
+      "fr": "Trop peu d’échantillons pour tester la dérive",
+      "de": "Zu wenige Stichproben für den Drifttest"
+    },
     "significant_drift": {
       "en": "Significant drift",
       "zh": "存在显著漂移",
@@ -677,11 +698,11 @@
       "de": "Die Karten zeigen den letzten Frame des ersten Laufs. Die lokale Verformung bezieht sich auf dessen anfängliche Nachbarschale. Abweichende Koordinationszahlen allein belegen keine Kristalldefekte."
     },
     "about": {
-      "en": "Reduced units. Live equilibration badges above evaluate post-discard batch drift, Flyvbjerg–Petersen statistical inefficiency, and cross-seed split R̂.",
-      "zh": "数据使用约化单位。上方实时平衡诊断基于舍弃区间后的批级热力学漂移、Flyvbjerg–Petersen 统计非效率与跨种子 R̂。",
-      "uk": "Використано зведені одиниці. Після відкидання початкових кроків діагностика рівноваги враховує дрейф за блоками, статистичну неефективність за Флювб’єргом — Петерсеном і розщеплене R̂ між запусками.",
-      "fr": "Unités réduites. Après exclusion des premiers pas, le diagnostic d’équilibre évalue la dérive par blocs, l’inefficacité statistique de Flyvbjerg–Petersen et le R̂ calculé sur les demi-chaînes des différentes graines.",
-      "de": "Reduzierte Einheiten. Nach Ausschluss der ersten Schritte berücksichtigt die Gleichgewichtsdiagnose die Drift pro Block, die statistische Ineffizienz nach Flyvbjerg–Petersen und das geteilte R̂ über die Startwerte hinweg."
+      "en": "Reduced units. The equilibration badges above evaluate the drift after the discarded part, the statistical inefficiency and the split R̂ across seeds. Inconclusive means that there are too few independent samples to decide.",
+      "zh": "数据使用约化单位。上方平衡诊断依据舍弃区间之后的漂移、统计非效率与跨种子 R̂。“尚无定论”表示独立样本太少，无法判断。",
+      "uk": "Використано зведені одиниці. Після відкидання початкових кроків діагностика рівноваги враховує дрейф, статистичну неефективність і розщеплене R̂ між запусками. «Невизначено» означає, що незалежних вибірок замало для висновку.",
+      "fr": "Unités réduites. Après exclusion des premiers pas, le diagnostic d’équilibre évalue la dérive, l’inefficacité statistique et le R̂ calculé sur les demi-chaînes des différentes graines. « Non concluant » signifie que les échantillons indépendants sont trop peu nombreux pour trancher.",
+      "de": "Reduzierte Einheiten. Nach Ausschluss der ersten Schritte berücksichtigt die Gleichgewichtsdiagnose die Drift, die statistische Ineffizienz und das geteilte R̂ über die Startwerte hinweg. „Nicht eindeutig“ bedeutet, dass zu wenige unabhängige Messwerte für ein Urteil vorliegen."
     }
   },
   "mixing": {
@@ -1177,11 +1198,11 @@
       "de": "Läufe gesamt"
     },
     "selectedMean": {
-      "en": "Selected mean ± SEM",
-      "zh": "所选均值 ± SEM",
-      "uk": "Вибране середнє ± SEM",
-      "fr": "Moyenne sélectionnée ± SEM",
-      "de": "Gewählter Mittelwert ± SEM"
+      "en": "Selected mean, 95 % interval",
+      "zh": "所选均值及 95% 置信区间",
+      "uk": "Вибране середнє, 95 % інтервал",
+      "fr": "Moyenne sélectionnée, intervalle à 95 %",
+      "de": "Gewählter Mittelwert, 95-%-Intervall"
     },
     "observableRange": {
       "en": "Observable range",
@@ -1224,6 +1245,41 @@
       "uk": "Дрейф у {count}/{total} запусках",
       "fr": "Dérive dans {count}/{total} exécutions",
       "de": "Drift in {count}/{total} Läufen"
+    },
+    "failedRuns": {
+      "en": "Failed runs: {count}. Conditions left out: {list}",
+      "zh": "失败的运行：{count}。未计入的条件：{list}",
+      "uk": "Невдалі запуски: {count}. Пропущені умови: {list}",
+      "fr": "Exécutions échouées : {count}. Conditions omises : {list}",
+      "de": "Fehlgeschlagene Läufe: {count}. Ausgelassene Bedingungen: {list}"
+    },
+    "unstable": {
+      "en": "Unstable runs: {count}/{total}",
+      "zh": "不稳定运行：{count}/{total}",
+      "uk": "Нестабільні запуски: {count}/{total}",
+      "fr": "Exécutions instables : {count}/{total}",
+      "de": "Instabile Läufe: {count}/{total}"
+    },
+    "offTarget": {
+      "en": "Temperature off target: {count}/{total}",
+      "zh": "温度偏离设定值：{count}/{total}",
+      "uk": "Температура відхиляється від заданої: {count}/{total}",
+      "fr": "Température hors consigne : {count}/{total}",
+      "de": "Temperatur neben dem Sollwert: {count}/{total}"
+    },
+    "driftUntested": {
+      "en": "Drift not tested: {count}/{total}",
+      "zh": "未检验漂移：{count}/{total}",
+      "uk": "Дрейф не перевірено: {count}/{total}",
+      "fr": "Dérive non testée : {count}/{total}",
+      "de": "Drift nicht geprüft: {count}/{total}"
+    },
+    "unconverged": {
+      "en": "Not converged: {list}",
+      "zh": "未收敛：{list}",
+      "uk": "Не збіглися: {list}",
+      "fr": "Non convergé : {list}",
+      "de": "Nicht konvergiert: {list}"
     },
     "omitted": {
       "en": "Omitted: {list}",
@@ -1310,18 +1366,39 @@
       "de": "Keine Bedingung entspricht dem gewählten Schnitt"
     },
     "errorsNote": {
-      "en": "Error bars show SEM across independent seeds (n ≥ 2). Amber rings mark conditions with drift or non-canonical caveats.",
-      "zh": "误差线为独立种子间的标准误（n ≥ 2）。琥珀色外圈标出存在漂移或非正则警示的条件。",
-      "uk": "Смуги похибок показують SEM за незалежними запусками (n ≥ 2). Бурштинові кільця позначають умови з дрейфом або неканонічними застереженнями.",
-      "fr": "Les barres d’erreur indiquent la SEM entre graines indépendantes (n ≥ 2). Les anneaux ambre signalent une dérive ou un régime non canonique.",
-      "de": "Fehlerbalken zeigen den SEM über unabhängige Startwerte (n ≥ 2). Bernsteinfarbene Ringe markieren Bedingungen mit Drift- oder Nicht-Kanonisch-Hinweisen."
+      "en": "Error bars show the 95 % confidence interval (Student t) of the mean over {seeds} independent seeds.",
+      "zh": "误差线为 {seeds} 个独立种子均值的 95% 置信区间（Student t）。",
+      "uk": "Смуги похибок показують 95 % довірчий інтервал (t Стьюдента) середнього за {seeds} незалежними запусками.",
+      "fr": "Les barres d’erreur indiquent l’intervalle de confiance à 95 % (t de Student) de la moyenne sur {seeds} graines indépendantes.",
+      "de": "Fehlerbalken zeigen das 95-%-Konfidenzintervall (Student-t) des Mittelwerts über {seeds} unabhängige Startwerte."
+    },
+    "oneSeed": {
+      "en": "One seed per condition gives no error bars.",
+      "zh": "每组条件只有一个种子，没有误差线。",
+      "uk": "Один запуск на умову не дає смуг похибок.",
+      "fr": "Une seule graine par condition ne donne pas de barres d’erreur.",
+      "de": "Ein Startwert je Bedingung ergibt keine Fehlerbalken."
+    },
+    "fewSeeds": {
+      "en": "With fewer than 4 seeds this interval is very wide. Add seeds.",
+      "zh": "少于 4 个种子时该区间很宽，请增加种子。",
+      "uk": "За менш ніж 4 запусків цей інтервал дуже широкий. Додайте запуски.",
+      "fr": "Avec moins de 4 graines, cet intervalle est très large. Ajoutez des graines.",
+      "de": "Mit weniger als 4 Startwerten ist dieses Intervall sehr breit. Weitere Startwerte ergänzen."
+    },
+    "ringNote": {
+      "en": "Amber rings mark conditions with caveats, red rings unstable runs.",
+      "zh": "琥珀色外圈标出存在警示的条件，红色外圈标出不稳定的运行。",
+      "uk": "Бурштинові кільця позначають умови із застереженнями, червоні — нестабільні запуски.",
+      "fr": "Les anneaux ambre signalent des avertissements, les rouges des exécutions instables.",
+      "de": "Bernsteinfarbene Ringe markieren Hinweise, rote instabile Läufe."
     },
     "heatmapNote": {
-      "en": "Cells show condition mean; amber dots mark conditions with caveats. Click any cell to inspect condition details.",
-      "zh": "色块显示条件均值，琥珀色圆点标出存在警示的条件。点击任意色块查看条件详情。",
-      "uk": "Клітинки показують середнє для умови; бурштинові крапки позначають умови із застереженнями. Натисніть клітинку для деталей.",
-      "fr": "Les cellules affichent la moyenne par condition ; les points ambre signalent des avertissements. Cliquez sur une cellule pour voir les détails.",
-      "de": "Zellen zeigen den Bedingungsmittelwert; bernsteinfarbene Punkte markieren Hinweise. Klicken Sie auf eine Zelle für Details."
+      "en": "Cells show condition mean; amber dots mark conditions with caveats, red dots unstable runs. Click any cell to inspect condition details.",
+      "zh": "色块显示条件均值，琥珀色圆点标出存在警示的条件，红色圆点标出不稳定的运行。点击任意色块查看条件详情。",
+      "uk": "Клітинки показують середнє для умови; бурштинові крапки позначають умови із застереженнями, червоні — нестабільні запуски. Натисніть клітинку для деталей.",
+      "fr": "Les cellules affichent la moyenne par condition ; les points ambre signalent des avertissements, les rouges des exécutions instables. Cliquez sur une cellule pour voir les détails.",
+      "de": "Zellen zeigen den Bedingungsmittelwert; bernsteinfarbene Punkte markieren Hinweise, rote instabile Läufe. Klicken Sie auf eine Zelle für Details."
     },
     "tableTitle": {
       "en": "Condition summary",
@@ -1372,6 +1449,13 @@
       "fr": "SEM",
       "de": "SEM"
     },
+    "colCi": {
+      "en": "95 % interval",
+      "zh": "95% 置信区间",
+      "uk": "95 % інтервал",
+      "fr": "Intervalle à 95 %",
+      "de": "95-%-Intervall"
+    },
     "colMin": {
       "en": "Min",
       "zh": "最小值",
@@ -1413,6 +1497,34 @@
       "uk": "Неканонічно",
       "fr": "Non canonique",
       "de": "Nicht-kanonisch"
+    },
+    "statusUnstable": {
+      "en": "Unstable",
+      "zh": "不稳定",
+      "uk": "Нестабільно",
+      "fr": "Instable",
+      "de": "Instabil"
+    },
+    "statusOffTarget": {
+      "en": "Temperature off target",
+      "zh": "温度偏离",
+      "uk": "Відхилення температури",
+      "fr": "Température hors consigne",
+      "de": "Temperatur neben Sollwert"
+    },
+    "statusUntested": {
+      "en": "Drift not tested",
+      "zh": "未检验漂移",
+      "uk": "Дрейф не перевірено",
+      "fr": "Dérive non testée",
+      "de": "Drift ungeprüft"
+    },
+    "statusUnconverged": {
+      "en": "Not converged",
+      "zh": "未收敛",
+      "uk": "Не збіглося",
+      "fr": "Non convergé",
+      "de": "Nicht konvergiert"
     },
     "detailTitle": {
       "en": "Selected condition",

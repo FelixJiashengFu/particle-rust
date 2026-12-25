@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::bonds::BondAnalysis;
 use crate::caveats::DriftSignificance;
 use crate::clustering::{default_cluster_radius, ClusterResult};
+use crate::health::RunHealth;
 use crate::materials::{MaterialMorphology, MaterialsOptions};
 use crate::mixing::MixingFrame;
 use crate::msd::MsdPoint;
@@ -362,9 +363,12 @@ impl RunProvenance {
 pub struct ExportCaveats {
     pub canonical_fluctuations: bool,
     pub non_canonical_reason: Option<String>,
+    /// `None` when the series is too short for the drift test.
     pub drift_significant: Option<DriftSignificance>,
     pub omitted_reason: Option<String>,
     pub omitted_observables: Vec<String>,
+    #[serde(flatten)]
+    pub health: RunHealth,
 }
 
 /// The ensemble a configuration samples, and whether its energy fluctuations are canonical

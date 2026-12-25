@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections import defaultdict
 from typing import Any
 
 from research_mcp_lab import (
@@ -16,17 +17,26 @@ from research_mcp_pkg.curves import _parse_optional_float, _parse_optional_int
 from research_mcp_pkg.io import (
     LAB_META_COLS,
     MAX_CSV,
+    MAX_LISTED,
+    MAX_RUN_JSON,
     MAX_STUDY_JSON,
+    QueryValidationError,
     _bundle_context,
+    _cut_list,
     _json,
     _numeric,
     _read,
+    _reject_failed_condition,
     _require,
     _unavailable,
     _validate_params,
     _validate_seeds,
 )
-from research_mcp_pkg.projections import _project_analytics_params, _project_run_caveats
+from research_mcp_pkg.projections import (
+    _project_analytics_params,
+    _project_run_caveats,
+    project_unconverged,
+)
 from research_mcp_pkg.stats import (
     _aggregate_sweep_caveats,
     _build_batch_report,
@@ -39,6 +49,33 @@ from research_mcp_pkg.stats import (
 from research_mcp_pkg.studies import _parse_lab_summary_csv
 from research_mcp_sweep import combined_analysis_params, project_trajectory_analyses
 
+# Most candidate conditions in one reply.
+MAX_CANDIDATES = 256
+
+
+def _candidates(indices: list[int], baseline: int, chosen: list[int] | None) -> list[int]:
+    resolved = _resolve_all_candidates(indices, baseline) if chosen is None else chosen
+    if len(resolved) > MAX_CANDIDATES:
+        raise QueryValidationError(
+            f"{len(resolved)} candidate conditions, pass at most {MAX_CANDIDATES} per call in candidates. "
+            "Adjusted p-values cover only the comparisons of one call"
+        )
+    return resolved
+
+
+def _shorten_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Cut the lists that grow with the number of seeds. The statistics still cover every seed."""
+    for record in (report, *report.get("comparisons", ())):
+        for key in ("pairs", "failed_runs"):
+            if key in record:
+                _cut_list(record, key)
+        if record.get("caveats"):
+            record["caveats"] = caveats = dict(record["caveats"])
+            for key in [key for key, value in caveats.items() if isinstance(value, list)]:
+                # A comparison has two runs per seed.
+                _cut_list(caveats, key, 2 * MAX_LISTED)
+    return report
+
 
 def _extract_metric(result: dict[str, Any], metric: str) -> float:
     value: Any = result
@@ -50,29 +87,30 @@ def _extract_metric(result: dict[str, Any], metric: str) -> float:
 
 
 def _sweep_condition_data(
-    directory: int, summary: dict[str, Any], index: int, metrics: list[str]
+    directory: int,
+    summary: dict[str, Any],
+    runs_by_condition: dict[int, list[dict[str, Any]]],
+    index: int,
+    metrics: list[str],
 ) -> dict[str, Any]:
     matches = [c for c in summary["conditions"] if c["condition_index"] == index]
     _require(len(matches) == 1)
     params = _validate_params(matches[0].get("params", {}))
     fixed = _validate_params(summary.get("fixed_overrides", {}))
     expected = {**fixed, **params}
+    steps = matches[0].get("steps", summary["steps"])
     values: dict[str, dict[int, float]] = {m: {} for m in metrics}
     seen_seeds: set[int] = set()
     runs: list[dict[str, Any]] = []
-    for run in summary["runs"]:
-        if run["condition_index"] != index:
-            continue
+    for run in runs_by_condition[index]:
         seed = run["seed"]
         filename = f"run_c{index:03}_s{seed}.json"
         _require(type(seed) is int and seed >= 0 and seed not in seen_seeds)
         _require(run.get("file") == filename)
-        result = _json(directory, filename, MAX_STUDY_JSON)
+        result = _json(directory, filename, MAX_RUN_JSON)
         source = result["provenance"]
         _require(
-            source["seed"] == seed
-            and result["step"] == summary["steps"]
-            and source["overrides"]["params"] == expected
+            source["seed"] == seed and result["step"] == steps and source["overrides"]["params"] == expected
         )
         seen_seeds.add(seed)
         for metric in metrics:
@@ -89,7 +127,8 @@ def _sweep_condition_data(
         )
     _require(seen_seeds == set(summary["seeds"]))
     runs.sort(key=lambda r: r["seed"])
-    return dict(params=params, values=values, runs=runs)
+    unconverged = project_unconverged(matches[0].get("caveats"))
+    return dict(params=params, steps=steps, values=values, runs=runs, unconverged=unconverged)
 
 
 def _lab_conditions_data(
@@ -143,7 +182,6 @@ def _load_paired_bundle_data(
     manifest_conds: list[dict[str, Any]],
     baseline: int,
     cand_list: list[int] | None,
-    all_conditions: bool,
     metric_list: list[str],
 ) -> tuple[
     list[int],
@@ -156,30 +194,27 @@ def _load_paired_bundle_data(
     if kind == "sweep":
         summary = _json(directory, "sweep_summary.json", MAX_STUDY_JSON)
         _require(_validate_seeds(summary.get("seeds")) == seeds)
-        resolved = (
-            _resolve_all_candidates([c["condition_index"] for c in summary["conditions"]], baseline)
-            if all_conditions
-            else cand_list
+        resolved = _candidates([c["condition_index"] for c in summary["conditions"]], baseline, cand_list)
+        runs_by_condition: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for run in summary["runs"]:
+            runs_by_condition[run["condition_index"]].append(run)
+        base_data, *others = (
+            _sweep_condition_data(directory, summary, runs_by_condition, idx, metric_list)
+            for idx in (baseline, *resolved)
         )
-        assert resolved is not None
-        base_data = _sweep_condition_data(directory, summary, baseline, metric_list)
-        cand_data = {idx: _sweep_condition_data(directory, summary, idx, metric_list) for idx in resolved}
-        pair_cav = {
-            idx: _aggregate_sweep_caveats([*base_data["runs"], *cand_data[idx]["runs"]]) for idx in resolved
-        }
-        all_runs = list(base_data["runs"])
-        for idx in resolved:
-            all_runs.extend(cand_data[idx]["runs"])
-        overall_cav = _aggregate_sweep_caveats(all_runs)
+        cand_data = dict(zip(resolved, others, strict=True))
+
+        def caveats_with(candidates: list[int]) -> dict[str, Any]:
+            sides = [base_data, *(cand_data[idx] for idx in candidates)]
+            runs = [run for side in sides for run in side["runs"]]
+            return _aggregate_sweep_caveats(runs, [name for side in sides for name in side["unconverged"]])
+
+        pair_cav = {idx: caveats_with([idx]) for idx in resolved}
+        overall_cav = caveats_with(resolved)
         return resolved, base_data, cand_data, pair_cav, overall_cav, {}
 
     if kind == "lab":
-        resolved = (
-            _resolve_all_candidates([c["condition_index"] for c in manifest_conds], baseline)
-            if all_conditions
-            else cand_list
-        )
-        assert resolved is not None
+        resolved = _candidates([c["condition_index"] for c in manifest_conds], baseline, cand_list)
         all_data, meta_by_cond, study_json, collapse_reasons = _lab_conditions_data(
             directory, manifest_conds, seeds, [baseline, *resolved], metric_list
         )
@@ -190,6 +225,12 @@ def _load_paired_bundle_data(
         return resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons
 
     raise ValueError("paired_comparison requires a multi-condition sweep or lab study")
+
+
+def run_lengths(baseline: dict[str, Any], candidate: dict[str, Any], study: int) -> dict[str, int]:
+    """Steps of the candidate, and of the baseline if its runs have another length."""
+    steps, base = candidate.get("steps", study), baseline.get("steps", study)
+    return dict(steps=steps) if steps == base else dict(steps=steps, baseline_steps=base)
 
 
 def paired_comparison_data(
@@ -219,10 +260,12 @@ def paired_comparison_data(
                 pairs=[],
                 comparisons=[],
             )
+        for index in (baseline, *(cand_list or ())):
+            _reject_failed_condition(meta, index)
         seeds = meta["seeds"]
         _require(len(seeds) >= 2)
         resolved, base_data, cand_data, pair_cav, overall_cav, collapse_reasons = _load_paired_bundle_data(
-            directory, kind, seeds, manifest_conds, baseline, cand_list, all_conditions, metric_list
+            directory, kind, seeds, manifest_conds, baseline, cand_list, metric_list
         )
         sorted_seeds = sorted(seeds)
         is_batch = all_conditions or len(resolved) > 1 or len(metric_list) > 1
@@ -236,11 +279,11 @@ def paired_comparison_data(
                 else pair_cav[cidx]
             )
             summary = _paired_summary(pairs)
-            return dict(
+            report = dict(
                 study=study,
                 study_kind=kind,
                 metric=m,
-                steps=meta["steps"],
+                **run_lengths(base_data, cand_data[cidx], meta["steps"]),
                 baseline_condition=baseline,
                 candidate_condition=cidx,
                 baseline_params=base_data["params"],
@@ -250,6 +293,7 @@ def paired_comparison_data(
                 pairs=pairs,
                 caveats=cav,
             )
+            return _shorten_report(report)
         pending = []
         for cidx in resolved:
             for m in metric_list:
@@ -264,16 +308,17 @@ def paired_comparison_data(
                         metric=m,
                         candidate_condition=cidx,
                         candidate_params=cand_data[cidx]["params"],
+                        lengths=run_lengths(base_data, cand_data[cidx], meta["steps"]),
                         summary=_paired_summary(pairs),
                         pairs=pairs,
                         caveats=cav,
                     )
                 )
         final_overall = merge_lab_batch_caveats(overall_cav, pending) if kind == "lab" else overall_cav
-        return _build_batch_report(
+        report = _build_batch_report(
             study,
             kind,
-            meta["steps"],
+            base_data.get("steps", meta["steps"]),
             baseline,
             base_data["params"],
             resolved,
@@ -283,3 +328,6 @@ def paired_comparison_data(
             p_adjust,
             len(sorted_seeds),
         )
+        if all_conditions and "failed_runs" in meta:
+            report["failed_runs"] = meta["failed_runs"]
+        return _shorten_report(report)

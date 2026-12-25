@@ -18,6 +18,7 @@ mod landscape;
 mod orchestration;
 mod paired_sweep;
 mod png_worker;
+mod process_lock;
 mod report;
 mod studio;
 mod studio_app;

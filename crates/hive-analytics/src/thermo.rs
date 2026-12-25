@@ -1,6 +1,7 @@
 use hive_core::{GpuStatsOut, ParticleSnapshot, SimulationConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::health::{FrameHealth, HealthLog};
 use crate::spatial::effective_box_volume;
 
 const DEFAULT_HISTORY_CAPACITY: usize = 2048;
@@ -40,6 +41,9 @@ impl ThermoPoint {
 pub struct ThermoHistory {
     points: Vec<ThermoPoint>,
     capacity: usize,
+    /// Written by runs that check their frames, empty otherwise.
+    #[serde(default, skip_serializing_if = "HealthLog::is_empty")]
+    health: HealthLog,
 }
 
 impl Default for ThermoHistory {
@@ -55,7 +59,22 @@ impl ThermoHistory {
         Self {
             points: Vec::with_capacity(cap.min(4096)),
             capacity: cap,
+            health: HealthLog::default(),
         }
+    }
+
+    /// Counts the particles of a full frame that are at a cap of `config` or not finite.
+    pub fn record_health(&mut self, snapshot: &ParticleSnapshot, config: &SimulationConfig) {
+        self.health.record(snapshot, config);
+    }
+
+    pub fn health(&self) -> &HealthLog {
+        &self.health
+    }
+
+    /// Puts back what [`Self::health`] held when a run was interrupted.
+    pub fn restore_health(&mut self, frames: Vec<FrameHealth>) {
+        self.health = HealthLog(frames);
     }
 
     pub fn push(&mut self, point: ThermoPoint) {
@@ -96,11 +115,13 @@ impl ThermoHistory {
 
     pub fn clear(&mut self) {
         self.points.clear();
+        self.health.clear();
     }
 
     /// Removes all thermodynamic samples strictly after `max_step` (used when branching from a historical frame).
     pub fn truncate_after_step(&mut self, max_step: u64) {
         self.points.retain(|p| p.step <= max_step);
+        self.health.truncate_after_step(max_step);
     }
 
     pub fn points(&self) -> &[ThermoPoint] {

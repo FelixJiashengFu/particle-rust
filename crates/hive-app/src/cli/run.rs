@@ -5,6 +5,32 @@ use super::common::{
 use clap::Args;
 use std::path::PathBuf;
 
+/// Options for runs that go on after a crash or a time limit.
+#[derive(Debug, Clone, Default, Args)]
+pub struct RestartArgs {
+    /// Save the complete state of the run to this file, from which `--resume` continues it
+    #[arg(long, value_name = "PATH")]
+    pub checkpoint: Option<PathBuf>,
+
+    /// Save it every K steps (default: about every 5 minutes)
+    #[arg(
+        long,
+        value_name = "K",
+        requires = "checkpoint",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub checkpoint_every: Option<u64>,
+
+    /// Continue from the `--checkpoint` file, or start from the beginning if there is none yet.
+    /// Repeat the command of the interrupted run. A larger `--steps` extends the run
+    #[arg(long, requires = "checkpoint")]
+    pub resume: bool,
+
+    /// Replace the trajectory and the checkpoint that an earlier run left at these paths
+    #[arg(long, conflicts_with = "resume")]
+    pub overwrite: bool,
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     #[command(flatten)]
@@ -37,7 +63,11 @@ pub struct RunArgs {
     )]
     pub start_frame: FrameSelector,
 
-    /// Export Extended XYZ trajectory/snapshot path
+    #[command(flatten)]
+    pub restart: RestartArgs,
+
+    /// Export Extended XYZ trajectory/snapshot path. An existing file is kept unless `--overwrite`
+    /// is given
     #[arg(long, value_name = "PATH")]
     pub out_xyz: Option<PathBuf>,
 

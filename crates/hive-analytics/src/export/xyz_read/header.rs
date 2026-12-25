@@ -249,7 +249,7 @@ fn parse_species_metadata(
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SpeciesMetadataAcc {
     pub(super) species_map: HashMap<String, u32>,
     pub(super) species_names: Vec<String>,

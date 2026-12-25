@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::caveats::CaveatsSummary;
+use crate::export::finite_json_bytes;
 use crate::pipeline::AnalyticsParams;
 use crate::stats::{paired_t_ci95, student_t_two_sided_p_value, EnsembleStats};
 
@@ -46,6 +47,9 @@ pub struct SweepCondition {
     pub condition_index: usize,
     #[serde(default)]
     pub params: SweepParams,
+    /// Length of its runs, if it differs from the one of the longest runs in the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
     #[serde(default)]
     pub n_seeds: usize,
     #[serde(default)]
@@ -73,6 +77,26 @@ pub struct SweepRun {
     pub wall_seconds: f64,
 }
 
+/// A run that did not finish. Its whole condition is left out of the manifest's `conditions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedRun {
+    pub condition_index: usize,
+    pub seed: u64,
+    pub error: String,
+}
+
+/// Machine and time that produced a study.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionRecord {
+    /// Architecture and operating system, for example `aarch64-macos`.
+    pub target_platform: String,
+    /// Time in UTC as `YYYY-MM-DDTHH:MM:SSZ`.
+    pub timestamp_utc: String,
+    /// Name of the GPU, absent for CPU studies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_adapter: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SweepManifest {
     #[serde(default)]
@@ -83,6 +107,7 @@ pub struct SweepManifest {
     pub config: Option<String>,
     #[serde(default)]
     pub backend: String,
+    /// Length of the longest runs. Conditions with shorter ones have their own.
     #[serde(default)]
     pub steps: u64,
     #[serde(default)]
@@ -102,6 +127,101 @@ pub struct SweepManifest {
     pub conditions: Vec<SweepCondition>,
     #[serde(default)]
     pub runs: Vec<SweepRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_runs: Vec<FailedRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionRecord>,
+}
+
+impl SweepManifest {
+    /// Finds one condition, or explains why the sweep does not have it.
+    pub fn condition(&self, index: usize) -> Result<&SweepCondition> {
+        let mut matches = self
+            .conditions
+            .iter()
+            .filter(|c| c.condition_index == index);
+        let condition = matches.next().with_context(|| {
+            self.failure_note(index).unwrap_or_else(|| {
+                if self.conditions.is_empty() {
+                    return format!(
+                        "missing sweep condition {index} (sweep manifest contains no conditions)"
+                    );
+                }
+                let available = list_some(self.conditions.iter().map(|c| c.condition_index));
+                format!(
+                    "missing sweep condition {index} (available condition indices: {available})"
+                )
+            })
+        })?;
+        ensure!(matches.next().is_none(), "duplicate condition {index}");
+        Ok(condition)
+    }
+
+    /// Length of the runs of a condition.
+    pub fn run_steps(&self, condition: &SweepCondition) -> u64 {
+        condition.steps.unwrap_or(self.steps)
+    }
+
+    /// Names the failed runs that kept condition `index` out of the results.
+    pub fn failure_note(&self, index: usize) -> Option<String> {
+        let failed: Vec<_> = self
+            .failed_runs
+            .iter()
+            .filter(|run| run.condition_index == index)
+            .collect();
+        (!failed.is_empty()).then(|| {
+            let runs = list_some(
+                failed
+                    .iter()
+                    .map(|run| format!("seed {}: {}", run.seed, run.error)),
+            );
+            format!(
+                "sweep condition {index} was left out because {} of its runs failed ({runs})",
+                failed.len()
+            )
+        })
+    }
+
+    /// Lists the conditions that failed runs kept out of the results, for commands that use all.
+    pub fn left_out_note(&self) -> Option<String> {
+        let left_out: BTreeSet<_> = self.failed_runs.iter().map(|r| r.condition_index).collect();
+        (!left_out.is_empty()).then(|| {
+            format!(
+                "{} sweep condition(s) left out because of failed runs: {}",
+                left_out.len(),
+                list_some(left_out)
+            )
+        })
+    }
+}
+
+/// Joins the first items, so that a large sweep does not fill the terminal.
+pub fn list_some<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
+    const SHOWN: usize = 20;
+    let mut items = items.into_iter();
+    let mut text = items
+        .by_ref()
+        .take(SHOWN)
+        .map(|item| item.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rest = items.count();
+    if rest > 0 {
+        text.push_str(&format!(", ... ({rest} more)"));
+    }
+    text
+}
+
+impl SweepManifest {
+    /// Observables that are not converged across the replicas of a selected condition.
+    pub fn unconverged_observables(&self, selected: impl Fn(usize) -> bool) -> BTreeSet<String> {
+        self.conditions
+            .iter()
+            .filter(|condition| selected(condition.condition_index))
+            .filter_map(|condition| condition.caveats.as_ref())
+            .flat_map(|caveats| caveats.unconverged_observables.iter().cloned())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,7 +253,11 @@ pub struct PairedSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedSweepReport {
     pub metric: String,
+    /// Length of the runs of the candidate.
     pub steps: u64,
+    /// Length of the runs of the baseline, if it is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_steps: Option<u64>,
     pub baseline_condition: usize,
     pub candidate_condition: usize,
     pub baseline_params: SweepParams,
@@ -144,7 +268,13 @@ pub struct PairedSweepReport {
 
 pub use crate::stats::sign_test;
 
+/// Largest summary of a single run that the readers accept.
 pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// Largest study-level file that the readers accept: `sweep_summary.json`, `diagnostics.json`,
+/// `manifest.json` and `ro-crate-metadata.json`. The `sweep` command refuses a grid that would
+/// exceed it.
+pub const MAX_STUDY_JSON_BYTES: usize = 512 * 1024 * 1024;
 
 fn open_regular_file(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
@@ -175,19 +305,50 @@ fn open_regular_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Reads the summary of one run, at most [`MAX_JSON_BYTES`].
 pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    read_json_bounded(path, MAX_JSON_BYTES)
+}
+
+/// Reads a study-level file, at most [`MAX_STUDY_JSON_BYTES`].
+pub fn read_study_json_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    read_json_bounded(path, MAX_STUDY_JSON_BYTES)
+}
+
+fn read_json_bounded<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> Result<T> {
     let file = open_regular_file(path)?;
-    let mut buf = Vec::new();
-    let limit = (MAX_JSON_BYTES as u64).saturating_add(1);
-    file.take(limit)
+    let size = file
+        .metadata()
+        .with_context(|| format!("failed to inspect `{}`", path.display()))?
+        .len();
+    let too_large = || {
+        format!(
+            "JSON file `{}` exceeds maximum allowed size of {max_bytes} bytes",
+            path.display()
+        )
+    };
+    ensure!(size <= max_bytes as u64, too_large());
+    let mut buf = Vec::with_capacity(size as usize);
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut buf)
         .with_context(|| format!("failed to read `{}`", path.display()))?;
-    ensure!(
-        buf.len() <= MAX_JSON_BYTES,
-        "JSON file `{}` exceeds maximum allowed size of {MAX_JSON_BYTES} bytes",
-        path.display()
-    );
+    ensure!(buf.len() <= max_bytes, too_large());
     serde_json::from_slice(&buf).with_context(|| format!("invalid JSON in `{}`", path.display()))
+}
+
+/// Writes a study-level file without indentation, which saves about 40 % of its size.
+///
+/// Fails instead of writing a file that [`read_study_json_file`] would refuse.
+pub fn write_study_json_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    let mut bytes = finite_json_bytes(value, false)?;
+    bytes.push(b'\n');
+    ensure!(
+        bytes.len() <= MAX_STUDY_JSON_BYTES,
+        "`{}` would take {} bytes, more than the {MAX_STUDY_JSON_BYTES} that can be read back",
+        path.display(),
+        bytes.len()
+    );
+    std::fs::write(path, bytes).with_context(|| format!("failed to write `{}`", path.display()))
 }
 
 /// Summarizes paired within-seed differences (`candidate - baseline`).
@@ -237,26 +398,7 @@ fn read_condition<'a>(
     manifest: &'a SweepManifest,
     index: usize,
 ) -> Result<(&'a SweepParams, BTreeMap<u64, f64>)> {
-    let mut matches = manifest
-        .conditions
-        .iter()
-        .filter(|c| c.condition_index == index);
-    let condition = matches.next().with_context(|| {
-        let available: Vec<String> = manifest
-            .conditions
-            .iter()
-            .map(|c| c.condition_index.to_string())
-            .collect();
-        if available.is_empty() {
-            format!("missing sweep condition {index} (sweep manifest contains no conditions)")
-        } else {
-            format!(
-                "missing sweep condition {index} (available condition indices: {})",
-                available.join(", ")
-            )
-        }
-    })?;
-    ensure!(matches.next().is_none(), "duplicate condition {index}");
+    let condition = manifest.condition(index)?;
     let mut expected = manifest.fixed_overrides.clone();
     expected.extend(condition.params.clone());
     let expected = serde_json::to_value(expected)?;
@@ -272,7 +414,7 @@ fn read_condition<'a>(
         let origin = &data["provenance"];
         ensure!(
             origin["seed"].as_u64() == Some(run.seed)
-                && data["step"].as_u64() == Some(manifest.steps)
+                && data["step"].as_u64() == Some(manifest.run_steps(condition))
                 && origin["overrides"]["params"] == expected,
             "run metadata mismatch in {name}"
         );
@@ -303,7 +445,7 @@ pub fn compare_paired_sweep(
     metric: &str,
 ) -> Result<PairedSweepReport> {
     ensure!(baseline != candidate, "select two different conditions");
-    let manifest: SweepManifest = read_json_file(&folder.join(SWEEP_SUMMARY_FILENAME))?;
+    let manifest: SweepManifest = read_study_json_file(&folder.join(SWEEP_SUMMARY_FILENAME))?;
     let seeds: BTreeSet<_> = manifest.seeds.iter().copied().collect();
     ensure!(
         seeds.len() >= 2 && seeds.len() == manifest.seeds.len(),
@@ -311,6 +453,8 @@ pub fn compare_paired_sweep(
     );
     let (baseline_params, a) = read_condition(folder, metric, &manifest, baseline)?;
     let (candidate_params, b) = read_condition(folder, metric, &manifest, candidate)?;
+    let baseline_steps = manifest.run_steps(manifest.condition(baseline)?);
+    let steps = manifest.run_steps(manifest.condition(candidate)?);
     let pairs: Vec<_> = seeds
         .into_iter()
         .map(|seed| PairedObservation {
@@ -322,7 +466,8 @@ pub fn compare_paired_sweep(
         .collect();
     Ok(PairedSweepReport {
         metric: metric.to_owned(),
-        steps: manifest.steps,
+        steps,
+        baseline_steps: Some(baseline_steps).filter(|&baseline| baseline != steps),
         baseline_condition: baseline,
         candidate_condition: candidate,
         baseline_params: baseline_params.clone(),

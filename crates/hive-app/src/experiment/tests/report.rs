@@ -65,6 +65,7 @@ fn cmd_sweep_1d_writes_and_seals_offline_html_report() {
         materials: Default::default(),
         analytics: Default::default(),
         analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("1D sweep");
 
@@ -106,6 +107,7 @@ fn cmd_sweep_2d_writes_and_seals_offline_html_report() {
         materials: Default::default(),
         analytics: Default::default(),
         analysis: AnalysisWindowArgs::default(),
+        ..Default::default()
     })
     .expect("2D sweep");
 

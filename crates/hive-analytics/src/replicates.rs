@@ -127,7 +127,7 @@ pub fn mean_finite(values: &[Option<f64>]) -> Option<f64> {
             count += 1;
         }
     }
-    (count > 0).then(|| sum / count as f64)
+    (count > 0).then_some(sum / count as f64)
 }
 
 /// Aggregates finite scalar values across replicates for each requested key, computing

@@ -1,8 +1,8 @@
 use crate::cli::BackendChoice;
 use anyhow::Result;
 use hive_core::{
-    BarostatCounts, CpuSimulation, GpuStatsOut, ParticleSnapshot, PressureTensor, RuntimeOverrides,
-    SimulationConfig,
+    BarostatCounts, CpuSimulation, EngineState, GpuStatsOut, ParticleSnapshot, PressureTensor,
+    RuntimeOverrides, SimulationConfig, StatsSample,
 };
 use hive_gpu::GpuSimulation;
 
@@ -71,10 +71,6 @@ impl<'a> SimBackend<'a> {
     ) -> Result<Self> {
         gpu.reload_config_with_overrides(base_cfg, overrides, seed)?;
         Ok(Self::GpuBorrowed(gpu))
-    }
-
-    pub(crate) fn from_ready_gpu(gpu: &'a mut GpuSimulation) -> Self {
-        Self::GpuBorrowed(gpu)
     }
 
     pub(super) fn as_gpu_mut(&mut self) -> Option<&mut GpuSimulation> {
@@ -147,6 +143,25 @@ impl<'a> SimBackend<'a> {
         }
     }
 
+    /// Advances like [`Self::step`] and appends the totals after every step whose number is a
+    /// multiple of `every`. Each sample carries the box it was taken in, because a volume move
+    /// that is due at the same step comes after it.
+    pub(crate) fn step_recording_stats(
+        &mut self,
+        passes: u32,
+        every: u32,
+        series: &mut Vec<StatsSample>,
+    ) -> Result<()> {
+        match self {
+            Self::Gpu(s) => s.step_recording_stats(passes, every, series),
+            Self::GpuBorrowed(s) => s.step_recording_stats(passes, every, series),
+            Self::Cpu(s) => {
+                s.step_recording_stats(passes, every, series);
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
@@ -168,6 +183,39 @@ impl<'a> SimBackend<'a> {
             Self::Gpu(s) => s.readback_stats(),
             Self::GpuBorrowed(s) => s.readback_stats(),
             Self::Cpu(s) => Ok(s.stats()),
+        }
+    }
+
+    /// Returns when all steps are done. A GPU otherwise works on while the program goes ahead.
+    pub(super) fn wait(&self) -> Result<()> {
+        if !matches!(self, Self::Cpu(_)) {
+            self.stats()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn engine_state(&self) -> Result<EngineState> {
+        match self {
+            Self::Gpu(s) => s.engine_state(),
+            Self::GpuBorrowed(s) => s.engine_state(),
+            Self::Cpu(s) => Ok(s.engine_state()),
+        }
+    }
+
+    pub(super) fn restore_engine_state(&mut self, state: &EngineState) -> Result<()> {
+        match self {
+            Self::Gpu(s) => s.restore_engine_state(state),
+            Self::GpuBorrowed(s) => s.restore_engine_state(state),
+            Self::Cpu(s) => s.restore_engine_state(state),
+        }
+    }
+
+    /// What computes: the name of the GPU, or the kind of processor and system.
+    pub(super) fn hardware(&self) -> String {
+        match self {
+            Self::Gpu(s) => s.adapter_name().to_string(),
+            Self::GpuBorrowed(s) => s.adapter_name().to_string(),
+            Self::Cpu(_) => format!("{} {}", std::env::consts::ARCH, std::env::consts::OS),
         }
     }
 

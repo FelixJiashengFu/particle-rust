@@ -7,7 +7,7 @@ pub(in crate::lab::view) fn wavevector_metrics(
     spacing: [f64; 2],
 ) -> (f64, Option<f64>) {
     let k_mag = (f64::from(h) * spacing[0]).hypot(f64::from(k) * spacing[1]);
-    let d_spacing = (k_mag > 0.0 && k_mag.is_finite()).then(|| std::f64::consts::TAU / k_mag);
+    let d_spacing = (k_mag > 0.0 && k_mag.is_finite()).then_some(std::f64::consts::TAU / k_mag);
     (k_mag, d_spacing)
 }
 

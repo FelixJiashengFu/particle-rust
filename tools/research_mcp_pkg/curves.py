@@ -220,7 +220,7 @@ def _thermo_curve(
             _require(condition is None or condition == 0)
             res = _read_thermo_csv(directory, f"seed-{seed}.csv", offset, limit, query)
             return _curve_payload(study, offset, res, seed=seed)
-        cond = _resolve_condition(conditions, condition)
+        cond = _resolve_condition(meta, conditions, condition)
         cond_idx = cond["condition_index"]
         if kind == "sweep":
             thermo_files = cond.get("thermo_files")
@@ -386,7 +386,7 @@ def structure_factor_data(
             return _curve(root, study, seed, "sk", offset, limit, query=query)
         if kind == "lab":
             if condition is not None:
-                _resolve_condition(conditions, condition)
+                _resolve_condition(meta, conditions, condition)
             if seed is not None:
                 _require(seed in meta["seeds"])
             try:
@@ -398,7 +398,7 @@ def structure_factor_data(
             res = _read_lab_modes_csv(directory, condition, seed, offset, limit, query)
             return _curve_payload(study, offset, res, study_kind="lab", condition=condition, seed=seed)
         if kind == "sweep":
-            cond = _resolve_condition(conditions, condition)
+            cond = _resolve_condition(meta, conditions, condition)
             return sweep_structure_factor(
                 lambda name, lim: _json(directory, name, lim),
                 study,
@@ -449,7 +449,7 @@ def order_curve_data(
             return _curve(root, study, seed, "order", offset, limit, query=query)
         if kind == "sweep":
             _require(seed in meta["seeds"])
-            cond = _resolve_condition(conditions, condition)
+            cond = _resolve_condition(meta, conditions, condition)
             return sweep_order_curve(
                 lambda name, lim: _json(directory, name, lim),
                 study,

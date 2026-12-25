@@ -1,6 +1,7 @@
 use super::*;
 use crate::potentials::eval_pairwise_entry;
 use crate::yaml_compat::parse_yaml_config;
+use glam::Vec4;
 
 /// Reference full-shell force, potential energy, and virial evaluator over the `3^d`
 /// neighborhood (matching the pre-half-shell `compute_all_forces` semantics).
@@ -456,12 +457,8 @@ interactions:
 
     pool.install(|| {
         let mut sim = CpuSimulation::from_particles(&cfg, particles, aux, 99);
-        assert!(sim.chunk_scratch.len() <= 4);
-        assert!(sim.chunk_scratch.iter().all(|s| !s.dirty));
-        assert!(sim
-            .chunk_scratch
-            .iter()
-            .all(|s| s.force_pot.iter().all(|&v| v == Vec4::ZERO)));
+        assert_eq!(sim.chunk_scratch.len(), 8);
+        assert!(all_workspaces_are_zero(&sim));
         assert_matches_reference_full_shell("skewed_density_init", &sim, 1e-5);
 
         sim.step(3);
@@ -469,21 +466,29 @@ interactions:
 
         // Simulate panic-interrupted scatter leaving dirty non-zero scratch data.
         for scratch in &mut sim.chunk_scratch {
-            scratch.dirty = true;
-            scratch.force_pot.fill(Vec4::splat(9999.0));
+            for i in 0..512 {
+                scratch.slots.add(i, Vec4::splat(9999.0));
+            }
         }
         sim.last_virial = sim.compute_all_forces();
-        assert!(sim.chunk_scratch.iter().all(|s| !s.dirty));
+        assert!(all_workspaces_are_zero(&sim));
         assert_matches_reference_full_shell("skewed_density_dirty_recovery", &sim, 1e-5);
     });
 
-    // Edge case: n < 64 caps worker_count to 1 even on a 4-thread pool.
+    // Few particles share one workspace, also on a 4-thread pool.
     let small_yaml = yaml.replace("count: 512", "count: 20");
     let small_cfg = parse_yaml_config(&small_yaml).expect("small config");
     pool.install(|| {
         let mut small_sim = CpuSimulation::new(&small_cfg, 7);
         assert_eq!(small_sim.chunk_scratch.len(), 1);
+        assert!(all_workspaces_are_zero(&small_sim));
         small_sim.step(2);
         assert_matches_reference_full_shell("small_n_lt_64", &small_sim, 1e-5);
     });
+}
+
+fn all_workspaces_are_zero(sim: &CpuSimulation) -> bool {
+    sim.chunk_scratch.iter().all(|part| {
+        part.slots.touched == 0 && part.slots.force_pot.iter().all(|&slot| slot == Vec4::ZERO)
+    })
 }

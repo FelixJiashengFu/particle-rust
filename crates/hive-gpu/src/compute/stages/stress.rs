@@ -101,7 +101,6 @@ pub(crate) struct StressPasses {
     /// Pipeline, bind group and whether the pass runs over all particles, in order.
     passes: Vec<(wgpu::ComputePipeline, wgpu::BindGroup, bool)>,
     series: wgpu::Buffer,
-    pub(crate) staging: wgpu::Buffer,
 }
 
 impl StressPasses {
@@ -116,12 +115,6 @@ impl StressPasses {
         let partials =
             create_rw_storage(device, "stress_partials", 2 * groups * TENSOR_BYTES, false);
         let series = create_rw_storage(device, "stress_series", SERIES_BYTES, true);
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stress_staging"),
-            size: SERIES_BYTES,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let uniforms = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &buffers.uniform_ring,
             offset: 0,
@@ -171,11 +164,7 @@ impl StressPasses {
             &[&partials, &series],
         );
         passes.push((pipeline, group, false));
-        Self {
-            passes,
-            series,
-            staging,
-        }
+        Self { passes, series }
     }
 
     /// Adds one sample for the step whose uniforms are at `dyn_offset`.
@@ -201,7 +190,7 @@ impl StressPasses {
         }
     }
 
-    pub(crate) fn encode_copy(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.copy_buffer_to_buffer(&self.series, 0, &self.staging, 0, SERIES_BYTES);
+    pub(crate) fn encode_copy(&self, encoder: &mut wgpu::CommandEncoder, staging: &wgpu::Buffer) {
+        encoder.copy_buffer_to_buffer(&self.series, 0, staging, 0, SERIES_BYTES);
     }
 }

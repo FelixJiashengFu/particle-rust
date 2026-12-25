@@ -1,5 +1,7 @@
 #[path = "test_fixtures.rs"]
 mod fixtures;
+#[path = "large_sweep_tests.rs"]
+mod large_sweep_tests;
 #[path = "ui_tests.rs"]
 mod ui_tests;
 
@@ -301,6 +303,8 @@ fn bundle_dispatches_lab_and_zao_study_kinds() {
             },
             diagnostics: DiagnosticsStatus::unavailable(),
             openmm_passed: None,
+            failed_runs: Vec::new(),
+            execution: None,
         };
         write_manifest_json(tmp.path(), &manifest).unwrap();
         let res = prepare_bundle_run(
@@ -365,6 +369,7 @@ fn research_bundle_resolves_condition_config_file_yaml() {
         parameter_axes: vec![],
         conditions: vec![ConditionRef {
             condition_index: 0,
+            steps: None,
             params: BTreeMap::new(),
             run_files: None,
             thermo_files: Some(vec!["thermo.csv".into()]),
@@ -377,6 +382,8 @@ fn research_bundle_resolves_condition_config_file_yaml() {
         },
         diagnostics: DiagnosticsStatus::unavailable(),
         openmm_passed: None,
+        failed_runs: Vec::new(),
+        execution: None,
     };
     write_manifest_json(tmp.path(), &manifest).unwrap();
 

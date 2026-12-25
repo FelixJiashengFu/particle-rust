@@ -3,7 +3,8 @@ use hive_core::{AuxParticleGpu, GpuStatsOut, ParticleGpu, ParticleSnapshot};
 
 use crate::readback::{
     build_particle_snapshot, map_buffer_read_sync, InspectReadbackRequest, InspectedParticle,
-    RawSnapshotReadback, SnapshotReadbackRequest, SyncSnapshotReadbackRequest,
+    RawSnapshotReadback, SnapshotReadbackRequest, StatsAndSteps, StepCounts,
+    SyncSnapshotReadbackRequest,
 };
 use crate::types::{DrawIndirectArgsGpu, ThermoStateGpu, VisualOptions};
 
@@ -46,42 +47,43 @@ impl GpuSimulation {
         )
     }
 
+    pub(super) fn step_counts(&self, done: u32) -> StepCounts {
+        StepCounts {
+            done,
+            submitted: self.health.submitted(),
+        }
+    }
+
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
-    /// Errors (logged) when the readback cannot be mapped, e.g. after the device was lost.
+    /// Errors when the device was lost or the GPU did not carry out all steps; see
+    /// [`Self::fault`].
     pub fn readback_stats(&self) -> anyhow::Result<GpuStatsOut> {
         if self.particle_count == 0 {
             return Ok(GpuStatsOut::default());
         }
-        let sz = std::mem::size_of::<GpuStatsOut>() as u64;
+        self.health.ensure_sound()?;
+        let staging = &self.buffers.stats_readback;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(
+        StatsAndSteps::encode_copy(
+            &mut encoder,
             &self.buffers.stats_out,
-            0,
-            &self.buffers.stats_readback,
-            0,
-            sz,
+            self.health.counter(),
+            staging,
         );
         self.queue.submit(Some(encoder.finish()));
-
-        map_buffer_read_sync(
+        self.health.checked(map_buffer_read_sync(
             &self.device,
-            &self.buffers.stats_readback,
+            staging,
             "stats_readback",
             |data| {
-                let bytes = data.get(..sz as usize).with_context(|| {
-                    format!(
-                        "GPU stats readback truncated: got {} bytes, expected {sz}",
-                        data.len()
-                    )
-                })?;
-                Ok(*bytemuck::from_bytes::<GpuStatsOut>(bytes))
+                let read = StatsAndSteps::from_staging(data, "stats_readback")?;
+                Ok((read.stats, self.step_counts(read.steps_done)))
             },
-        )
-        .inspect_err(|err| log::error!("GPU readback `stats_readback` failed: {err:#}"))
+        ))
     }
 
     /// Copies the first `bytes` of `source` back to the CPU; errors (logged) when mapping fails.
-    fn read_buffer<T: bytemuck::Pod>(
+    pub(super) fn read_buffer<T: bytemuck::Pod>(
         &self,
         source: &wgpu::Buffer,
         bytes: u64,
@@ -160,7 +162,7 @@ impl GpuSimulation {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_refresh_grid_if_dirty(&mut encoder);
         self.encode_local_count_pass(&mut encoder);
-        self.queue.submit(Some(encoder.finish()));
+        self.submit_update(encoder);
     }
 
     fn lock_sync_staging(&self) -> std::sync::MutexGuard<'_, crate::readback::SyncSnapshotStaging> {
@@ -173,26 +175,7 @@ impl GpuSimulation {
     /// ordered canonically by `orig_id` when contiguous. Reuses `MAP_READ | COPY_DST`
     /// staging buffers across calls in a single submission and single blocking poll.
     pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
-        let (raw_p, raw_a, _) = self.lock_sync_staging().readback_sync(
-            &self.device,
-            &self.queue,
-            SyncSnapshotReadbackRequest {
-                particles_src: &self.buffers.particles_a,
-                aux_src: &self.buffers.aux_a,
-                stats_src: &self.buffers.stats_out,
-                with_stats: false,
-                particle_cap: self.buffers.particle_cap,
-                particle_count: self.particle_count,
-                generation: self.buffer_generation,
-            },
-        )?;
-        Ok(build_particle_snapshot(
-            raw_p,
-            raw_a,
-            &self.effective_config,
-            self.step_count,
-            self.sim_time,
-        ))
+        Ok(self.read_snapshot_and_stats()?.0)
     }
 
     /// Synchronously reads back both the complete particle state (`ParticleSnapshot`) and the
@@ -201,19 +184,34 @@ impl GpuSimulation {
     pub fn readback_snapshot_with_stats(
         &mut self,
     ) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
-        let (raw_p, raw_a, stats) = self.lock_sync_staging().readback_sync(
-            &self.device,
-            &self.queue,
-            SyncSnapshotReadbackRequest {
-                particles_src: &self.buffers.particles_a,
-                aux_src: &self.buffers.aux_a,
-                stats_src: &self.buffers.stats_out,
-                with_stats: true,
-                particle_cap: self.buffers.particle_cap,
-                particle_count: self.particle_count,
-                generation: self.buffer_generation,
-            },
-        )?;
+        self.read_snapshot_and_stats()
+    }
+
+    fn read_snapshot_and_stats(&self) -> anyhow::Result<(ParticleSnapshot, GpuStatsOut)> {
+        let (raw_p, raw_a, stats) = if self.particle_count == 0 {
+            Default::default()
+        } else {
+            self.health.ensure_sound()?;
+            let readback = self.lock_sync_staging().readback_sync(
+                &self.device,
+                &self.queue,
+                SyncSnapshotReadbackRequest {
+                    particles_src: &self.buffers.particles_a,
+                    aux_src: &self.buffers.aux_a,
+                    stats_src: &self.buffers.stats_out,
+                    counter_src: self.health.counter(),
+                    particle_cap: self.buffers.particle_cap,
+                    particle_count: self.particle_count,
+                    generation: self.buffer_generation,
+                },
+            );
+            self.health.checked(readback.map(|(particles, aux, read)| {
+                (
+                    (particles, aux, read.stats),
+                    self.step_counts(read.steps_done),
+                )
+            }))?
+        };
         let snap = build_particle_snapshot(
             raw_p,
             raw_a,
@@ -221,7 +219,7 @@ impl GpuSimulation {
             self.step_count,
             self.sim_time,
         );
-        Ok((snap, stats.unwrap_or_default()))
+        Ok((snap, stats))
     }
 
     /// Returns `(allocated_particle_cap, allocation_count)` for the synchronous batched readback
@@ -248,6 +246,8 @@ impl GpuSimulation {
                 particles_src: &self.buffers.particles_a,
                 aux_src: &self.buffers.aux_a,
                 stats_src: &self.buffers.stats_out,
+                counter_src: self.health.counter(),
+                steps_submitted: self.health.submitted(),
                 particle_cap: self.buffers.particle_cap,
                 particle_count: self.particle_count,
                 generation: self.buffer_generation,
@@ -259,10 +259,33 @@ impl GpuSimulation {
     }
 
     /// Advances pending snapshot mappings non-blockingly (`PollType::Poll`) and returns the
-    /// newest completed raw snapshot matching the current `buffer_generation`.
+    /// newest completed raw snapshot matching the current `buffer_generation`. A snapshot that
+    /// misses steps is dropped, and [`Self::fault`] tells why.
     pub fn poll_snapshot_readback(&mut self) -> Option<RawSnapshotReadback> {
-        self.snapshot_ring
-            .poll(&self.device, self.buffer_generation)
+        let completed = self
+            .snapshot_ring
+            .poll(&self.device, self.buffer_generation)?;
+        self.health.checked(Ok(completed)).ok()
+    }
+
+    /// The first error of the GPU: a lost device, an error reported by the driver or steps that
+    /// were not carried out. The particles are not reliable then and readbacks fail. Loading a
+    /// configuration or a frame starts afresh unless the device was lost, but after a fault a new
+    /// engine with a new device is the safer way to go on.
+    pub fn fault(&self) -> Option<String> {
+        self.health.fault()
+    }
+
+    /// Makes errors on a shared device a [`Self::fault`] of this engine instead of a panic.
+    /// Headless engines do this by themselves. The last engine to ask gets the errors.
+    pub fn watch_device(&self) {
+        self.health.watch(&self.device);
+    }
+
+    /// Drops the next batch of steps in the way a GPU does that stops it without an error.
+    #[doc(hidden)]
+    pub fn lose_next_batch_for_test(&mut self) {
+        self.health.lose_next_batch();
     }
 
     /// Returns true if a non-blocking snapshot readback is currently in-flight.

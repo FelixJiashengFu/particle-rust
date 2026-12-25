@@ -223,6 +223,21 @@ pub fn mark_gpu_fault(state: &mut StudioState) {
     state.runtime.mark_gpu_fault();
 }
 
+impl GpuSimHandle {
+    /// Pauses and tells why when the GPU failed. "Reset simulation" recovers unless the device
+    /// itself was lost.
+    pub fn report_gpu_fault(&self, state: &mut StudioState) {
+        if state.runtime.has_gpu_fault() {
+            return;
+        }
+        if let Ok(Some(fault)) = self.with_sim("fault", |sim| sim.fault()) {
+            mark_gpu_fault(state);
+            let prefix = state.chrome.lang.tr(Msg::GpuReadbackFailed);
+            state.set_status(format!("{prefix}: {fault}"), true);
+        }
+    }
+}
+
 impl SimulationBackend for GpuSimHandle {
     fn step_count(&self) -> Result<u64, SimLockError> {
         self.with_sim("step_count", |sim| sim.step_count())

@@ -1,6 +1,7 @@
 use super::super::sweep::*;
 #[allow(unused_imports)]
 use super::super::*;
+use super::{execute_and_read, plain_job};
 #[allow(unused_imports)]
 use super::{headless_gpu_available, observable_parity_tol};
 use hive_core::{find_preset, parse_yaml_config};
@@ -186,6 +187,7 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
         seed: 42,
         start_from: None,
         start_frame: Default::default(),
+        restart: Default::default(),
         out_xyz: None,
         out_csv: None,
         out_json: None,
@@ -210,7 +212,6 @@ fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
         analytics: Default::default(),
     })
     .expect("cmd_run");
-
     cmd_sweep(SweepArgs {
         source: crate::cli::ConfigSourceArgs {
             config: None,
@@ -504,23 +505,13 @@ fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
     let base_cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
     let mut bad_overrides = BTreeMap::new();
     bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
-    let job = SweepJob {
-        materials_csv_path: None,
-        bundle_dir: None,
-        thermo_csv_path: tmp_root.join("direct_job_thermo.csv"),
-        xyz_path: None,
-        condition_index: 0,
-        seed: 1,
-        applied_overrides: bad_overrides,
-        out_path: tmp_root.join("direct_job.json"),
-    };
-    let job_err = execute_sweep_job(
+    let job = plain_job(tmp_root.join("direct_job.json"), 0, 1, bad_overrides, 1);
+    let job_err = execute_and_read(
         &SweepExecContext {
             base_cfg: &base_cfg,
             preset_id: Some("01_morse_liquids"),
             config_path: None,
             backend: BackendChoice::Cpu,
-            steps: 1,
             include_curves: false,
             xyz_every: None,
             xyz_include_analytics: false,

@@ -36,8 +36,10 @@ impl GpuSimulation {
                 label: Some("spatial_hash_scatter"),
                 timestamp_writes: None,
             });
-            cpass.set_pipeline(&self.pipelines.scatter_particles);
             cpass.set_bind_group(0, &self.buffers.bg_spatial_hash, &[dyn_offset]);
+            cpass.set_pipeline(&self.pipelines.list_particles);
+            cpass.dispatch_workgroups(part_wg, 1, 1);
+            cpass.set_pipeline(&self.pipelines.scatter_particles);
             cpass.dispatch_workgroups(part_wg, 1, 1);
         }
     }
@@ -124,7 +126,14 @@ impl GpuSimulation {
         cpass.dispatch_workgroups(1, 1, 1);
     }
 
-    pub(super) fn refresh_snapshot_stats(&self) {
+    /// Submits work that brings forces or totals up to date with the particles.
+    pub(super) fn submit_update(&mut self, mut encoder: wgpu::CommandEncoder) {
+        self.health
+            .encode_steps(&mut encoder, &self.buffers.particles_a, 1);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    pub(super) fn refresh_snapshot_stats(&mut self) {
         if self.particle_count == 0 {
             return;
         }
@@ -133,7 +142,7 @@ impl GpuSimulation {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.buffers.virial, 0, None);
         self.encode_reduce_stats(&mut encoder, 0);
-        self.queue.submit(Some(encoder.finish()));
+        self.submit_update(encoder);
     }
 
     pub(super) fn encode_force_evaluation(
@@ -199,8 +208,7 @@ impl GpuSimulation {
             a_bytes,
         );
         self.encode_reduce_stats(&mut encoder, 0);
-
-        self.queue.submit(Some(encoder.finish()));
+        self.submit_update(encoder);
         self.grid_dirty = false;
         self.forces_dirty = false;
         self.local_count_fresh = need_local;

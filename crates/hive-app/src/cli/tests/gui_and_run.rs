@@ -436,3 +436,33 @@ fn parse_run_and_render_set_overrides() {
         other => panic!("unexpected command: {other:?}"),
     }
 }
+
+#[test]
+fn restart_options_depend_on_a_checkpoint_file() {
+    let parse = |options: &[&str]| {
+        let args = ["particle-hive-rs", "run", "in.yml"].iter().chain(options);
+        Cli::try_parse_from(args).map(|cli| match cli.command {
+            Some(Command::Run(args)) => args.restart,
+            _ => panic!("expected Run command"),
+        })
+    };
+    let resumed = parse(&[
+        "--checkpoint",
+        "a.ckpt",
+        "--checkpoint-every",
+        "50",
+        "--resume",
+    ]);
+    let resumed = resumed.expect("valid options");
+    assert_eq!(resumed.checkpoint, Some("a.ckpt".into()));
+    assert_eq!((resumed.checkpoint_every, resumed.resume), (Some(50), true));
+    assert!(!parse(&[]).expect("no options").overwrite);
+    for wrong in [
+        &["--resume"][..],
+        &["--checkpoint-every", "50"],
+        &["--checkpoint", "a.ckpt", "--checkpoint-every", "0"],
+        &["--checkpoint", "a.ckpt", "--resume", "--overwrite"],
+    ] {
+        assert!(parse(wrong).is_err(), "{wrong:?}");
+    }
+}

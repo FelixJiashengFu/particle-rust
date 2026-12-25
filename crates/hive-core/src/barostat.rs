@@ -140,7 +140,7 @@ pub struct BarostatCounts {
 
 impl BarostatCounts {
     pub fn acceptance(&self) -> Option<f64> {
-        (self.attempted > 0).then(|| self.accepted as f64 / self.attempted as f64)
+        (self.attempted > 0).then_some(self.accepted as f64 / self.attempted as f64)
     }
 }
 

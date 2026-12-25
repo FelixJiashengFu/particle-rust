@@ -25,6 +25,7 @@ rfd.workspace = true
 pollster.workspace = true
 image.workspace = true
 serde.workspace = true
+same-file = "1.0.6"
 serde_json.workspace = true
 rayon.workspace = true
 rand.workspace = true

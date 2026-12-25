@@ -327,18 +327,25 @@ pub fn to_finite_json_value<T: Serialize + ?Sized>(value: &T) -> Result<serde_js
         .map_err(|e| anyhow::anyhow!("cannot export summary JSON: {e}"))
 }
 
+/// Serializes `value` as JSON text, with or without indentation, rejecting any non-finite floats.
+pub(crate) fn finite_json_bytes<T: Serialize + ?Sized>(value: &T, pretty: bool) -> Result<Vec<u8>> {
+    let path = RefCell::new(Vec::new());
+    let mut buf = Vec::new();
+    if pretty {
+        let mut ser = serde_json::Serializer::pretty(&mut buf);
+        value.serialize(FiniteJsonSerializer::new(&mut ser, &path))
+    } else {
+        let mut ser = serde_json::Serializer::new(&mut buf);
+        value.serialize(FiniteJsonSerializer::new(&mut ser, &path))
+    }
+    .map_err(|e| anyhow::anyhow!("cannot export summary JSON: {e}"))?;
+    Ok(buf)
+}
+
 /// Serializes `value` as pretty-printed JSON to `path`, rejecting any non-finite floats
 /// before creating or truncating the output file.
 pub fn write_finite_json_pretty<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    let path_stack = RefCell::new(Vec::new());
-    let mut buf = Vec::new();
-    {
-        let mut json_ser = serde_json::Serializer::pretty(&mut buf);
-        let ser = FiniteJsonSerializer::new(&mut json_ser, &path_stack);
-        value
-            .serialize(ser)
-            .map_err(|e| anyhow::anyhow!("cannot export summary JSON: {e}"))?;
-    }
+    let buf = finite_json_bytes(value, true)?;
     ensure_parent_dir(path)?;
     let file =
         File::create(path).with_context(|| format!("failed to create {}", path.display()))?;

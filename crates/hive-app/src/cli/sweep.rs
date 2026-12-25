@@ -1,6 +1,7 @@
 use super::common::{
     AnalysisWindowArgs, AnalyticsCliArgs, BackendChoice, ConfigSourceArgs, MaterialsCliArgs,
 };
+use crate::experiment::{PrecisionTarget, Shard};
 use clap::{Args, ValueEnum};
 use std::path::PathBuf;
 
@@ -12,6 +13,13 @@ fn parse_positive_usize(s: &str) -> Result<usize, String> {
         return Err("value must be >= 1".to_string());
     }
     Ok(v)
+}
+
+fn parse_positive_f64(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+        _ => Err(format!("`{s}` is not a positive number")),
+    }
 }
 
 /// Sort mode for `compare` observable rows.
@@ -68,9 +76,17 @@ pub struct SweepArgs {
     #[arg(long, default_value_t = 1)]
     pub seed_start: u64,
 
+    /// Particle counts at constant density: the box grows with the count
+    #[arg(long, value_delimiter = ',', value_name = "N1,N2,...", value_parser = clap::value_parser!(u32).range(1..))]
+    pub sizes: Vec<u32>,
+
     /// Number of simulation steps per run
     #[arg(long, default_value_t = 1000)]
     pub steps: u64,
+
+    /// Simulated time per run instead of `--steps`, so that different time steps can be compared
+    #[arg(long, value_name = "T", conflicts_with = "steps", value_parser = parse_positive_f64)]
+    pub time: Option<f64>,
 
     /// Simulation execution backend (CPU runs in parallel with Rayon; GPU runs sequentially)
     #[arg(long, value_enum, default_value_t = BackendChoice::Cpu)]
@@ -79,6 +95,34 @@ pub struct SweepArgs {
     /// Output directory for per-run summary JSONs, `sweep_summary.json`, and `sweep_table.csv`
     #[arg(long, value_name = "DIR")]
     pub out_dir: PathBuf,
+
+    /// Continue an interrupted sweep, or start it if there is nothing to continue. Seeds may be added
+    #[arg(long, default_value_t = false)]
+    pub resume: bool,
+
+    /// Publish the study even if runs failed, without the conditions they belong to
+    #[arg(long, default_value_t = false)]
+    pub allow_failures: bool,
+
+    /// Runs to compute at the same time with the CPU backend [default: one per core]
+    #[arg(long, value_name = "N", value_parser = parse_positive_usize)]
+    pub jobs: Option<usize>,
+
+    /// Compute only part K of N, for example on one of N machines. Put the parts together with `--reuse`
+    #[arg(long, value_name = "K/N", conflicts_with_all = ["allow_failures", "target"])]
+    pub shard: Option<Shard>,
+
+    /// Take over matching runs of earlier sweeps or parts, and compute only what is missing
+    #[arg(long, value_name = "DIR", num_args = 1..)]
+    pub reuse: Vec<PathBuf>,
+
+    /// Add seeds until the 95 % confidence interval of an observable is at most this wide on each side: `METRIC=HALF_WIDTH` or `METRIC=PERCENT%`
+    #[arg(long, value_name = "METRIC=X", requires = "max_seeds")]
+    pub target: Option<PrecisionTarget>,
+
+    /// Largest number of seeds that `--target` may use
+    #[arg(long, value_name = "N", requires = "target", value_parser = parse_positive_usize)]
+    pub max_seeds: Option<usize>,
 
     /// Also write per-run material morphology CSV files (`run_cXXX_sY_materials.csv`) into `--out-dir`
     #[arg(long, default_value_t = false)]
@@ -124,9 +168,18 @@ impl Default for SweepArgs {
             seeds: None,
             seed_count: None,
             seed_start: 1,
+            sizes: Vec::new(),
             steps: 1000,
+            time: None,
             backend: BackendChoice::Cpu,
             out_dir: PathBuf::new(),
+            resume: false,
+            allow_failures: false,
+            jobs: None,
+            shard: None,
+            reuse: Vec::new(),
+            target: None,
+            max_seeds: None,
             out_materials: false,
             include_curves: false,
             out_bundles: false,
@@ -195,7 +248,7 @@ pub struct CompareArgs {
     /// Optional output path for GitHub-flavored Markdown comparison table
     #[arg(long, value_name = "PATH")]
     pub out_md: Option<PathBuf>,
-    /// Fail fast with a non-zero exit code when compatibility mismatches, drift, or non-canonical caveats are present
+    /// Exit non-zero when the runs are incompatible or carry a caveat: unstable, off the target temperature, drifting or not tested for drift, not converged, non-canonical
     #[arg(long, default_value_t = false)]
     pub strict: bool,
 }

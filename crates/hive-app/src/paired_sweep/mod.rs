@@ -6,15 +6,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::pipeline::ExportCaveats;
 use hive_analytics::sweep::{
-    paired_summary as compute_summary, read_json_file, sweep_run_filename,
+    paired_summary as compute_summary, read_json_file, read_study_json_file, sweep_run_filename,
     PairedObservation as Pair, PairedSummary as PairSummaryStats, SweepManifest as Manifest,
     SweepParams as Params, SWEEP_SUMMARY_FILENAME,
 };
 use hive_analytics::{
     aggregate_paired_caveats, benjamini_hochberg_fdr, classify_observable_tier,
     extract_numeric_observables, format_paired_sweep_csv, format_paired_sweep_markdown,
-    holm_bonferroni, PairedCaveatsReport, PairedComparisonEntry, PairedComparisonSummary,
-    PairedSweepV2Report, PowerDiagnostics, RunCaveatRecord, PAIRED_SWEEP_SCHEMA_VERSION,
+    format_reliability_warnings, holm_bonferroni, PairedCaveatsReport, PairedComparisonEntry,
+    PairedComparisonSummary, PairedSweepV2Report, PowerDiagnostics, RunCaveatRecord,
+    PAIRED_SWEEP_SCHEMA_VERSION,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -78,6 +79,8 @@ pub struct Args {
 
 struct ConditionData<'a> {
     params: &'a Params,
+    steps: u64,
+    unconverged: BTreeSet<String>,
     /// Per-seed extracted observable map (`seed -> (metric -> value)`).
     per_seed_values: BTreeMap<u64, BTreeMap<String, f64>>,
     runs: Vec<RunCaveatRecord>,
@@ -89,26 +92,7 @@ fn read_condition<'a>(
     index: usize,
     explicit_metrics: Option<&[String]>,
 ) -> Result<ConditionData<'a>> {
-    let mut matches = manifest
-        .conditions
-        .iter()
-        .filter(|c| c.condition_index == index);
-    let condition = matches.next().with_context(|| {
-        let available: Vec<String> = manifest
-            .conditions
-            .iter()
-            .map(|c| c.condition_index.to_string())
-            .collect();
-        if available.is_empty() {
-            format!("missing sweep condition {index} (sweep manifest contains no conditions)")
-        } else {
-            format!(
-                "missing sweep condition {index} (available condition indices: {})",
-                available.join(", ")
-            )
-        }
-    })?;
-    ensure!(matches.next().is_none(), "duplicate condition {index}");
+    let condition = manifest.condition(index)?;
     let mut expected = manifest.fixed_overrides.clone();
     expected.extend(condition.params.clone());
     let expected = serde_json::to_value(expected)?;
@@ -125,7 +109,7 @@ fn read_condition<'a>(
         let origin = &data["provenance"];
         ensure!(
             origin["seed"].as_u64() == Some(run.seed)
-                && data["step"].as_u64() == Some(manifest.steps)
+                && data["step"].as_u64() == Some(manifest.run_steps(condition))
                 && origin["overrides"]["params"] == expected,
             "run metadata mismatch in {name}"
         );
@@ -176,6 +160,8 @@ fn read_condition<'a>(
 
     Ok(ConditionData {
         params: &condition.params,
+        steps: manifest.run_steps(condition),
+        unconverged: manifest.unconverged_observables(|id| id == index),
         per_seed_values,
         runs,
     })
@@ -183,6 +169,9 @@ fn read_condition<'a>(
 
 fn resolve_candidates(args: &Args, manifest: &Manifest) -> Result<Vec<usize>> {
     if args.all_conditions {
+        if let Some(note) = manifest.left_out_note() {
+            eprintln!("Warning: {note}");
+        }
         let mut candidates: Vec<usize> = manifest
             .conditions
             .iter()
@@ -246,6 +235,7 @@ struct PendingComparison<'a> {
     metric: String,
     candidate_condition: usize,
     candidate_params: &'a Params,
+    steps: u64,
     stats: PairSummaryStats,
     pairs: Vec<Pair>,
     caveats: PairedCaveatsReport,
@@ -253,7 +243,6 @@ struct PendingComparison<'a> {
 
 fn build_comparisons(
     args: &Args,
-    steps: u64,
     seeds: &BTreeSet<u64>,
     baseline: &ConditionData<'_>,
     candidate_data: &[(usize, ConditionData<'_>)],
@@ -263,7 +252,8 @@ fn build_comparisons(
     for (cand_idx, cand) in candidate_data {
         let mut pair_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
         pair_runs.extend(cand.runs.iter());
-        let pair_caveats = aggregate_paired_caveats(&pair_runs);
+        let unconverged = &baseline.unconverged | &cand.unconverged;
+        let pair_caveats = aggregate_paired_caveats(&pair_runs, unconverged);
         for metric in metrics {
             let pairs: Vec<_> = seeds
                 .iter()
@@ -284,6 +274,7 @@ fn build_comparisons(
                 metric: metric.clone(),
                 candidate_condition: *cand_idx,
                 candidate_params: cand.params,
+                steps: cand.steps,
                 stats,
                 pairs,
                 caveats: pair_caveats.clone(),
@@ -327,7 +318,8 @@ fn build_comparisons(
             PairedComparisonEntry {
                 metric: c.metric,
                 observable_tier,
-                steps,
+                steps: c.steps,
+                baseline_steps: Some(baseline.steps).filter(|&steps| steps != c.steps),
                 baseline_condition: args.baseline,
                 candidate_condition: c.candidate_condition,
                 baseline_params: baseline.params.clone(),
@@ -362,7 +354,7 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
         }
     }
 
-    let manifest: Manifest = read_json_file(&args.folder.join(SWEEP_SUMMARY_FILENAME))?;
+    let manifest: Manifest = read_study_json_file(&args.folder.join(SWEEP_SUMMARY_FILENAME))?;
     let seeds: BTreeSet<_> = manifest.seeds.iter().copied().collect();
     ensure!(
         seeds.len() >= 2 && seeds.len() == manifest.seeds.len(),
@@ -383,24 +375,20 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
         (args.metric.clone(), Vec::new())
     };
 
-    let (comparisons, power) = build_comparisons(
-        args,
-        manifest.steps,
-        &seeds,
-        &baseline,
-        &candidate_data,
-        &metrics,
-    )?;
+    let (comparisons, power) =
+        build_comparisons(args, &seeds, &baseline, &candidate_data, &metrics)?;
 
     let mut all_runs: Vec<&RunCaveatRecord> = baseline.runs.iter().collect();
+    let mut unconverged = baseline.unconverged.clone();
     for (_, cand) in &candidate_data {
         all_runs.extend(cand.runs.iter());
+        unconverged.extend(cand.unconverged.iter().cloned());
     }
-    let overall_caveats = aggregate_paired_caveats(&all_runs);
+    let overall_caveats = aggregate_paired_caveats(&all_runs, unconverged);
 
     Ok(PairedSweepV2Report {
         schema_version: PAIRED_SWEEP_SCHEMA_VERSION,
-        steps: manifest.steps,
+        steps: baseline.steps,
         baseline_condition: args.baseline,
         baseline_params: baseline.params.clone(),
         metrics,
@@ -410,6 +398,11 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
         power,
         caveats: overall_caveats,
         skipped_metrics,
+        failed_runs: if args.all_conditions {
+            manifest.failed_runs
+        } else {
+            Vec::new()
+        },
         comparisons,
     })
 }
@@ -441,9 +434,13 @@ pub fn run(args: Args) -> Result<()> {
         write_text_file(md_path, &format_paired_sweep_markdown(&report))?;
     }
     if args.fail_on_caveats && report.caveats.has_caveats {
+        for warning in format_reliability_warnings("compared runs", &report.caveats.summary) {
+            eprintln!("Warning: {warning}");
+        }
         bail!(
-            "caveats detected in {} flagged run(s); inspect the caveats field in the report",
-            report.caveats.flagged_runs.len()
+            "caveats detected: {} flagged run(s), {} unconverged observable(s); inspect the caveats field in the report",
+            report.caveats.flagged_runs.len(),
+            report.caveats.summary.unconverged_observables.len()
         );
     }
     Ok(())

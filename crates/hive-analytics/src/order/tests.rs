@@ -282,3 +282,36 @@ fn compute_primary_global_order_matches_compute_order_metrics_2d_and_3d() {
     );
     assert_eq!(compute_primary_global_order(&single, None), 0.0);
 }
+
+#[test]
+fn a_restored_cutoff_cache_continues_with_the_cached_cutoff() {
+    // The box grows, so that a cutoff estimated anew would select other neighbors.
+    let frame = |k: usize| {
+        let scale = 1.0 + 0.08 * k as f32;
+        let positions = (0..64)
+            .map(|i| {
+                let (x, y) = ((i % 8) as f32, (i / 8) as f32);
+                let shift = 0.3 * (i as f32 * 1.7).sin();
+                [scale * (2.0 * x + shift), scale * 2.0 * y, 0.0]
+            })
+            .collect();
+        let edge = 16.0 * scale;
+        let mut snap = make_snap(positions, false, BoundaryMode::Periodic, [edge, edge, 0.0]);
+        snap.sim_time = k as f64;
+        snap
+    };
+    let record = |cache: &mut OrderCutoffCache, frames: std::ops::Range<usize>| {
+        let mut history = Vec::new();
+        for k in frames {
+            cache.record_sample(&mut history, &frame(k), usize::MAX);
+        }
+        history
+    };
+    let mut whole = OrderCutoffCache::new();
+    let first = record(&mut whole, 0..5);
+    assert_eq!(first.len(), 5);
+    let mut restored = OrderCutoffCache::restored(whole.state());
+    let rest = record(&mut whole, 5..12);
+    assert_eq!(record(&mut restored, 5..12), rest);
+    assert_ne!(record(&mut OrderCutoffCache::new(), 5..12), rest);
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from bundle_contract import is_safe_flat_filename
+from bundle_runs import run_problems
 
 COLORS = ("#006f68", "#a64710", "#5549ad", "#126099", "#9e2866", "#52671b")
 SUPPORTED_LOCALES = ("en", "zh", "uk", "fr", "de")
@@ -391,8 +392,7 @@ def write_report(directory, *, lang: str = "en", overwrite: bool = False):
             rep = first_cond.get("replicas")
     if not isinstance(data.get("column"), str) or not data["column"] or not runs_data:
         raise ValueError("expected non-empty sampling diagnostics")
-    energy, order, spectra, table, legend, links = [], [], [], [], [], []
-    toggles, checks = [], []
+    energy, order, spectra, table, legend, links, toggles, checks = [], [], [], [], [], [], [], []
     seed_label = escape(ui["seed"], quote=True)
     start_t0_label = escape(ui["col_start_t0"], quote=True)
     retained_label = escape(ui["col_retained"], quote=True)
@@ -401,8 +401,8 @@ def write_report(directory, *, lang: str = "en", overwrite: bool = False):
     for i, run in enumerate(runs_data):
         if not re.fullmatch(r"seed-[0-9]+\.csv", run["file"]):
             raise ValueError("invalid seed CSV name")
-        name = run["file"][:-4]
-        seed = name[5:]
+        name, seed = run["file"][:-4], run["file"][5:-4]
+        run["warnings"] = [*run["warnings"], *run_problems(directory / f"{name}.json")]
         checks.append(_check(directory / f"{name}-openmm.json", seed, ui, lang))
         energy.append(_csv(directory / run["file"]))
         order.append(_csv(directory / f"{name}-order.csv"))

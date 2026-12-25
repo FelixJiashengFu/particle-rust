@@ -32,10 +32,15 @@ fn format_mean_sem(mean: f64, sem: Option<f64>, missing: &str) -> String {
     }
 }
 
+/// Parameters have single precision. Shown as such, 0.004 does not become 0.004000000189989805.
 pub(super) fn format_condition_params(params: &BTreeMap<String, Value>) -> String {
+    let number = |v: &Value| match v.as_f64() {
+        Some(value) => (value as f32).to_string(),
+        None => v.to_string(),
+    };
     params
         .iter()
-        .map(|(k, v)| format!("{k}={v}"))
+        .map(|(k, v)| format!("{k}={}", number(v)))
         .collect::<Vec<_>>()
         .join(", ")
 }

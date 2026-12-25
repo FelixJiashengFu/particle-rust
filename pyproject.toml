@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.17.0"
+version = "0.18.1"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle/Dance"
 readme = "README.md"
-license = { text = "MIT" }
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy==2.5.5",
@@ -67,6 +68,7 @@ packages = ["_hive_report_locales", "research_mcp_pkg", "energy_lab"]
 package-dir = { "" = "tools", "_hive_report_locales" = "crates/hive-app/locales" }
 py-modules = [
     "bundle_contract",
+    "bundle_runs",
     "bundle_staging",
     "energy",
     "fluid_benchmark",
@@ -129,6 +131,7 @@ known-first-party = [
     "_paths",
     "_research_mcp_lab_fixtures",
     "bundle_contract",
+    "bundle_runs",
     "bundle_staging",
     "energy",
     "fluid_benchmark",

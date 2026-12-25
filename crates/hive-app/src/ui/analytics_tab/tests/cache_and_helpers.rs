@@ -148,6 +148,33 @@ fn narrow_statistics_fit_inside_the_card_in_every_language() {
 }
 
 #[test]
+fn a_non_canonical_run_shows_the_reason_instead_of_a_heat_capacity() {
+    let points: Vec<_> = (0..40).map(|i| sample_thermo_point(i, false)).collect();
+    let mut summary = thermo_summary(&points, 200, false, Ensemble::Nvt, 0.2).unwrap();
+    summary.cv_per_particle = Some(105.6);
+    for lang in UiLang::ALL {
+        for canonical in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                statistics_cv_row(ui, lang, Ensemble::Nvt, canonical, &summary);
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.expect("update").nodes;
+            let shows = |text: &str| {
+                nodes.iter().any(|(_, node)| {
+                    let label = node.value().or_else(|| node.label());
+                    label.is_some_and(|label| label.contains(text))
+                })
+            };
+            assert_eq!(shows("105.6"), canonical, "{lang:?}");
+            let reason = lang.tr(Msg::TheFluctuationsAreNotCanonical);
+            assert_eq!(shows(reason), !canonical, "{lang:?}");
+        }
+    }
+}
+
+#[test]
 fn analytics_cache_hits_and_invalidates_thermo_derived_entries() {
     let mut cache = AnalyticsCache::new();
     for i in 0..40 {

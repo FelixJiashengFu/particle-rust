@@ -71,7 +71,7 @@ pub(super) fn statistics_card(
     });
 }
 
-fn statistics_cv_row(
+pub(super) fn statistics_cv_row(
     ui: &mut Ui,
     lang: UiLang,
     ensemble: Ensemble,
@@ -84,19 +84,20 @@ fn statistics_cv_row(
         // Energy fluctuations at constant pressure do not give C_V.
         Ensemble::Npt => return,
     });
-    let cv = sum
-        .cv_per_particle
-        .map_or("—".to_string(), |v| format!("{v:.3}"));
-    let warn = if canonical {
-        ""
+    let value = sum.cv_per_particle.filter(|_| canonical);
+    let cv = value.map_or("—".to_string(), |v| format!("{v:.3}"));
+    let warn = if !canonical {
+        lang.tr(Msg::TheFluctuationsAreNotCanonical)
+    } else if value.is_none() {
+        lang.tr(Msg::HeatCapacityNeedsASteadyEnergy)
     } else {
-        lang.tr(Msg::NotCanonicalIndicativeOnly)
+        ""
     };
-    let cv_color = if canonical { emerald() } else { amber() };
+    let cv_color = if warn.is_empty() { emerald() } else { amber() };
     let cv_label = if warn.is_empty() {
         format!("C_V / (N k_B) = {cv} — {ens}")
     } else {
-        format!("C_V / (N k_B) = {cv} — {ens} — {}", warn.trim())
+        format!("C_V / (N k_B) = {cv} — {ens} — {warn}")
     };
     glass::focusable_popover_group(
         ui,
@@ -111,14 +112,14 @@ fn statistics_cv_row(
             );
             ui.label(RichText::new(ens).size(11.0).color(cv_color));
             if !warn.is_empty() {
-                ui.label(RichText::new(warn.trim()).size(11.0).color(amber()));
+                ui.label(RichText::new(warn).size(11.0).color(amber()));
             }
         },
         |ui| {
             ui.label("NVT");
             formula(
                 ui,
-                r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{⟨(δE)^2⟩}{N(k_{\mathrm{B}}T)^2}",
+                r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{d}{2} + \frac{⟨(δU)^2⟩}{N(k_{\mathrm{B}}T)^2}",
             );
             ui.label("NVE");
             formula(
@@ -193,6 +194,7 @@ fn statistics_samples_and_copy(
             drift_significant: Some(hive_analytics::DriftSignificance::from_thermo_summary(sum)),
             omitted_reason: None,
             omitted_observables: Vec::new(),
+            health: Default::default(),
         };
         let md = hive_analytics::format_thermo_markdown_table(sum, &provenance, &caveats);
         ui.ctx().copy_text(md);

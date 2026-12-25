@@ -476,7 +476,7 @@ class ResearchReportTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             sp = Path(tmp) / "site-packages"
             sp.mkdir()
-            for name in ("research_report.py", "bundle_contract.py"):
+            for name in ("research_report.py", "bundle_contract.py", "bundle_runs.py"):
                 shutil.copy2(REPO_ROOT / "tools" / name, sp / name)
             shutil.copytree(REPO_ROOT / "crates" / "hive-app" / "locales", sp / "_hive_report_locales")
             script = (

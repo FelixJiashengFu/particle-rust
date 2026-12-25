@@ -10,6 +10,7 @@ use crate::choices::UiDemo;
 use crate::cli::GuiArgs;
 use crate::config_io::LoadedConfig;
 use crate::history::PlaybackMode;
+use crate::studio::device::configure_device;
 use crate::studio::io_worker::{BundleWorkspaceDispatch, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelFrame};
 use crate::studio::recording_capture::{next_capture_request, poll_and_enqueue_recording};
@@ -117,11 +118,7 @@ impl StudioApp {
             persistence_path: isolated.as_ref().map(|dir| dir.path().join("app.ron")),
             ..Default::default()
         };
-        if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) =
-            native_options.wgpu_options.wgpu_setup
-        {
-            create_new.power_preference = wgpu::PowerPreference::HighPerformance;
-        }
+        configure_device(&mut native_options);
 
         eframe::run_native(
             "particle-hive-rs",
@@ -183,6 +180,7 @@ impl StudioApp {
         );
 
         let (gpu_sim, snap) = startup::init_startup_gpu(&rs, &state, prepared.as_ref())?;
+        gpu_sim.watch_device();
         let stats = gpu_sim
             .readback_stats()
             .context("initial GPU stats readback failed")?;
@@ -361,6 +359,7 @@ impl StudioApp {
         if self.session.state.record_frame_timing(passes_executed) {
             sync_overrides_to_gpu(&mut self.session.state, &self.session.sim);
         }
+        self.session.sim.report_gpu_fault(&mut self.session.state);
         match self.session.sim.telemetry_counters() {
             Ok(counters) => counters,
             Err(err) => {

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use anyhow::Result;
 use hive_analytics::mixing::{mixing_snapshot, MixingFrame};
 use hive_analytics::{
     compute_order_metrics_with_options, compute_rdf, compute_thermo, compute_velocity_histogram,
@@ -19,6 +18,7 @@ use crate::export_helpers::{
 use crate::orchestration::rdf_first_shell_cutoff;
 
 use super::driver::HeadlessDriverOutput;
+use super::outputs::Failures;
 
 /// Snapshot observables computed once during `cmd_run` and reused across standalone CSV exports
 /// and [`AnalyticsExportPipeline::build`].
@@ -166,7 +166,7 @@ impl ComputedObservables {
 }
 
 /// Writes `--out-xyz` (if requested) and delegates all shared CSV, JSON, materials, and bundle
-/// directory exports to [`ExportTargets::write_all`].
+/// directory exports to [`ExportTargets::write_all`]. A failed one does not stop the others.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_run_exports(
     args: &RunArgs,
@@ -179,24 +179,28 @@ pub(crate) fn write_run_exports(
     start_frame: Option<StartFrameProvenance>,
     run: &mut HeadlessDriverOutput,
     computed: &ComputedObservables,
-) -> Result<()> {
-    if let Some(xyz_path) = &args.out_xyz {
+) -> Failures {
+    let mut failures = Failures::default();
+    if let Some(err) = run.xyz_error.take() {
+        failures.record(Err(err));
+    } else if let Some(xyz_path) = &args.out_xyz {
+        let mut written = Ok(());
         if run.last_xyz_step != Some(run.final_snap.step) {
             let (ord_ref, cl_ref) = if xyz_stride.is_none() || args.xyz_include_analytics {
                 (computed.order.as_ref(), computed.clusters.as_ref())
             } else {
                 (None, None)
             };
-            save_xyz(
+            written = save_xyz(
                 xyz_path,
                 &run.final_snap,
                 cfg,
                 ord_ref,
                 cl_ref,
                 run.last_xyz_step.is_some(),
-            )?;
+            );
         }
-        println!("Wrote Extended XYZ: {}", xyz_path.display());
+        failures.finish("Extended XYZ", xyz_path, written);
     }
 
     if args.out_csv.is_some() && run.history.is_empty() {
@@ -220,17 +224,20 @@ pub(crate) fn write_run_exports(
     });
     provenance.start_frame = start_frame;
 
-    ExportTargets::from_run_args(args).write_all(ExportFanoutInput {
-        config: cfg,
-        snapshot: &run.final_snap,
-        thermo_history: &run.history,
-        virial: run.final_virial,
-        msd_history: run.msd.history(),
-        msd_origin_time: Some(run.msd.origin_time()),
-        order_history: &run.order_history,
-        wall_secs: Some(run.wall_secs),
-        export_config: export_cfg,
-        provenance,
-        precomputed: computed.as_precomputed(),
-    })
+    failures.record(
+        ExportTargets::from_run_args(args).write_all(ExportFanoutInput {
+            config: cfg,
+            snapshot: &run.final_snap,
+            thermo_history: &run.history,
+            virial: run.final_virial,
+            msd_history: run.msd.history(),
+            msd_origin_time: Some(run.msd.origin_time()),
+            order_history: &run.order_history,
+            wall_secs: Some(run.wall_secs),
+            export_config: export_cfg,
+            provenance,
+            precomputed: computed.as_precomputed(),
+        }),
+    );
+    failures
 }

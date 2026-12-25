@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::audit::format_reliability_warnings;
 use crate::caveats::{summarize_caveats, CaveatsSummary};
 use crate::comparison::ObservableTier;
 use crate::export::format_csv_field;
 use crate::pipeline::ExportCaveats;
 use crate::stats::sign_test;
-use crate::sweep::{PairedObservation, PairedSummary, SweepParams};
+use crate::sweep::{FailedRun, PairedObservation, PairedSummary, SweepParams};
 
 /// Current JSON schema version for unified `paired-sweep` reports.
 pub const PAIRED_SWEEP_SCHEMA_VERSION: u32 = 2;
@@ -90,9 +91,14 @@ pub struct PairedCaveatsReport {
 }
 
 /// Aggregates per-run caveat records into a [`PairedCaveatsReport`], flagging runs that omit
-/// `caveats` metadata with `"missing_caveats"`.
-pub fn aggregate_paired_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsReport {
-    let summary = summarize_caveats(runs.iter().map(|r| r.caveats.as_ref()));
+/// `caveats` metadata with `"missing_caveats"`. `unconverged` names the observables that are not
+/// converged across the replicas of a compared condition.
+pub fn aggregate_paired_caveats(
+    runs: &[&RunCaveatRecord],
+    unconverged: BTreeSet<String>,
+) -> PairedCaveatsReport {
+    let mut summary = summarize_caveats(runs.iter().map(|r| r.caveats.as_ref()));
+    summary.unconverged_observables = unconverged.into_iter().collect();
 
     let mut non_canonical_seeds = BTreeSet::new();
     let mut drift_significant_seeds = BTreeSet::new();
@@ -115,6 +121,12 @@ pub fn aggregate_paired_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsRepor
         let mut reasons = Vec::new();
         match &run.caveats {
             Some(c) => {
+                if c.health.instability.is_some() {
+                    reasons.push("unstable".to_string());
+                }
+                if c.health.temperature_off_target {
+                    reasons.push("temperature_off_target".to_string());
+                }
                 if !c.canonical_fluctuations {
                     non_canonical_seeds.insert(run.seed);
                     if let Some(ref reason) = c.non_canonical_reason {
@@ -133,6 +145,8 @@ pub fn aggregate_paired_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsRepor
                         drift_significant_seeds.insert(run.seed);
                         reasons.push(format!("drift_significant: {}", flagged_obs.join(", ")));
                     }
+                } else {
+                    reasons.push("drift_not_tested".to_string());
                 }
                 if !c.omitted_observables.is_empty() {
                     omitted_observables_count += 1;
@@ -167,7 +181,7 @@ pub fn aggregate_paired_caveats(runs: &[&RunCaveatRecord]) -> PairedCaveatsRepor
 
     let missing_caveats_count = summary.missing_caveats_runs;
     let analytics_params_mismatch = analytics_params_mismatch_count > 0;
-    let has_caveats = !flagged_runs.is_empty();
+    let has_caveats = !flagged_runs.is_empty() || !summary.unconverged_observables.is_empty();
 
     PairedCaveatsReport {
         summary,
@@ -207,7 +221,11 @@ pub struct PairedComparisonSummary {
 pub struct PairedComparisonEntry {
     pub metric: String,
     pub observable_tier: ObservableTier,
+    /// Length of the runs of the candidate.
     pub steps: u64,
+    /// Length of the runs of the baseline, if it is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_steps: Option<u64>,
     pub baseline_condition: usize,
     pub candidate_condition: usize,
     pub baseline_params: SweepParams,
@@ -221,6 +239,7 @@ pub struct PairedComparisonEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedSweepV2Report {
     pub schema_version: u32,
+    /// Length of the runs of the baseline.
     pub steps: u64,
     pub baseline_condition: usize,
     pub baseline_params: SweepParams,
@@ -231,6 +250,9 @@ pub struct PairedSweepV2Report {
     pub power: PowerDiagnostics,
     pub caveats: PairedCaveatsReport,
     pub skipped_metrics: Vec<String>,
+    /// Runs that kept a condition out of a comparison of all conditions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_runs: Vec<FailedRun>,
     pub comparisons: Vec<PairedComparisonEntry>,
 }
 
@@ -268,6 +290,11 @@ fn summarize_caveat_reasons(caveats: &PairedCaveatsReport) -> String {
         for reason in &flagged.reasons {
             unique.insert(reason.as_str());
         }
+    }
+    let unconverged = &caveats.summary.unconverged_observables;
+    let disagreement = format!("unconverged_observables: {}", unconverged.join(", "));
+    if !unconverged.is_empty() {
+        unique.insert(&disagreement);
     }
     unique.into_iter().collect::<Vec<_>>().join("; ")
 }
@@ -326,6 +353,22 @@ pub fn format_paired_sweep_csv(report: &PairedSweepV2Report) -> String {
     out
 }
 
+/// Names the candidates whose runs are not as long as those of the baseline.
+fn candidate_steps_line(report: &PairedSweepV2Report) -> String {
+    let others: BTreeMap<usize, u64> = (report.comparisons.iter())
+        .filter(|comp| comp.baseline_steps.is_some())
+        .map(|comp| (comp.candidate_condition, comp.steps))
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    let list = others
+        .iter()
+        .map(|(index, steps)| format!("`{index}`: `{steps}`"));
+    let list = Vec::from_iter(list).join(", ");
+    format!("- **Steps of the candidates**: {list}\n")
+}
+
 /// Renders a v2 paired-sweep report as a GitHub-flavored Markdown report with an escaped summary table.
 pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
     let mut md = String::new();
@@ -335,6 +378,7 @@ pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
         report.schema_version
     ));
     md.push_str(&format!("- **Steps**: `{}`\n", report.steps));
+    md.push_str(&candidate_steps_line(report));
     let base_params = format_params_inline(&report.baseline_params);
     if base_params.is_empty() {
         md.push_str(&format!(
@@ -367,6 +411,9 @@ pub fn format_paired_sweep_markdown(report: &PairedSweepV2Report) -> String {
         report.caveats.has_caveats,
         report.caveats.flagged_runs.len()
     ));
+    for line in format_reliability_warnings("compared runs", &report.caveats.summary) {
+        md.push_str(&format!("- **Warning**: {}\n", escape_md_cell(&line)));
+    }
     if !report.skipped_metrics.is_empty() {
         md.push_str(&format!(
             "- **Skipped metrics** (partial availability): {}\n",

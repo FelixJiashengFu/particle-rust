@@ -1,7 +1,7 @@
-//! Statistics on top of the raw observables: means with honest error bars (block averaging),
-//! drifts, heat capacity from energy fluctuations, the diffusion coefficient from the slope of
-//! the MSD, the structure of `g(r)` (peaks, coordination number), the static structure factor
-//! `S(q)` and density profiles. Reduced units with `k_B = 1` throughout.
+//! Statistics on top of the raw observables: means with honest error bars (block averaging and
+//! autocorrelation), drifts, heat capacity from energy fluctuations, the diffusion coefficient
+//! from the slope of the MSD, the structure of `g(r)` (peaks, coordination number), the static
+//! structure factor `S(q)` and density profiles. Reduced units with `k_B = 1` throughout.
 
 mod hypothesis;
 mod rhat;
@@ -18,8 +18,9 @@ pub use hypothesis::{
     strict_ensemble_stats, student_t_two_sided_p_value, t_critical_95, welch_satterthwaite_df,
     EnsembleStats, StrictEnsembleStats,
 };
-pub use rhat::{split_rhat, SplitRhat, MIN_RHAT_SAMPLES};
-pub use series::{blocked_sem, linear_fit, series_stats, SeriesStats};
+pub use rhat::{rhat_limit, split_rhat, typical_effective_samples, SplitRhat, MIN_RHAT_SAMPLES};
+pub use series::{blocked_sem, linear_fit, series_stats, SeriesStats, MIN_EFFECTIVE_SAMPLES};
+pub(crate) use series::{inefficiency, linear_trend};
 pub use special::{bessel_j0, regularized_incomplete_beta};
 pub use structure::{
     density_profile, number_density, rdf_shells, structure_factor, DensityProfile, RdfShells,

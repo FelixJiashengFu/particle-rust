@@ -11,7 +11,7 @@ pub use self::common::{
 };
 pub use self::gui::GuiArgs;
 pub use self::render::RenderArgs;
-pub use self::run::{AnalyzeArgs, RunArgs};
+pub use self::run::{AnalyzeArgs, RestartArgs, RunArgs};
 pub use self::sweep::{CompareArgs, CompareSortBy, SweepArgs};
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;

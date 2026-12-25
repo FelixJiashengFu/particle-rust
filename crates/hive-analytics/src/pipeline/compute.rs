@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::caveats::DriftSignificance;
 use crate::export::to_finite_json_value;
+use crate::health::RunHealth;
 use crate::msd::MsdPoint;
 use crate::stats::{
     density_profile, diffusion_fit_with_origin, per_species_diffusion_fits, thermo_summary,
@@ -150,7 +151,7 @@ fn compute_summary_statistics(
 
     let (ensemble, canonical) = ensemble_of(cfg, provenance.annealing);
     let nc_reason = non_canonical_reason(cfg, provenance.annealing);
-    let thermo_stats = if is_subset {
+    let mut thermo_stats = if is_subset {
         None
     } else {
         thermo_summary(
@@ -161,9 +162,15 @@ fn compute_summary_statistics(
             params.stats_discard,
         )
     };
-    let drift_significant = thermo_stats
-        .as_ref()
-        .map(DriftSignificance::from_thermo_summary);
+    if let (Some(sum), Some(reason)) = (&mut thermo_stats, &nc_reason) {
+        // More samples would not help, so this reason replaces that of a short or drifting run.
+        if sum.cv_per_particle.take().is_some() || sum.cv_omitted_reason.is_some() {
+            sum.cv_omitted_reason = Some(reason.clone());
+        }
+    }
+    let drift_significant = thermo_stats.as_ref().and_then(|stats| {
+        DriftSignificance::tested(stats, thermo_history.points(), params.stats_discard)
+    });
 
     if is_subset {
         append_subset_omissions(&mut omitted_observables, &mut omitted_reason);
@@ -175,6 +182,12 @@ fn compute_summary_statistics(
         drift_significant,
         omitted_reason,
         omitted_observables,
+        health: RunHealth::of(
+            thermo_history,
+            cfg,
+            provenance.annealing,
+            params.stats_discard,
+        ),
     };
 
     SummaryStatisticsStage {

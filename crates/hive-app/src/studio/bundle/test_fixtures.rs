@@ -90,6 +90,7 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
             sem: Some(0.05),
             min: -40.0,
             max: -39.9,
+            ci95: None,
         },
     );
     obs_c0.insert(
@@ -101,6 +102,7 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
             sem: Some(0.014),
             min: 1.21,
             max: 1.25,
+            ci95: None,
         },
     );
     let mut obs_c1 = BTreeMap::new();
@@ -113,6 +115,7 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
             sem: None,
             min: -35.0,
             max: -35.0,
+            ci95: None,
         },
     );
     let summary = SweepManifest {
@@ -134,6 +137,7 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
         conditions: vec![
             SweepCondition {
                 condition_index: 0,
+                steps: None,
                 params: BTreeMap::from([("simulation.targetVelocity".to_string(), json!(1.0))]),
                 n_seeds: 2,
                 run_files: vec!["run_c0_s1.json".into(), "run_c0_s2.json".into()],
@@ -143,6 +147,7 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
             },
             SweepCondition {
                 condition_index: 1,
+                steps: None,
                 params: BTreeMap::from([("simulation.targetVelocity".to_string(), json!(1.5))]),
                 n_seeds: 1,
                 run_files: vec!["run_c1_s1.json".into()],
@@ -152,6 +157,8 @@ fn write_sample_sweep_summary(dir: &Path, preset_id: &str) {
             },
         ],
         runs: Vec::new(),
+        failed_runs: Vec::new(),
+        execution: None,
     };
     let text = serde_json::to_string_pretty(&summary).expect("serialize sweep_summary.json");
     fs::write(dir.join(SWEEP_SUMMARY_FILENAME), text).expect("write sweep_summary.json");
@@ -337,6 +344,7 @@ pub(super) fn build_sweep_bundle_opts(
         conditions: vec![
             ConditionRef {
                 condition_index: 0,
+                steps: None,
                 params: params_c0,
                 run_files: include_run_files
                     .then(|| vec!["run_c0_s1.json".into(), "run_c0_s2.json".into()]),
@@ -348,6 +356,7 @@ pub(super) fn build_sweep_bundle_opts(
             },
             ConditionRef {
                 condition_index: 1,
+                steps: None,
                 params: params_c1,
                 run_files: include_run_files.then(|| vec!["run_c1_s1.json".into()]),
                 thermo_files: include_thermo.then(|| vec!["thermo_c1_s1.csv".into()]),
@@ -367,6 +376,8 @@ pub(super) fn build_sweep_bundle_opts(
             DiagnosticsStatus::unavailable()
         },
         openmm_passed: None,
+        failed_runs: Vec::new(),
+        execution: None,
     };
     write_manifest_json(dir, &manifest).expect("write manifest.json");
 }

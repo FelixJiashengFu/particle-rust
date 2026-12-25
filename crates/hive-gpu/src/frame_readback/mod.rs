@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Context;
 
 use crate::limits::GpuLimitsValidator;
-use crate::readback::READBACK_RING_SLOTS;
+use crate::readback::{poll_device, READBACK_RING_SLOTS};
 
 const MAP_PENDING: u8 = 0;
 const MAP_READY: u8 = 1;
@@ -350,7 +350,10 @@ impl FrameReadbackRing {
         if !self.has_inflight() {
             return Vec::new();
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        if let Err(err) = poll_device(device, wgpu::PollType::Poll) {
+            log::error!("Async frame readback failed: {err:#}");
+            return Vec::new();
+        }
 
         let mut completed = Vec::new();
         self.collect_ready_slots(&mut completed);
@@ -367,7 +370,10 @@ impl FrameReadbackRing {
         self.begin_pending_maps();
         let mut completed = Vec::new();
         while self.has_inflight() {
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if let Err(err) = poll_device(device, wgpu::PollType::wait_indefinitely()) {
+                log::error!("Pending frames are lost: {err:#}");
+                break;
+            }
             self.collect_ready_slots(&mut completed);
         }
         completed.sort_by_key(|(seq, _)| *seq);

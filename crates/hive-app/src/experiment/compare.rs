@@ -4,6 +4,7 @@ pub(super) struct EnsembleInput {
     pub(super) observables: BTreeMap<String, Vec<f64>>,
     pub(super) blocked_sems: BTreeMap<String, Vec<f64>>,
     pub(super) metadata: Vec<RunMetadata>,
+    pub(super) unconverged: BTreeSet<String>,
 }
 
 pub(super) fn load_ensemble_observables(
@@ -60,6 +61,7 @@ pub(super) fn load_ensemble_observables(
         observables: acc,
         blocked_sems,
         metadata,
+        unconverged: BTreeSet::new(),
     })
 }
 
@@ -234,6 +236,9 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             );
         }
     }
+    if let Some(note) = manifest.left_out_note() {
+        eprintln!("Warning: {note}");
+    }
     if ids.len() < 2 {
         bail!(
             "`--all-conditions` requires at least 2 conditions in `{}`, found {}.",
@@ -248,21 +253,21 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         .iter()
         .find(|c| c.condition_index == baseline_cond_idx)
     else {
-        let available = manifest
-            .conditions
-            .iter()
-            .map(|c| c.condition_index.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        if let Some(note) = manifest.failure_note(baseline_cond_idx) {
+            bail!("baseline {note}, see `{}`.", manifest_path.display());
+        }
+        let available = list_some(manifest.conditions.iter().map(|c| c.condition_index));
         bail!(
             "baseline condition {baseline_cond_idx} not found in `{}`. Available conditions: [{available}].",
             manifest_path.display()
         );
     };
 
+    let canonical_dir = sweep_dir.canonicalize()?;
     let base_files =
-        resolve_directory_summary_files(sweep_dir, "baseline", Some(baseline_cond_idx), false)?;
-    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
+        condition_run_files(sweep_dir, &canonical_dir, "baseline", base_manifest_cond)?;
+    let mut base_ensemble = load_ensemble_observables(base_files, "baseline")?;
+    base_ensemble.unconverged = manifest.unconverged_observables(|id| id == baseline_cond_idx);
 
     let mut other_conditions: Vec<&ManifestCondition> = manifest
         .conditions
@@ -273,18 +278,12 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
 
     let mut comparisons = Vec::with_capacity(other_conditions.len());
     for cond in other_conditions {
-        let cand_files = resolve_directory_summary_files(
-            sweep_dir,
-            "candidate",
-            Some(cond.condition_index),
-            false,
-        )?;
-        let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
-        let diagnostics = comparison_diagnostics(
-            &base_ensemble.metadata,
-            &cand_ensemble.metadata,
-            args.strict,
-        )?;
+        let cand_files = condition_run_files(sweep_dir, &canonical_dir, "candidate", cond)?;
+        let mut cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
+        cand_ensemble.unconverged =
+            manifest.unconverged_observables(|id| id == cond.condition_index);
+        let diagnostics =
+            comparison_diagnostics(&base_ensemble, &cand_ensemble, false, args.strict)?;
         let raw_rows = compare_ensembles(
             &base_ensemble.observables,
             &base_ensemble.blocked_sems,
@@ -304,23 +303,21 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         });
     }
 
-    let base_params_str = format_condition_params(&base_manifest_cond.params);
+    let condition_label = |index: usize, params: &SweepParams| {
+        let params = format_condition_params(params);
+        if params.is_empty() {
+            format!("condition {index}")
+        } else {
+            format!("condition {index} ({params})")
+        }
+    };
+    let base_label = condition_label(baseline_cond_idx, &base_manifest_cond.params);
     let show_footer = args.top.is_some();
     for (idx, comp) in comparisons.iter().enumerate() {
         if idx > 0 {
             println!();
         }
-        let cand_params_str = format_condition_params(&comp.params);
-        let base_label = if base_params_str.is_empty() {
-            format!("condition {baseline_cond_idx}")
-        } else {
-            format!("condition {baseline_cond_idx} ({base_params_str})")
-        };
-        let cand_label = if cand_params_str.is_empty() {
-            format!("condition {}", comp.condition_index)
-        } else {
-            format!("condition {} ({cand_params_str})", comp.condition_index)
-        };
+        let cand_label = condition_label(comp.condition_index, &comp.params);
         println!(
             "Comparing baseline {base_label} (n={}) vs {cand_label} (n={}) across {} matched observables (sort={}):",
             base_ensemble.files.len(),
@@ -382,6 +379,9 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         if let Some(top) = args.top {
             report.insert("top".to_string(), json!(top));
         }
+        if !manifest.failed_runs.is_empty() {
+            report.insert("failed_runs".to_string(), json!(manifest.failed_runs));
+        }
         report.insert("comparisons".to_string(), Value::Array(comparisons_json));
         write_finite_json_pretty(json_path, &Value::Object(report))?;
         println!("Wrote Comparison JSON: {}", json_path.display());
@@ -419,27 +419,17 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         return cmd_compare_all_conditions(args);
     }
 
-    let base_files = resolve_summary_json_files(
-        &args.baseline,
-        "baseline",
-        args.baseline_condition,
-        args.pool_conditions,
-    )?;
-    let cand_files = resolve_summary_json_files(
-        &args.against,
-        "candidate",
-        args.against_condition,
-        args.pool_conditions,
-    )?;
+    let pool = args.pool_conditions;
+    let load = |inputs: &[PathBuf], label: &str, condition: Option<usize>| {
+        let files = resolve_summary_json_files(inputs, label, condition, pool)?;
+        let mut ensemble = load_ensemble_observables(files, label)?;
+        ensemble.unconverged = recorded_unconverged(inputs, condition)?;
+        anyhow::Ok(ensemble)
+    };
+    let base_ensemble = load(&args.baseline, "baseline", args.baseline_condition)?;
+    let cand_ensemble = load(&args.against, "candidate", args.against_condition)?;
 
-    let base_ensemble = load_ensemble_observables(base_files, "baseline")?;
-    let cand_ensemble = load_ensemble_observables(cand_files, "candidate")?;
-
-    let diagnostics = comparison_diagnostics(
-        &base_ensemble.metadata,
-        &cand_ensemble.metadata,
-        args.strict,
-    )?;
+    let diagnostics = comparison_diagnostics(&base_ensemble, &cand_ensemble, pool, args.strict)?;
     let raw_rows = compare_ensembles(
         &base_ensemble.observables,
         &base_ensemble.blocked_sems,

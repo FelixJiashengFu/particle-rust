@@ -206,4 +206,5 @@ jobs:
             test_umbrella_native \
             test_landscape_coverage \
             test_research \
+            test_research_partial \
             test_sampling

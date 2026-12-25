@@ -8,7 +8,7 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 use super::Estimate;
-use crate::stats::{linear_fit, split_rhat};
+use crate::stats::{inefficiency, linear_trend, rhat_limit, split_rhat};
 
 /// Instantaneous totals of one configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -57,11 +57,10 @@ pub struct Response {
 }
 
 impl Response {
-    /// Whether the volumes of the runs differ by no more than chance. With `n` independent volumes
-    /// in half a run, chance alone gives `R² ≈ 1 + 1/n`, and hardly ever more than `1 + 4/n`.
+    /// Whether the volumes of the runs differ by no more than chance.
     pub fn runs_agree(&self) -> bool {
-        let by_chance = (1.0 + 8.0 / self.independent_per_run).sqrt();
-        self.volume_rhat.is_none_or(|r| r <= by_chance.max(1.05))
+        let limit = rhat_limit(self.independent_per_run);
+        self.volume_rhat.is_none_or(|r| r <= limit)
     }
 }
 
@@ -261,55 +260,15 @@ pub fn response(runs: &[Vec<Sample>], state: State, most_blocks: usize) -> Resul
 }
 
 /// Linear drift of an equally spaced series over its length, in units of its standard error. The
-/// error counts the independent samples among the deviations from the fitted line.
+/// error rests on the independent samples in the noise around the trend.
 pub fn drift_significance(series: &[f64]) -> Option<f64> {
     let points: Vec<(f64, f64)> = series
         .iter()
         .enumerate()
         .map(|(index, &value)| (index as f64, value))
         .collect();
-    let (slope, intercept, _) = linear_fit(&points)?;
-    let rest: Vec<f64> = points
-        .iter()
-        .map(|(x, y)| y - (intercept + slope * x))
-        .collect();
-    let n = series.len() as f64;
-    let variance = rest.iter().map(|v| v * v).sum::<f64>() / n;
-    let error = (12.0 * variance * inefficiency(&rest) / n).sqrt();
-    (error > 0.0).then(|| slope * (n - 1.0) / error)
-}
-
-/// Points of a series that enter its autocorrelation. Longer series are averaged in groups first.
-const CORRELATION_POINTS: usize = 8192;
-
-/// Correlated samples per independent one, `1 + 2·Σρ(t)`. The sum ends after five correlation
-/// times. Unlike the growth of the error under blocking, it also sees a correlation that is as
-/// long as the run.
-fn inefficiency(series: &[f64]) -> f64 {
-    let group = series.len().div_ceil(CORRELATION_POINTS).max(1);
-    let mean = series.iter().sum::<f64>() / series.len() as f64;
-    let spread = series.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / series.len() as f64;
-    let x: Vec<f64> = series
-        .chunks_exact(group)
-        .map(|chunk| chunk.iter().sum::<f64>() / group as f64 - mean)
-        .collect();
-    let covariance = |lag: usize| -> f64 {
-        let pairs = x.iter().zip(&x[lag..]);
-        pairs.map(|(a, b)| a * b).sum::<f64>() / (x.len() - lag) as f64
-    };
-    let variance = covariance(0);
-    if variance <= 0.0 {
-        return 1.0;
-    }
-    let mut time = 0.5;
-    for lag in 1..x.len() / 2 {
-        time += covariance(lag) / variance;
-        if lag as f64 >= 5.0 * time {
-            break;
-        }
-    }
-    // The error of the mean is the same for the series and for its groups.
-    (2.0 * time * group as f64 * variance / spread).max(1.0)
+    let trend = linear_trend(&points)?;
+    (trend.error > 0.0).then_some(trend.slope / trend.error)
 }
 
 #[cfg(test)]

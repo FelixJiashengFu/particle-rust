@@ -18,6 +18,15 @@ pub struct MsdPoint {
     pub per_species_diffusion: Vec<f32>,
 }
 
+/// Reference frame that the displacements are measured from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MsdOrigin {
+    pub time: f64,
+    pub is_3d: bool,
+    /// Unwrapped position of every particle, sorted by its persistent id.
+    pub positions: Vec<(u32, [f32; 3])>,
+}
+
 /// Tracks unwrapped particle displacements keyed by persistent `orig_id` across spatial-hash sorts.
 #[derive(Debug, Clone)]
 pub struct MsdTracker {
@@ -49,6 +58,32 @@ impl MsdTracker {
             history: Vec::new(),
             capacity: capacity.max(1),
         }
+    }
+
+    /// A tracker that continues where the one with this `origin` and `history` stopped.
+    pub fn restored(origin: Option<MsdOrigin>, history: Vec<MsdPoint>, capacity: usize) -> Self {
+        let mut tracker = Self::with_capacity(capacity);
+        if let Some(origin) = origin {
+            tracker.t0 = origin.time;
+            tracker.is_3d = origin.is_3d;
+            tracker.initialized = true;
+            tracker.initial_coords = origin.positions.into_iter().collect();
+        }
+        tracker.history = history;
+        tracker
+    }
+
+    /// The reference frame, once there is one.
+    pub fn origin(&self) -> Option<MsdOrigin> {
+        self.initialized.then(|| {
+            let mut positions: Vec<_> = self.initial_coords.iter().map(|(&k, &v)| (k, v)).collect();
+            positions.sort_unstable_by_key(|(id, _)| *id);
+            MsdOrigin {
+                time: self.t0,
+                is_3d: self.is_3d,
+                positions,
+            }
+        })
     }
 
     /// Stores the reference unwrapped coordinates from `snapshot` and clears recorded history.
@@ -251,6 +286,32 @@ fn snapshot_unwrapped_or_pos(snapshot: &ParticleSnapshot) -> &[[f32; 3]] {
 #[cfg(test)]
 mod tests {
     use super::{MsdPoint, MsdTracker};
+    use crate::test_support::make_snap;
+    use hive_core::BoundaryMode;
+
+    #[test]
+    fn a_restored_tracker_continues_from_the_same_origin() {
+        let at = |x: f32, time: f64| {
+            let positions = vec![[x, 0.0, 0.0], [0.0, 2.0 * x, 0.0]];
+            let mut snap = make_snap(positions, false, BoundaryMode::Periodic, [50.0; 3]);
+            snap.orig_ids = vec![9, 4];
+            snap.sim_time = time;
+            snap
+        };
+        let mut tracker = MsdTracker::with_capacity(8);
+        assert_eq!(tracker.origin(), None);
+        tracker.sample(&at(1.0, 0.5));
+        tracker.sample(&at(2.0, 1.0));
+
+        let origin = tracker.origin().expect("sampled before");
+        assert_eq!(origin.positions[0], (4, [0.0, 2.0, 0.0]));
+        let mut restored = MsdTracker::restored(Some(origin), tracker.history().to_vec(), 8);
+        // Displacements 2 and 4 since the origin.
+        assert_eq!(restored.sample(&at(3.0, 1.5)).msd, 10.0);
+        tracker.sample(&at(3.0, 1.5));
+        assert_eq!(restored.history(), tracker.history());
+        assert_eq!(restored.origin_time(), 0.5);
+    }
 
     fn msd_at(time: f64, msd: f32) -> MsdPoint {
         MsdPoint {

@@ -108,7 +108,7 @@ impl ConfigSourceArgs {
 }
 
 /// Optional material morphology analysis parameters for `run` and `sweep`.
-#[derive(Debug, Clone, Args, Default, PartialEq)]
+#[derive(Debug, Clone, Args, Default, PartialEq, serde::Serialize)]
 pub struct MaterialsCliArgs {
     /// First species for material morphology (name or 0-based species index)
     #[arg(long, value_name = "SPECIES")]
@@ -132,7 +132,7 @@ pub struct MaterialsCliArgs {
 }
 
 /// Optional analytics parameters for `run`, `sweep`, and `analyze`.
-#[derive(Debug, Clone, Args, Default, PartialEq)]
+#[derive(Debug, Clone, Args, Default, PartialEq, serde::Serialize)]
 pub struct AnalyticsCliArgs {
     /// Maximum radial distance r_max for g(r) RDF calculation (> 0)
     #[arg(long, value_name = "R")]
@@ -231,7 +231,7 @@ impl From<&AnalysisWindowArgs> for WindowFractionArgs {
 }
 
 /// Shared sampling stride and analysis window options for headless `run` and `sweep`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Args, serde::Serialize)]
 pub struct AnalysisWindowArgs {
     /// Sample thermodynamics every K steps for CSV/JSON statistics (default: ~400 samples)
     #[arg(long, value_name = "K")]

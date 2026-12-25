@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use hive_core::{
     parse_yaml_config, BoundaryMode, IntegratorMode, ParticleSnapshot, ThermostatMode,
 };
@@ -319,4 +322,30 @@ fn forces_dirty_coalesces_burst_spawns_and_survives_grid_refresh() {
     sim.step(1);
     assert!(!sim.forces_dirty);
     assert_eq!(sim.pre_step_force_refreshes, 2);
+}
+
+#[test]
+fn a_long_run_waits_for_its_older_batches() {
+    let mut cfg = sample_config();
+    cfg.simulation.count = 20_000;
+    let Ok(mut sim) = super::GpuSimulation::new_headless(&cfg, 7) else {
+        eprintln!("Skipping batch queue GPU test: no wgpu adapter available");
+        return;
+    };
+    assert_eq!(sim.pacer.steps(), 1, "the cost per step is not known yet");
+    sim.step(1);
+    let first_done = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&first_done);
+    sim.queue()
+        .on_submitted_work_done(move || seen.store(true, Ordering::Release));
+    // Submitting these takes far less time than running the first one.
+    sim.step(6);
+    assert!(first_done.load(Ordering::Acquire));
+
+    sim.reload_config(&cfg, 8).expect("reload");
+    assert_eq!(
+        sim.pacer.steps(),
+        1,
+        "another system may cost more per step"
+    );
 }

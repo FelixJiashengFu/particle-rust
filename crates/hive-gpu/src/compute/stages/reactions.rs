@@ -8,7 +8,13 @@ pub const REACTIONS_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
     bgl_label: "bgl_reactions",
     pl_label: "pl_reactions",
     bg_label: "bg_reactions",
-    entry_points: &["zero_claims", "apply_pair_reactions", "apply_convert_to"],
+    entry_points: &[
+        "zero_claims",
+        "clear_bids",
+        "propose_reactions",
+        "apply_pair_reactions",
+        "apply_convert_to",
+    ],
     bindings: &[
         BindingSpec::uniform(0, "uniforms", true, SIM_UNIFORM_SIZE),
         BindingSpec::storage(1, "particles_in", true),
@@ -24,6 +30,8 @@ pub const REACTIONS_STAGE: ComputeStageDescriptor = ComputeStageDescriptor {
 pub(crate) struct ReactionStage {
     pub bgl: wgpu::BindGroupLayout,
     pub zero_claims: wgpu::ComputePipeline,
+    pub clear_bids: wgpu::ComputePipeline,
+    pub propose_reactions: wgpu::ComputePipeline,
     pub apply_pair_reactions: wgpu::ComputePipeline,
     pub apply_convert_to: wgpu::ComputePipeline,
 }
@@ -31,29 +39,14 @@ pub(crate) struct ReactionStage {
 pub(crate) fn build_reaction_stage(device: &wgpu::Device) -> ReactionStage {
     let (module, bgl, pl) =
         REACTIONS_STAGE.create_shader_and_layout(device, crate::shaders::REACTIONS);
+    let pipeline = |entry| REACTIONS_STAGE.make_pipeline(device, entry, &pl, &module, entry);
     ReactionStage {
+        zero_claims: pipeline("zero_claims"),
+        clear_bids: pipeline("clear_bids"),
+        propose_reactions: pipeline("propose_reactions"),
+        apply_pair_reactions: pipeline("apply_pair_reactions"),
+        apply_convert_to: pipeline("apply_convert_to"),
         bgl,
-        zero_claims: REACTIONS_STAGE.make_pipeline(
-            device,
-            "zero_claims",
-            &pl,
-            &module,
-            "zero_claims",
-        ),
-        apply_pair_reactions: REACTIONS_STAGE.make_pipeline(
-            device,
-            "apply_pair_reactions",
-            &pl,
-            &module,
-            "apply_pair_reactions",
-        ),
-        apply_convert_to: REACTIONS_STAGE.make_pipeline(
-            device,
-            "apply_convert_to",
-            &pl,
-            &module,
-            "apply_convert_to",
-        ),
     }
 }
 

@@ -7,8 +7,8 @@ use anyhow::{ensure, Context, Result};
 use hive_analytics::hydrate::align_frames_to_config;
 use hive_analytics::{read_extended_xyz_frame, StartFrameProvenance};
 use hive_core::{
-    draw_thermal_velocities, ensure_valid_config, BoundaryMode, ParticleSnapshot, RuntimeOverrides,
-    SimulationConfig,
+    draw_thermal_velocities, ensure_valid_config, BoundaryMode, IntegratorMode, ParticleSnapshot,
+    RuntimeOverrides, SimulationConfig, ThermostatMode,
 };
 
 use crate::cli::{FrameSelector, RunArgs};
@@ -34,6 +34,19 @@ pub(crate) fn start_frame(
     refuse_overwriting(path, args.out_xyz.as_deref())?;
     let frame = load_start_frame(path, args.start_frame, cfg, args.seed)?;
     refuse_ignored_overrides(overrides, &frame)?;
+    println!(
+        "Starting from frame {} (step {}) of {}",
+        frame.provenance.frame,
+        frame.provenance.step,
+        path.display()
+    );
+    let s = &cfg.simulation;
+    if s.integrator == IntegratorMode::VelocityVerlet && s.thermostat == ThermostatMode::NoseHoover
+    {
+        eprintln!(
+            "Warning: a frame does not hold the state of the Nose-Hoover thermostat, which starts anew. To continue the same run, use --checkpoint and --resume."
+        );
+    }
     Ok(Some(frame))
 }
 

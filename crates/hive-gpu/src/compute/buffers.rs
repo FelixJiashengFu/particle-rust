@@ -39,6 +39,7 @@ pub struct GpuBuffers {
     pub cell_counts: wgpu::Buffer,
     pub cell_offsets: wgpu::Buffer,
     pub cell_cursor: wgpu::Buffer,
+    pub cell_items: wgpu::Buffer,
 
     pub species: wgpu::Buffer,
     pub pair_table: wgpu::Buffer,
@@ -68,6 +69,24 @@ pub struct GpuBuffers {
     pub bg_pick: wgpu::BindGroup,
     pub sw: Option<SwBuffers>,
     pub prefix_sum_dispatch: PrefixSumDispatch,
+}
+
+/// Makes an error of wgpu during `allocate`, above all missing memory, an `Err`. The caller can
+/// then keep the buffers it has.
+pub(crate) fn allocate_or_err<T>(
+    device: &wgpu::Device,
+    allocate: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let allocated = allocate();
+    // A buffer without memory also makes the bind groups that hold it invalid.
+    let memory = pollster::block_on(memory.pop());
+    let invalid = pollster::block_on(invalid.pop());
+    match memory.or(invalid) {
+        Some(err) => anyhow::bail!("could not allocate GPU buffers: {err}"),
+        None => allocated,
+    }
 }
 
 pub(crate) fn create_rw_storage(
@@ -110,6 +129,7 @@ pub(crate) struct GridBuffers {
     pub cell_counts: wgpu::Buffer,
     pub cell_offsets: wgpu::Buffer,
     pub cell_cursor: wgpu::Buffer,
+    pub cell_items: wgpu::Buffer,
 }
 
 pub(crate) struct InteractionBuffers {
@@ -171,4 +191,31 @@ pub(crate) enum PreparedBufferTransition {
         prefix_sum: Option<(PrefixSumDispatch, u32)>,
         sw: SwTransition,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_allocation_is_an_error_and_leaves_the_device_usable() {
+        let Ok(sim) = crate::GpuSimulation::new_headless(&Default::default(), 1) else {
+            eprintln!("Skipping allocation test: no wgpu adapter available");
+            return;
+        };
+        let create = |size| {
+            allocate_or_err(sim.device(), || {
+                Ok(sim.device().create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("allocation_test"),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }))
+            })
+        };
+        let err = create(u64::MAX / 2).expect_err("no adapter has that much memory");
+        assert!(err.to_string().contains("allocation_test"), "{err}");
+        assert_eq!(sim.fault(), None, "the caller got the error");
+        assert!(create(64).is_ok());
+    }
 }

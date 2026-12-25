@@ -1,5 +1,10 @@
-// Chemical reactions: proximity-gated pair reactions (A + B -> C + D) with atomic claims
+// Chemical reactions: proximity-gated pair reactions (A + B -> C + D)
 // plus spontaneous convertTo probabilistic transmutation.
+//
+// A particle reacts at most once per step. Every particle proposes to the first partner whose draw
+// succeeds, and a pair reacts when its proposal is the strongest of all that involve either
+// particle. The losers propose again, for a fixed number of rounds. The outcome does not depend on
+// the order in which the threads run.
 
 // #include "common/sim_types.wgsl"
 // #include "common_physics.wgsl"
@@ -17,17 +22,35 @@ struct ReactionRuleGpu {
 @group(0) @binding(4) var<storage, read> reactions: array<ReactionRuleGpu>;
 @group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
 @group(0) @binding(6) var<storage, read> cell_counts: array<u32>;
+struct Claim {
+    // Index of the particle that this one proposed to, or one of the two values below.
+    partner: atomic<u32>,
+    // Strongest proposal that involves this particle. Smaller is stronger.
+    bid: atomic<u32>,
+    // Reaction rule of the proposal.
+    rule: u32,
+};
+const NO_PARTNER: u32 = 0xFFFFFFFEu;
+const REACTED: u32 = 0xFFFFFFFFu;
+const NO_BID: u32 = 0xFFFFFFFFu;
+
 // The first three words are the indirect dispatch size for refreshing product forces.
 struct ReactionState {
     workgroups_x: atomic<u32>,
     workgroups_y: u32,
     workgroups_z: u32,
-    claims: array<atomic<u32>>,
+    claims: array<Claim>,
 };
 @group(0) @binding(7) var<storage, read_write> reaction_state: ReactionState;
 
 fn mark_species_changed() {
     atomicStore(&reaction_state.workgroups_x, (uniforms.counts.x + 63u) / 64u);
+}
+
+// Rank of the proposal of particle `id`. The hash maps different inputs to different outputs, so
+// no two proposals of a step are equally strong.
+fn proposal_bid(id: u32) -> u32 {
+    return pcg_hash(id ^ (uniforms.modes.z * 747796405u) ^ uniforms.modes.w ^ 0x2545f491u);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -36,7 +59,8 @@ fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    atomicStore(&reaction_state.claims[id], 0u);
+    atomicStore(&reaction_state.claims[id].partner, 0u);
+    atomicStore(&reaction_state.claims[id].bid, NO_BID);
     if (id == 0u) {
         atomicStore(&reaction_state.workgroups_x, 0u);
         reaction_state.workgroups_y = 1u;
@@ -45,9 +69,20 @@ fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64, 1, 1)
-fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn clear_bids(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < uniforms.counts.x) {
+        atomicStore(&reaction_state.claims[gid.x].bid, NO_BID);
+    }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn propose_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
     if (id >= uniforms.counts.x) {
+        return;
+    }
+    let last = atomicLoad(&reaction_state.claims[id].partner);
+    if (last == REACTED || last == NO_PARTNER) {
         return;
     }
     let rxn_count = min(uniforms.flags.w, arrayLength(&reactions));
@@ -85,7 +120,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let start = cell_offsets[cid];
                 let end = start + cell_counts[cid];
                 for (var j = start; j < end; j += 1u) {
-                    // Canonical id < j order prevents claim cycles
+                    // The particle with the lower index proposes for the pair.
                     if (j <= id) {
                         continue;
                     }
@@ -99,19 +134,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let rxn = reactions[r_idx];
                         let ra = rxn.types.x;
                         let rb = rxn.types.y;
-                        var prod_i = 0u;
-                        var prod_j = 0u;
-                        var matched = false;
-                        if (ti == ra && tj == rb) {
-                            prod_i = rxn.types.z;
-                            prod_j = rxn.types.w;
-                            matched = true;
-                        } else if (ti == rb && tj == ra) {
-                            prod_i = rxn.types.w;
-                            prod_j = rxn.types.z;
-                            matched = true;
-                        }
-                        if (!matched) {
+                        if (!((ti == ra && tj == rb) || (ti == rb && tj == ra))) {
                             continue;
                         }
                         let cutoff = rxn.params.x;
@@ -134,38 +157,60 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                             continue;
                         }
 
-                        let c_i = atomicCompareExchangeWeak(&reaction_state.claims[id], 0u, 1u);
-                        if (!c_i.exchanged) {
-                            return;
-                        }
-                        let c_j = atomicCompareExchangeWeak(&reaction_state.claims[j], 0u, 1u);
-                        if (!c_j.exchanged) {
-                            atomicStore(&reaction_state.claims[id], 0u);
+                        // The draw above counts even for a partner that is gone, so a pair has
+                        // the same draw in every round.
+                        if (atomicLoad(&reaction_state.claims[j].partner) == REACTED) {
                             continue;
                         }
-
-                        // Both claimed exclusively: mutate types, radii, inv_mass
-                        let sp_i = species[prod_i];
-                        let sp_j = species[prod_j];
-                        var out_i = pi;
-                        out_i.p_meta.x = prod_i;
-                        out_i.pos_radius.w = sp_i.phys.x;
-                        out_i.vel_inv_mass.w = sp_i.phys.z;
-                        particles_out[id] = out_i;
-
-                        var out_j = pj;
-                        out_j.p_meta.x = prod_j;
-                        out_j.pos_radius.w = sp_j.phys.x;
-                        out_j.vel_inv_mass.w = sp_j.phys.z;
-                        particles_out[j] = out_j;
-                        if (prod_i != ti || prod_j != tj) {
-                            mark_species_changed();
-                        }
+                        let bid = proposal_bid(id);
+                        atomicStore(&reaction_state.claims[id].partner, j);
+                        reaction_state.claims[id].rule = r_idx;
+                        atomicMin(&reaction_state.claims[id].bid, bid);
+                        atomicMin(&reaction_state.claims[j].bid, bid);
                         return;
                     }
                 }
             }
         }
+    }
+    atomicStore(&reaction_state.claims[id].partner, NO_PARTNER);
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = gid.x;
+    if (id >= uniforms.counts.x) {
+        return;
+    }
+    let j = atomicLoad(&reaction_state.claims[id].partner);
+    if (j >= uniforms.counts.x) {
+        return;
+    }
+    let bid = proposal_bid(id);
+    if (atomicLoad(&reaction_state.claims[id].bid) != bid
+        || atomicLoad(&reaction_state.claims[j].bid) != bid) {
+        return;
+    }
+    atomicStore(&reaction_state.claims[id].partner, REACTED);
+    atomicStore(&reaction_state.claims[j].partner, REACTED);
+
+    var out_i = particles_in[id];
+    var out_j = particles_in[j];
+    let old = vec2<u32>(out_i.p_meta.x, out_j.p_meta.x);
+    let types = reactions[reaction_state.claims[id].rule].types;
+    let products = select(types.wz, types.zw, all(old == types.xy));
+    let sp_i = species[products.x];
+    let sp_j = species[products.y];
+    out_i.p_meta.x = products.x;
+    out_i.pos_radius.w = sp_i.phys.x;
+    out_i.vel_inv_mass.w = sp_i.phys.z;
+    particles_out[id] = out_i;
+    out_j.p_meta.x = products.y;
+    out_j.pos_radius.w = sp_j.phys.x;
+    out_j.vel_inv_mass.w = sp_j.phys.z;
+    particles_out[j] = out_j;
+    if (any(products != old)) {
+        mark_species_changed();
     }
 }
 
@@ -175,7 +220,7 @@ fn apply_convert_to(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    if (atomicLoad(&reaction_state.claims[id]) != 0u) {
+    if (atomicLoad(&reaction_state.claims[id].partner) == REACTED) {
         return;
     }
     var p = particles_out[id];

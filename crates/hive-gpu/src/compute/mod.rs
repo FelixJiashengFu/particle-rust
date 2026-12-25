@@ -6,8 +6,8 @@ mod sw_buffers;
 use bytemuck::{Pod, Zeroable};
 use hive_core::{SimUniformsGpu, MAX_GRID_CELLS};
 
+pub(crate) use buffers::{create_rw_storage, PreparedBufferTransition, SwTransition};
 pub use buffers::{GpuBufferAllocDesc, GpuBuffers};
-pub(crate) use buffers::{PreparedBufferTransition, SwTransition};
 /// Upper bound on dense `orig_id`-indexed overlay GPU buffers (`cluster_upload`, `order_params`).
 /// Matches `hive_analytics::spatial::MAX_DENSE_ORIG_ID_LEN`.
 pub const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
@@ -22,6 +22,7 @@ pub use descriptors::{
 };
 pub use stages::forces::{FORCES_STAGE, LOCAL_COUNT_STAGE, SW_BUILD_STAGE, SW_EVAL_STAGE};
 pub use stages::integration::VERLET_STAGE;
+pub use stages::progress::PROGRESS_STAGE;
 pub use stages::reactions::REACTIONS_STAGE;
 pub use stages::reduction::REDUCE_STAGE;
 pub use stages::spatial_hash::SPATIAL_HASH_STAGE;
@@ -45,6 +46,7 @@ pub struct ComputePipelines {
     pub prefix_sum: PrefixSumPipeline,
     pub zero_cells: wgpu::ComputePipeline,
     pub count_cells: wgpu::ComputePipeline,
+    pub list_particles: wgpu::ComputePipeline,
     pub scatter_particles: wgpu::ComputePipeline,
     pub verlet_half: wgpu::ComputePipeline,
     pub apply_clusters: wgpu::ComputePipeline,
@@ -59,6 +61,8 @@ pub struct ComputePipelines {
     pub thermostat_apply: wgpu::ComputePipeline,
     pub barostat_rescale: wgpu::ComputePipeline,
     pub zero_claims: wgpu::ComputePipeline,
+    pub clear_bids: wgpu::ComputePipeline,
+    pub propose_reactions: wgpu::ComputePipeline,
     pub apply_pair_reactions: wgpu::ComputePipeline,
     pub apply_convert_to: wgpu::ComputePipeline,
     pub reduce_metric_minmax: wgpu::ComputePipeline,
@@ -100,6 +104,7 @@ impl ComputePipelines {
             prefix_sum,
             zero_cells: spatial_hash.zero_cells,
             count_cells: spatial_hash.count_cells,
+            list_particles: spatial_hash.list_particles,
             scatter_particles: spatial_hash.scatter_particles,
             verlet_half: integration.verlet_half,
             apply_clusters: integration.apply_clusters,
@@ -114,6 +119,8 @@ impl ComputePipelines {
             thermostat_apply: reduction.thermostat_apply,
             barostat_rescale: reduction.barostat_rescale,
             zero_claims: reactions.zero_claims,
+            clear_bids: reactions.clear_bids,
+            propose_reactions: reactions.propose_reactions,
             apply_pair_reactions: reactions.apply_pair_reactions,
             apply_convert_to: reactions.apply_convert_to,
             reduce_metric_minmax: color.reduce_metric_minmax,
