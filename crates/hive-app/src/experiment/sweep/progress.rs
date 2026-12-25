@@ -82,13 +82,17 @@ fn read_journal(dir: &Path) -> Result<Vec<RunRecord>> {
 
 /// A file that takes its name when it is complete. It is as readable as any other new file.
 pub(super) fn new_file_in(dir: &Path) -> Result<tempfile::NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    Ok(builder.tempfile_in(dir)?)
+        let mode = fs::Permissions::from_mode(0o666);
+        tempfile::Builder::new()
+            .permissions(mode)
+            .tempfile_in(dir)?
+    };
+    #[cfg(not(unix))]
+    let file = tempfile::NamedTempFile::new_in(dir)?;
+    Ok(file)
 }
 
 /// Writes the journal of `dir` into `stage` with new checksums for the summaries in `changed`,

@@ -135,4 +135,15 @@ Another processor, graphics card or version can round differently. Compare avera
 
 ## 速度与规模 · Speed and scale
 
-@@SCALE@@
+A sweep keeps its runs on the disk and only one condition in memory. 2000 conditions with 10 seeds each, 20,000 short runs of 64 particles, took 15 seconds on an Apple M2 with 470 MB of memory and 460 MB on the disk. `research.py verify` checked the 40,009 files in 2 seconds.
+
+扫描把各次运行保存在磁盘上，内存中只保留一个条件的数据。2000 个条件各 10 个种子，共 20,000 次 64 个粒子的短运行，在 Apple M2 上用时 15 秒，占用 470 MB 内存和 460 MB 磁盘。`research.py verify` 用 2 秒核对了 40,009 个文件。
+
+| Limit · 上限 | |
+| --- | --- |
+| Runs · 运行 | 100,000 |
+| Seeds, values per axis · 种子数，每轴取值数 | 10,000 |
+| Conditions · 条件 | 10,000 with up to three species, 4,477 with eight / 不超过三种粒子时 10,000，八种时 4,477 |
+| Particles · 粒子 | 1,000,000 |
+
+`--jobs` sets how many runs share the processor. The default of one per core suits small systems. With tens of thousands of particles, fewer runs with several threads each need less memory. The result is the same. GPU runs follow each other. / `--jobs` 设定同时进行的运行数。默认每个核心一次，适合小体系。粒子数达到数万时，减少同时运行数、让每次运行使用多个线程可以节省内存，结果不变。GPU 运行依次进行。
