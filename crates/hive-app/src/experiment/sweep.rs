@@ -13,7 +13,7 @@ use super::*;
 use crate::config_io::LoadedConfig;
 use plan::SweepPlan;
 use pool::{default_workers, run_jobs, Progress};
-pub(crate) use progress::{renew_journal, JOURNAL_FILENAME};
+pub(crate) use progress::{changed_files, renew_journal, JOURNAL_FILENAME};
 use progress::{RunRecord, Workspace};
 use target::extend_seeds;
 
@@ -30,6 +30,8 @@ struct Sweep<'a> {
     fixed: RuntimeOverrides,
     plan: SweepPlan,
     conditions: Vec<Condition>,
+    /// Number of seeds asked for. The plan can have more after them to reach the target.
+    asked: usize,
     out_dir: PathBuf,
 }
 
@@ -110,6 +112,7 @@ impl<'a> Sweep<'a> {
             eprintln!("Warning: {note}.");
         }
         let grid = expand_cartesian_grid(&axes)?;
+        let asked = seeds.len();
         let mut plan = SweepPlan::new(args, &loaded, &fixed, axes, seeds)?;
         let conditions = checked_conditions(base_cfg, &fixed, grid, args)?;
         // Shows wrong options before anything is computed.
@@ -130,6 +133,7 @@ impl<'a> Sweep<'a> {
             fixed,
             plan,
             conditions,
+            asked,
             out_dir,
         })
     }
@@ -178,16 +182,18 @@ impl<'a> Sweep<'a> {
     }
 
     fn run_missing(&self, workspace: &mut Workspace, mut jobs: Vec<SweepJob>) -> Result<()> {
-        // A condition with a failed run is left out, so its other runs would be in vain.
+        // A condition with a failed run is left out, so it needs no further seeds. The seeds that
+        // were asked for are all tried, so that the list of failures is the same after a resume.
+        let asked = &self.plan.seeds[..self.asked];
         let given_up: BTreeSet<usize> = (workspace.failures())
-            .filter(|_| self.args.allow_failures)
+            .filter(|run| asked.contains(&run.seed))
             .map(|run| run.condition_index)
             .collect();
         jobs.retain(|job| {
             let (index, seed) = (job.condition_index, job.seed);
             workspace.finished(index, seed).is_none()
                 && !workspace.has_failed(index, seed)
-                && !given_up.contains(&index)
+                && (!given_up.contains(&index) || asked.contains(&seed))
         });
         let ctx = SweepExecContext {
             base_cfg: &self.loaded.config,
@@ -260,7 +266,6 @@ impl<'a> Sweep<'a> {
         let Some(first) = workspace.failures().next() else {
             return Ok(());
         };
-        let failed = workspace.failures().count();
         let conditions: BTreeSet<_> = workspace
             .failures()
             .map(|run| run.condition_index)
@@ -268,12 +273,15 @@ impl<'a> Sweep<'a> {
         if self.args.allow_failures && conditions.len() < self.conditions.len() {
             return Ok(());
         }
+        let failed = workspace
+            .failures()
+            .map(|run| format!("condition {} with seed {}", run.condition_index, run.seed));
         bail!(
-            "{failed} run(s) failed, {} finished and are kept in `{}`. Add --resume to try the failed runs again, or --resume --allow-failures to leave their conditions out. First failure, condition {} with seed {}: {}",
+            "{} run(s) failed, {} finished and are kept in `{}`. Add --resume to try the failed runs again, or --resume --allow-failures to leave their conditions out. Failed: {}. The first error was: {}",
+            workspace.failures().count(),
             workspace.finished_runs(),
             workspace.dir().display(),
-            first.condition_index,
-            first.seed,
+            list_some(failed),
             first.error.as_deref().unwrap_or_default()
         )
     }

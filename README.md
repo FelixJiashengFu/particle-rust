@@ -6,7 +6,7 @@ Particle/Dance is a desktop application for **molecular dynamics and electrochem
 
 ![Four GPU simulations showing ionic order, a silicon network, colloidal domains and argon-like clusters](docs/phase-gallery/images/cover-en.webp)
 
-**New in v0.18.1 · Larger studies, more reliable results.** `sweep` continues after a crash, splits a study over several computers and adds seeds until the error is small enough. Long runs have checkpoints. The same seed gives the same result to the last bit, on the CPU with any number of threads and on the same GPU. Runs that exploded or missed their temperature are marked in every report. [Large studies](docs/STUDIES.md) · [Release notes](docs/release-notes/v0.18.1.md)
+**New in v0.18.1 · Larger studies, more reliable results.** `sweep` continues after a crash, splits a study over several computers and adds seeds until the error is small enough. Long runs have checkpoints. The same seed gives the same result to the last bit, on the CPU with any number of threads and on the same GPU. `run` and `sweep` report runs that exploded or missed their temperature. [Large studies](docs/STUDIES.md) · [Release notes](docs/release-notes/v0.18.1.md)
 
 **Constant pressure and fluid properties.** Load preset **31 · Constant-Pressure Fluid** and drag the pressure or the temperature while the box finds its new density. `particle-dance fluid state` measures density, compressibility, thermal expansion and heat capacity. `particle-dance fluid viscosity` measures shear viscosity and self-diffusion. Both write a bilingual offline report with standard errors.
 

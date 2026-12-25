@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::plan::SweepPlan;
 use super::*;
 use crate::process_lock::ProcessLock;
+use crate::study_bundle::is_macos_extra;
 
 pub(crate) const JOURNAL_FILENAME: &str = "sweep_runs.jsonl";
 pub(super) const CONFIG_FILENAME: &str = "config.yml";
@@ -93,6 +94,20 @@ pub(super) fn new_file_in(dir: &Path) -> Result<tempfile::NamedTempFile> {
     #[cfg(not(unix))]
     let file = tempfile::NamedTempFile::new_in(dir)?;
     Ok(file)
+}
+
+/// Those files in `names` that no longer are what the journal of `dir` vouches for.
+pub(crate) fn changed_files(dir: &Path, names: &[String]) -> Result<Vec<String>> {
+    let records = read_journal(dir)?;
+    let digests: BTreeMap<&String, &String> = records.iter().flat_map(|run| &run.files).collect();
+    let changed = names.par_iter().filter_map(|name| {
+        let digest = digests.get(name)?;
+        match sha256_file(&dir.join(name)) {
+            Ok(found) => (found != **digest).then(|| Ok(name.clone())),
+            Err(err) => Some(Err(err)),
+        }
+    });
+    changed.collect()
 }
 
 /// Writes the journal of `dir` into `stage` with new checksums for the summaries in `changed`,
@@ -206,6 +221,7 @@ impl Workspace {
 
         let mut done = BTreeMap::new();
         let mut failed = BTreeMap::new();
+        let entered = records.iter().filter(|run| run.error.is_none()).count();
         let checked: Vec<_> = records
             .into_par_iter()
             .filter(|record| {
@@ -222,6 +238,12 @@ impl Workspace {
                 failed.remove(&key);
                 done.insert(key, record);
             }
+        }
+        if done.len() < entered {
+            eprintln!(
+                "Warning: files of {} finished run(s) are missing or changed. These runs are computed again.",
+                entered - done.len()
+            );
         }
         let mut workspace = Self {
             journal: None,
@@ -339,7 +361,10 @@ impl Workspace {
             let new_name = name.replacen(&old_stem, &new_stem, 1);
             let to = self.dir.join(&new_name);
             ensure_parent_dir(&to)?;
-            fs::copy(&from, &to).with_context(|| format!("failed to copy {}", from.display()))?;
+            // Write protection of the source stays behind, because the summary may be edited here.
+            let copied = File::open(&from)
+                .and_then(|mut input| std::io::copy(&mut input, &mut File::create(&to)?));
+            copied.with_context(|| format!("failed to copy {}", from.display()))?;
             ensure!(
                 sha256_file(&to)? == *digest,
                 "`{}` was changed after its sweep, so its run cannot be reused",
@@ -366,7 +391,10 @@ impl Workspace {
         for entry in job.files() {
             if entry.is_dir() {
                 for child in fs::read_dir(entry)? {
-                    paths.push(child?.path());
+                    let child = child?;
+                    if !is_macos_extra(&child.file_name().to_string_lossy()) {
+                        paths.push(child.path());
+                    }
                 }
             } else {
                 paths.push(entry.to_path_buf());
@@ -458,7 +486,7 @@ fn never_started(dir: &Path) -> bool {
     let ours = |entry: fs::DirEntry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        name == CONFIG_FILENAME || name.starts_with(".tmp")
+        name == CONFIG_FILENAME || name.starts_with(".tmp") || is_macos_extra(&name)
     };
     is_dir && fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(ours)))
 }

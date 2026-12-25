@@ -18,6 +18,7 @@ from typing import Any
 
 from bundle_runs import MAX_AXIS_VALUES, MAX_CONDITION_INDEX, MAX_RUNS, validate_run_plan, validate_seeds
 from bundle_runs import MAX_SEEDS as MAX_SEEDS
+from bundle_runs import is_macos_extra as is_macos_extra
 from bundle_runs import require as _require
 
 SCHEMA_V2 = "hive-study/2"
@@ -69,7 +70,7 @@ def validate_params(params: object) -> dict[str, int | float]:
 
 def _collect_dir(directory: Path, *, root: bool, include_ro_crate: bool) -> list[tuple[str, Path]]:
     collected: list[tuple[str, Path]] = []
-    for entry in sorted(directory.iterdir(), key=lambda p: p.name):
+    for entry in sorted((p for p in directory.iterdir() if not is_macos_extra(p.name)), key=lambda p: p.name):
         name = entry.name
         st = os.lstat(entry)
         if not is_safe_flat_filename(name) or stat.S_ISLNK(st.st_mode):
@@ -83,9 +84,7 @@ def _collect_dir(directory: Path, *, root: bool, include_ro_crate: bool) -> list
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             raise ValueError("expected a flat bundle with regular files and no links")
-        if root and name == "SHA256SUMS.txt":
-            continue
-        if root and not include_ro_crate and name == "ro-crate-metadata.json":
+        if root and name in ("SHA256SUMS.txt", None if include_ro_crate else "ro-crate-metadata.json"):
             continue
         collected.append((name, entry))
     collected.sort(key=lambda item: item[0])

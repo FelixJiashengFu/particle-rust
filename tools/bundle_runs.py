@@ -24,6 +24,19 @@ def require(condition: object, message: str = "invalid or incomplete research bu
         raise ValueError(message)
 
 
+def is_macos_extra(name: str) -> bool:
+    """Files that macOS puts next to the real ones, ``._name`` on drives such as exFAT.
+
+    They come and go with the drive, so they are not part of a study.
+    """
+    return name.startswith("._") or name == ".DS_Store"
+
+
+def checksum_lines(text: str) -> list[str]:
+    """Lines of a checksum file without those that older versions wrote for files of macOS."""
+    return [line for line in text.splitlines() if not is_macos_extra(re.split("[ /]", line)[-1])]
+
+
 def validate_seeds(seeds: object) -> list[int]:
     require(isinstance(seeds, list) and 1 <= len(seeds) <= MAX_SEEDS, f"expected 1..{MAX_SEEDS} seeds")
     assert isinstance(seeds, list)

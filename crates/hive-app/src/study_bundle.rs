@@ -241,6 +241,12 @@ fn is_hard_linked(_meta: &fs::Metadata) -> bool {
     false
 }
 
+/// Files that macOS puts next to the real ones: `._name` on drives such as exFAT, and `.DS_Store`.
+/// They come and go with the drive, so they are not part of a study.
+pub(crate) fn is_macos_extra(name: &str) -> bool {
+    name.starts_with("._") || name == ".DS_Store"
+}
+
 pub(crate) fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
@@ -250,6 +256,9 @@ pub(crate) fn collect_files(dir: &Path, root: bool) -> Result<Vec<(String, u64)>
             .file_name()
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-UTF-8 filename in study bundle"))?;
+        if is_macos_extra(&name) {
+            continue;
+        }
         // The optional --out-bundles output contains one flat directory per run.
         if root && meta.is_dir() && is_safe_flat_filename(&name) && name.starts_with("run_c") {
             for (child, len) in collect_files(&entry.path(), false)? {

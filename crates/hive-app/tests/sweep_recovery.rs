@@ -93,6 +93,7 @@ fn a_sweep_that_died_before_its_first_run_can_be_resumed() {
     let partial = lab.path("study.partial");
     fs::create_dir(&partial).unwrap();
     fs::write(partial.join("config.yml"), "half a conf").unwrap();
+    fs::write(partial.join("._config.yml"), "macOS").unwrap();
     fs::write(lab.path("study.partial.lock"), "").unwrap();
     lab.sweep_ok("study", &with(&SHORT, &["--resume"]));
     assert_eq!(
@@ -139,6 +140,51 @@ fn seeds_are_not_added_to_a_condition_that_is_left_out() {
     assert_eq!(summary["conditions"][0]["n_seeds"], 8);
     let failed = summary["failed_runs"].as_array().unwrap();
     assert_eq!(failed.len(), 2, "{failed:?}");
+
+    // The seeds asked for are tried even if a run failed before an interruption.
+    reopen(&lab, "study");
+    let journal = lab.path("study.partial/sweep_runs.jsonl");
+    let lines = fs::read_to_string(&journal).unwrap();
+    let second_failure = |line: &&str| !(line.contains("\"error\"") && line.contains("\"seed\":2"));
+    let cut: Vec<&str> = lines.lines().filter(second_failure).collect();
+    fs::write(&journal, cut.join("\n") + "\n").unwrap();
+    let output = lab.sweep("study", &with(&args, &["--resume"]));
+    assert!(output.status.success(), "{}", text(&output));
+    let resumed = lab.json("study/sweep_summary.json");
+    assert_eq!(resumed["failed_runs"], summary["failed_runs"]);
+}
+
+/// macOS writes `._name` beside every file on drives such as exFAT.
+#[test]
+fn files_that_macos_adds_do_not_cost_finished_runs() {
+    let lab = Lab::new();
+    let grid = with(&SHORT, &["--out-bundles"]);
+    lab.sweep_ok("study", &grid);
+    reopen(&lab, "study");
+    let partial = lab.path("study.partial");
+    for name in ["._sweep_plan.json", "run_c000_s1/._rdf.csv", ".DS_Store"] {
+        fs::write(partial.join(name), "macOS").unwrap();
+    }
+    let output = lab.sweep_ok("study", &with(&grid, &["--resume"]));
+    assert!(
+        output.contains("Continuing with 4 finished run(s)"),
+        "{output}"
+    );
+    let sums = fs::read_to_string(lab.path("study/SHA256SUMS.txt")).unwrap();
+    assert!(
+        !sums.contains("._") && !sums.contains(".DS_Store"),
+        "{sums}"
+    );
+
+    // A damaged run is computed again, and the program says so.
+    reopen(&lab, "study");
+    fs::write(partial.join("run_c000_s1.json"), "{").unwrap();
+    let output = lab.sweep("study", &with(&grid, &["--resume"]));
+    assert!(
+        text(&output).contains("files of 1 finished run(s) are missing or changed"),
+        "{}",
+        text(&output)
+    );
 }
 
 #[test]
@@ -146,12 +192,22 @@ fn a_study_can_grow_after_a_trajectory_analysis() {
     let lab = Lab::new();
     let grid = with(&SHORT, &["--out-xyz", "--xyz-every", "50"]);
     lab.sweep_ok("study", &grid);
-    let analysis = std::process::Command::new(env!("CARGO_BIN_EXE_particle-hive-rs"))
-        .current_dir(lab.path(""))
-        .args(["trajectory", "structure-factor", "--k-max", "4"])
-        .args(["--sweep-dir", "study"])
-        .output()
-        .unwrap();
+    let analyze = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_particle-hive-rs"))
+            .current_dir(lab.path(""))
+            .args(["trajectory", "structure-factor", "--k-max", "4"])
+            .args(["--sweep-dir", "study"])
+            .output()
+            .unwrap()
+    };
+    // The journal must not vouch for a run that was edited.
+    let run = lab.path("study/run_c001_s2.json");
+    let original = fs::read_to_string(&run).unwrap();
+    fs::write(&run, original.replacen("0.", "1.", 1)).unwrap();
+    let refused = text(&analyze());
+    assert!(refused.contains("was changed after its sweep"), "{refused}");
+    fs::write(&run, original).unwrap();
+    let analysis = analyze();
     assert!(analysis.status.success(), "{}", text(&analysis));
     assert!(lab
         .json("study/run_c000_s1.json")

@@ -75,6 +75,22 @@ class BundleRunsTests(unittest.TestCase):
         self.edit_manifest(folder, name="")
         self.assertGreater(research.verify(folder), 0)
 
+    def test_files_that_macos_adds_do_not_matter(self) -> None:
+        folder = make_sweep_bundle(self.root, "exfat")
+        research._seal(folder, name="sweep", overwrite=(folder / "SHA256SUMS.txt").exists())
+        count = research.verify(folder)
+        for name in ("._manifest.json", ".DS_Store"):
+            (folder / name).write_text("extra", encoding="utf-8")
+        self.assertEqual(research.verify(folder), count)
+        # Older versions listed them, and they vanish when the study moves to another drive.
+        sums = folder / "SHA256SUMS.txt"
+        extra = "0" * 64 + "  ._manifest.json\n" + "0" * 64 + "  run_c000_s1/._rdf.csv\n"
+        sums.write_text(extra + sums.read_text(encoding="ascii"), encoding="ascii")
+        self.assertEqual(research.verify(folder), count)
+        (folder / "run_c000_s1_extra.csv").write_text("x", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unexpected files"):
+            research.verify(folder)
+
     def test_conditions_and_comparisons_tell_the_length_of_their_runs(self) -> None:
         folder = make_sweep_bundle(self.root, "time")
         path = folder / "sweep_summary.json"

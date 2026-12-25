@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::experiment::{
-    renew_journal, write_sweep_report_html, write_sweep_table_csv_from_manifest,
+    changed_files, renew_journal, write_sweep_report_html, write_sweep_table_csv_from_manifest,
     SWEEP_JOURNAL_FILENAME, SWEEP_REPORT_FILENAME,
 };
 use crate::study_bundle::{
@@ -43,6 +43,7 @@ struct ValidatedSweepRun {
     seed: u64,
     json_name: String,
     json_path: PathBuf,
+    xyz_name: String,
     xyz_path: PathBuf,
 }
 
@@ -130,6 +131,7 @@ fn load_and_validate_runs(
             seed: run.seed,
             json_name: run.file.clone(),
             json_path,
+            xyz_name: xyz_name.to_string(),
             xyz_path,
         });
     }
@@ -307,6 +309,26 @@ fn seal_staged_enrichment(
     Ok(())
 }
 
+/// Refuses runs that were changed after the sweep, because the new checksums would vouch for them.
+/// A summary that already has the analysis was left by an interrupted attempt.
+fn ensure_unchanged(dir: &Path, runs: &[ValidatedSweepRun], analysis: &str) -> Result<()> {
+    let names = |run: &ValidatedSweepRun| [run.json_name.clone(), run.xyz_name.clone()];
+    let names: Vec<String> = runs.iter().flat_map(names).collect();
+    for name in changed_files(dir, &names)? {
+        let path = dir.join(&name);
+        let repeated = name.ends_with(".json")
+            && read_json_file::<Value>(&path)?["trajectory"]
+                .get(analysis)
+                .is_some();
+        ensure!(
+            repeated,
+            "`{}` was changed after its sweep, so it cannot be analyzed",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 /// Runs a trajectory post-analysis across every run in `sweep_dir` in parallel and atomically
 /// updates per-run JSONs, `sweep_summary.json`, `sweep_table.csv`, `index.html`,
 /// `ro-crate-metadata.json`, and `SHA256SUMS.txt`.
@@ -319,6 +341,8 @@ where
     F: Fn(&Path) -> Result<BTreeMap<String, Option<f64>>> + Sync,
 {
     let (abs_dir, mut manifest, validated) = load_and_validate_runs(sweep_dir)?;
+
+    ensure_unchanged(&abs_dir, &validated, spec.analysis_key)?;
 
     // Compute all per-run scalar observables in parallel before touching disk.
     let computed: Vec<BTreeMap<String, Option<f64>>> = validated

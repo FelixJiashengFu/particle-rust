@@ -925,7 +925,7 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
 
 This produces six runs. CPU jobs run in parallel and GPU jobs one after another. [Large studies](STUDIES.md) explains how to continue after an interruption, use several computers, add seeds later and stop at a given precision. The limits are 10,000 values per axis, 10,000 seeds, 100,000 runs, and 10,000 conditions with up to three species, fewer with more species. Duplicate axis paths and seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. Use a new or empty directory. The sweep rejects a nonempty destination. Sweeps without axes are valid multi-seed ensembles.
 
-At the end the sweep names every condition that cannot be trusted as it stands: runs that exploded, that missed the target temperature or that were too short for the drift test, and observables with too few independent samples. Raise `--steps`, or `--equilibration-discard` if the runs still settle. The table and the report show the same signs and the 95 % interval of every mean.
+At the end the sweep names the conditions that cannot be trusted as they stand, at most 20 of them, while the report marks all: runs that exploded, that missed the target temperature or that were too short for the drift test, and observables with too few independent samples. Raise `--steps`, or `--equilibration-discard` if the runs still settle. The table and the report show the same signs and the 95 % interval of every mean.
 
 ### Reopen a study in Studio
 

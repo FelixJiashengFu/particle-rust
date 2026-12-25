@@ -1734,6 +1734,7 @@ dependencies = [
  "rand_chacha",
  "rayon",
  "rfd",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

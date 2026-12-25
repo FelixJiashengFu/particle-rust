@@ -23,6 +23,7 @@ from bundle_contract import (
     required_v2_files,
     validate_manifest_v2,
 )
+from bundle_runs import checksum_lines
 from bundle_staging import staged_bundle_mutation, staged_study
 from study_diagnostics import diagnose_lab_conditions, diagnose_sweep_conditions
 
@@ -122,15 +123,14 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     if not isinstance(manifest, dict):
         raise ValueError("invalid manifest.json")
     schema = manifest.get("schema")
-    config_hash = None
     if schema == SCHEMA_V1:
         # Isolated legacy read-only verification path for archived hive-research/1 bundles.
-        required = required_legacy_v1_files(manifest)
+        required, config_hash = required_legacy_v1_files(manifest), None
     elif schema == SCHEMA_V2:
         meta, conditions = validate_manifest_v2(manifest)
         required = required_v2_files(meta["study_kind"], manifest)
+        config_hash = meta.get("config_sha256") if meta["study_kind"] in ("research", "sweep") else None
         if meta["study_kind"] in ("research", "sweep"):
-            config_hash = meta.get("config_sha256")
             required |= {c["config_file"] for c in conditions if c["config_file"]}
         if meta["study_kind"] == "zao" and "molecule.json" in entries:
             required |= _zao_conformer_files(directory / "molecule.json")
@@ -139,7 +139,7 @@ def verify(directory):  # noqa: C901 - legacy function predating C901 gate
     if not required.issubset(entries):
         raise ValueError("incomplete research bundle")
     expected = [f"{digest}  {name}" for name, digest in entries.items()]
-    if hashes.read_text(encoding="ascii").splitlines() != expected:
+    if checksum_lines(hashes.read_text(encoding="ascii")) != expected:
         raise ValueError("checksum mismatch, missing or unexpected files")
     if config_hash and entries.get("config.yml", config_hash) != config_hash:
         raise ValueError("config.yml differs from config_sha256 in manifest.json")

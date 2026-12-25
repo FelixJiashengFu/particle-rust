@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
+use same_file::Handle;
 
 /// A locked file `<target>.lock` next to `target`. The system gives up the lock when the process
 /// ends in any way, so that a file left behind does no harm.
@@ -30,8 +31,10 @@ impl ProcessLock {
                 target.display(),
                 path.display()
             );
-            // The process before may have removed the file after it was opened here.
-            if path.exists() {
+            // The process before may have removed the file after it was opened here. A third one can
+            // then have a new file at the same path.
+            let opened = Handle::from_file(file.try_clone()?)?;
+            if Handle::from_path(&path).is_ok_and(|present| present == opened) {
                 return Ok(Self { path, _file: file });
             }
         }

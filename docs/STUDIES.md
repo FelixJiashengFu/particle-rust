@@ -19,9 +19,9 @@ You can add seeds when you continue. The configuration, the axes and all other s
 
 ## 个别运行失败 · When runs fail
 
-A failed run does not stop the others. At the end the program lists what failed and keeps everything in the `.partial` directory. Then either remove the cause and use `--resume`, which tries the failed runs again, or add `--resume --allow-failures`. The study then leaves out every condition with a failed run and lists the failures in `sweep_summary.json` and `manifest.json`. Conditions are never averaged over fewer seeds than the others.
+A failed run does not stop the others. At the end the program lists what failed and keeps everything in the `.partial` directory. Then either remove the cause and use `--resume`, which tries the failed runs again, or add `--resume --allow-failures`. The study then leaves out every condition with a failed run and lists the failures in `sweep_summary.json` and `manifest.json`. A failed run therefore never leaves a condition with fewer seeds than the others. Only an observable that a run leaves out itself, such as the heat capacity of a short run, is averaged over the remaining runs. Their number is in the column `<observable>_n`.
 
-某次运行失败不会影响其他运行。结束时程序列出失败的运行，并把全部结果保留在 `.partial` 目录中。排除原因后用 `--resume` 重试，或者使用 `--resume --allow-failures`，此时研究包不含有失败运行的条件，并在 `sweep_summary.json` 和 `manifest.json` 中列出这些失败。程序不会用更少的种子计算某个条件的平均值。
+某次运行失败不会影响其他运行。结束时程序列出失败的运行，并把全部结果保留在 `.partial` 目录中。排除原因后用 `--resume` 重试，或者使用 `--resume --allow-failures`，此时研究包不含有失败运行的条件，并在 `sweep_summary.json` 和 `manifest.json` 中列出这些失败。因此不会因为运行失败而用更少的种子计算某个条件。只有运行本身没有给出的物理量（例如短运行的热容）按其余运行平均，其数目见 `<物理量>_n` 列。
 
 ## 分到多台电脑 · Several computers
 
@@ -70,9 +70,9 @@ The checkpoint holds the complete state of the run and is written about every fi
 
 ## 不可靠的结果 · Results that cannot be trusted
 
-The program limits speeds to `maxVelocity` and forces to `maxForce`. An exploded simulation therefore settles into a steady state with small error bars, which looks like a result. `run` and `sweep` now check for this and three other problems.
+The program limits speeds to `maxVelocity` and forces to `maxForce`. An exploded simulation therefore settles into a steady state with small error bars, which looks like a result. `run` and `sweep` now check for this and for the temperature. `sweep` also makes the two other checks below.
 
-程序会把速度限制在 `maxVelocity`、把力限制在 `maxForce`。因此，发散的模拟会停在一个误差很小的稳定状态，看上去像正常结果。`run` 和 `sweep` 现在会检查这种情况以及另外三个问题。
+程序会把速度限制在 `maxVelocity`、把力限制在 `maxForce`。因此，发散的模拟会停在一个误差很小的稳定状态，看上去像正常结果。`run` 和 `sweep` 现在会检查这种情况和温度，`sweep` 还会做下表中的另外两项检查。
 
 | Sign · 标记 | Meaning · 含义 |
 | --- | --- |
@@ -81,9 +81,9 @@ The program limits speeds to `maxVelocity` and forces to `maxForce`. An exploded
 | Drift not tested · 未检验漂移 | There were too few samples to notice a drift. / 样本太少，无法发现漂移。 |
 | Not converged · 未收敛 | Fewer than 20 independent samples per run, or seeds that differ by more than chance explains. / 每次运行的独立样本少于 20 个，或种子之间的差异超出偶然范围。 |
 
-The signs appear after the run, in `sweep_summary.json`, `sweep_table.csv` and `index.html`. `compare --strict` and `paired-sweep --fail-on-caveats` fail on them, so that a script stops. The error bars in the report are 95 % intervals of the mean over the seeds. With two seeds they reach 12.7 standard errors to each side, with four 3.2.
+The signs appear after the run, in `sweep_summary.json`, `sweep_table.csv` and `index.html`. `compare --strict` and `paired-sweep --fail-on-caveats` fail on them, so that a script stops. Convergence is only known for a sweep, not for the single files of `run`. The error bars in the report are 95 % intervals of the mean over the seeds. With two seeds they reach 12.7 standard errors to each side, with four 3.2.
 
-这些标记会在运行结束时显示，并写入 `sweep_summary.json`、`sweep_table.csv` 和 `index.html`。`compare --strict` 与 `paired-sweep --fail-on-caveats` 遇到它们会返回失败状态，脚本可以据此停止。报告中的误差线是多种子平均值的 95 % 置信区间，两个种子时单侧为 12.7 个标准误，四个种子时为 3.2 个。
+这些标记会在运行结束时显示，并写入 `sweep_summary.json`、`sweep_table.csv` 和 `index.html`。`compare --strict` 与 `paired-sweep --fail-on-caveats` 遇到它们会返回失败状态，脚本可以据此停止。是否收敛只对扫描做判断，`run` 的单个文件没有这一信息。报告中的误差线是多种子平均值的 95 % 置信区间，两个种子时单侧为 12.7 个标准误，四个种子时为 3.2 个。
 
 Example: preset 1 with 500 particles, 4 seeds and 4000 steps at the target temperature 1.25. / 示例：预设 1，500 个粒子，4 个种子，4000 步，设定温度 1.25。
 
@@ -121,7 +121,7 @@ Two checks belong to every published simulation: does the result change with a l
 | 0.004 | 0.904(3) | −3.6257(5) |
 | 0.008 | 0.910(2) | −3.6238(5) |
 
-Neither the size nor the time step changes the result beyond its error. The pressures lie 0.1 to 1 % below the NIST value. NIST used a Nosé–Hoover thermostat with a time step of 0.005, which [samples the positions slightly hotter](FLUIDS.md#validation). / 体系大小和时间步对结果的影响都不超出误差。压强比 NIST 低 0.1 % 至 1 %。NIST 使用 Nosé–Hoover 控温，时间步为 0.005，[位置分布的温度略高](FLUIDS.md#validation)。
+No trend with the size or the time step is visible. The largest difference, 0.002 in $U/N$ between the time steps 0.004 and 0.008, is not significant once the number of comparisons is taken into account. The pressures lie 0.1 to 1 % below the NIST value. NIST used a Nosé–Hoover thermostat with a time step of 0.005, which [samples the positions slightly hotter](FLUIDS.md#validation). / 没有看到随体系大小或时间步变化的趋势。差别最大的是时间步 0.004 与 0.008 之间的 $U/N$，相差 0.002，考虑比较次数后并不显著。压强比 NIST 低 0.1 % 至 1 %。NIST 使用 Nosé–Hoover 控温，时间步为 0.005，[位置分布的温度略高](FLUIDS.md#validation)。
 
 At constant energy, the total energy of 216 particles fluctuated by 0.0043, 0.0163 and 0.0644 with time steps of 0.002, 0.004 and 0.008. Doubling the step multiplies the error by 3.8 and 3.9, close to the factor of 4 of a second-order integrator. / 恒能运行中，216 个粒子的总能量在时间步为 0.002、0.004 和 0.008 时分别涨落 0.0043、0.0163 和 0.0644。步长加倍，误差增大 3.8 倍和 3.9 倍，接近二阶积分器的理论值 4。
 
