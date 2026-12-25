@@ -90,4 +90,4 @@ B0005 的第一次放电容量为 1.85649 Ah。以该值的 80% 为阈值，电�
 - **材料与分子**　[晶体缺陷](docs/MATERIALS-LAB.md) · [分子量子化学](docs/MOLECULAR-QM.md) · [周期性紧束缚](docs/PERIODIC-XTB.md) · [接触与返回](tools/CONTACTS.md)
 - **自动化**　[只读科研 MCP](docs/RESEARCH-MCP.md) · [研究工具索引](docs/RESEARCH-ECOSYSTEM.md) · [完整技术参考](docs/REFERENCE.zh-CN.md)
 
-[MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [案例数据与来源](docs/energy-cases/README.md)
+仅限非商业用途，采用 [PolyForm Noncommercial 1.0.0 许可证](LICENSE) · [许可说明](docs/LICENSING.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [案例数据与来源](docs/energy-cases/README.md)

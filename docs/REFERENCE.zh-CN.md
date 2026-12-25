@@ -661,9 +661,9 @@ bond_rules:
 
 用浏览器打开 `graphene-lab/index.html` 可离线比较，文件夹同时包含逐条件 YAML、逐帧和逐位点 CSV、倒空间模式与完整 JSON。无需 Python。以上为约化单位模型，尚未按真实材料标定。
 
-## 开源许可与致敬
+## 许可与致敬
 
 - OpenAI Codex 参与了 v0.4.0 的乌克兰语本地化、中文楷体集成、模拟引擎修复及中英文使用说明书编写。[贡献记录 PR #64](https://github.com/FelixJiashengFu/particle-rust/pull/64)
-- 本项目基于 **MIT License** 开源，详见 [LICENSE](../LICENSE)（Copyright © 2026 FelixJiashengFu）。
+- 本项目采用 **PolyForm Noncommercial License 1.0.0**，源码公开，**禁止商业使用**，详见 [LICENSE](../LICENSE) 与[许可说明](LICENSING.md)（Copyright © 2026 FelixJiashengFu）。v0.17.0 及更早版本仍为 MIT。
 - 液态玻璃着色移植自 Bilal Abdullah Gürşen 的 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT，[文档](https://liquidglass.onemorethink.dev/docs)），详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 - 致敬 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 开创性的 YAML 驱动力场沙盒架构与丰富物理场景生态；本项目在支持上述 YAML 写法的基础上，使用纯 Rust、`wgpu 30`、`egui 0.38` 与多级 WGSL 计算管线对其物理引擎、真三体相互作用、3D 光线追踪渲染及科研统计分析进行了全面重构与拓展。

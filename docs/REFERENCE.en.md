@@ -664,6 +664,6 @@ Open `graphene-lab/index.html` for an offline comparison. Each study also includ
 ## License & Acknowledgment
 
 - OpenAI Codex contributed Ukrainian localization, bundled Chinese typography, simulation fixes and the bilingual user guide for v0.4.0. [Contribution in PR #64](https://github.com/FelixJiashengFu/particle-rust/pull/64)
-- Licensed under the **MIT License** — see [LICENSE](../LICENSE) (Copyright © 2026 FelixJiashengFu).
+- Licensed under the **PolyForm Noncommercial License 1.0.0**: the source is public, **commercial use is not permitted**. See [LICENSE](../LICENSE) and [what this means](LICENSING.md) (Copyright © 2026 FelixJiashengFu). Versions up to v0.17.0 remain under MIT.
 - The liquid glass shading is ported from [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) by Bilal Abdullah Gürşen (MIT; [docs](https://liquidglass.onemorethink.dev/docs)) — see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 - Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive), whose pioneering YAML-driven force-field sandbox design made this Rust + `wgpu` + `egui` implementation possible with support for both documented YAML interaction layouts.

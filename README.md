@@ -88,4 +88,4 @@ Building from source? Run `cargo build --release --locked -p hive-app` and use `
 - **Materials and molecules** — [lattice defects](docs/MATERIALS-LAB.md), [molecular quantum chemistry](docs/MOLECULAR-QM.md), [periodic tight binding](docs/PERIODIC-XTB.md) and [contact histories](tools/CONTACTS.md).
 - **Automation** — [read-only research MCP](docs/RESEARCH-MCP.md), [research ecosystem](docs/RESEARCH-ECOSYSTEM.md) and [technical reference](docs/REFERENCE.en.md).
 
-[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Figure data and sources](docs/energy-cases/README.md)
+Free for noncommercial use only, under the [PolyForm Noncommercial License 1.0.0](LICENSE) · [What this means](docs/LICENSING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Figure data and sources](docs/energy-cases/README.md)
