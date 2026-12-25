@@ -1,6 +1,7 @@
 mod barostat;
 mod forces;
 mod integrator;
+mod ordered_sum;
 mod reactions;
 mod spatial_grid;
 

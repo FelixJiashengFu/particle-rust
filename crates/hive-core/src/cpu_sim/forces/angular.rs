@@ -95,9 +95,7 @@ pub(super) fn accumulate_sw_triplets(
     virial_i: &mut f32,
 ) {
     let ForceChunkScratch {
-        force_pot,
-        neighbors,
-        ..
+        slots, neighbors, ..
     } = scratch;
     for_each_triplet(
         neighbors,
@@ -108,8 +106,8 @@ pub(super) fn accumulate_sw_triplets(
             let pe_share = f.energy / 3.0;
             *net_force_i += f.center;
             *pe_i += pe_share;
-            force_pot[na.idx] += f.arm_a.extend(pe_share);
-            force_pot[nb.idx] += f.arm_b.extend(pe_share);
+            slots.add(na.idx, f.arm_a.extend(pe_share));
+            slots.add(nb.idx, f.arm_b.extend(pe_share));
             *virial_i += na.u.dot(f.arm_a) + nb.u.dot(f.arm_b);
         },
     );

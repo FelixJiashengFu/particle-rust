@@ -1,6 +1,7 @@
 //! Pressure tensor of the current configuration, evaluated separately from the force loop.
 
 use super::*;
+use crate::cpu_sim::ordered_sum::ordered_sum;
 use crate::stress::PressureTensor;
 
 /// Diagonal `[xx, yy, zz]` and off-diagonal `[xy, xz, yz]` parts of a symmetric tensor.
@@ -59,9 +60,10 @@ impl CpuSimulation {
         let angular = self.effective_config.has_stillinger_weber();
         let volume = s.size.volume_f64(is_3d);
 
-        let sum = (0..self.particles.len())
-            .into_par_iter()
-            .map_init(Vec::new, |neighbors: &mut Vec<SwNeighbor>, i| {
+        let sum = ordered_sum(
+            0..self.particles.len(),
+            &Vec::new,
+            &|neighbors: &mut Vec<SwNeighbor>, i| {
                 neighbors.clear();
                 let p = &self.particles[i];
                 let pos = Vec3::from_slice(&p.pos_radius);
@@ -126,8 +128,8 @@ impl CpuSimulation {
                     },
                 );
                 acc.components()
-            })
-            .reduce(|| [0.0; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]));
+            },
+        );
         PressureTensor(sum.map(|component| component / volume))
     }
 }

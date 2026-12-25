@@ -1,9 +1,8 @@
 #![forbid(unsafe_code)]
 
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use glam::{Vec3, Vec4};
+use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::config::{BoundaryMode, MAX_SPECIES_COUNT};
@@ -19,39 +18,15 @@ use crate::potentials::{
 
 mod angular;
 mod pair;
+mod scatter;
 mod stress;
 use angular::{accumulate_sw_triplets, record_sw_neighbor, SwNeighbor};
 use pair::{eval_pair_interaction, PairAccum, PairSample};
+pub(super) use scatter::ForceChunkScratch;
 
-use super::spatial_grid::{min_image_vec, SpatialGrid, VisitOrder, MAX_HISTOGRAM_CHUNKS};
+use super::ordered_sum::fill_and_sum;
+use super::spatial_grid::{min_image_vec, SpatialGrid, VisitOrder};
 use super::{clamp_vec3_finite, CpuSimulation};
-
-/// Number of particles claimed per worker from the shared dynamic tile cursor.
-const FORCE_TILE_SIZE: usize = 64;
-
-/// Persistent per-worker force workspace reused across steps to avoid per-step heap
-/// allocations during half-shell pairwise scatter and single-pass Stillinger-Weber apex scatter.
-pub(super) struct ForceChunkScratch {
-    force_pot: Vec<Vec4>,
-    neighbors: Vec<SwNeighbor>,
-    dirty: bool,
-}
-
-impl ForceChunkScratch {
-    fn new(n: usize) -> Self {
-        Self {
-            force_pot: vec![Vec4::ZERO; n],
-            neighbors: Vec::with_capacity(32),
-            dirty: false,
-        }
-    }
-
-    fn ensure_len(&mut self, n: usize) {
-        if self.force_pot.len() != n {
-            self.force_pot.resize(n, Vec4::ZERO);
-        }
-    }
-}
 
 /// CPU-only cached pair invariants and per-species Tersoff flags synchronized with `pair_table`.
 pub(super) struct CpuPairCache {
@@ -354,22 +329,17 @@ impl CpuSimulation {
             grid: &self.grid,
         };
 
-        let total_virial: f64 = self
-            .force_scratch
-            .par_iter_mut()
-            .enumerate()
-            .map(|(i, force_out)| {
-                let (pos_i, net_force, pe_i, virial_i) =
-                    eval_particle_forces::<false, false>(i, bufs, params, None);
-                let (net_force, pe_i) = params.finalize_force(pos_i, net_force, pe_i);
-                *force_out = [net_force.x, net_force.y, net_force.z, pe_i];
-                if virial_i.is_finite() {
-                    virial_i as f64
-                } else {
-                    0.0
-                }
-            })
-            .sum();
+        let total_virial = fill_and_sum(&mut self.force_scratch, &|i, force_out: &mut [f32; 4]| {
+            let (pos_i, net_force, pe_i, virial_i) =
+                eval_particle_forces::<false, false>(i, bufs, params, None);
+            let (net_force, pe_i) = params.finalize_force(pos_i, net_force, pe_i);
+            *force_out = [net_force.x, net_force.y, net_force.z, pe_i];
+            if virial_i.is_finite() {
+                f64::from(virial_i)
+            } else {
+                0.0
+            }
+        });
 
         self.particles
             .par_iter_mut()
@@ -380,149 +350,7 @@ impl CpuSimulation {
 
         total_virial as f32
     }
-
-    fn compute_scattered_forces<const HALF: bool, const SW: bool>(
-        &mut self,
-        params: ForceEvalParams,
-    ) -> f32 {
-        // Single-pass 3-body Stillinger-Weber / half-shell pairwise scatter with persistent
-        // packed Vec4 per-worker workspaces, dynamic tile stealing, and fused zeroing reduction.
-        let n = self.particles.len();
-        let worker_count = rayon::current_num_threads()
-            .clamp(1, MAX_HISTOGRAM_CHUNKS)
-            .min(n.div_ceil(FORCE_TILE_SIZE));
-
-        while self.chunk_scratch.len() < worker_count {
-            self.chunk_scratch.push(ForceChunkScratch::new(n));
-        }
-        for scratch in &mut self.chunk_scratch[..worker_count] {
-            scratch.ensure_len(n);
-        }
-
-        let bufs = ForceBuffers {
-            particles: &self.particles,
-            aux: &self.aux,
-            species_gpu: &self.species_gpu,
-            pair_table: &self.pair_table,
-            pair_cache: &self.pair_cache,
-            sw_triplets: &self.sw_triplets,
-            grid: &self.grid,
-        };
-
-        let next_tile = AtomicUsize::new(0);
-        let total_virial: f64 = self.chunk_scratch[..worker_count]
-            .par_iter_mut()
-            .map(|scratch| {
-                if scratch.dirty {
-                    scratch.force_pot.fill(Vec4::ZERO);
-                }
-                scratch.dirty = true;
-                let mut chunk_virial = 0.0f64;
-
-                loop {
-                    let start_i = next_tile.fetch_add(FORCE_TILE_SIZE, Ordering::Relaxed);
-                    if start_i >= n {
-                        break;
-                    }
-                    let end_i = (start_i + FORCE_TILE_SIZE).min(n);
-
-                    for i in start_i..end_i {
-                        scratch.neighbors.clear();
-                        let (_, net_force_i, pe_i, virial_i) =
-                            eval_particle_forces::<HALF, SW>(i, bufs, params, Some(scratch));
-
-                        scratch.force_pot[i] += net_force_i.extend(pe_i);
-                        if virial_i.is_finite() {
-                            chunk_virial += virial_i as f64;
-                        }
-                    }
-                }
-
-                chunk_virial
-            })
-            .sum();
-
-        let mut scratch_slices: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] =
-            std::array::from_fn(|_| &mut [][..]);
-        for (slot, scratch) in scratch_slices
-            .iter_mut()
-            .zip(self.chunk_scratch[..worker_count].iter_mut())
-        {
-            *slot = &mut scratch.force_pot[..n];
-        }
-        let min_block = if worker_count <= 1 {
-            n
-        } else {
-            (n / (worker_count * 4)).clamp(64, 512)
-        };
-        reduce_and_zero_blocks(
-            &mut self.particles,
-            &mut scratch_slices[..worker_count],
-            params,
-            min_block,
-        );
-        for scratch in &mut self.chunk_scratch[..worker_count] {
-            scratch.dirty = false;
-        }
-
-        if total_virial.is_finite() {
-            total_virial as f32
-        } else {
-            0.0
-        }
-    }
 }
 
-/// Recursively splits `particles` and each worker's `force_pot` slice into aligned mutable blocks
-/// without heap allocations, summing worker contributions and zeroing each read slot in place.
-fn reduce_and_zero_blocks(
-    particles: &mut [ParticleGpu],
-    scratches: &mut [&mut [Vec4]],
-    params: ForceEvalParams,
-    min_block: usize,
-) {
-    let len = particles.len();
-    if len <= min_block {
-        if let [buf] = scratches {
-            for (p, slot) in particles.iter_mut().zip(buf.iter_mut()) {
-                let acc = *slot;
-                *slot = Vec4::ZERO;
-                let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
-                let (f, pe) = params.finalize_force(pos_i, acc.truncate(), acc.w);
-                p.force_pot = [f.x, f.y, f.z, pe];
-            }
-            return;
-        }
-
-        for (i, p) in particles.iter_mut().enumerate() {
-            let mut acc = Vec4::ZERO;
-            for buf in scratches.iter_mut() {
-                acc += buf[i];
-                buf[i] = Vec4::ZERO;
-            }
-            let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
-            let (f, pe) = params.finalize_force(pos_i, acc.truncate(), acc.w);
-            p.force_pot = [f.x, f.y, f.z, pe];
-        }
-        return;
-    }
-
-    let mid = len / 2;
-    let (p_left, p_right) = particles.split_at_mut(mid);
-    let mut left_bufs: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] = std::array::from_fn(|_| &mut [][..]);
-    let mut right_bufs: [&mut [Vec4]; MAX_HISTOGRAM_CHUNKS] = std::array::from_fn(|_| &mut [][..]);
-    let count = scratches.len();
-    for (idx, slice) in scratches.iter_mut().enumerate() {
-        let full = std::mem::take(slice);
-        let (l, r) = full.split_at_mut(mid);
-        left_bufs[idx] = l;
-        right_bufs[idx] = r;
-    }
-
-    rayon::join(
-        || reduce_and_zero_blocks(p_left, &mut left_bufs[..count], params, min_block),
-        || reduce_and_zero_blocks(p_right, &mut right_bufs[..count], params, min_block),
-    );
-}
 #[cfg(test)]
 mod tests;

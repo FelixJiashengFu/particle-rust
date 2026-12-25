@@ -4,8 +4,10 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::config::{BoundaryMode, IntegratorMode, ThermostatMode};
+use crate::gpu_types::ParticleGpu;
 use crate::potentials::{derive_rng_seed, rand_normal3, step_rng_key, SOFT_WALL_CLAMP_EPS};
 
+use super::ordered_sum::ordered_sum;
 use super::{clamp_vec3_finite, sanitize_vec3, CpuSimulation};
 
 #[derive(Copy, Clone)]
@@ -267,29 +269,27 @@ impl CpuSimulation {
         }
     }
 
+    /// Sum over the particles with a finite `term`, and how many these are.
+    fn sum_finite(&self, term: impl Fn(&ParticleGpu) -> f64 + Sync) -> [f64; 2] {
+        ordered_sum(0..self.particles.len(), &|| (), &|(), i| {
+            let value = term(&self.particles[i]);
+            if value.is_finite() {
+                [value, 1.0]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+    }
+
     fn apply_berendsen_thermostat(&mut self, params: StepParams) {
         if params.target_strength <= 0.0 {
             return;
         }
-        let (sum_v2, finite_count) = self
-            .particles
-            .par_iter()
-            .map(|p| {
-                let vx = p.vel_inv_mass[0] as f64;
-                let vy = p.vel_inv_mass[1] as f64;
-                let vz = p.vel_inv_mass[2] as f64;
-                let v2 = vx * vx + vy * vy + vz * vz;
-                if v2.is_finite() {
-                    (v2, 1u64)
-                } else {
-                    (0.0, 0u64)
-                }
-            })
-            .reduce(|| (0.0, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
-        if !(sum_v2.is_finite() && finite_count > 0) {
+        let [sum_v2, finite_count] = self.sum_finite(speed_squared);
+        if !(sum_v2.is_finite() && finite_count > 0.0) {
             return;
         }
-        let avg_v2 = (sum_v2 / (finite_count as f64)) as f32;
+        let avg_v2 = (sum_v2 / finite_count) as f32;
         if !avg_v2.is_finite() {
             return;
         }
@@ -334,25 +334,10 @@ impl CpuSimulation {
     }
 
     fn apply_nose_hoover_thermostat(&mut self, params: StepParams) {
-        let (sum_ke, finite_count) = self
-            .particles
-            .par_iter()
-            .map(|p| {
-                let vx = p.vel_inv_mass[0] as f64;
-                let vy = p.vel_inv_mass[1] as f64;
-                let vz = p.vel_inv_mass[2] as f64;
-                let v2 = vx * vx + vy * vy + vz * vz;
-                let inv_m = f64::from(p.vel_inv_mass[3]);
-                let ke = 0.5 * v2 / inv_m;
-                if ke.is_finite() {
-                    (ke, 1u64)
-                } else {
-                    (0.0, 0u64)
-                }
-            })
-            .reduce(|| (0.0, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
+        let [sum_ke, finite_count] =
+            self.sum_finite(|p| 0.5 * speed_squared(p) / f64::from(p.vel_inv_mass[3]));
 
-        if sum_ke.is_finite() && finite_count > 0 {
+        if sum_ke.is_finite() && finite_count > 0.0 {
             let dof = params.dof_per_particle * (finite_count as f32).max(1.0);
             let q = (dof * params.target_kt.max(0.05)) * 10.0;
             let dxi = (2.0 * (sum_ke as f32) - dof * params.target_kt) / q.max(1.0);
@@ -397,4 +382,9 @@ impl CpuSimulation {
             p.vel_inv_mass[2] = vc.z;
         });
     }
+}
+
+fn speed_squared(p: &ParticleGpu) -> f64 {
+    let [vx, vy, vz] = [0, 1, 2].map(|axis| f64::from(p.vel_inv_mass[axis]));
+    vx * vx + vy * vy + vz * vz
 }

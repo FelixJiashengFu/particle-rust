@@ -47,7 +47,6 @@
     "crates/hive-app/tests/native_analytics_cli.rs": 586,
     "crates/hive-app/tests/sweep_trajectory_enrichment.rs": 690,
     "crates/hive-core/src/config/reflection.rs": 660,
-    "crates/hive-core/src/cpu_sim/forces.rs": 528,
     "crates/hive-core/src/yaml_compat/validation.rs": 784,
     "crates/hive-core/tests/physics_and_yaml/potentials.rs": 722,
     "crates/hive-core/tests/physics_and_yaml/stillinger_weber.rs": 882,

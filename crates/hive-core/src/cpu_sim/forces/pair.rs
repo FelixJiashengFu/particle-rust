@@ -23,7 +23,7 @@ impl PairAccum<'_> {
         self.pe += 0.5 * v;
         if HALF {
             let out = self.scratch.as_deref_mut().expect("half-shell workspace");
-            out.force_pot[j] += (-force).extend(0.5 * v);
+            out.slots.add(j, (-force).extend(0.5 * v));
             self.virial += virial_term;
         } else {
             self.virial += 0.5 * virial_term;
