@@ -101,13 +101,29 @@ Studio exports, `lab`, `fluid` and `analyze` do not make the first two checks. /
 Two checks belong to every published simulation: does the result change with a larger system or a shorter time step? A plain axis changes more than its name says. With `simulation.count` alone the box stays the same, so that the density rises. With `simulation.dT` alone the runs with a shorter step cover less time. / 发表模拟结果前应检查两点：体系更大或时间步更短时，结果是否改变。直接扫描参数会同时改变别的条件：只改 `simulation.count` 时盒子不变，密度随之升高；只改 `simulation.dT` 时，步长越短，模拟的时间也越短。
 
 ```sh
-./particle-dance sweep fluid.yml --sizes 216,512,1000 --time 200 --seed-count 8 --out-dir out/size
-./particle-dance sweep fluid.yml --param simulation.dT=0.002,0.004,0.008 --time 200 --seed-count 8 --out-dir out/step
+./particle-dance sweep tools/examples/lj-fluid.yml --sizes 216,512,1000 --time 80 --seed-count 8 --out-dir out/size
+./particle-dance sweep tools/examples/lj-fluid.yml --param simulation.dT=0.002,0.004,0.008 --time 80 --seed-count 8 --out-dir out/step
 ```
 
 `--sizes` scales the box so that the density stays the same. `--time` gives every condition the same simulated time and derives the number of steps. / `--sizes` 按比例放大盒子，保持密度不变。`--time` 让每个条件模拟相同的时间，并据此计算步数。
 
-@@SIZE_VALIDATION@@
+**A checked example.** The two studies above with more seeds: a Lennard-Jones fluid with a linear force shift at 2.5σ, at $T=1$ and $\rho=0.7$, computed on the CPU for 80 time units per run. The size study asked for `--target statistics.thermo.pressure.mean=1%` and stopped at 40 seeds. The study of the time step used 1000 particles and 20 seeds. Standard errors of the last digit are in brackets.
+
+**检验示例。** 上面两项研究使用更多种子的结果：Lennard-Jones 流体，势在 2.5σ 处线性移力，$T=1$，$\rho=0.7$，在 CPU 上每次运行 80 个时间单位。体系大小的研究指定了 `--target statistics.thermo.pressure.mean=1%`，在 40 个种子时停止。时间步的研究使用 1000 个粒子和 20 个种子。括号内为末位的标准误。
+
+| Study · 研究 | $P$ | $U/N$ |
+| --- | ---: | ---: |
+| [NIST](FLUIDS.md#validation) | 0.9132(3) | −3.624 |
+| 216 particles · 粒子, dT 0.004 | 0.905(4) | −3.6231(8) |
+| 512 | 0.907(3) | −3.6245(6) |
+| 1000 | 0.908(2) | −3.6249(4) |
+| dT 0.002, 1000 particles · 粒子 | 0.912(3) | −3.6241(5) |
+| 0.004 | 0.904(3) | −3.6257(5) |
+| 0.008 | 0.910(2) | −3.6238(5) |
+
+Neither the size nor the time step changes the result beyond its error. The pressures lie 0.1 to 1 % below the NIST value. NIST used a Nosé–Hoover thermostat with a time step of 0.005, which [samples the positions slightly hotter](FLUIDS.md#validation). / 体系大小和时间步对结果的影响都不超出误差。压强比 NIST 低 0.1 % 至 1 %。NIST 使用 Nosé–Hoover 控温，时间步为 0.005，[位置分布的温度略高](FLUIDS.md#validation)。
+
+At constant energy, the total energy of 216 particles fluctuated by 0.0043, 0.0163 and 0.0644 with time steps of 0.002, 0.004 and 0.008. Doubling the step multiplies the error by 3.8 and 3.9, close to the factor of 4 of a second-order integrator. / 恒能运行中，216 个粒子的总能量在时间步为 0.002、0.004 和 0.008 时分别涨落 0.0043、0.0163 和 0.0644。步长加倍，误差增大 3.8 倍和 3.9 倍，接近二阶积分器的理论值 4。
 
 ## 可重复性 · Repeating a run
 

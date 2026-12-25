@@ -1,0 +1,19 @@
+# State of the NIST reference for the linear-force-shifted potential: T = 1, P = 0.9132, U/N = -3.624.
+# docs/STUDIES.md checks it for the size of the system and the time step.
+name: Lennard-Jones fluid, T = 1, density 0.7
+simulation:
+  count: 216
+  dT: 0.004
+  size: { width: 6.757487, height: 6.757487, depth: 6.757487 }
+  threeDimensions: true
+  boundary: periodic
+  integrator: langevin
+  langevinGamma: 1.0
+  targetVelocity: 3.0
+  minGridSize: 2.5
+  initialLattice: true
+particles:
+  Ar: { color: "4fc3f7", mass: 1.0, radius: 0.5 }
+interactions:
+  lennardJones:
+    Ar-Ar: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 2.5 }
