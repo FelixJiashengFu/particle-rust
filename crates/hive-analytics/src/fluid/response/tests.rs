@@ -144,6 +144,9 @@ fn fluctuations_equal_thermodynamic_derivatives() {
         pressure: p,
     };
     let r = response(&runs, state, 4).unwrap();
+    // Identical nonconstant traces cannot establish agreement between independent runs.
+    assert_eq!(r.volume_rhat, None);
+    assert!(!r.runs_agree());
     for (name, estimate, exact) in [
         ("density", r.density, n / volume),
         ("enthalpy", r.enthalpy_per_particle, enthalpy / n + 1.5 * kt),

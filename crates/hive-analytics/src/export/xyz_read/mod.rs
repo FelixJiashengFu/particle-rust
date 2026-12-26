@@ -49,6 +49,8 @@ pub struct ExtendedXyzFrame {
     pub has_explicit_time: bool,
     /// Whether the frame supplied an explicit `unwrapped_pos` property column.
     pub has_unwrapped_positions: bool,
+    /// Distinguishes particles explicitly at rest from the zero fill for a missing column.
+    pub has_velocities: bool,
     /// Whether the frame header gave the box. Otherwise it was guessed from the coordinates.
     pub has_box: bool,
     /// Whether the frame header said which directions are periodic. Otherwise walls are assumed.
@@ -174,6 +176,10 @@ fn build_extended_xyz_frame(
         order_complete: false,
         has_explicit_time: header.time_val.is_some(),
         has_unwrapped_positions: cols.has_unwrapped,
+        has_velocities: header
+            .prop_specs
+            .iter()
+            .any(|spec| spec.kind == header::PropKind::Velo),
         has_box: header.lattice.is_some(),
         has_boundary: header.pbc_flags.is_some(),
         has_mixed_boundary: header

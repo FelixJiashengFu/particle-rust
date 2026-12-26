@@ -9,6 +9,7 @@ use anyhow::{ensure, Context, Result};
 
 use super::checkpoint;
 use crate::cli::RunArgs;
+use crate::export_helpers::paths::ensure_distinct_paths;
 
 /// Errors of single outputs, which must not keep the others from being written.
 #[derive(Debug, Default)]
@@ -71,19 +72,47 @@ pub(super) fn check_outputs(args: &RunArgs, continues: bool) -> Result<()> {
         ("--render-png", &args.render_png),
         ("--checkpoint", &args.restart.checkpoint),
     ];
+    let files: Vec<_> = files
+        .into_iter()
+        .filter_map(|(flag, path)| path.as_deref().map(|path| (flag, path)))
+        .collect();
+    check_destinations(args, &files)?;
     let mut failures = Failures::default();
     let mut check = |flag: &str, path: &Path, result: Result<()>| {
         failures.record(result.with_context(|| format!("cannot write {flag} {}", path.display())));
     };
     for (flag, path) in files {
-        if let Some(path) = path {
-            check(flag, path, check_file(path));
-        }
+        check(flag, path, check_file(path));
     }
     if let Some(dir) = &args.out_dir {
         check("--out-dir", dir, check_directory(dir));
     }
     failures.into_result()
+}
+
+/// A checkpoint, its working files and the trajectory must survive the final exports.
+/// Even --overwrite only replaces an earlier run, never another output of this run.
+fn check_destinations(args: &RunArgs, files: &[(&str, &Path)]) -> Result<()> {
+    let mut outputs = files.to_vec();
+    let sidecars = args.restart.checkpoint.as_ref().map(|path| {
+        [".new", ".previous", ".lock"].map(|suffix| checkpoint::with_suffix(path, suffix))
+    });
+    if let Some(paths) = &sidecars {
+        outputs.extend(paths.iter().map(|path| ("--checkpoint", path.as_path())));
+    }
+    let inputs: Vec<_> = [
+        ("CONFIG_YML", &args.source.config),
+        ("--start-from", &args.start_from),
+        ("--out-dir", &args.out_dir),
+    ]
+    .into_iter()
+    .filter_map(|(flag, path)| path.as_deref().map(|path| (flag, path)))
+    .collect();
+    ensure_distinct_paths(&outputs, &inputs)?;
+    if let Some(dir) = &args.out_dir {
+        crate::export_helpers::paths::check_bundle(dir, &outputs, &inputs)?;
+    }
+    Ok(())
 }
 
 /// The trajectory grows while a run advances. It and the checkpoint are all that is left of a run

@@ -176,7 +176,7 @@ pub fn apply_param_mutation(
         );
     }
     if require_exact && cfg.get_param_by_path(path) != Some(value) {
-        bail!("Parameter cannot be applied exactly: {path}");
+        bail!("Parameter `{path}={value}` cannot be applied exactly. Choose a value that does not need rounding or clamping.");
     }
     Ok(())
 }
@@ -193,7 +193,7 @@ pub(crate) fn validate_and_canonicalize_path(
     }
     let canon = canonicalize_param_path(trimmed, base_cfg).unwrap_or_else(|| trimmed.to_string());
     let mut probe = base_cfg.clone();
-    apply_param_mutation(&mut probe, &canon, sample_value, false, flag_desc)?;
+    apply_param_mutation(&mut probe, &canon, sample_value, true, flag_desc)?;
     Ok(canon)
 }
 

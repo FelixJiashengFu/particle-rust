@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-hive-tools"
-version = "0.18.1"
+version = "0.18.2"
 description = "Python analysis, quantum chemistry, and reproducible research tools for Particle/Dance"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"

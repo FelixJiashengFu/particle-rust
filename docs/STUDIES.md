@@ -19,6 +19,10 @@ You can add seeds when you continue. The configuration, the axes and all other s
 
 ## 个别运行失败 · When runs fail
 
+Use integer values for integer settings such as `simulation.count`. A sweep rejects a value that would be rounded or clamped, so that its reported parameters agree with what was simulated. With `--target`, the initial seeds and any restored seeds must fit within `--max-seeds`.
+
+`simulation.count` 等整数参数请使用整数。遇到需要取整或被限制到边界的参数，扫描会在计算前报错，以保证报告与实际模拟一致。使用 `--target` 时，初始种子和恢复的种子都计入 `--max-seeds` 上限。
+
 A failed run does not stop the others. At the end the program lists what failed and keeps everything in the `.partial` directory. Then either remove the cause and use `--resume`, which tries the failed runs again, or add `--resume --allow-failures`. The study then leaves out every condition with a failed run and lists the failures in `sweep_summary.json` and `manifest.json`. A failed run therefore never leaves a condition with fewer seeds than the others. Only an observable that a run leaves out itself, such as the heat capacity of a short run, is averaged over the remaining runs. Their number is in the column `<observable>_n`.
 
 某次运行失败不会影响其他运行。结束时程序列出失败的运行，并把全部结果保留在 `.partial` 目录中。排除原因后用 `--resume` 重试，或者使用 `--resume --allow-failures`，此时研究包不含有失败运行的条件，并在 `sweep_summary.json` 和 `manifest.json` 中列出这些失败。因此不会因为运行失败而用更少的种子计算某个条件。只有运行本身没有给出的物理量（例如短运行的热容）按其余运行平均，其数目见 `<物理量>_n` 列。
@@ -56,6 +60,10 @@ Each computer runs one part. Copy the parts to one place and repeat the command 
 Deciding by the data when to stop makes such intervals slightly too narrow. In a test with normally distributed values they contained the true value in more than 90 % of the cases instead of 95 %. / 根据数据决定何时停止，会使区间略微偏窄。以正态分布数据检验时，区间包含真值的比例高于 90 %，而非 95 %。
 
 ## 一次很长的运行 · One very long run
+
+Keep separate paths for the checkpoint, trajectory, inputs and exported reports. A continued trajectory must keep its original compression format. The commands `compare` and `paired-sweep` prepare all requested formats before replacing reports. Each replacement is atomic, so a system interruption during publication may leave a mix of old and new reports.
+
+检查点、轨迹、输入和报告请分别使用不同路径。续写轨迹时保留原有压缩格式。`compare` 和 `paired-sweep` 会先写好所有格式的临时文件，再逐个原子替换正式报告。若在替换期间发生系统中断，目录中可能同时存在新旧两批报告。
 
 A sweep keeps whole runs. For a single run that takes hours, use `run` with a checkpoint. / `sweep` 以整次运行为单位保存。单次运行需要数小时，请使用带检查点的 `run`。
 

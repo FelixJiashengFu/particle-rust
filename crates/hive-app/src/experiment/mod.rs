@@ -55,6 +55,7 @@ use hive_analytics::{
 mod caveats;
 mod compare;
 mod compare_report;
+pub(crate) mod comparison_files;
 mod grid;
 mod manifest;
 mod report;

@@ -117,6 +117,7 @@ fn a_persistent_stress_is_not_settled() {
 fn unusable_input_is_refused() {
     let series = vec![PressureTensor::default(); 100];
     assert!(shear_correlations(&series, true, 50).is_err());
+    assert!(shear_correlations(&series, true, usize::MAX).is_err());
     assert!(shear_correlations(&series, true, 1).is_err());
     assert_eq!(shear_correlations(&series, true, 20).unwrap().len(), 5);
     assert_eq!(shear_correlations(&series, false, 20).unwrap().len(), 2);

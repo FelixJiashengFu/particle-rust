@@ -1,6 +1,6 @@
 # 可复现的粒子模拟 · Reproducible particle simulations
 
-[大规模实验 · Large studies](STUDIES.md) · v0.18.1 · resume, parts, precision
+[大规模实验 · Large studies](STUDIES.md) · v0.18.2 · resume, parts, precision
 
 [恒压模拟与流体性质 · Constant pressure, viscosity and diffusion](FLUIDS.md) · v0.17.0 · NIST + OpenMM
 

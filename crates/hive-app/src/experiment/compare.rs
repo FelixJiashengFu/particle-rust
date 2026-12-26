@@ -1,4 +1,5 @@
 use super::*;
+use comparison_files::Reports;
 pub(super) struct EnsembleInput {
     pub(super) files: Vec<PathBuf>,
     pub(super) observables: BTreeMap<String, Vec<f64>>,
@@ -303,6 +304,8 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         });
     }
 
+    let others = comparisons.iter().flat_map(|c| &c.candidate_files);
+    let reports = Reports::for_compare(&args, base_ensemble.files.iter().chain(others))?;
     let condition_label = |index: usize, params: &SweepParams| {
         let params = format_condition_params(params);
         if params.is_empty() {
@@ -334,7 +337,7 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         );
     }
 
-    if let Some(json_path) = &args.out_json {
+    if let Some(json_path) = &reports.json {
         let comparisons_json: Vec<Value> = comparisons
             .iter()
             .map(|c| {
@@ -384,15 +387,13 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
         }
         report.insert("comparisons".to_string(), Value::Array(comparisons_json));
         write_finite_json_pretty(json_path, &Value::Object(report))?;
-        println!("Wrote Comparison JSON: {}", json_path.display());
     }
 
-    if let Some(csv_path) = &args.out_csv {
+    if let Some(csv_path) = &reports.csv {
         write_multi_condition_compare_csv(csv_path, &comparisons)?;
-        println!("Wrote Comparison CSV: {}", csv_path.display());
     }
 
-    if let Some(md_path) = &args.out_md {
+    if let Some(md_path) = &reports.md {
         let view = CompareViewOpts {
             filters: &args.filter,
             sort_by: args.sort_by,
@@ -407,10 +408,9 @@ pub(super) fn cmd_compare_all_conditions(args: CompareArgs) -> Result<()> {
             &comparisons,
             &view,
         )?;
-        println!("Wrote Comparison Markdown: {}", md_path.display());
     }
 
-    Ok(())
+    reports.publish(true)
 }
 
 /// Executes the `compare` subcommand.
@@ -439,6 +439,10 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     let (rows, matched_count, total_shared) =
         filter_sort_truncate_rows(raw_rows, &args.filter, args.sort_by, args.top)?;
 
+    let reports = Reports::for_compare(
+        &args,
+        base_ensemble.files.iter().chain(&cand_ensemble.files),
+    )?;
     println!(
         "Comparing baseline (n={}) vs candidate (n={}) across {} shared observables:",
         base_ensemble.files.len(),
@@ -448,7 +452,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     print_diagnostics_terminal(&diagnostics);
     print_compare_table(&rows, matched_count, total_shared, args.top.is_some());
 
-    if let Some(json_path) = &args.out_json {
+    if let Some(json_path) = &reports.json {
         let obs_json = comparison_rows_to_json(&rows)?;
         let report = json!({
             "baseline_files": base_ensemble.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
@@ -461,15 +465,13 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             "observables": obs_json,
         });
         write_finite_json_pretty(json_path, &report)?;
-        println!("Wrote Comparison JSON: {}", json_path.display());
     }
 
-    if let Some(csv_path) = &args.out_csv {
+    if let Some(csv_path) = &reports.csv {
         write_compare_csv(csv_path, &rows, &diagnostics)?;
-        println!("Wrote Comparison CSV: {}", csv_path.display());
     }
 
-    if let Some(md_path) = &args.out_md {
+    if let Some(md_path) = &reports.md {
         let view = CompareViewOpts {
             filters: &args.filter,
             sort_by: args.sort_by,
@@ -485,8 +487,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             &view,
             &diagnostics,
         )?;
-        println!("Wrote Comparison Markdown: {}", md_path.display());
     }
 
-    Ok(())
+    reports.publish(true)
 }

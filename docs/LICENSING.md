@@ -13,9 +13,9 @@ Particle/Dance 采用 [PolyForm Noncommercial License 1.0.0](https://polyformpro
 | **When you share it** · 分享时 | Pass on the license text or its URL together with the `Required Notice` line in LICENSE. / 须附上许可证全文或网址，以及 LICENSE 中的 `Required Notice` 一行。 |
 | **Violations** · 违反许可 | The license ends if a violation is not corrected within 32 days of a written notice. / 收到书面通知后 32 天内未改正，许可即终止。 |
 
-**Commercial use** needs separate written permission from the copyright holder. Ask in a [GitHub issue](https://github.com/FelixJiashengFu/particle-rust/issues) first.
+**Commercial use** needs separate written permission from the copyright holder. Ask in a [GitHub issue](https://github.com/FelixJiashengFu/particle-rust-dance/issues) first.
 
-**商业使用**须另行取得版权人的书面许可，请先在 [GitHub issue](https://github.com/FelixJiashengFu/particle-rust/issues) 中联系。
+**商业使用**须另行取得版权人的书面许可，请先在 [GitHub issue](https://github.com/FelixJiashengFu/particle-rust-dance/issues) 中联系。
 
 **Your results are yours.** The license covers the program. It makes no claim on trajectories, tables, figures and reports that you compute with it. / **计算结果归你所有。** 许可证针对程序本身，不对你算出的轨迹、数据表、图和报告主张权利。
 

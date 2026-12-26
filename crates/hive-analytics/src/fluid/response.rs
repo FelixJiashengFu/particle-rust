@@ -57,10 +57,10 @@ pub struct Response {
 }
 
 impl Response {
-    /// Whether the volumes of the runs differ by no more than chance.
+    /// Whether the volume R-hat is available and consistent with chance variation.
     pub fn runs_agree(&self) -> bool {
         let limit = rhat_limit(self.independent_per_run);
-        self.volume_rhat.is_none_or(|r| r <= limit)
+        self.volume_rhat.is_some_and(|r| r <= limit)
     }
 }
 

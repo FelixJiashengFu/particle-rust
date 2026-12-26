@@ -25,6 +25,54 @@ fn reopen(lab: &Lab, study: &str) {
 }
 
 #[test]
+fn comparisons_protect_their_inputs_and_keep_reports_on_staging_errors() {
+    let lab = Lab::new();
+    lab.sweep_ok("study", &SHORT);
+    let previous = lab.path("result.json");
+    let summary = lab.path("study/sweep_summary.json");
+    let run = lab.path("study/run_c000_s1.json");
+    let original_summary = fs::read(&summary).unwrap();
+    let original_run = fs::read(&run).unwrap();
+    for (command, json) in [
+        ("compare study --all-conditions", "--out-json"),
+        (
+            "compare study --baseline-condition 0 --against study --against-condition 1",
+            "--out-json",
+        ),
+        (
+            "paired-sweep study --baseline 0 --candidate 1 --metric thermodynamics.temperature",
+            "--out",
+        ),
+    ] {
+        let write = |csv: &str| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_particle-hive-rs"))
+                .current_dir(lab.path("."))
+                .args(command.split_whitespace())
+                .args([json, "result.json", "--out-csv", csv])
+                .output()
+                .unwrap()
+        };
+        fs::write(&previous, "earlier report").unwrap();
+        for collision in [
+            "./result.json",
+            "study/sweep_summary.json",
+            "study/run_c000_s1.json",
+            "study",
+        ] {
+            let output = write(collision);
+            assert!(!output.status.success(), "{command} {collision}");
+            assert_eq!(fs::read_to_string(&previous).unwrap(), "earlier report");
+            assert_eq!(fs::read(&summary).unwrap(), original_summary);
+            assert_eq!(fs::read(&run).unwrap(), original_run);
+        }
+        let output = write("new/table.csv");
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(lab.json("result.json").is_object());
+        assert!(fs::metadata(lab.path("new/table.csv")).unwrap().len() > 0);
+    }
+}
+
+#[test]
 fn particle_counts_in_a_fixed_and_in_a_growing_box_are_not_mixed() {
     let lab = Lab::new();
     let fixed = ["--param", "simulation.count=64,125", "--steps", "5"];
@@ -65,6 +113,64 @@ fn a_repeated_value_is_refused() {
     }
 }
 
+#[test]
+fn sweep_values_must_match_the_simulated_parameters() {
+    let lab = Lab::new();
+    for (option, spec, parameter) in [
+        (
+            "--param",
+            "simulation.count=64,64.4",
+            "simulation.count=64.4",
+        ),
+        (
+            "--linspace",
+            "simulation.count=64:64.25:3",
+            "simulation.count=64.125",
+        ),
+        ("--set", "particles.Ar.mass=0", "particles.Ar.mass=0"),
+    ] {
+        let err = lab.sweep_err("study", &[option, spec, "--steps", "1"]);
+        assert!(
+            err.contains(parameter) && err.contains("cannot be applied exactly"),
+            "{err}"
+        );
+        assert!(!lab.path("study.partial").exists());
+    }
+
+    lab.sweep_ok(
+        "study",
+        &["--linspace", "simulation.count=64:125:2", "--steps", "1"],
+    );
+    assert_eq!(lab.json("study/run_c001_s42.json")["particle_count"], 125);
+}
+
+#[test]
+fn a_target_respects_the_seed_budget_before_computing_or_resuming() {
+    let lab = Lab::new();
+    let target = ["--target", "thermodynamics.pressure=1", "--max-seeds", "1"];
+    let err = lab.sweep_err("new", &with(&SHORT, &target));
+    assert!(err.contains("--max-seeds"), "{err}");
+    assert!(!lab.path("new.partial").exists());
+
+    lab.sweep_ok("study", &SHORT);
+    reopen(&lab, "study");
+    let journal = lab.path("study.partial/sweep_runs.jsonl");
+    let original = fs::read(&journal).unwrap();
+    let mut args = with(&SHORT, &target);
+    args[3] = "1";
+    args.push("--resume");
+    let err = lab.sweep_err("study", &args);
+    assert!(err.contains("--max-seeds"), "{err}");
+
+    let mut plan = lab.json("study.partial/sweep_plan.json");
+    plan["seeds"] = serde_json::json!([1, 2, 2]);
+    fs::write(lab.path("study.partial/sweep_plan.json"), plan.to_string()).unwrap();
+    args[9] = "5";
+    let err = lab.sweep_err("study", &args);
+    assert!(err.contains("duplicate seeds"), "{err}");
+    assert_eq!(fs::read(journal).unwrap(), original);
+}
+
 /// A full disk or a power cut can end the journal anywhere, also within a character.
 #[test]
 fn a_journal_that_ends_within_a_character_keeps_its_other_lines() {
@@ -94,6 +200,13 @@ fn a_sweep_that_died_before_its_first_run_can_be_resumed() {
     fs::create_dir(&partial).unwrap();
     fs::write(partial.join("config.yml"), "half a conf").unwrap();
     fs::write(partial.join("._config.yml"), "macOS").unwrap();
+    let err = lab.sweep_err("study", &SHORT);
+    assert!(err.contains("not empty"), "{err}");
+    assert_eq!(
+        fs::read_to_string(partial.join("config.yml")).unwrap(),
+        "half a conf"
+    );
+    fs::write(partial.join(".tmpAb1234"), "incomplete plan").unwrap();
     fs::write(lab.path("study.partial.lock"), "").unwrap();
     lab.sweep_ok("study", &with(&SHORT, &["--resume"]));
     assert_eq!(
@@ -101,14 +214,15 @@ fn a_sweep_that_died_before_its_first_run_can_be_resumed() {
         LJ
     );
     assert!(!lab.path("study.partial.lock").exists());
+    assert!(!lab.path("study/.tmpAb1234").exists());
 
     // Files of someone else are neither used nor removed.
     let foreign = lab.path("other.partial");
     fs::create_dir(&foreign).unwrap();
-    fs::write(foreign.join("notes.txt"), "mine").unwrap();
+    fs::write(foreign.join(".tmp-notes.txt"), "mine").unwrap();
     let err = lab.sweep_err("other", &with(&SHORT, &["--resume"]));
     assert!(err.contains("not empty"), "{err}");
-    assert!(foreign.join("notes.txt").exists());
+    assert!(foreign.join(".tmp-notes.txt").exists());
 }
 
 #[test]
@@ -254,4 +368,29 @@ fn curves_beyond_the_limit_of_one_run_do_not_stop_the_study() {
     let output = lab.sweep("study", &with(&args, &["--set", "simulation.count=8"]));
     assert!(output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("exceed 16 MiB"), "{}", text(&output));
+}
+
+#[test]
+fn resuming_never_deletes_similarly_named_notes_or_foreign_bundle_contents() {
+    let lab = Lab::new();
+    let options = with(&SHORT, &["--out-bundles"]);
+    lab.sweep_ok("work", &options);
+    reopen(&lab, "work");
+    let partial = lab.path("work.partial");
+    // Lose a summary, making its original bundle eligible for cleanup.
+    fs::remove_file(partial.join("run_c000_s1.json")).unwrap();
+    let note = partial.join("run_c000_s1/observations.txt");
+    fs::write(&note, "keep").unwrap();
+    let resume = with(&options, &["--resume"]);
+    let err = lab.sweep_err("work", &resume);
+    assert!(err.contains("observations.txt"), "{err}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "keep");
+    let loose = partial.join("run_c000_s1_notes.csv");
+    fs::rename(&note, &loose).unwrap();
+    let err = lab.sweep_err("work", &resume);
+    assert!(err.contains("run_c000_s1_notes.csv"), "{err}");
+    assert_eq!(fs::read_to_string(&loose).unwrap(), "keep");
+    fs::rename(&loose, lab.path("saved.csv")).unwrap();
+    lab.sweep_ok("work", &resume);
+    assert!(lab.path("work/run_c000_s1/summary.json").is_file());
 }

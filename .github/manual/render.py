@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DOCS = ROOT / "docs"
 FONTS = ROOT / "crates/hive-app/assets/fonts"
-REPO = "https://github.com/FelixJiashengFu/particle-rust"
+REPO = "https://github.com/FelixJiashengFu/particle-rust-dance"
 PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
 
 

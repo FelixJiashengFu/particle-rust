@@ -1,12 +1,12 @@
 # Particle/Dance
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.18.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.18.1) · [Bilingual PDF manual](https://github.com/FelixJiashengFu/particle-rust/releases/latest/download/Particle-Dance-User-Guide.pdf) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.18.2](https://github.com/FelixJiashengFu/particle-rust-dance/releases/tag/v0.18.2) · [Bilingual PDF manual](https://github.com/FelixJiashengFu/particle-rust-dance/releases/latest/download/Particle-Dance-User-Guide.pdf) · [User guide](docs/USER-GUIDE.en.md) · [Technical reference](docs/REFERENCE.en.md)
 
 Particle/Dance is a desktop application for **molecular dynamics and electrochemistry**. Simulate particles on the GPU, inspect a trajectory, or open **Energy Lab** to analyze electrolysis measurements, adsorption energies and battery cycling records. Studio and its command-line tools run locally.
 
 ![Four GPU simulations showing ionic order, a silicon network, colloidal domains and argon-like clusters](docs/phase-gallery/images/cover-en.webp)
 
-**New in v0.18.1 · Larger studies, more reliable results.** `sweep` continues after a crash, splits a study over several computers and adds seeds until the error is small enough. Long runs have checkpoints. The same seed gives the same result to the last bit, on the CPU with any number of threads and on the same GPU. `run` and `sweep` report runs that exploded or missed their temperature. [Large studies](docs/STUDIES.md) · [Release notes](docs/release-notes/v0.18.1.md)
+**New in v0.18.2 · Safer restarts and more precise sampling.** Fluid studies now run for the exact number of steps requested. Explicit zero velocities stay zero at startup. The CLI checks for conflicting output paths and rejects sweep values that would silently change. [Large studies](docs/STUDIES.md) · [Release notes](docs/release-notes/v0.18.2.md)
 
 **Constant pressure and fluid properties.** Load preset **31 · Constant-Pressure Fluid** and drag the pressure or the temperature while the box finds its new density. `particle-dance fluid state` measures density, compressibility, thermal expansion and heat capacity. `particle-dance fluid viscosity` measures shear viscosity and self-diffusion. Both write a bilingual offline report with standard errors.
 
@@ -61,12 +61,12 @@ A short-time slope depends on sampling, model charges and the fit window. It can
 
 | System | Archive | Launch |
 | --- | --- | --- |
-| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.18.1/Particle-Dance-v0.18.1-windows-x86_64.zip) | `particle-dance.exe` |
-| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.18.1/Particle-Dance-v0.18.1-macos-aarch64.tar.gz) | `Particle-Dance.app` |
-| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.18.1/Particle-Dance-v0.18.1-macos-x86_64.tar.gz) | `Particle-Dance.app` |
-| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.18.1/Particle-Dance-v0.18.1-linux-x86_64.tar.gz) | `./particle-dance` |
+| Windows x86-64 | [ZIP](https://github.com/FelixJiashengFu/particle-rust-dance/releases/download/v0.18.2/Particle-Dance-v0.18.2-windows-x86_64.zip) | `particle-dance.exe` |
+| macOS Apple Silicon | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust-dance/releases/download/v0.18.2/Particle-Dance-v0.18.2-macos-aarch64.tar.gz) | `Particle-Dance.app` |
+| macOS Intel | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust-dance/releases/download/v0.18.2/Particle-Dance-v0.18.2-macos-x86_64.tar.gz) | `Particle-Dance.app` |
+| Linux x86-64 · glibc 2.39+ | [TAR.GZ](https://github.com/FelixJiashengFu/particle-rust-dance/releases/download/v0.18.2/Particle-Dance-v0.18.2-linux-x86_64.tar.gz) | `./particle-dance` |
 
-Check the [SHA-256 sums](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.18.1/SHA256SUMS.txt) before running. Windows binaries are unsigned. macOS apps are ad hoc signed and unnotarized. Studio needs a compatible graphics driver. Minimal Ubuntu desktops may also need `libxkbcommon-x11-0`.
+Check the [SHA-256 sums](https://github.com/FelixJiashengFu/particle-rust-dance/releases/download/v0.18.2/SHA256SUMS.txt) before running. Windows binaries are unsigned. macOS apps are ad hoc signed and unnotarized. Studio needs a compatible graphics driver. Minimal Ubuntu desktops may also need `libxkbcommon-x11-0`.
 
 ## Reproducible runs
 
@@ -80,7 +80,7 @@ From the extracted directory, replace `./particle-dance` with `.\particle-dance.
 ./particle-dance energy transport tools/examples/energy/transport.csv --start 1 --stop 4 --out out/ions
 ```
 
-Building from source? Run `cargo build --release --locked -p hive-app` and use `target/release/particle-hive-rs`. [Build dependencies](docs/REFERENCE.en.md#build) · [Python tools and report verification](docs/ENERGY.md) · [Release notes](docs/release-notes/v0.18.1.md)
+Building from source? Run `cargo build --release --locked -p hive-app` and use `target/release/particle-hive-rs`. [Build dependencies](docs/REFERENCE.en.md#build) · [Python tools and report verification](docs/ENERGY.md) · [Release notes](docs/release-notes/v0.18.2.md)
 
 ## Explore the simulator
 

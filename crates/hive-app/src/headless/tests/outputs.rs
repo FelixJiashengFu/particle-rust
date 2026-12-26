@@ -39,6 +39,87 @@ fn wrong_paths_are_all_reported_before_the_first_step() {
     assert_eq!(fs::read_to_string(path("file")).unwrap(), "text");
 }
 
+#[test]
+fn run_outputs_cannot_replace_one_another_or_the_input() {
+    let dir = folder();
+    let path = |name: &str| dir.path().join(name);
+    for (name, flag) in [
+        ("in.yml", "CONFIG_YML"),
+        ("run.json", "--out-json"),
+        ("sub/../run.xyz", "--out-xyz"),
+        ("run.ckpt", "--checkpoint"),
+        ("run.ckpt.new", "--checkpoint"),
+        ("run.ckpt.previous", "--checkpoint"),
+        ("run.ckpt.lock", "--checkpoint"),
+        ("run.ckpt/results.csv", "--checkpoint"),
+    ] {
+        let mut args = cpu_run_args(path("in.yml"), 2, path("run.json"));
+        args.restart.checkpoint = Some(path("run.ckpt"));
+        args.restart.overwrite = true;
+        args.out_xyz = Some(path("run.xyz"));
+        args.out_csv = Some(path(name));
+        let error = format!("{:#}", cmd_run(args).unwrap_err());
+        assert!(
+            error.contains("--out-csv") && error.contains(flag),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(path("in.yml")).unwrap(),
+            tiny_yaml_config()
+        );
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn bundle_exports_cannot_overwrite_a_checkpoint_or_trajectory() {
+    let dir = folder();
+    let path = |name: &str| dir.path().join(name);
+    for flag in ["--checkpoint", "--out-xyz", "--out-csv"] {
+        let mut args = cpu_run_args(path("in.yml"), 2, path("run.json"));
+        args.out_dir = Some(path("bundle"));
+        if flag == "--checkpoint" {
+            args.restart.checkpoint = Some(path("bundle/summary.json"));
+        } else if flag == "--out-csv" {
+            args.out_csv = Some(path("bundle/summary.json"));
+        } else {
+            args.out_xyz = Some(path("bundle/msd.csv"));
+        }
+        let error = format!("{:#}", cmd_run(args).unwrap_err());
+        assert!(
+            error.contains("--out-dir") && error.contains(flag),
+            "{error}"
+        );
+        assert!(!path("bundle").exists());
+    }
+}
+
+#[test]
+fn conflicting_export_does_not_rewind_a_resumed_trajectory() {
+    let dir = folder();
+    let path = |name: &str| dir.path().join(name);
+    let mut args = cpu_run_args(path("in.yml"), 7, path("run.json"));
+    args.out_xyz = Some(path("run.xyz"));
+    args.xyz_every = Some(5);
+    args.restart.checkpoint = Some(path("run.ckpt"));
+    cmd_run(args.clone()).unwrap();
+    let frames = fs::read(path("run.xyz")).unwrap();
+    let checkpoint = fs::read(path("run.ckpt")).unwrap();
+    args.restart.resume = true;
+    args.steps = 10;
+    args.out_csv = Some(path("run.xyz"));
+    let error = format!("{:#}", cmd_run(args.clone()).unwrap_err());
+    assert!(
+        error.contains("--out-csv") && error.contains("--out-xyz"),
+        "{error}"
+    );
+    assert_eq!(fs::read(path("run.xyz")).unwrap(), frames);
+    assert_eq!(fs::read(path("run.ckpt")).unwrap(), checkpoint);
+    args.out_csv = Some(path("run.csv"));
+    cmd_run(args).unwrap();
+    assert_eq!(read_extended_xyz(&path("run.xyz")).unwrap().len(), 3);
+}
+
 /// The check creates files for a moment and must not take away what was there before.
 #[cfg(unix)]
 #[test]
@@ -54,20 +135,38 @@ fn a_link_to_a_new_file_survives_the_check() {
 }
 
 #[test]
+fn standalone_export_cannot_use_a_bundle_file_as_a_directory() {
+    let dir = folder();
+    let path = |name: &str| dir.path().join(name);
+    let mut args = cpu_run_args(path("in.yml"), 20, path("run.json"));
+    args.out_dir = Some(path("bundle"));
+    args.out_csv = Some(path("bundle/summary.json/thermo.csv"));
+    let error = format!("{:#}", cmd_run(args).unwrap_err());
+    assert!(
+        error.contains("--out-csv") && error.contains("--out-dir"),
+        "{error}"
+    );
+    assert!(!path("bundle").exists());
+    assert!(!path("run.json").exists());
+}
+
+#[test]
 fn one_failed_export_does_not_stop_the_others() {
     let dir = folder();
     let path = |name: &str| dir.path().join(name);
     let mut args = cpu_run_args(path("in.yml"), 20, path("run.json"));
-    // Each path is fine on its own, but the bundle needs a file where the CSV has its folder.
+    // The bundle directory is writable, but an existing directory blocks one
+    // internal file. This exercises an actual write failure after preflight.
+    fs::create_dir_all(path("bundle/summary.json")).unwrap();
     args.out_dir = Some(path("bundle"));
-    args.out_csv = Some(path("bundle/summary.json/thermo.csv"));
+    args.out_csv = Some(path("thermo.csv"));
     args.out_msd = Some(path("msd.csv"));
     args.restart.checkpoint = Some(path("run.ckpt"));
     let error = format!("{:#}", cmd_run(args).unwrap_err());
     for part in ["cannot write", "bundle", "--resume"] {
         assert!(error.contains(part), "{error}");
     }
-    for written in ["bundle/summary.json/thermo.csv", "run.json", "msd.csv"] {
+    for written in ["thermo.csv", "run.json", "msd.csv", "run.ckpt"] {
         assert!(fs::metadata(path(written)).unwrap().len() > 0, "{written}");
     }
 }

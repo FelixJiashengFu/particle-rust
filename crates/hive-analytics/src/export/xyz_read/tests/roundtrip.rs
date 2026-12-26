@@ -94,6 +94,31 @@ H 4.0 5.0 6.0
 }
 
 #[test]
+fn missing_velocities_and_explicit_rest_remain_distinct_in_xyz() {
+    let cfg = SimulationConfig::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frames.xyz.gz");
+    let mut rest = sample_snapshot(0, 0.0, true, BoundaryMode::Periodic);
+    rest.velocities.fill([0.0; 3]);
+    let mut missing = sample_snapshot(10, 0.1, true, BoundaryMode::Periodic);
+    missing.velocities.clear();
+    write_extended_xyz_trajectory(&path, &[&rest, &missing], &cfg).unwrap();
+    let frames = read_extended_xyz_frames(&path).unwrap();
+    assert!(frames[0].has_velocities);
+    assert!(!frames[1].has_velocities);
+    for frame in &frames {
+        assert_eq!(frame.snapshot.velocities, rest.velocities);
+        assert_eq!(frame.snapshot.forces, rest.forces);
+        assert_eq!(frame.snapshot.orig_ids, rest.orig_ids);
+    }
+    // Never pad just part of a frame with invented zero velocities.
+    rest.velocities.pop();
+    let before = fs::read(&path).unwrap();
+    assert!(write_extended_xyz(&path, &rest, &cfg, None, None, false).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn round_trip_oled_host_guest_preserves_unwrapped_counts_clusters_and_temperature() {
     let yaml = include_str!("../../../../../../presets/18_oled_host_guest.yml");
     let cfg = hive_core::parse_yaml_config(yaml).expect("parse 18_oled_host_guest.yml");

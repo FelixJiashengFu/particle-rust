@@ -199,6 +199,48 @@ fn constant_pressure_output_has_the_volume_and_density() {
 }
 
 #[test]
+fn a_start_frame_explicitly_at_rest_is_not_randomized() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("in.yml"), FLUID.replace("CellRescale", "None")).unwrap();
+    let mut text = String::new();
+    for (property, velocity) in [(":velocities:R:3", " 0 0 0"), ("", "")] {
+        text += &format!(
+            "64\nLattice=\"8 0 0 0 8 0 0 0 8\" pbc=\"T T T\" Properties=species:S:1:pos:R:3{property}\n"
+        );
+        for i in 0..64 {
+            let at = |k: i32| f64::from(k) * 2.0 + 0.5;
+            text += &format!(
+                "B {} {} {}{velocity}\n",
+                at(i % 4),
+                at(i / 4 % 4),
+                at(i / 16)
+            );
+        }
+    }
+    std::fs::write(path("frames.xyz"), text).unwrap();
+    let mut args = cpu_run_args(path("in.yml"), 0, path("out.json"));
+    args.start_from = Some(path("frames.xyz"));
+    args.start_frame = FrameSelector::Index(0);
+    args.out_xyz = Some(path("out.xyz"));
+    args.restart.overwrite = true;
+    cmd_run(args.clone()).unwrap();
+    let at_rest = || {
+        read_extended_xyz(&path("out.xyz")).unwrap()[0]
+            .velocities
+            .iter()
+            .all(|v| *v == [0.0; 3])
+    };
+    assert!(at_rest());
+    args.set = vec!["simulation.initTemperature=2".into()];
+    let error = cmd_run(args.clone()).unwrap_err();
+    assert!(error.to_string().contains("has no effect"), "{error:#}");
+    args.start_frame = FrameSelector::Last;
+    cmd_run(args).unwrap();
+    assert!(!at_rest());
+}
+
+#[test]
 fn frames_without_velocities_start_thermal_and_mismatches_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);

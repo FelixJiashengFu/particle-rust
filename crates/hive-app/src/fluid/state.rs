@@ -107,10 +107,12 @@ pub fn run(args: &Args) -> Result<()> {
     };
     let blocks = (40 / args.common.seeds.len()).clamp(2, 20);
     let needed = (blocks * SAMPLES_PER_BLOCK) as u32;
+    // An off-grid equilibration brings the first absolute sampling step closer.
+    let needed_steps = u64::from(needed) * u64::from(args.sample_every)
+        - u64::from(args.common.equilibrate % args.sample_every);
     ensure!(
-        args.common.steps / args.sample_every >= needed,
-        "every run needs at least {needed} samples; use --steps {} or a smaller --sample-every",
-        u64::from(needed) * u64::from(args.sample_every)
+        u64::from(args.common.steps) >= needed_steps,
+        "every run needs at least {needed} samples; use --steps {needed_steps} or a smaller --sample-every"
     );
     let stage = Stage::new(&args.common.out)?;
     let mut backend = "";
@@ -139,7 +141,7 @@ fn follow(sim: &mut SimBackend<'_>, seed: u64, args: &Args, stage: &Stage) -> Re
     let before = sim.barostat_counts();
     let every = args.sample_every;
     let mut recorded = Vec::new();
-    sim.step_recording_stats(args.common.steps / every * every, every, &mut recorded)?;
+    sim.step_recording_stats(args.common.steps, every, &mut recorded)?;
     let is_3d = sim.config().simulation.three_dimensions;
     let samples: Vec<Sample> = recorded.iter().map(|s| sample(s, is_3d)).collect();
     // Samples lie at multiples of `every`, also when the equilibration did not end on one.

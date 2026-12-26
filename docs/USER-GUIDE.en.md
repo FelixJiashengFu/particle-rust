@@ -1,4 +1,4 @@
-# Particle/Dance v0.18.1 user guide
+# Particle/Dance v0.18.2 user guide
 
 [Research workflows, cross-checks and agent tools](RESEARCH.md)
 
@@ -10,7 +10,7 @@ Archives retain the `particle-hive-rs` entry point. Source builds use that binar
 
 ## Install and start
 
-Download the [release](https://github.com/FelixJiashengFu/particle-rust/releases) for your system and processor. Before extracting, compare the archive's SHA-256 with the matching filename in `SHA256SUMS.txt` from the same release. Keep the executable, presets, docs and tools together. Run these commands in the download directory after replacing the example filename.
+Download the [release](https://github.com/FelixJiashengFu/particle-rust-dance/releases) for your system and processor. Before extracting, compare the archive's SHA-256 with the matching filename in `SHA256SUMS.txt` from the same release. Keep the executable, presets, docs and tools together. Run these commands in the download directory after replacing the example filename.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\archive.zip
@@ -767,7 +767,7 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 | --- | --- |
 | `--backend cpu\|gpu` | Simulation execution backend. |
 | `--steps N`, `--seed N` | Step count and deterministic random seed. |
-| `--start-from PATH` | Start from a saved Extended XYZ frame. Particles, box, velocities, unwrapped positions and step come from the file, everything else from the configuration. `--set` cannot change what the frame decides. |
+| `--start-from PATH` | Start from a saved Extended XYZ frame. The file supplies particles, box, velocities, unwrapped positions and step. An explicit zero velocity means rest. Only a missing velocity column triggers thermal initialization. `--set` cannot change what the frame decides. |
 | `--start-frame INDEX\|last` | Frame of that file. The default is `last`. |
 | `--checkpoint PATH` | Save the complete run at the start, about every 5 minutes and at the end. |
 | `--checkpoint-every K` | Save it every K steps instead. |
@@ -811,7 +811,7 @@ A long run can survive a crash, a power cut or a time limit. Give it a checkpoin
   --out-dir results/long
 ```
 
-A resumed run writes the same files as an uninterrupted one, apart from the measured `wall_seconds`. A checkpoint of another configuration, seed, backend, sampling or program version is refused, and the message names the difference. On other hardware the run continues with a warning. A larger `--steps` extends a run. Set `--thermo-every` and `--order-every` in that case, because their defaults depend on the length. Only one process can work on a checkpoint. `--start-from` does something else: it begins a new run from one frame and does not keep the state of a Nosé–Hoover thermostat.
+A resumed run writes the same files as an uninterrupted one, apart from the measured `wall_seconds`. A checkpoint of another configuration, seed, backend, sampling or program version is refused, and the message names the difference. On other hardware the run continues with a warning. A larger `--steps` extends a run. Set `--thermo-every` and `--order-every` in that case, because their defaults depend on the length. Use a separate file for each output and keep the original trajectory compression when resuming. Only one process can work on a checkpoint. `--start-from` does something else: it begins a new run from one frame and does not keep the state of a Nosé–Hoover thermostat.
 
 All output paths are checked before the first step. An existing trajectory is replaced only with `--overwrite`. If an export fails at the end, the others are still written and the exit code is not zero. The progress of runs longer than five seconds appears on stderr.
 

@@ -59,6 +59,10 @@ Eight independent runs equilibrate for 20,000 steps and are sampled over 100,000
 
 八次独立运行各平衡 20,000 步、采样 100,000 步，可用 `--seeds`、`--equilibrate` 和 `--steps` 调整。`index.html` 为中英双语报告，新目录中还有完整配置、全部样本、末帧、JSON 汇总、RO-Crate 元数据和校验和。
 
+The final frame follows exactly `--steps` production steps. Volume and stress samples fall on absolute step multiples of `--sample-every`. The last sample can precede the final frame. If volume R-hat is unavailable for multiple runs, check whether the volume moved and whether the traces are distinct.
+
+末帧对应走完 `--steps` 个生产步的状态。体积和应力按总步数取样，步号为 `--sample-every` 的整数倍，最后一个样本可能早于末帧。多次运行无法计算体积 R-hat 时，请检查体积是否变化、各条轨迹是否重复。
+
 | Result · 结果 | From · 来源 |
 | --- | --- |
 | $`\rho,\;U/N,\;H/N`$ | Averages. / 平均值。 |
@@ -79,6 +83,10 @@ Read the warnings first. They cover density drift, runs that disagree, fewer tha
 Each run equilibrates with the thermostat, spends half as many steps again on its mean energy, then continues at constant energy, because a thermostat changes the dynamics. The box is fixed, scaled to `--density` if given. To work at a pressure, take the density from `fluid state`. Every cutoff must be shorter than half the box.
 
 每次运行先控温平衡，再用平衡步数的一半测定平均能量，然后转为恒能运行，因为控温器会改变动力学。盒子固定，给出 `--density` 时按该密度缩放。若要指定压强，请先用 `fluid state` 求出密度。每个截断半径都须小于盒子边长的一半。
+
+The summary records the extra steps as `energy_averaging_steps` (half of `--equilibrate`, rounded down). With zero extra steps the current frame supplies the potential energy. Displacement frames remain evenly spaced even if the last production step falls between frames.
+
+汇总中的 `energy_averaging_steps` 记录额外的能量平均步数，取 `--equilibrate` 的一半向下取整。若为零，直接使用当前帧的势能。位移帧保持等间隔，最后一个生产步不一定落在位移帧上。
 
 | Option | Advice · 建议 |
 | --- | --- |
@@ -103,6 +111,10 @@ Mixtures give one diffusion coefficient per species. Cubic boxes also list the v
 `--start-from` takes particles, box, velocities, unwrapped positions and step number from an Extended XYZ file, and everything else from the configuration. `--start-frame` picks a frame, the last one by default. The summary records the file hash and the frame. A frame without velocities gets thermal ones, and a frame without a box keeps the configured one. The Nosé–Hoover variable is not stored in the file and starts from zero. To fix the volume, set `barostat: none` in a copy of the configuration. To continue an interrupted run exactly, with its thermostat and samples, use [`--checkpoint` and `--resume`](USER-GUIDE.en.md#run-config_yml) instead.
 
 `--start-from` 从 Extended XYZ 文件读取粒子、盒子、速度、展开坐标和步数，其余设置取自配置。`--start-frame` 选择帧，默认最后一帧。汇总文件记录文件哈希和帧号。没有速度的帧按温度重新抽取速度，没有盒子的帧沿用配置的盒子。文件不含 Nosé–Hoover 变量，继续时从零开始。若要固定体积，请在配置副本中设 `barostat: none`。若要原样继续中断的运行，包括控温器状态和已有样本，请改用 [`--checkpoint` 和 `--resume`](USER-GUIDE.zh-CN.md#run-config_yml-无窗口模拟)。
+
+An explicit all-zero velocity column starts every particle at rest. If an older file used zeros as placeholders, remove the velocity property from the header and its columns from the rows to request thermal initialization.
+
+速度列全为零时，所有粒子从静止开始。如果旧文件用零占位，请同时删除帧头中的速度属性和每行对应的数据列，让程序按温度初始化速度。
 
 <a name="validation"></a>
 

@@ -43,7 +43,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         &sweep.plan,
         &sweep.conditions,
         &sweep.loaded.yaml_text,
-        args.resume,
+        &args,
     )?;
     if !args.allow_failures {
         workspace.retry_failures();
@@ -126,6 +126,12 @@ impl<'a> Sweep<'a> {
             if earlier.starts_with(&plan.seeds) {
                 plan.seeds = earlier;
             }
+        }
+        if let Some(max) = args.max_seeds {
+            // Restored seeds contribute to both the budget and the confidence interval.
+            validate_unique_seeds(&plan.seeds, max, "sweep seeds").context(
+                "requested and resumed seeds must be distinct and fit within --max-seeds",
+            )?;
         }
         Ok(Self {
             args,
@@ -238,7 +244,11 @@ impl<'a> Sweep<'a> {
                 if shared.0.finished_runs() == 0 && record.error.is_none() {
                     self.look_for_target(&job.out_path)?;
                 }
+                let failed = record.error.is_some();
                 shared.0.record(record)?;
+                if failed {
+                    job.remove_partial_outputs()?;
+                }
                 shared.1.advance();
                 Ok(())
             },

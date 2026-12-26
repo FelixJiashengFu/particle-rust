@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
+
+use crate::experiment::comparison_files::Reports;
 
 use anyhow::{bail, ensure, Context, Result};
 use hive_analytics::pipeline::ExportCaveats;
@@ -407,31 +408,37 @@ fn compare(args: &Args) -> Result<PairedSweepV2Report> {
     })
 }
 
-fn write_text_file(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let mut writer = BufWriter::new(File::create(path)?);
-    writer.write_all(content.as_bytes())?;
-    writer.flush()?;
-    Ok(())
-}
-
 pub fn run(args: Args) -> Result<()> {
     let report = compare(&args)?;
+    // Every metric and candidate has the same verified set of paired seeds.
+    let conditions =
+        std::iter::once(&report.baseline_condition).chain(&report.candidate_conditions);
+    let folder = &args.folder;
+    let first = report
+        .comparisons
+        .first()
+        .context("no comparisons to export")?;
+    let runs = conditions.flat_map(|&index| {
+        first
+            .pairs
+            .iter()
+            .map(move |pair| folder.join(sweep_run_filename(index, pair.seed)))
+    });
+    let targets = [&args.out, &args.out_csv, &args.out_md].map(Option::as_deref);
+    let files = Reports::stage(targets, std::iter::once(folder), runs)?;
     let rendered = serde_json::to_string_pretty(&report)?;
-    if let Some(ref path) = args.out {
-        write_text_file(path, &format!("{rendered}\n"))?;
-    } else {
+    if let Some(path) = &files.json {
+        fs::write(path, format!("{rendered}\n"))?;
+    }
+    if let Some(path) = &files.csv {
+        fs::write(path, format_paired_sweep_csv(&report))?;
+    }
+    if let Some(path) = &files.md {
+        fs::write(path, format_paired_sweep_markdown(&report))?;
+    }
+    files.publish(false)?;
+    if args.out.is_none() {
         println!("{rendered}");
-    }
-    if let Some(ref csv_path) = args.out_csv {
-        write_text_file(csv_path, &format_paired_sweep_csv(&report))?;
-    }
-    if let Some(ref md_path) = args.out_md {
-        write_text_file(md_path, &format_paired_sweep_markdown(&report))?;
     }
     if args.fail_on_caveats && report.caveats.has_caveats {
         for warning in format_reliability_warnings("compared runs", &report.caveats.summary) {
