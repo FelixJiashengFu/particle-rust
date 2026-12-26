@@ -14,7 +14,9 @@ RELEASE_NOTES_DIR = DOCS_DIR / "release-notes"
 COMPUTE_STAGES_DIR = REPO_ROOT / "crates" / "hive-gpu" / "src" / "compute" / "stages"
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-SELF_PINNED_BLOB_RE = re.compile(r"https?://github\.com/FelixJiashengFu/particle-rust/blob/v[^\s)]+")
+SELF_PINNED_BLOB_RE = re.compile(
+    r"https?://github\.com/FelixJiashengFu/particle-rust(?:-dance)?/blob/v[^\s)]+"
+)
 BGL_LABEL_RE = re.compile(r'bgl_label:\s*"(bgl_[^"]+)"')
 
 
