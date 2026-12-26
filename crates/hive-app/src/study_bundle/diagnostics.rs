@@ -366,8 +366,13 @@ fn unconverged(runs: &[RunDiagnosticsV2], replicas: Option<&ReplicaDiagnosticsV2
         return true;
     };
     typical_effective_samples(effective).is_none_or(|n_eff| {
-        let rhat = replicas.and_then(|replicas| replicas.rhat);
-        n_eff < MIN_EFFECTIVE_SAMPLES || rhat.is_some_and(|rhat| rhat > rhat_limit(n_eff))
+        // A requested replica check can fail to yield a number (e.g. two identical
+        // fluctuating traces). This differs from a single run, with no check to do.
+        n_eff < MIN_EFFECTIVE_SAMPLES
+            || replicas.is_some_and(|r| {
+                r.rhat
+                    .is_none_or(|v| !v.is_finite() || v > rhat_limit(n_eff))
+            })
     })
 }
 

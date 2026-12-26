@@ -3,6 +3,9 @@
 //! A run counts as finished when its line is in the journal and its files still have the recorded
 //! checksums. A process that dies loses only the runs it was working on.
 
+mod cleanup;
+use cleanup::never_started;
+
 use serde::{Deserialize, Serialize};
 
 use super::plan::SweepPlan;
@@ -178,7 +181,7 @@ impl Workspace {
         plan: &SweepPlan,
         conditions: &[Condition],
         config_yaml: &str,
-        resume: bool,
+        args: &SweepArgs,
     ) -> Result<Self> {
         let dir = Self::path_for(out_dir);
         ensure_parent_dir(&dir)?;
@@ -186,7 +189,7 @@ impl Workspace {
         // The process that held the lock before may have published its study in the meantime.
         validate_output_dir(out_dir, true)?;
         let exists = dir.join(plan::PLAN_FILENAME).is_file();
-        if exists && !resume {
+        if exists && !args.resume {
             let finished = read_journal(&dir)?
                 .iter()
                 .filter(|r| r.error.is_none())
@@ -196,7 +199,7 @@ impl Workspace {
                 dir.display()
             );
         }
-        if !exists && !never_started(&dir) {
+        if !exists && (!args.resume || !never_started(&dir)) {
             validate_output_dir(&dir, true)?;
         }
         fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
@@ -252,7 +255,7 @@ impl Workspace {
             done,
             failed,
         };
-        workspace.remove_unfinished_files()?;
+        workspace.remove_unfinished_files(args, conditions, &plan.seeds)?;
         workspace.rewrite_journal()?;
         Ok(workspace)
     }
@@ -287,7 +290,7 @@ impl Workspace {
         self.failed.contains_key(&(condition_index, seed))
     }
 
-    /// Enters a run into the journal. The files of a failed run are removed.
+    /// Enters a run into the journal.
     pub(super) fn record(&mut self, record: RunRecord) -> Result<()> {
         let mut line = serde_json::to_string(&record)?;
         line.push('\n');
@@ -298,7 +301,6 @@ impl Workspace {
             .with_context(|| format!("failed to write {JOURNAL_FILENAME}"))?;
         let key = (record.condition_index, record.seed);
         if record.error.is_some() {
-            self.remove_files_of(key.0, key.1)?;
             self.failed.insert(key, record);
         } else {
             self.failed.remove(&key);
@@ -440,53 +442,4 @@ impl Workspace {
         self.journal = Some(File::options().append(true).open(path)?);
         Ok(())
     }
-
-    fn remove_files_of(&self, condition_index: usize, seed: u64) -> Result<()> {
-        let stem = run_stem(condition_index, seed);
-        self.remove_matching(|name| {
-            name.strip_prefix(&stem)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
-        })
-    }
-
-    /// Removes what runs without a line in the journal have left behind.
-    fn remove_unfinished_files(&self) -> Result<()> {
-        let kept: BTreeSet<&str> = self
-            .done
-            .values()
-            .flat_map(|record| record.files.keys())
-            .map(|name| name.split('/').next().unwrap_or(name))
-            .collect();
-        self.remove_matching(|name| {
-            (name.starts_with("run_c") && !kept.contains(name)) || name.starts_with(".tmp")
-        })
-    }
-
-    fn remove_matching(&self, matches: impl Fn(&str) -> bool) -> Result<()> {
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            if !entry.file_name().to_str().is_some_and(&matches) {
-                continue;
-            }
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            }
-            .with_context(|| format!("failed to remove {}", path.display()))?;
-        }
-        Ok(())
-    }
-}
-
-/// Whether `dir` has at most what a sweep leaves behind that dies before its plan is written.
-fn never_started(dir: &Path) -> bool {
-    let is_dir = fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
-    let ours = |entry: fs::DirEntry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        name == CONFIG_FILENAME || name.starts_with(".tmp") || is_macos_extra(&name)
-    };
-    is_dir && fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(ours)))
 }

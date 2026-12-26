@@ -343,6 +343,14 @@ pub(super) fn checked_conditions(
             let description = format_overrides_for_error(&overrides.params);
             format!("Invalid configuration for sweep condition {index} ({description})")
         })?;
+        // The manifest and reuse keys must describe what was simulated. Some setters
+        // round integer settings or clamp out-of-range values even in a valid config.
+        for (path, &value) in &overrides.params {
+            ensure!(
+                cfg.get_param_by_path(path) == Some(value),
+                "Sweep condition {index}: `{path}={value}` cannot be applied exactly. Choose a value that does not need rounding or clamping."
+            );
+        }
         doubts.extend(config_warnings(&cfg));
         conditions.push(Condition {
             index,

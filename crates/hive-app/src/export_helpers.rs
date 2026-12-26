@@ -57,8 +57,7 @@ pub struct PrecomputedExportObservables<'a> {
     pub mixing: Option<&'a hive_analytics::mixing::MixingFrame>,
 }
 
-/// Inputs required to execute the shared CLI export fan-out across `run`, `analyze`,
-/// and `trajectory bundle`.
+/// Inputs shared by the `run`, `analyze`, and `trajectory bundle` exports.
 pub struct ExportFanoutInput<'a> {
     pub config: &'a SimulationConfig,
     pub snapshot: &'a ParticleSnapshot,
@@ -410,6 +409,7 @@ pub fn selection_indices_for_snapshot(
 
 pub mod mixing;
 pub use mixing::{resolve_and_save_materials_csv, MixingExportSnapshot};
+pub(crate) mod paths;
 pub mod selection;
 
 /// Captures active filter, slab slice, and linked plot-brush criteria for subset export provenance.

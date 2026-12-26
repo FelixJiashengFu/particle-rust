@@ -46,6 +46,24 @@ fn condition(observables: &[(&str, Vec<DiagnosticSeriesInput>)]) -> ConditionDia
 }
 
 #[test]
+fn duplicated_fluctuating_replicas_cannot_establish_agreement() {
+    let mut copied = seeds(256, |_, _, x| x);
+    copied[1].values = copied[0].values.clone();
+    let single = vec![copied[0].clone()];
+    let report = condition(&[("copied", copied), ("single", single)]);
+    let replicas = report.replicas.as_ref().unwrap();
+    assert_eq!(replicas.warnings, ["identical_series"]);
+    assert!(replicas.rhat.is_none());
+    assert!(report
+        .runs
+        .iter()
+        .all(|run| run.n_eff.unwrap() >= MIN_EFFECTIVE_SAMPLES));
+    assert_eq!(unconverged_observables(&report, false), ["copied"]);
+    // Cross-seed agreement is deliberately not required for constant-energy runs.
+    assert!(unconverged_observables(&report, true).is_empty());
+}
+
+#[test]
 fn observables_with_few_samples_or_disagreeing_seeds_are_unconverged() {
     let slow = |seed: u64, i: usize, x: f64| x + 3.0 * (0.02 * i as f64 + seed as f64).sin();
     let mut condition = condition(&[

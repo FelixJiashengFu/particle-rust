@@ -34,7 +34,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
 /// Part of the trajectory that is compared before a checkpoint is continued.
 const TAIL_BYTES: u64 = 64 * 1024;
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(super) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(path);
     name.push(suffix);
     name.into()
@@ -125,8 +125,18 @@ impl Head {
         };
         let name = path.to_string_lossy();
         let recognizable = self.trajectory.as_ref().is_some_and(|mark| mark.bytes > 0);
+        if recognizable {
+            // The writer selects its encoding from the suffix on every append. Matching
+            // bytes alone cannot protect a renamed trajectory from mixed gzip/plain frames.
+            let gzip = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gz"));
+            ensure!(
+                self.out_xyz.as_deref().is_some_and(|old| gzip(Path::new(old)) == gzip(path)),
+                "cannot continue the trajectory {name}: keep the original --out-xyz compression (.gz for gzip)"
+            );
+            return Ok(());
+        }
         ensure!(
-            recognizable || self.out_xyz.as_deref() == Some(&*name),
+            self.out_xyz.as_deref() == Some(&*name),
             "{name} already holds frames, but the interrupted run wrote {}. Repeat its --out-xyz, or choose a new name.",
             self.out_xyz.as_deref().unwrap_or("no trajectory")
         );

@@ -133,6 +133,9 @@ fn validate_frame(
     clusters: Option<&ClusterResult>,
 ) -> Result<([f32; 3], OptionalColumns)> {
     let lattice = validate_and_resolve_lattice(snapshot, config)?;
+    if !snapshot.velocities.is_empty() && snapshot.velocities.len() != snapshot.len() {
+        bail!("cannot export Extended XYZ: supply velocities for every particle or omit them all");
+    }
     let cols = OptionalColumns::detect(snapshot, order, clusters);
     if let Some(ord) = order {
         for (key, value) in order_header_scalars(ord) {
@@ -145,6 +148,7 @@ fn validate_frame(
 
 #[derive(Clone, Copy)]
 struct OptionalColumns {
+    has_velocities: bool,
     has_pe: bool,
     has_unwrapped: bool,
     has_local_count: bool,
@@ -163,6 +167,7 @@ impl OptionalColumns {
     ) -> Self {
         let n = snapshot.len();
         Self {
+            has_velocities: !snapshot.velocities.is_empty(),
             has_pe: n > 0 && snapshot.potential_energies.len() == n,
             has_unwrapped: n > 0 && snapshot.unwrapped_positions.len() == n,
             has_local_count: n > 0 && snapshot.local_counts.len() == n,
@@ -180,7 +185,11 @@ impl OptionalColumns {
     }
 
     fn properties_descriptor(&self) -> String {
-        let mut props = String::from("species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1");
+        let mut props = String::from("species:S:1:pos:R:3");
+        if self.has_velocities {
+            props.push_str(":velo:R:3");
+        }
+        props.push_str(":force:R:3:id:I:1");
         for (enabled, spec) in [
             (self.has_pe, ":potential_energy:R:1"),
             (self.has_unwrapped, ":unwrapped_pos:R:3"),
@@ -317,18 +326,18 @@ fn write_particle_row<W: Write>(w: &mut W, ctx: &RowWriteCtx<'_>, i: usize) -> R
     let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
     let sp_name = species_name_from_table(ctx.species_names, type_id);
     let pos = snapshot.positions[i];
-    let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
     let frc = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
     let oid = snapshot.orig_ids.get(i).copied().unwrap_or(i as u32);
     let pz = if snapshot.is_3d { pos[2] } else { 0.0 };
-    let vz = if snapshot.is_3d { vel[2] } else { 0.0 };
     let fz = if snapshot.is_3d { frc[2] } else { 0.0 };
 
-    write!(
-        w,
-        "{sp_name} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {oid}",
-        pos[0], pos[1], pz, vel[0], vel[1], vz, frc[0], frc[1], fz
-    )?;
+    write!(w, "{sp_name} {:.6} {:.6} {:.6}", pos[0], pos[1], pz)?;
+    if ctx.cols.has_velocities {
+        let vel = snapshot.velocities[i];
+        let vz = if snapshot.is_3d { vel[2] } else { 0.0 };
+        write!(w, " {:.6} {:.6} {:.6}", vel[0], vel[1], vz)?;
+    }
+    write!(w, " {:.6} {:.6} {:.6} {oid}", frc[0], frc[1], fz)?;
     if ctx.cols.has_pe {
         write!(w, " {:.6}", snapshot.potential_energies[i])?;
     }
@@ -420,7 +429,7 @@ fn write_validated_frame<W: Write>(
 
 /// Writes an OVITO-compatible Extended XYZ frame (creating or appending when `append` is true).
 ///
-/// Preserves the leading 5 columns (`species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1`) and appends
+/// Writes species, position, velocity (when supplied), force and ID, and appends
 /// optional per-particle columns (`potential_energy`, `unwrapped_pos`, `local_count`, `cluster_id`,
 /// and `psi4`/`psi6` in 2D or `q4`/`q6` in 3D) when present.
 pub fn write_extended_xyz(

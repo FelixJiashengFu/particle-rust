@@ -32,11 +32,15 @@ pub(super) fn warnings(
             format!("种子 {seeds} 的密度仍在漂移，请增大 --equilibrate。"),
         ));
     }
-    if !r.runs_agree() {
-        let rhat = r.volume_rhat.unwrap_or(f64::NAN);
+    if let Some(rhat) = r.volume_rhat.filter(|_| !r.runs_agree()) {
         notes.push(text(
             format!("The runs disagree about the volume (R-hat = {rhat:.2}). Equilibrate and sample longer."),
             format!("各次运行的体积分布不一致（R-hat = {rhat:.2}），请延长平衡和采样。"),
+        ));
+    } else if runs.len() > 1 && r.volume_rhat.is_none() {
+        notes.push(text(
+            "Volume R-hat is unavailable. Check for constant or identical volume traces and sample longer. The reported fluctuations and errors may be unreliable.",
+            "无法计算体积 R-hat。请检查体积序列是否保持不变或彼此完全相同，并延长采样。报告中的涨落和误差可能不可靠。",
         ));
     }
     if runs.len() < 4 {

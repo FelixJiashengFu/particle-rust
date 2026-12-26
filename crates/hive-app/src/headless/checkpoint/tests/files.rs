@@ -65,6 +65,33 @@ fn a_changed_trajectory_is_not_continued() {
     cmd_run(folder.resumed("run", 30)).unwrap();
 }
 
+#[test]
+fn resuming_a_renamed_trajectory_preserves_its_encoding() {
+    for (original, incompatible, compatible) in [
+        ("run.xyz", "other.xyz.gz", "other.xyz"),
+        ("run.xyz.gz", "other.xyz", "other.xyz.GZ"),
+    ] {
+        let folder = Folder::new(FLUID);
+        let mut args = folder.args("run", 17);
+        args.out_xyz = Some(folder.path(original));
+        cmd_run(args).unwrap();
+        let frames = fs::read(folder.path(original)).unwrap();
+        let resumed = |name| {
+            let mut args = folder.resumed("run", 30);
+            args.out_xyz = Some(folder.path(name));
+            args
+        };
+        fs::rename(folder.path(original), folder.path(incompatible)).unwrap();
+        let error = error_of(resumed(incompatible));
+        assert!(error.contains("compression"), "{error}");
+        assert_eq!(fs::read(folder.path(incompatible)).unwrap(), frames);
+        fs::rename(folder.path(incompatible), folder.path(compatible)).unwrap();
+        cmd_run(resumed(compatible)).unwrap();
+        let frames = hive_analytics::read_extended_xyz(&folder.path(compatible)).unwrap();
+        assert_eq!(frames.len(), 4);
+    }
+}
+
 /// A run without its checkpoint can go on, and the one before must stay usable.
 #[test]
 fn only_the_first_checkpoint_has_to_succeed() {

@@ -159,6 +159,46 @@ fn state_reports_the_exact_ideal_gas() {
 }
 
 #[test]
+fn state_keeps_the_last_sample_and_flags_frozen_volume() {
+    let case = Case::new(&IDEAL.replace("barostatEvery: 3", "barostatEvery: 1000"));
+    case.run(
+        "state",
+        "--pressure 0.5 --seeds 1,2 --equilibrate 5 --steps 319 --sample-every 4",
+    )
+    .unwrap();
+    let summary = case.summary();
+    assert_eq!(summary["sampled_steps"], 319);
+    assert_eq!(summary["response"]["samples"], 160);
+    assert!(summary["response"]["volume_rhat"].is_null());
+    assert!(summary["warnings"]
+        .to_string()
+        .contains("R-hat is unavailable"));
+    let (_, rows) = table(&case.path("out/samples.csv"));
+    assert_eq!((rows[0][1], rows[79][1]), (8.0, 324.0));
+    let last = read_extended_xyz(&case.path("out/final_seed1.xyz")).unwrap();
+    assert_eq!(last[0].step, 324);
+}
+
+#[test]
+fn viscosity_samples_stress_through_the_final_partial_displacement_interval() {
+    // 37 + 18 preparation steps, then 205 production steps. The last of the 41 stress
+    // samples required for 20 lags falls one step after the last displacement frame.
+    let case = Case::new(IDEAL);
+    case.run(
+        "viscosity",
+        "--seeds 1,2 --equilibrate 37 --steps 205 --window 2 --diffusion-window 1.6",
+    )
+    .unwrap();
+    let summary = case.summary();
+    assert_eq!(summary["energy_averaging_steps"], 18);
+    assert_eq!(summary["sampled_steps"], 205);
+    let (_, rows) = table(&case.path("out/viscosity.csv"));
+    assert_eq!(rows.len(), 21);
+    let last = read_extended_xyz(&case.path("out/final_seed2.xyz")).unwrap();
+    assert_eq!(last[0].step, 260);
+}
+
+#[test]
 fn viscosity_study_is_consistent_with_its_tables() {
     let case = Case::new(LJ);
     case.run(
@@ -286,9 +326,10 @@ fn unsuitable_systems_are_refused_with_a_reason() {
         (
             LJ,
             "viscosity",
-            "--steps 2005 --window 4",
+            "--steps 2004 --window 4",
             "correlation windows",
         ),
+        (LJ, "viscosity", "--window 1e90", "correlation windows"),
     ] {
         let error = Case::new(yaml).run(study, options).unwrap_err();
         let text = format!("{error:#}");

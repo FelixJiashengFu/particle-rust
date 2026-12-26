@@ -47,7 +47,7 @@ pub fn shear_correlations(
     max_lag: usize,
 ) -> Result<Vec<Vec<f64>>> {
     ensure!(
-        max_lag >= 2 && series.len() > 2 * max_lag,
+        max_lag >= 2 && series.len() > max_lag.saturating_mul(2),
         "the run holds {} stress samples, too few for a correlation window of {max_lag}",
         series.len()
     );

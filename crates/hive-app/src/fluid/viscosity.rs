@@ -62,6 +62,7 @@ struct Run {
 /// Sampling intervals in steps.
 struct Plan {
     dt: f64,
+    energy_steps: u32,
     /// Time between two samples of the pressure tensor.
     stress_time: f64,
     lags: usize,
@@ -73,8 +74,18 @@ impl Plan {
     fn new(args: &Args, cfg: &SimulationConfig) -> Result<Self> {
         let dt = f64::from(cfg.simulation.dt);
         let steps = args.common.steps;
-        let lags = (args.window / (dt * f64::from(args.sample_every))).round() as usize;
+        let stress_time = dt * f64::from(args.sample_every);
+        let lags = (args.window / stress_time).round() as usize;
         ensure!(lags >= 2, "--window holds fewer than two stress samples");
+        // Stress is recorded on absolute step multiples, even if production starts off-grid.
+        let energy_steps = args.common.equilibrate / 2;
+        let start = u64::from(args.common.equilibrate) + u64::from(energy_steps);
+        let every = u64::from(args.sample_every);
+        let stress_samples = (start + u64::from(steps)) / every - start / every;
+        ensure!(
+            stress_samples as usize > lags.saturating_mul(2),
+            "--steps covers less than two correlation windows; sample longer or shorten --window"
+        );
         let duration = f64::from(steps) * dt;
         let window = args.diffusion_window.unwrap_or(0.1 * duration);
         ensure!(
@@ -84,13 +95,13 @@ impl Plan {
         let frame_every = (window / (dt * DIFFUSION_LAGS as f64)).round().max(1.0) as u32;
         let frames = steps / frame_every;
         ensure!(
-            u64::from(frames * frame_every / args.sample_every) > 2 * lags as u64
-                && frames as usize > DIFFUSION_LAGS,
-            "--steps covers less than two correlation windows; sample longer or shorten --window"
+            frames as usize > DIFFUSION_LAGS,
+            "too few displacement frames; sample longer or shorten --diffusion-window"
         );
         Ok(Self {
             dt,
-            stress_time: dt * f64::from(args.sample_every),
+            energy_steps,
+            stress_time,
             lags,
             frame_every,
             frames,
@@ -169,11 +180,18 @@ const ENERGY_SAMPLES: u32 = 100;
 /// A frame of the thermostatted run, at rest and with the mean energy of that run. Without this
 /// step the energy of a single frame would leave each run at its own temperature.
 fn isolated_start(sim: &mut SimBackend<'_>, kt: f64, steps: u32) -> Result<ParticleSnapshot> {
-    let every = steps.div_ceil(ENERGY_SAMPLES).max(1);
+    // Space up to 100 samples across exactly the requested steps. With no equilibration
+    // the starting frame itself supplies the potential energy.
+    let samples = steps.clamp(1, ENERGY_SAMPLES);
     let mut potential = 0.0;
-    for _ in 0..ENERGY_SAMPLES {
-        sim.step(every);
-        potential += f64::from(sim.stats()?.sum_pe) / f64::from(ENERGY_SAMPLES);
+    let mut previous = 0;
+    for i in 1..=samples {
+        let next = (u64::from(i) * u64::from(steps) / u64::from(samples)) as u32;
+        if next > previous {
+            sim.step(next - previous);
+        }
+        previous = next;
+        potential += f64::from(sim.stats()?.sum_pe) / f64::from(samples);
     }
     let (frame, stats) = sim.snapshot_with_stats()?;
     let mut frame = at_rest(frame);
@@ -210,11 +228,7 @@ fn sample(
     plan: &Plan,
     stage: &Stage,
 ) -> Result<Run> {
-    let start = isolated_start(
-        sim,
-        target_temperature(isolated),
-        args.common.equilibrate / 2,
-    )?;
+    let start = isolated_start(sim, target_temperature(isolated), plan.energy_steps)?;
     sim.restart(isolated, &start, seed)?;
 
     let d = dimensions(isolated);
@@ -235,6 +249,12 @@ fn sample(
         energy.push((f64::from(frame), total / n));
         kinetic += f64::from(stats.sum_ke);
         virial += f64::from(stats.sum_virial);
+    }
+    // Keep the displacement grid uniform, but collect all remaining stress samples and
+    // save the actual last step even if it falls between two displacement frames.
+    let tail = args.common.steps % plan.frame_every;
+    if tail > 0 {
+        sim.step_recording_stress(tail, args.sample_every, &mut stress)?;
     }
     stage.save_final_frame(sim, seed)?;
     let frames = energy.len() as f64;

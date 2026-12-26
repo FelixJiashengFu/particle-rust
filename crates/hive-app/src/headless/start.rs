@@ -120,7 +120,7 @@ fn load_start_frame(
     adopt_geometry(&mut snapshot, has_box, cfg)?;
     ensure_valid_config(cfg)?;
 
-    let has_velocities = snapshot.velocities.iter().any(|v| *v != [0.0; 3]);
+    let has_velocities = frame.has_velocities;
     if !has_velocities {
         let s = &cfg.simulation;
         let dimensions = if s.three_dimensions { 3.0 } else { 2.0 };
@@ -131,6 +131,10 @@ fn load_start_frame(
         draw_thermal_velocities(&mut snapshot, temperature, seed);
         eprintln!(
             "The start frame has no velocities. Drew them from a Maxwell-Boltzmann distribution at T = {temperature}."
+        );
+    } else if snapshot.velocities.iter().all(|v| *v == [0.0; 3]) {
+        eprintln!(
+            "Warning: --start-from specifies zero velocities for every particle. Keeping them at rest. If these are placeholders, remove the velocity property and its columns to draw thermal velocities."
         );
     }
     let provenance = StartFrameProvenance {

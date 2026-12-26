@@ -182,6 +182,19 @@ fn bounded_yaml_reader_rejects_oversized_file() {
 }
 
 #[test]
+fn set_rejects_values_that_would_differ_from_the_recorded_overrides() {
+    let cfg = parse_yaml_config(find_preset("06_stillinger_weber_3d").unwrap().yaml).unwrap();
+    for spec in ["simulation.count=64.4", "particles.Si.mass=0"] {
+        let err = parse_and_validate_set_overrides(&[spec.to_string()], &cfg).unwrap_err();
+        assert!(err.to_string().contains(spec), "{err}");
+        assert!(
+            err.to_string().contains("cannot be applied exactly"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn validate_set_overrides_accepts_valid_and_rejects_unknown() {
     let cfg = parse_yaml_config(find_preset("06_stillinger_weber_3d").unwrap().yaml).unwrap();
     let overrides = parse_and_validate_set_overrides(
